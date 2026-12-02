@@ -70,6 +70,29 @@ chain. `tests/run_examples.nim` elaborates every file with
   `vmapFusion` (`vmap g (vmap f xs) = vmap (g . f) xs`). Lives in its own
   module because List's and Vec's `nil`/`cons` collide under unqualified
   import (see below).
+- **borrow.ep** — opt-in borrow checking via QTT quantities (#122,
+  #164): a resource type `Res`, a unique-borrow capability token
+  `Borrow`, and the primitive borrow operations as postulates.
+- **convex.ep** — DCP-style convexity checking (#101, #164): an
+  expression AST (`CExpr`), the `Affine` and `Convex` certificate
+  families, and `minimize`, which only accepts certifiably convex
+  objectives.
+- **linear.ep** — single-use handles / affine-linear types (#482): a
+  one-shot acked job (`fresh → sent → acked → closed`), with q1 handles
+  checked for exactly-once use.
+- **option.ep** — optional values: `Option` with `none`/`some`.
+- **session.ep** — session types (#28, #164): indexed protocol
+  descriptions (`Session`), session-indexed channels (`Chan`), and the
+  primitive channel operations as postulates.
+- **typestate.ep** — phase-indexed handles / typestate (#481): a handle
+  indexed by its phase, so send-before-connect, use-after-close, and
+  double-close are type errors.
+- **units.ep** — unit-aware quantities with runtime dimension values
+  (#493): a unit value carries its dimension and an SI-normalized
+  magnitude.
+- **usage.ep** — term-level usage values (#88): QTT quantities (0/1/ω)
+  reified as values of a data type, so a single operator indexed by a
+  `Usage` value covers all quantities.
 
 Import graph: `bool.ep` → `eq`; `list.ep` → `nat`, `eq`;
 `nat_lemmas.ep` → `nat`, `eq`; `vec.ep` → `nat`, `eq`;
