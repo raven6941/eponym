@@ -47,6 +47,7 @@ import std/monotimes  # MonoTime, getMonoTime
 import std/times      # inNanoseconds on Duration
 import std/strformat  # &"" in reportPhases
 import std/strutils   # join in reportPhases
+import std/tables
 {.pop.}
 
 when ElabProfile:
@@ -64,6 +65,69 @@ when ElabProfile:
   var phaseStack: seq[PhaseFrame]
   var detailNanos: array[ElabProfileDetail, int64]
   var detailStack: seq[DetailFrame]
+
+  # Issue #599: measurement-only counters.  These tables are deliberately
+  # keyed by the Term object's address; they do not participate in any
+  # elaboration decision or cache a result.
+  var evalSeen: Table[uint, int]
+  var evalCalls*: int
+  var evalRepeats*: int
+  var evalNanos*: int64
+  var evalRepeatNanos*: int64
+  var convEvalDepth: int
+  var convDefinedUnfolds*: int
+  var convHeadMismatchUnfolds*: int
+  var convAscribedUnfolds*: int
+
+  type EvalToken = object
+    started: MonoTime
+    repeated: bool
+
+  proc termIdentity(t: pointer): uint = cast[uint](t)
+
+  proc profileEvalEnter*(t: pointer): EvalToken =
+    let key = termIdentity(t)
+    let prior = evalSeen.getOrDefault(key, 0)
+    evalSeen[key] = prior + 1
+    inc evalCalls
+    if prior > 0: inc evalRepeats
+    EvalToken(started: getMonoTime(), repeated: prior > 0)
+
+  proc profileEvalLeave*(t: pointer, token: EvalToken) =
+    discard t
+    let elapsed = (getMonoTime() - token.started).inNanoseconds
+    evalNanos += elapsed
+    if token.repeated:
+      evalRepeatNanos += elapsed
+
+  proc profileConvEnter*() = inc convEvalDepth
+  proc profileConvLeave*() = dec convEvalDepth
+  proc profileDefinedUnfold*(ascribed: bool) =
+    if convEvalDepth > 0:
+      inc convDefinedUnfolds
+      if ascribed: inc convAscribedUnfolds
+
+  proc report599Eval*(): string =
+    let repeatPct = if evalCalls > 0: 100.0 * evalRepeats.float / evalCalls.float else: 0.0
+    let timePct = if evalNanos > 0: 100.0 * evalRepeatNanos.float / evalNanos.float else: 0.0
+    "eval identity: " & $evalCalls & " calls, " & $evalRepeats &
+      " repeats (" & $repeatPct & "%), repeat time " & $timePct & "%"
+
+  proc report599Conv*(): string =
+    "conversion defined-constant unfolds: " & $convDefinedUnfolds &
+      " eager/on-entry, " & $convHeadMismatchUnfolds &
+      " head-mismatch, " & $convAscribedUnfolds & " ascribed-abbreviation"
+
+  proc reset599*() =
+    evalSeen = initTable[uint, int]()
+    evalCalls = 0
+    evalRepeats = 0
+    evalNanos = 0
+    evalRepeatNanos = 0
+    convEvalDepth = 0
+    convDefinedUnfolds = 0
+    convHeadMismatchUnfolds = 0
+    convAscribedUnfolds = 0
 
   proc pushPhase(ph: ElabPhase) =
     phaseStack.add(PhaseFrame(phase: ph, t0: getMonoTime()))

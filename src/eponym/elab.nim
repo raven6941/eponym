@@ -482,6 +482,9 @@ proc expLocSuffix(expLoc: Loc): string =
 
 proc defaultConv(ms: var MetaStore, s: var Supply, a, b: Term, loc: Loc,
                  ctx: Ctx, globals: Globals, expLoc: Loc = noLoc) =
+  when ElabProfile:
+    profileConvEnter()
+    defer: profileConvLeave()
   ## Experiment 41: the bottom of the handler stack — the Experiment 5b
   ## conversion (full reduction via the core evaluator, then the core's
   ## type-directed conversion areEqual). Raises ElabError("not
