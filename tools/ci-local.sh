@@ -198,6 +198,8 @@ run_step sh tests/test_trust_report.sh
 run_step python3 tools/check-doc-limitations.py
 # Adversarial trust-attribution regression tests (#544, #546, #550)
 run_step nim c -r $NC --hints:off $P "tests/trust_adversarial.nim"
+# Default-path conversion-cache reuse (issue #595)
+run_step nim c -r $NC --hints:off $P "tests/test_conv_cache_default.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_convex_opt_runtime.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_convex_opt_vec_runtime.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_logistic_lbfgs.nim"

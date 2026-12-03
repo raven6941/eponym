@@ -63,6 +63,22 @@ Layers 1 and 2 are infrastructure to make it better.
 - `src/egraph.nim` — e-graph conversion cache (Exp 10).
 - `src/lsp.nim` — LSP tooling (Exp 7).
 
+## Conversion reuse at application sites (Issue #595)
+
+The elaborator records conversion goals only after `defaultConv` has proved
+them with the normal evaluator and core `areEqual` check.  The default
+conversion path now probes that cache immediately after zonking, before
+running NbE, so repeated application-site checks can replay an already
+core-valid conversion.  This does not extend the trusted boundary: the
+kernel/bare-core re-check remains in place, and cache entries are never made
+from a handler-only discharge.  The existing counters are diagnostic only.
+
+On the unmodified `q3_collect` fixture, the probe found 19,691 goals and
+19,354 cache hits (98.29%), indicating that the recurring application-site
+goals are structurally identical after zonking.  The focused regression
+fixture `tests/test_conv_cache_default.nim` checks that the default path
+actually records and reuses successful goals.
+
 **Dependency rule**: May use Layer 1 (to stage the elaborator) and Layer 2
 (for relational elaboration/synthesis). The core language must not depend
 on staging or relations to *function* — they are optimizations and tools,
