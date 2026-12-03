@@ -902,6 +902,8 @@ proc evalWhnf(t: Term, env: seq[Value],
   of tR:
     if t.refId in bindings: bindings[t.refId].whnf
     elif t.refIsDefn:
+      when ElabProfile:
+        profileDefinedUnfold(false)
       # A cached definition value may contain closures created before the
       # runtime binding environment existed. Re-evaluate its stored syntax
       # when bindings are active so indirect calls can reach bound postulates.
@@ -944,6 +946,9 @@ proc evalWithBindings*(t: Term, env: seq[Value],
   ## environment is separate from compile-time evaluation, where postulates
   ## remain rigid neutral references.
   profilePhase(epEval):
+    when ElabProfile:
+      let evalStarted = profileEvalEnter(cast[pointer](t))
+      defer: profileEvalLeave(cast[pointer](t), evalStarted)
     Value(syn: substEnv(t, env, 0), whnf: evalWhnf(t, env, bindings))
 
 ## --- smart value constructors (§6.5) ------------------------------------------
