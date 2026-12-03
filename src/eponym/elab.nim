@@ -831,6 +831,19 @@ proc convElab(ms: var MetaStore, s: var Supply, a, b: Term, loc: Loc,
         traceEvt(tcConv, "conv.unify", "unsolved metas: unify instead of convert")
         unifyElab(ms, a1, b1, loc)
         return nil
+      # Issue #595: conversion goals at application sites often repeat the
+      # same normalized endpoint terms.  The default handler records only
+      # successful core conversions below; replay those proofs before doing
+      # any evaluator work.  This is the same soundness boundary as
+      # cacheConvHandler: the core-valid bit is implicit because this path
+      # replays only defaultConv successes, and definition re-checks still
+      # run through the bare core.
+      let (cached, _) = areEqualCached(ms.convCache, convKey(ctx.len, a1, b1))
+      inc ms.convCacheProbes
+      if cached:
+        inc ms.convCacheHits
+        traceEvt(tcConv, "conv.cache", "default conversion cache hit")
+        return nil
       # Issue #52: cumulativity fast path (subtyping, not equality). A term
       # whose type is `Type i` checks against an expected `Type j` when
       # i <= j; `Type 0` is the bottom universe on the inferred side
