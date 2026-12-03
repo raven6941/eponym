@@ -60,15 +60,17 @@ the [known limitations](docs/known-limitations.md) page: primitive `Int`,
 `Nat`, and `Bool`, explicitly mapped opaque types, supported `Sig` pairs and
 records, `Vec`/`List`/`Option`, and compiled closure forms. The session runtime
 demo connects checked roles to Nim adapters, and `paxos_session.nim` runs its
-checked proposer and acceptor through bound TCP adapters. The bracketed
-callback in `linear_handles.nim`, the QTT borrow callbacks, and the convex
-expression trees remain checked at compile time but are marked
-`compileTimeOnly`, because their runtime paths previously used the Value
-interpreter. The [known limitations](docs/known-limitations.md) page records
-these boundaries and the missing representation support.
-[known limitations](docs/known-limitations.md) page summarizes what Eponym
-checks, which definitions have generated runtime wrappers, and which parts
-of the Nim boundary remain trusted or disconnected.
+checked proposer and acceptor through bound TCP adapters. The QTT borrow
+callbacks and the convex expression trees remain checked at compile time
+but are marked `compileTimeOnly`: the borrow clients need a
+representation-compiled closure adapter before they can run against Nim
+again, and the convex expression trees' indexed AST types have no runtime
+representation mapping (see #574). The bracketed callback in
+`linear_handles.nim`, by contrast, is representation-compiled and crosses
+the host boundary. The [known limitations](docs/known-limitations.md) page
+records these boundaries, which definitions have generated runtime
+wrappers, and which parts of the Nim boundary remain trusted or
+disconnected.
 
 ## Why embedded
 
@@ -106,15 +108,18 @@ eponymBlock:
 - Two-layer shape: the checked definitions are the proof layer; the
   surrounding Nim is the running layer. Checked definitions compile to
   native Nim procs, per definition: the Value backend (boxed runtime
-  values) covers everything in the compiled fragment, including
-  dependent and indexed definitions such as the Paxos session roles;
-  the representation backend emits direct host code where a
-  representation mapping applies (`Int`/`Nat`/`Bool` as `int`,
-  `Vec`/`List` as `seq[int]`, `Option` as `Option[int]`, with
-  destination-passing folds for sequence eliminators). Definitions
-  outside the representation fragment fail compilation; they never fall
-  back to the interpreter or `Value` runtime. `compileTimeOnly(name)` is
-  the explicit opt-out for a checked definition with no runtime API.
+  values) covers the compiled fragment, including dependent and indexed
+  definitions such as the Paxos session roles; the representation backend
+  emits direct host code where a representation mapping applies
+  (`Int`/`Nat`/`Bool` as `int`, `Vec`/`List` as `seq[int]`, `Option` as
+  `Option[int]`, with destination-passing folds for sequence
+  eliminators). A typed Nim wrapper for a definition needs a runtime
+  representation mapping or codec for its type: without one, strict
+  codegen rejects the wrapper instead of silently falling back to the
+  interpreter (the checked logistic AST is the standing example — see
+  `tests/fixtures/embedded_err_574_logistic_checked_ast.nim`).
+  `compileTimeOnly(name)` is the explicit opt-out for a checked
+  definition with no runtime API.
   `requireCompiled()` remains accepted as a redundant compatibility marker.
   `-d:eponymCodegenReport` names each definition's backend and why it did
   not reach a higher one. The
@@ -174,13 +179,22 @@ not needed to install or use Eponym; the CI script installs it separately.
 Requires Nim 2.x (built with 2.4.0 via
 [choosenim](https://github.com/dom96/choosenim)).
 
+The CI matrix is the single source of truth (`.github/workflows/ci.yml`
+just calls it); run it locally before every merge:
+
 ```sh
 export PATH=$HOME/.nimble/bin:$PATH
-P="--path:src --path:src/eponym --path:src/relational --path:src/staging"
-for f in eponym eponym_init preterm parse_surf mac_surf elab eponym_mac egraph eponym_embed; do
-  nim c -r --hints:off $P src/eponym/$f.nim   # build + run each test suite
-done
-nim c -r --hints:off $P tests/run_examples.nim            # 36 .ep examples
+sh tools/ci-local.sh
+```
+
+To build and run one suite while developing (flags from
+`tools/ci-local.sh`):
+
+```sh
+export PATH=$HOME/.nimble/bin:$PATH
+P="--path:src --path:src/eponym"
+nim c -r --hints:off $P src/eponym/elab.nim   # build + run one test suite
+nim c -r --hints:off $P tests/run_examples.nim            # 57 .ep examples
 nim c -r --hints:off $P tests/fuzz_soundness.nim -- --seed 424242 -n 1000
 # (src/eponym/lsp.nim is built but not run: it is a server that blocks on stdin.)
 ```
@@ -191,7 +205,7 @@ An interactive read-eval loop — the fastest edit-check cycle for trying a
 definition, querying a type, or evaluating a term:
 
 ```sh
-P="--path:src --path:src/eponym --path:src/relational --path:src/staging"
+P="--path:src --path:src/eponym"
 nim c --hints:off $P src/repl.nim
 ./src/repl
 ```
@@ -226,14 +240,18 @@ session. A scripted session is exercised in CI (`tests/repl_session.sh`).
 Three kinds, reflecting the project's dual nature as both a standalone
 elaborator and an embedded Nim library:
 
-- **`examples/ep/`** — 36 documented `.ep` surface-syntax programs,
+- **`examples/ep/`** — 57 documented `.ep` surface-syntax programs,
   the elaborator's regression suite (run by `tests/run_examples.nim`),
   from basic `twice` through indexed `Vec` with `append` to
   negative cases for the session-type and borrow demos.
-- **`lib/`** — the shared prelude: `nat.ep`, `bool.ep`, `list.ep`,
-  `vec.ep`, `eq.ep`, `schemes.ep`, `schemes_vec.ep` (+ machine-checked
-  `nat_lemmas.ep`).
-  Pulled in with `# import` header directives.
+- **`lib/`** — the shared prelude: core types and lemmas (`nat.ep`,
+  `bool.ep`, `list.ep`, `vec.ep`, `eq.ep`, `nat_lemmas.ep`), proof
+  helpers (`calc.ep`, `order.ep`, `schemes.ep`, `schemes_vec.ep`), and
+  DSL cores (`session.ep`, `convex.ep`, `borrow.ep`, `linear.ep`,
+  `typestate.ep`, `units.ep`, `usage.ep`, `option.ep`, `float.ep`,
+  `text.ep`, `debug.ep`, `nat_to_int.ep`, `int_to_nat.ep`). See
+  [lib/README.md](lib/README.md) for the module list. Pulled in with
+  `import` declarations (paths relative to the importing file).
 - **`examples/embedded/`** — ordinary Nim programs whose Eponym-checked
   definitions are elaborated by `eponymBlock` at compile time, then used
   from plain Nim: Paxos, DCP convex optimization, QTT borrow-checking,
@@ -244,8 +262,11 @@ elaborator and an embedded Nim library:
 
 Eponym includes a Language Server Protocol (LSP) server and a [VS Code
 extension](https://marketplace.visualstudio.com/items?itemName=raven6941.eponym-sheds) for interactive development with sheds. The extension shows each
-goal with its context in an inline 2D view, and provides seven checked actions
-that create client-selected proof-state branches. Undo selects a known prior
+goal with its context in an inline 2D view, and provides seven commands
+in all: four checked proof actions — introduce a goal binder, refine,
+case-split, and give — that create client-selected proof-state branches,
+and three view commands for showing, expanding, and collapsing the shed
+layout. Undo selects a known prior
 state immediately; save the chosen source projection to persist it and refresh
 the sidecar.
 
@@ -262,18 +283,30 @@ the sidecar.
 ## Trust model
 
 [docs/trust-model.md](docs/trust-model.md) states what the system checks and
-guarantees — and what is your problem: explicit `Type l` universes (#52), unchecked
-positivity of `data` declarations (#33), termination beyond single-function
-structural recursion (#42), and arbitrary type-level host programs.  
+guarantees — and what is your problem. Strict positivity of `data`
+declarations (#33), mutual-recursion termination (#42), and the universe
+hierarchy (#52) are now checked at elaboration time. What remains your
+problem: arbitrary type-level host programs, which may not terminate, and
+the soundness of `postulate`d primops.  
 
 ## Layout
 
-- `src/eponym/elab.nim`, `unify.nim`, `preterm.nim`, `parse_surf.nim`,
-  `mac_surf.nim` — the elaborator.
-- `src/eponym/eponym.nim` — finally-tagless ETT (evaluator, printer, checker).
+- `src/eponym/elab.nim`, `unify.nim`, `preterm.nim`, `parse_surf.nim` —
+  the elaborator; `kernel_check.nim` — the independent LCF-style kernel
+  that re-checks every elaborated core term; `usage_check.nim` — the QTT
+  quantity discipline; `codegen.nim` and `derive_repr.nim` — code
+  generation (Value and representation backends); `mutual_termination.nim`
+  — size-change termination for mutual blocks; `erasure.nim` — the
+  erasure pass; `eponym_embed.nim` — the runtime bridge.
 - `src/eponym/eponym_init.nim` — initial-encoding ETT (de Bruijn AST,
   evaluator, `infer`/`check`/`areEqual`). The elaborator's target.
+- `src/eponym/eponym_mac.nim` — the `eponymBlock` macro.
 - `src/eponym/lsp.nim` — language server (Experiment 7).
+- `src/experimental/` — code not on production paths, including the
+  finally-tagless ETT (`eponym.nim`), the surface-syntax macro layer
+  (`mac_surf.nim`), and the relational and staged elaboration routes.
+- `tools/ci-local.sh` — the CI matrix (single source of truth; the GitHub
+  workflow just calls it).
 - `plan.org` — experiment plan and research tracks.
 - `decisions.org` — design decision log.
 - `research.org` — the driving question.
