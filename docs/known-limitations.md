@@ -787,7 +787,19 @@ to a single preallocated destination instead of per-step allocation (one
 the false branch, and a condition mentioning only the head (and, for
 `vecElim`, the index) — compiles to the same destination with a write
 pointer: the condition is tested per iteration and only kept heads are
-written (capacity `xs.len + acc0.len`, truncated afterwards). In-place
+written (capacity `xs.len + acc0.len`, truncated afterwards). Pi-motive
+eliminators (#602) compile at the repr tier too: a `listElim` whose
+motive codomain is a function type folds with a closure-valued
+accumulator. The rebuild shape under one extra lambda
+(`lam(a). ih (cons A xHead a)`, with the tail exactly the lambda binder
+and the head mentioning neither the binder, the accumulator, nor the
+materialized tail) compiles to the same single-destination fold,
+returning one closure `lam(a). f0(dst & a)` over the reversed prefix —
+O(n). Other function-valued cons cases compile to a closure chain built
+through a per-step helper proc (a closure literal created in the loop
+body would share Nim's lifted capture cell across iterations and
+recurse forever); the chain is correct but O(n^2) for `seq` cons, since
+each step copies its argument. In-place
 reuse of linear buffers has landed in its first form (#413): a chain of
 linear `let` bindings over `seq[int]` (List) representations compiles to
 one Nim `var` that each step moves through (`move` at the step sites),
@@ -825,7 +837,13 @@ scalar fragment (`Int`/`Nat`/`Bool`) plus `Vec`/`List` over scalar int or opaque
 elements (as `seq[element]`) and `Option` (as `Option[element]`). Eliminators compile to
 sequence folds or `isSome` branches; each `Vec A n` parameter gets an entry
 length check that raises `ValueError` on mismatch, preserving the interpreter
-codec's loud failure. In the Phase 1 `Value` backend, a partially-applied or
+codec's loud failure. Imported generic definitions can be runtime callees when
+call-site specialization applies (#602: the generic-helper exemption covers
+imported defs, so `reverse`/`revAcc` from `lib/reverse.ep` execute as Nim);
+an eliminator result applied to further arguments (over-application) applies
+the extra arguments to the eliminator's result. A definition whose value is a
+Pi-typed term that is not a lambda spine — e.g. a bare eliminator application
+returning a Pi — still has no Phase 2 representation (#603). In the Phase 1 `Value` backend, a partially-applied or
 bare eliminator eta-expands at macro time into nested `vHostFunc` closures
 over the missing arguments whose innermost body is the saturated eliminator
 dispatch call (#407) — the closure is an ordinary first-class function value,
