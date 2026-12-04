@@ -122,13 +122,19 @@ return the adopted `documentText` plus the refinement-artifact extension. It
 adds no disk-write semantics beyond `transitionShedState`'s returned edit.
 
 `define {file,name,type,term?,kind}` appends an agent-named definition or lemma
-to that `.ep` file, then re-elaborates the file to check it; the agent names the
-file and no new file format is introduced.
+to that `.ep` file, then re-elaborates the proposal in memory to check it; the
+agent names the file and no new file format is introduced. The result returns
+`documentText`; saving remains an explicit client adoption step. `kind` is
+`proc` or `lemma` (both use the existing `proc` surface declaration), and an
+omitted term proposes `_`.
 
-`replay {artifact | stateId,transitions?}` walks artifact nodes or parent links
-in dependency order and re-checks each cited procedure. A per-procedure
-checking entry point does not yet exist, so whole-file re-elaboration of each
-cited file is the specified fallback.
+`replay {artifact,baseDir?}` walks parent and trans-step dependencies before
+re-elaborating each distinct cited `.ep` file in first-use order. It checks
+that cited procedures exist in their file. Relative paths resolve against
+`baseDir` (default: current working directory). A per-procedure checking
+entry point does not yet exist, so whole-file re-elaboration is the fallback.
+Replay currently accepts the artifact form; replay from a state ID and
+transition list remains future work.
 
 A `RefinementStep` node will become content-addressed in the shed-state DAG in
 the same way as a shed transition (see `docs/refinement-artifact.md`).
@@ -143,8 +149,8 @@ the same way as a shed transition (see `docs/refinement-artifact.md`).
    on edits.
 4. Server-side `commit` is deferred so this round keeps proposal/adoption
    explicit and avoids new persistence semantics.
-5. `define` and `replay` are deferred until their checking/replay primitives
-   exist; their shapes are fixed above.
+5. `define` and artifact `replay` use whole-file elaboration as the checking
+   boundary; the client still adopts returned source text explicitly.
 6. No type-theory or elaborator changes are made; this is a protocol adapter.
 
 ## Known limitations

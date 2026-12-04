@@ -157,6 +157,141 @@ proc agentFailureCode(why: string): string =
     return "action-arguments"
   "elab-failed"
 
+proc agentDefine(file, name, typ, term, kind: string): tuple[ok: bool, why: string, result: JsonNode] =
+  ## Check a proposed declaration in memory; callers decide whether to save it.
+  if file.len == 0 or name.len == 0 or typ.len == 0:
+    return (false, "define needs file, name, and type", nil)
+  if kind notin ["proc", "lemma"]:
+    return (false, "define kind must be proc or lemma", nil)
+  if splitFile(file).ext != ".ep":
+    return (false, "define file must be an .ep source file", nil)
+  if not fileExists(file): return (false, "define file does not exist", nil)
+  let source = readFile(file)
+  let candidateTerm = if term.len == 0: "_" else: term
+  let declaration = "\nproc " & name & " : " & typ & " = " & candidateTerm & "\n"
+  let proposed = source & declaration
+  try:
+    let checked = elabCheckDirStateAllHoles(proposed, parentDir(file))
+    if checked.errMsg.len > 0:
+      return (false, checked.errMsg, nil)
+  except CatchableError as e:
+    return (false, e.msg, nil)
+  (true, "", %*{"file": file, "name": name, "kind": kind,
+    "checked": candidateTerm != "_",
+    "status": (if candidateTerm == "_": "open" else: "checked"),
+    "documentText": proposed, "declaration": declaration})
+
+proc agentReplay(artifact: JsonNode, baseDir: string): tuple[ok: bool, why: string, result: JsonNode] =
+  ## Walk artifact dependencies first, then re-elaborate each cited file in
+  ## first-use order. Whole-file checking is the current per-procedure fallback.
+  proc field(node: JsonNode, key: string): string =
+    if not node.isNil and node.kind == JObject and key in node and
+        node[key].kind == JString: node[key].getStr()
+    else: ""
+  if artifact.isNil or artifact.kind != JObject or
+      field(artifact, "schema") notin ["eponym.refinement/v1", "eponym.refinement/v1.1"]:
+    return (false, "replay artifact has an unsupported schema", nil)
+  if "nodes" notin artifact or artifact["nodes"].kind != JArray or
+      artifact["nodes"].len == 0:
+    return (false, "replay artifact needs a non-empty nodes array", nil)
+  let spec = artifact.getOrDefault("spec")
+  let projection = artifact.getOrDefault("projection")
+  if field(spec, "file").len == 0 or field(spec, "proc").len == 0:
+    return (false, "replay artifact spec needs file and proc", nil)
+  if field(projection, "file").len == 0 or field(projection, "term").len == 0 or
+      field(projection, "proof").len == 0:
+    return (false, "replay artifact projection needs file, term, and proof", nil)
+
+  var byId = initTable[string, JsonNode]()
+  var ids: seq[string] = @[]
+  var rootCount = 0
+  for node in artifact["nodes"]:
+    let id = field(node, "id")
+    let kind = field(node, "kind")
+    if id.len == 0 or id in byId: return (false, "replay node needs a unique id", nil)
+    if kind notin ["spec", "step"]: return (false, "replay node has unknown kind " & kind, nil)
+    byId[id] = node
+    ids.add(id)
+    if kind == "spec": inc rootCount
+  if rootCount != 1: return (false, "replay artifact needs exactly one spec root", nil)
+
+  var visiting: seq[string] = @[]
+  var visited: seq[string] = @[]
+  var ordered: seq[string] = @[]
+  var orderError = ""
+  proc visit(id: string): bool =
+    if id in visited: return true
+    if id in visiting:
+      orderError = "replay artifact contains a dependency cycle at " & id
+      return false
+    if id notin byId:
+      orderError = "replay dependency does not resolve: " & id
+      return false
+    visiting.add(id)
+    let node = byId[id]
+    if field(node, "kind") != "spec":
+      let parent = field(node, "parent")
+      if parent.len == 0 or not visit(parent):
+        if orderError.len == 0: orderError = "replay step needs a valid parent: " & id
+        return false
+    let justification = node.getOrDefault("justification")
+    if not justification.isNil and field(justification, "kind") == "trans" and
+        "steps" in justification and justification["steps"].kind == JArray:
+      for dependency in justification["steps"]:
+        let dependencyId = if dependency.kind == JString: dependency.getStr() else: ""
+        if dependencyId.len == 0 or not visit(dependencyId): return false
+    visiting.setLen(visiting.len - 1)
+    visited.add(id)
+    ordered.add(id)
+    true
+  for id in ids:
+    if not visit(id): return (false, orderError, nil)
+
+  var fileOrder: seq[string] = @[]
+  var procedures = initTable[string, seq[string]]()
+  proc cite(raw, procName: string): bool =
+    if raw.len == 0:
+      orderError = "replay citation needs a file"
+      return false
+    let candidate = if raw.isAbsolute: raw else: baseDir / raw
+    let path = normalizedPath(candidate)
+    if path notin procedures:
+      procedures[path] = @[]
+      fileOrder.add(path)
+    if procName.len > 0 and procName notin procedures[path]:
+      procedures[path].add(procName)
+    true
+  if not cite(field(spec, "file"), field(spec, "proc")):
+    return (false, orderError, nil)
+  for id in ordered:
+    let node = byId[id]
+    if field(node, "kind") == "spec" and field(node, "file").len > 0:
+      if not cite(field(node, "file"), ""): return (false, orderError, nil)
+    let justification = node.getOrDefault("justification")
+    if not justification.isNil and field(justification, "file").len > 0:
+      if not cite(field(justification, "file"), field(justification, "proc")):
+        return (false, orderError, nil)
+  if not cite(field(projection, "file"), field(projection, "term")) or
+      not cite(field(projection, "file"), field(projection, "proof")):
+    return (false, orderError, nil)
+
+  var results = newJArray()
+  for file in fileOrder:
+    if not fileExists(file): return (false, "replay cited file not found: " & file, nil)
+    try:
+      let defs = elabCheckFile(file)
+      var names: seq[string] = @[]
+      for definition in defs: names.add(definition.name)
+      for procName in procedures[file]:
+        if procName notin names:
+          return (false, "replay cited procedure " & procName & " is not declared in " & file, nil)
+      results.add(%*{"file": file, "checked": true, "procedures": procedures[file]})
+    except CatchableError as e:
+      return (false, "replay failed for " & file & ": " & e.msg, nil)
+  var replayedNodes = newJArray()
+  for id in ordered: replayedNodes.add(%id)
+  (true, "", %*{"checked": true, "files": results, "nodeOrder": replayedNodes})
+
 proc makeDiagnostic(uri: string, line, col: int, msg: string): JsonNode =
   %*{
     "uri": uri,
@@ -3295,6 +3430,29 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     let r = applyLemmaShed(server, params["textDocument"]["uri"].getStr(),
       params["stateId"].getStr(), params["goalId"].getStr(),
       params["lemma"], nodes)
+    if not r.ok:
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
+    return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
+  of "eponym/define":
+    let id = msg["id"]
+    let params = msg["params"]
+    for key in ["file", "name", "type", "kind"]:
+      if key notin params:
+        return agentError(id, -32602, "define needs file, name, type, and kind",
+          "action-arguments")
+    let term = if "term" in params: params["term"].getStr() else: ""
+    let r = agentDefine(params["file"].getStr(), params["name"].getStr(),
+      params["type"].getStr(), term, params["kind"].getStr())
+    if not r.ok:
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
+    return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
+  of "eponym/replay":
+    let id = msg["id"]
+    let params = msg["params"]
+    if "artifact" notin params:
+      return agentError(id, -32602, "replay needs artifact", "action-arguments")
+    let baseDir = if "baseDir" in params: params["baseDir"].getStr() else: getCurrentDir()
+    let r = agentReplay(params["artifact"], baseDir)
     if not r.ok:
       return agentError(id, -32602, r.why, agentFailureCode(r.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
