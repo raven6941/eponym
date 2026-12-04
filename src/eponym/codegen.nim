@@ -1964,10 +1964,14 @@ proc isUniverseDomain(ctx: CodegenCtx, t: Term): bool =
     (t.kind == tR and t.refId in ctx.refs and
      ctx.refs[t.refId].name == "Univ"))
 
-proc genericTypeName(binderPos: int): NimNode =
-  ## Use generated names so source binder names cannot collide with Nim
-  ## keywords or with value parameters in the emitted proc.
-  ident("eponymT" & $binderPos)
+proc genericTypeName(binder: Term, binderPos: int): NimNode =
+  ## Keep source binder names: the typed Nim wrapper uses those names too,
+  ## and matching AST types lets it validate and call the repr proc directly.
+  let name = if binder.scope.adv.strip() notin ["", "_"]:
+    binder.scope.adv
+  else:
+    "eponymT" & $binderPos
+  ident(name)
 
 proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   var typeVars: seq[NimNode] = @[]
@@ -1986,7 +1990,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
         raise newException(CgUnsupported,
           "non-atomic binder domain (" & e.msg & ")")
     typeVars = @[if ctx.isUniverseDomain(cur.dom):
-      genericTypeName(pos) else: NimNode(nil)] & typeVars
+      genericTypeName(cur, pos) else: NimNode(nil)] & typeVars
     inc pos
     cur = cur.scope.bdy
   var rt = ctx.reprTypeOf(cur, allowArray = true, typeVars = typeVars)
@@ -2012,7 +2016,7 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
   while genericTy != nil and genericTy.kind == tPi:
     result.genericTypePositions.add(ctx.isUniverseDomain(genericTy.dom))
     result.genericTypeNames.add(if ctx.isUniverseDomain(genericTy.dom):
-      $genericTypeName(result.genericTypePositions.high) else: "")
+      $genericTypeName(genericTy, result.genericTypePositions.high) else: "")
     genericTy = genericTy.scope.bdy
   var full = ctx.reprSigWithArrayNames(d.tyTm)
   var cur = d.tyTm
