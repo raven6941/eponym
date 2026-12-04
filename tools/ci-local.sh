@@ -293,6 +293,10 @@ run_step nim c -r $NC --hints:off $P "tests/test_shed_action_history.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_shed_action_discovery.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_shed_sidecar_reset.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_shed_refine_roundtrip.nim"
+# Agent protocol: state-addressed rewrite and real stdio session
+run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol_stdio.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol_demo.nim"
 # Mutual termination graph tests (issue #42)
 run_step nim c -r $NC --hints:off $P "tests/test_mutual_termination.nim"
 

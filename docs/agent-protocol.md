@@ -1,0 +1,156 @@
+# Agent-facing protocol
+
+This document specifies the headless agent surface for Eponym's existing LSP
+server. It is deliberately an adapter over the state-addressed shed DAG, not a
+second proof-state model.
+
+## 1. Transport and state model
+
+The server speaks JSON-RPC 2.0 over stdio with `Content-Length` framing. The
+framing implementation is `readMessage`/`writeMessage` in
+`src/eponym/lsp.nim:110-126`; the existing server loop is at
+`src/eponym/lsp.nim:3508`. Agent methods use the existing `eponym/` prefix.
+Terms remain surface-syntax strings and are re-parsed by the server.
+
+The client first sends `textDocument/didOpen`, then
+`eponym/createShedState` with `{textDocument:{uri}}`. The result contains a
+content-addressed `stateId`, serialized nodes, environment fingerprint, and
+goals `{goalId,name,goal,context,status,nimLine,nimCol}`. A client may send
+returned nodes back when a server does not have them.
+
+`eponym/queryShedStateActions` accepts `{textDocument,stateId,goalId,nodes?}`
+and returns action descriptors, or `{needsNodes,stateId}`. The client chooses
+an action and calls `eponym/transitionShedState` with
+`{textDocument,stateId,goalId,action:{id,arguments},nodes?}`. A successful
+transition returns `successorStateId`, `transitionId`, changed DAG `nodes`, an
+edit and document text, successor goals, validation
+`{accepted,status,yellowCount}`, and `subSheds`. The transition is hypothetical:
+the client adopts the successor root and applies the returned document text;
+the server does not accept it as a linear history. Saving recompiles the file
+and refreshes its sidecar. The full agent loop — inspect, discover, apply a
+lemma, adopt — is demonstrated end-to-end in
+`tests/test_agent_protocol_demo.nim`.
+
+The existing adapters `eponym/shedStateLayout`, `eponym/refineShed`,
+`eponym/introShed`, `eponym/availableShedActions`, and related shed methods
+remain available. Their disk-backed behavior is implemented around the pure
+plans such as `refineShedPlan` (`src/eponym/lsp.nim:906`),
+`refineFromContextShedPlan` (`:1315`), and
+`refineEqualityShedPlan` (`:1441`). The legacy server-owned
+`submitShedAction` surface is not part of this protocol.
+
+Goal IDs are derived from the document root and therefore change on any edit.
+Across recompiles, agents re-identify a goal by `(file, shed name, position)`;
+they must not persist a goal ID across edits.
+
+### 1a. `eponym/applyLemmaShed`
+
+Input:
+
+```json
+{"stateId":"…","goalId":"…","lemma":{"file":"…","proc":"…"},"nodes":[…]}
+```
+
+`nodes` is the optional rehydration array shared with the state-addressed
+trio: a client whose server does not hold the root sends the nodes with the
+request, and an unknown root without nodes returns `needsNodes` instead of
+an error. This applies a named lemma proc as the goal's term (a 0-argument
+application): the hole is filled with the proc name and the checker decides
+whether it fits the goal. `lemma.file` is the citation — which file the
+agent takes the lemma from, recorded for the derivation — and `lemma.proc`
+is the proc applied; the proc must already be in scope in the document's
+module. No text heuristic is consulted: a proc the file does not declare, or
+one the checker rejects, fails through elaboration, not through a filename
+search.
+
+The result has the same successor/transition/edit/goals/validation/subSheds
+shape as `transitionShedState`. A rejected application is a proposal
+failure: it changes no source, sidecar, accepted state, or DAG root.
+
+This is NOT an occurrence rewrite. A true rewrite — naming a lemma and
+rewriting the goal at a selected occurrence, with equality transport — is
+`eponym/rewriteShed`, specified in §3 for round 2; it generalizes
+`refineEqualityShedPlan` (`src/eponym/lsp.nim:1441`) from server-discovered
+context hypotheses to an agent-named proc, reusing its occurrence
+enumeration and `replaceOccurrenceAt` (`src/eponym/lsp.nim:486`).
+`applyLemmaShed` takes no `occurrence` parameter.
+
+## 2. Structured diagnostics
+
+Agent-method failures retain JSON-RPC `-32601` (unknown method) and `-32602`
+(invalid request/action) and carry `data`:
+
+```json
+{"code":"unknown-state","message":"…","location":{…},"expected":"…","hint":"…"}
+```
+
+`location`, `expected`, and `hint` are omitted when unavailable. Stable codes:
+
+* `unknown-state` — state root is absent or cannot be restored;
+* `unknown-goal` — goal is absent from that root;
+* `stale-environment` — document, sidecar, or environment fingerprint changed;
+* `action-unavailable` — action is not an affordance of the selected goal;
+* `action-arguments` — arguments do not match the affordance;
+* `elab-failed` — checking, parsing, or the selected plan failed.
+
+Round 2 adds, for `eponym/rewriteShed` (§3): `rewrite-no-match` — the
+named lemma has no checked occurrence; `rewrite-ambiguous-occurrence` —
+omitted occurrence is not unique.
+
+The checker may put the wanted goal type in `expected` and one actionable
+suggestion in `hint`; absent values are omitted rather than sent as empty
+strings. Standard LSP method errors keep their existing contract.
+
+## 3. Round 2 shapes
+
+`rewriteShed {stateId, goalId, lemma: {file, proc}, occurrence?}` — a true
+occurrence rewrite, generalizing `refineEqualityShedPlan`
+(`src/eponym/lsp.nim:1441`) from server-discovered context hypotheses to an
+agent-named proc: resolve the named proc's type in the checked module,
+find its endpoint occurrences in the goal (reusing the plan's occurrence
+enumeration and `replaceOccurrenceAt`), build the `eqElim` transport term
+the same way, and select by `occurrence` (zero-based preorder; omitted
+means the only/first matching occurrence, and more than one match without
+an explicit occurrence rejects with `rewrite-ambiguous-occurrence`). The
+general (non-equality) case uses the same goal-directed checked-plan
+boundary as `refineFromContextShedPlan`. A rejected rewrite changes no
+source, sidecar, accepted state, or DAG root; rejection safety is tested
+by asserting the prior state is byte-identical after a failed rewrite.
+
+`commit {stateId}` will record acceptance of a successor root server-side and
+return the adopted `documentText` plus the refinement-artifact extension. It
+adds no disk-write semantics beyond `transitionShedState`'s returned edit.
+
+`define {file,name,type,term?,kind}` appends an agent-named definition or lemma
+to that `.ep` file, then re-elaborates the file to check it; the agent names the
+file and no new file format is introduced.
+
+`replay {artifact | stateId,transitions?}` walks artifact nodes or parent links
+in dependency order and re-checks each cited procedure. A per-procedure
+checking entry point does not yet exist, so whole-file re-elaboration of each
+cited file is the specified fallback.
+
+A `RefinementStep` node will become content-addressed in the shed-state DAG in
+the same way as a shed transition (see `docs/refinement-artifact.md`).
+
+## Decisions
+
+1. Existing-server stdio JSON-RPC and `eponym/` are retained to reuse the
+   deployed LSP loop.
+2. Wire terms stay strings to preserve the current surface syntax; a versioned
+   term codec is a follow-up.
+3. Re-identification uses file/name/position because doc-root goal IDs change
+   on edits.
+4. Server-side `commit` is deferred so this round keeps proposal/adoption
+   explicit and avoids new persistence semantics.
+5. `define` and `replay` are deferred until their checking/replay primitives
+   exist; their shapes are fixed above.
+6. No type-theory or elaborator changes are made; this is a protocol adapter.
+
+## Known limitations
+
+Surface pretty-print → parse round-tripping for all terms is not yet proven.
+Goal IDs are fragile across edits and must be re-identified as above. Per-step
+cost is unmeasured: `validateStateForQuery` re-elaborates every yellow shed's
+source on each request, so cost scales with the whole file (issue #591); the
+refinement artifact's large-justified-steps mitigation remains available.

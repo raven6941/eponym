@@ -30,6 +30,7 @@ import sequtils
 import strutils
 import tables
 import os  # fileExists (issue #134: shed sidecar)
+import streams
 import elab
 import preterm
 import eponym_init  # `$` for Term (issue #58)
@@ -107,11 +108,11 @@ type
     nextShedActionStateVersion*: int
     stateNodeCache*: NodeCache
 
-proc readMessage(): JsonNode =
+proc readMessage*(input: Stream): JsonNode =
   ## Read one LSP message from stdin (Content-Length framed).
   var contentLength = 0
   while true:
-    let line = stdin.readLine()
+    let line = input.readLine()
     if line == "":
       break  # end of headers
     if line.startsWith("Content-Length:"):
@@ -119,15 +120,42 @@ proc readMessage(): JsonNode =
   if contentLength == 0:
     return nil
   var body = newString(contentLength)
-  let n = stdin.readBuffer(addr body[0], contentLength)
+  let n = input.readData(addr body[0], contentLength)
   body.setLen(n)
   parseJson(body)
 
-proc writeMessage(msg: JsonNode) =
+proc readMessage*(): JsonNode = readMessage(newFileStream(stdin))
+
+proc writeMessage*(output: Stream, msg: JsonNode) =
   ## Write one LSP message to stdout.
   let body = $msg
-  stdout.write("Content-Length: " & $body.len & "\r\n\r\n" & body)
-  stdout.flushFile()
+  output.write("Content-Length: " & $body.len & "\r\n\r\n" & body)
+  output.flush()
+
+proc writeMessage*(msg: JsonNode) = writeMessage(newFileStream(stdout), msg)
+
+proc agentError(id: JsonNode, rpcCode: int, message, code: string,
+                location: JsonNode = nil, expected = "", hint = ""): JsonNode =
+  var data = %*{"code": code, "message": message}
+  if not location.isNil: data["location"] = location
+  if expected.len > 0: data["expected"] = %expected
+  if hint.len > 0: data["hint"] = %hint
+  %*{"jsonrpc": "2.0", "id": id,
+     "error": {"code": rpcCode, "message": message, "data": data}}
+
+proc agentFailureCode(why: string): string =
+  let lower = why.toLowerAscii()
+  if "unknown proof state" in lower or "invalid proof state" in lower:
+    return "unknown-state"
+  if "unknown goal" in lower or "selected goal" in lower:
+    return "unknown-goal"
+  if "environment changed" in lower or "stale" in lower:
+    return "stale-environment"
+  if "not available" in lower or "affordance" in lower:
+    return "action-unavailable"
+  if "arguments" in lower:
+    return "action-arguments"
+  "elab-failed"
 
 proc makeDiagnostic(uri: string, line, col: int, msg: string): JsonNode =
   %*{
@@ -3103,6 +3131,27 @@ proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
     "validation": {"accepted": true, "status": status,
                    "yellowCount": yellowCount}, "subSheds": subSheds})
 
+proc applyLemmaShed(server: var LspServer, uri, stateId, goalId: string,
+                    lemma: JsonNode, nodeParams: JsonNode):
+    tuple[ok: bool, why: string, result: JsonNode] =
+  ## Apply a named lemma proc as the goal's term (0-argument application).
+  ## `lemma.file` is the citation — which file the agent takes the lemma
+  ## from, recorded for the derivation — and `lemma.proc` is the proc name
+  ## applied. The checker decides whether the proc fits the goal; no text
+  ## heuristic is consulted. This is NOT an occurrence rewrite: a true
+  ## rewrite with a named lemma at a selected occurrence is round 2
+  ## (`eponym/rewriteShed`, see docs/agent-protocol.md §3). Persistence
+  ## remains the caller's adoption step.
+  if "file" notin lemma or "proc" notin lemma:
+    return (false, "applyLemma lemma needs file and proc", nil)
+  let procName = lemma["proc"].getStr()
+  if procName.len == 0:
+    return (false, "applyLemma lemma procedure is empty", nil)
+  if lemma["file"].getStr().len == 0:
+    return (false, "applyLemma lemma file is empty", nil)
+  evaluateStateAction(server, uri, stateId, goalId, "refine",
+                      %*{"term": procName}, nodeParams)
+
 
 proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
   ## Handle one incoming message; returns the outgoing message, or nil
@@ -3200,8 +3249,7 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     let uri = msg["params"]["textDocument"]["uri"].getStr()
     let state = bootstrapShedState(server, uri)
     if not state.ok:
-      return %*{"jsonrpc": "2.0", "id": id,
-        "error": {"code": -32602, "message": state.why}}
+      return agentError(id, -32602, state.why, agentFailureCode(state.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": state.result}
   of "eponym/queryShedStateActions":
     let id = msg["id"]
@@ -3215,8 +3263,7 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
       params["textDocument"]["uri"].getStr(), params["stateId"].getStr(),
       params["goalId"].getStr(), nodes)
     if not r.ok:
-      return %*{"jsonrpc": "2.0", "id": id,
-        "error": {"code": -32602, "message": r.why}}
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
   of "eponym/transitionShedState":
     let id = msg["id"]
@@ -3234,8 +3281,22 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
       params["textDocument"]["uri"].getStr(), params["stateId"].getStr(),
       params["goalId"].getStr(), action["id"].getStr(), action["arguments"], nodes)
     if not r.ok:
-      return %*{"jsonrpc": "2.0", "id": id,
-        "error": {"code": -32602, "message": r.why}}
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
+    return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
+  of "eponym/applyLemmaShed":
+    let id = msg["id"]
+    let params = msg["params"]
+    for key in ["textDocument", "stateId", "goalId", "lemma"]:
+      if key notin params:
+        return agentError(id, -32602,
+          "applyLemmaShed needs textDocument, stateId, goalId, and lemma",
+          "action-arguments")
+    let nodes = if "nodes" in params: params else: newJObject()
+    let r = applyLemmaShed(server, params["textDocument"]["uri"].getStr(),
+      params["stateId"].getStr(), params["goalId"].getStr(),
+      params["lemma"], nodes)
+    if not r.ok:
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
   of "eponym/shedStateLayout":
     let id = msg["id"]
@@ -3249,8 +3310,7 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
       params["textDocument"]["uri"].getStr(), params["stateId"].getStr(),
       params["goalId"].getStr(), nodes)
     if not r.ok:
-      return %*{"jsonrpc": "2.0", "id": id,
-        "error": {"code": -32602, "message": r.why}}
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
   of "eponym/availableShedActions":
     let id = msg["id"]

@@ -911,3 +911,13 @@ Windows and macOS are untested: the toolchain route (building the LSP
 from nimble-installed sources on first use) should work wherever Nim
 and nimble run, but no Windows or macOS testing has been done. If you
 try either, please report what you find.
+
+## Agent protocol
+
+The headless agent protocol currently transports terms as surface-syntax
+strings; pretty-print to parse round-tripping is not proven for every term.
+Goal IDs are document-root-derived and change after edits, so clients must
+re-identify goals by file, shed name, and position after recompilation. The
+per-step checking cost is unmeasured: state validation re-elaborates every
+yellow shed source for each request and therefore scales with the whole file
+(issue #591).
