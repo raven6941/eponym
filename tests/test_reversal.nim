@@ -3,6 +3,19 @@
 ## The proof definitions are elaborated and checked at compile time.  The two
 ## computational definitions are also emitted as ordinary Nim and exercised
 ## through typed runtime wrappers below.
+##
+## Trust boundary (issue #583).
+##
+## Checked: `revAccCorrect`/`revAccNil` in `lib/reverse.ep` are
+## kernel-checked Eq proofs with no new axioms — every step is `refl`,
+## `cong`, `trans` (`calc2`), the `listElim` eliminator, or the
+## already-proved `appendAssoc`/`appendNilR` from `lib/list.ep`; the
+## `refl` conversions in the block below re-check the computational behaviour at
+## compile time. Trusted: the elaborator/kernel implementation, the
+## Phase 2 codegen that emits the Nim run here (what is timed is the
+## generated code, not the proof term), Nim's `seq` semantics, and the
+## benchmark harness itself — the scaling numbers are median-of-3 wall
+## clock, evidence for the O(n^2)/O(n) separation, not a proof of it.
 import std/[algorithm, monotimes, sequtils, strutils, times]
 import eponym_mac
 
