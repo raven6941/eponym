@@ -312,6 +312,23 @@ proc hoverAt*(src: string, line, col: int): string =
     discard
   ""
 
+proc definitionHoverAtNimFile*(nimFile, src: string, line, col: int): string =
+  ## Embedded Nim blocks carry their real host mappings in the compile-time
+  ## sidecar. Only show that report when the editor buffer is the saved file;
+  ## otherwise the report could describe a different checked definition.
+  if not fileExists(nimFile) or readFile(nimFile) != src: return ""
+  let path = sidecarPath(nimFile)
+  if not fileExists(path): return ""
+  try:
+    for info in readDefinitionHoverSidecar(path):
+      let startCol = info.nimCol - 1
+      if info.nimLine == line + 1 and col >= startCol and
+          col < startCol + info.name.len:
+        return "```text\n" & info.report.strip() & "\n```"
+  except JsonParsingError, IOError, KeyError, ValueError:
+    discard
+  ""
+
 # --- code actions: refine, case-split, give (issue #58, steps 2-4) --------
 
 proc typeHeadDataName(ms: MetaStore, ty: Term): string =
@@ -3219,7 +3236,11 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     let col = msg["params"]["position"]["character"].getInt()
     if uri notin server.documents:
       return %*{"jsonrpc": "2.0", "id": id, "result": nil}
-    let md = hoverAt(server.documents[uri], line, col)
+    let nimFile = uriToPath(uri)
+    let md = if nimFile.endsWith(".nim"):
+      definitionHoverAtNimFile(nimFile, server.documents[uri], line, col)
+    else:
+      hoverAt(server.documents[uri], line, col)
     if md == "":
       return %*{"jsonrpc": "2.0", "id": id, "result": nil}
     return %*{

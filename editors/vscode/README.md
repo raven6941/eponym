@@ -55,14 +55,15 @@ untouched while the selected proof-state branch remains available.
 
 ### Syntax support and releases
 
-This extension adds the shed editing UI for Nim files and a hover provider for
-standalone `.ep` files. It does not ship a separate Eponym grammar, snippets,
-or syntax diagnostics; Eponym parsing and checking remain in the Nim macro and
-language-server backend. The extension's Nim language configuration pairs
-square brackets, including the explicit parameter syntax used by current
-Eponym programs. Its headless smoke test checks that configuration and
-compiles a representative `eponymBlock` using bracketed generic declarations
-and calls before exercising its sidecar with the real Eponym language server.
+This extension adds the shed editing UI and checked-definition hover for Nim
+files, plus a hover provider for standalone `.ep` files. It does not ship a
+separate Eponym grammar, snippets, or syntax diagnostics; Eponym parsing and
+checking remain in the Nim macro and language-server backend. The extension's
+Nim language configuration pairs square brackets, including the explicit
+parameter syntax used by current Eponym programs. Its headless smoke test
+checks that configuration and compiles a representative `eponymBlock` using
+bracketed generic declarations and calls before exercising its sidecar with
+the real Eponym language server.
 
 The current surface-syntax changes do not change the extension's UI or
 protocol, so they do not require an extension version bump or a separate

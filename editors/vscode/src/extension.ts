@@ -376,7 +376,7 @@ async function ensureSidecar(doc: vscode.TextDocument, force = false): Promise<b
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `Eponym: generating shed sidecar (${path.basename(doc.uri.fsPath)})`,
+        title: `Eponym: generating metadata sidecar (${path.basename(doc.uri.fsPath)})`,
       },
       async () => {
         const res = await generateSidecarForSource(nimBin(), source, doc.uri.fsPath);
@@ -386,7 +386,7 @@ async function ensureSidecar(doc: vscode.TextDocument, force = false): Promise<b
           out.appendLine(`[eponym] sidecar generation failed for ${doc.uri.fsPath}`);
           out.appendLine(res.error ?? "(no output)");
           const show = await vscode.window.showErrorMessage(
-            `Eponym: shed sidecar generation failed for ${path.basename(doc.uri.fsPath)} ` +
+            `Eponym: metadata generation failed for ${path.basename(doc.uri.fsPath)} ` +
               "(nim compile error or Nim not on PATH).",
             "Show output"
           );
@@ -413,13 +413,21 @@ export function activate(ctx: vscode.ExtensionContext) {
   // the editor. protocol.ts stays vscode-free; the mapping lives here.
   const eponymDiagnostics = vscode.languages.createDiagnosticCollection("eponym");
   ctx.subscriptions.push(eponymDiagnostics);
-  const epSelector: vscode.DocumentSelector = [
+  const hoverSelector: vscode.DocumentSelector = [
     { language: "eponym", scheme: "file" },
+    { language: "nim", scheme: "file" },
   ];
   ctx.subscriptions.push(
-    vscode.languages.registerHoverProvider(epSelector, {
+    vscode.languages.registerHoverProvider(hoverSelector, {
       provideHover: async (doc, position) => {
         try {
+          const isNim = doc.languageId === "nim" || doc.fileName.endsWith(".nim");
+          if (isNim) {
+            // Boundary metadata is produced by eponymBlock during Nim
+            // compilation. Do not present stale reports for unsaved text.
+            if (!/\beponymBlock\s*:/.test(doc.getText())) return undefined;
+            if (doc.isDirty || !(await ensureSidecar(doc))) return undefined;
+          }
           const client = await inlineClient(doc);
           if (!client) return undefined;
           const response = await client.request("textDocument/hover", {

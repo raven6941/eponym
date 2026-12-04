@@ -283,6 +283,8 @@ run_step nim c -r $NC --hints:off $P "tests/pbt_unify.nim"
 # blocks on stdin, not a test suite. (Was hanging CI since Experiment 7.)
 # LSP hole-session tests (issue #58, headless mock-LSP)
 run_step nim c -r $NC --hints:off $P "tests/test_lsp_holes.nim"
+# Macro-derived boundary and trust data in LSP hover (issue #579)
+run_step nim c -r $NC --hints:off $P "tests/test_boundary_hover_sidecar.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_lsp_actions.nim"
 # Sheds tests (issues #133-135, #137)
 run_step nim c -r $NC --hints:off $P "tests/test_sheds.nim"

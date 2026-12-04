@@ -884,43 +884,49 @@ proc isTypeFormerTy(ty: Term): bool =
     t = t.scope.bdy
   not t.isNil and t.kind == tType
 
-proc reachableDependencyPaths(d: ElabDef, globals: Globals,
-                              allDefs: seq[ElabDef]): Table[string, string] =
-  ## Traverse the definition call graph once, recording one path parent for
-  ## every reachable global. Shared by compiler trust reports and LSP hover.
-  var refToName = initTable[int, string]()
+type DefinitionDependencyGraph* = object
+  ## Shared call graph for per-definition trust projections. A macro block
+  ## builds this once before producing hover metadata for all local defs.
+  refToName: Table[int, string]
+  callees: Table[string, seq[string]]
+
+proc buildDefinitionDependencyGraph*(globals: Globals,
+                                     allDefs: seq[ElabDef]):
+    DefinitionDependencyGraph =
+  result.refToName = initTable[int, string]()
   for name, entry in globals:
     if not entry.tm.isNil and entry.tm.kind == tR:
-      refToName[entry.tm.refId] = name
-
-  var callees = initTable[string, seq[string]]()
+      result.refToName[entry.tm.refId] = name
+  result.callees = initTable[string, seq[string]]()
   for definition in allDefs:
     var refs = initTable[int, bool]()
     collectRefIds(definition.tmTm, refs)
     for refId in refs.keys:
-      if refId in refToName:
-        callees.mgetOrPut(definition.name, @[]).add(refToName[refId])
+      if refId in result.refToName:
+        result.callees.mgetOrPut(definition.name, @[]).add(
+          result.refToName[refId])
 
+proc reachableDependencyPaths(d: ElabDef,
+    graph: DefinitionDependencyGraph): Table[string, string] =
+  ## Traverse the prebuilt definition call graph and retain one path parent
+  ## for each reachable global.
   result = initTable[string, string]()
   var queue = @[d.name]
   result[d.name] = ""
   while queue.len > 0:
     let current = queue.pop()
-    for callee in callees.getOrDefault(current, @[]):
+    for callee in graph.callees.getOrDefault(current, @[]):
       if callee in result: continue
       result[callee] = current
       queue.add(callee)
 
-proc definitionTrustLines*(d: ElabDef, globals: Globals, allDefs: seq[ElabDef],
+proc definitionTrustLinesWithGraph*(d: ElabDef, globals: Globals,
+    graph: DefinitionDependencyGraph,
     declaredPostulates: HashSet[string], postulateTrust: Table[string, string],
     runtimeTypes: seq[HostRuntimeType],
     trustedPairs, trustedRecords: HashSet[string]): seq[string] =
   ## Return the explicit host trust boundaries reachable from one definition.
-  var refToName = initTable[int, string]()
-  for name, g in globals:
-    if not g.tm.isNil and g.tm.kind == tR:
-      refToName[g.tm.refId] = name
-  let via = reachableDependencyPaths(d, globals, allDefs)
+  let via = reachableDependencyPaths(d, graph)
   var reachable: seq[string] = @[]
   for name in via.keys:
     if name in declaredPostulates: reachable.add(name)
@@ -946,7 +952,8 @@ proc definitionTrustLines*(d: ElabDef, globals: Globals, allDefs: seq[ElabDef],
   var typeRefs = initTable[int, bool]()
   collectRefIdsWhittled(d.tyTm, typeRefs)
   for refId in typeRefs.keys:
-    if refId in refToName: typeNames.incl(refToName[refId])
+    if refId in graph.refToName:
+      typeNames.incl(graph.refToName[refId])
   var mapped: seq[string] = @[]
   for mapping in runtimeTypes:
     if mapping.eponymName notin typeNames: continue
@@ -986,13 +993,23 @@ proc definitionTrustLines*(d: ElabDef, globals: Globals, allDefs: seq[ElabDef],
     result.add("runtimeRecordTrusted(" & name & "): typed wrappers trust " &
       "dependent record relationships not checked by field codecs")
 
+proc definitionTrustLines*(d: ElabDef, globals: Globals, allDefs: seq[ElabDef],
+    declaredPostulates: HashSet[string], postulateTrust: Table[string, string],
+    runtimeTypes: seq[HostRuntimeType],
+    trustedPairs, trustedRecords: HashSet[string]): seq[string] =
+  ## Compatibility wrapper for callers producing one compiler report.
+  let graph = buildDefinitionDependencyGraph(globals, allDefs)
+  definitionTrustLinesWithGraph(d, globals, graph, declaredPostulates,
+    postulateTrust, runtimeTypes, trustedPairs, trustedRecords)
+
 proc reachablePostulateDependencies*(d: ElabDef, globals: Globals,
                                     allDefs: seq[ElabDef]): seq[string] =
   ## Names of term-level postulates reachable from a checked definition.
   ## This is the editor-facing subset of `definitionTrustLines`: an LSP
   ## query has no enclosing Nim block's host bindings, so it can report the
   ## dependency names without inventing binding or runtime-mapping details.
-  let via = reachableDependencyPaths(d, globals, allDefs)
+  let graph = buildDefinitionDependencyGraph(globals, allDefs)
+  let via = reachableDependencyPaths(d, graph)
   for name in via.keys:
     if name notin globals or not globals[name].isPostulate: continue
     if isTypeFormerTy(globals[name].ty): continue

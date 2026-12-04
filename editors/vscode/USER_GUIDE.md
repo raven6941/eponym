@@ -26,6 +26,10 @@ For standalone `.ep` files, hover a checked definition name to see its
 Eponym type and reachable term-level postulate dependencies. The standalone
 file does not contain its enclosing Nim `eponymBlock` mappings, so its hover
 reports the Nim boundary as unavailable rather than guessing a host type.
+In a saved Nim file, hover a checked declaration inside `eponymBlock` to see
+the actual Nim signature, generated checks, and trust boundaries. The first
+hover compiles the file when its metadata sidecar is missing or stale; unsaved
+Nim text has no boundary hover until it is saved.
 
 While it is expanded, press **i** to introduce a function binder, **r** to
 refine, **g** to give, or **c** to case-split. Use the **Apply**, **Construct**,

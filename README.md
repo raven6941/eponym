@@ -270,10 +270,10 @@ state immediately; save the chosen source projection to persist it and refresh
 the sidecar.
 
 In standalone `.ep` files, hovering a checked definition name shows its
-Eponym type and reachable term-level postulate dependencies. Nim boundary
-representations are declared by the enclosing Nim `eponymBlock`, so the
-standalone language server reports that context as unavailable instead of
-guessing a host representation.
+Eponym type and reachable term-level postulate dependencies. In Nim files,
+hovering a checked declaration shows the generated Nim signature, checks, and
+trust boundaries from its enclosing `eponymBlock` when its metadata sidecar
+is available.
 
 - Try the [shed walkthrough](examples/embedded/sheds_walkthrough.nim) for
   guided examples of the editor actions.
