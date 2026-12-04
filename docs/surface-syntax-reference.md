@@ -628,9 +628,14 @@ uninstalled (issue #41, trust model).
 Inside an `eponymBlock`, add `{.boundaryPreview.}` to a proc declaration
 (after the return type, as in `proc f(n: Nat): Nat {.boundaryPreview.} = ...`,
 the same position as `{.stagedType.}`) to print its generated Nim boundary,
-emitted Vec entry checks, and the selected Value/interpreter or representation
-tier at macro-expansion time. The pragma is diagnostic-only and does not alter
-generated code.
+including the selected `array` or `seq` at each representable formal and
+result, emitted Vec entry checks, and the selected Value/interpreter or
+representation tier at macro-expansion time. A length used only in Vec
+indices can become a `static[int]` generic and a fixed array; a length used by
+the runtime body stays a runtime `int` and uses a checked sequence. A callback
+whose type contains a length-indexed Vec is currently unavailable because its
+closure boundary has no Vec length-check site; the preview reports that
+reason. The pragma is diagnostic-only and does not alter generated code.
 
 - Termination: single-function structural recursion (#36) plus mutual
   recursion via size-change termination (#42); anything beyond that, and
