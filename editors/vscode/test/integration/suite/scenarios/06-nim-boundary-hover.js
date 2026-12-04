@@ -12,7 +12,7 @@ async function run() {
   const fixture = path.join(__dirname, "..", "..", "fixtures", "nim_boundary_hover.nim");
   const doc = await vscode.workspace.openTextDocument(fixture);
   await vscode.window.showTextDocument(doc);
-  const position = new vscode.Position(5, 8); // `identity`
+  const position = new vscode.Position(9, 8); // `identity` on line 10
   const deadline = Date.now() + 30000; // first hover compiles the metadata sidecar
   let hovers = [];
   while (Date.now() < deadline) {
