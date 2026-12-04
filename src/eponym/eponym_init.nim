@@ -645,6 +645,9 @@ proc abstractR(id: int, adv: string, t: Term): Scope =
 
 proc substEnv(t: Term, env: seq[Value], depth: int): Term =
   ## close t by substituting env values' syntax for V depth..
+  when ElabProfile:
+    let substT0 = profileSubstEnter(env.len == 0)
+    defer: profileSubstLeave(substT0)
   case t.kind
   of tV:
     let j = t.idx

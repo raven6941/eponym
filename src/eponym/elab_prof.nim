@@ -107,6 +107,38 @@ when ElabProfile:
       inc convDefinedUnfolds
       if ascribed: inc convAscribedUnfolds
 
+  # Eval-split spike: time in substEnv (the glued-syntax walk) versus the
+  # whnf recursion. substEnv is directly recursive, so only outermost
+  # entries read the clock; nested calls only bump the depth and node count.
+  # All substEnv call sites are inside eval/evalScope (epEval phase), so
+  # epEval minus substNanos is the whnf recursion plus eval overhead.
+  var substNanos*: int64
+  var substCalls*: int
+  var substEmptyCalls*: int
+  var substNodes*: int
+  var substDepth: int
+
+  proc profileSubstEnter*(emptyEnv: bool): MonoTime =
+    inc substNodes
+    inc substDepth
+    if substDepth == 1:
+      inc substCalls
+      if emptyEnv: inc substEmptyCalls
+      getMonoTime()
+    else:
+      MonoTime()
+
+  proc profileSubstLeave*(t0: MonoTime) =
+    dec substDepth
+    if substDepth == 0:
+      substNanos += (getMonoTime() - t0).inNanoseconds
+
+  proc reportSubst*(): string =
+    let emptyPct = if substCalls > 0: 100.0 * substEmptyCalls.float / substCalls.float else: 0.0
+    "substEnv: " & $substCalls & " outermost calls (" & $substEmptyCalls &
+      " empty-env, " & $emptyPct & "%), " & $substNodes &
+      " nodes visited, " & $(substNanos.float / 1e6) & " ms"
+
   proc report599Eval*(): string =
     let repeatPct = if evalCalls > 0: 100.0 * evalRepeats.float / evalCalls.float else: 0.0
     let timePct = if evalNanos > 0: 100.0 * evalRepeatNanos.float / evalNanos.float else: 0.0
