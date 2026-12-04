@@ -1248,16 +1248,21 @@ proc checkedDefinitionSourceLoc(body: NimNode, name: string):
       if info.line > 0:
         return (info.line, max(1, info.column + 1))
 
-proc checkedPostulateSourceLoc(body: NimNode, name: string): string =
-  ## Local postulate declarations retain a Nim source location. Imported
-  ## Eponym declarations are read from `.ep` files and are not Nim AST nodes;
-  ## keep their names visible without inventing a host-file location.
+proc checkedPostulateSourceLoc(body: NimNode, allDefs: seq[ElabDef],
+    name: string): string =
+  ## Prefer the Nim AST location for a postulate declared in this block.
+  ## Imported `.ep` postulates retain their parser source location on the
+  ## corresponding ElabDef, so expose that file/line/column when available.
   for st in body:
     if st.kind == nnkCall and st.len >= 2 and $st[0] == "postulate" and
         $st[1] == name:
       let info = st.lineInfoObj
       if info.line > 0:
         return extractFilename(info.filename) & ":" & $info.line
+  for d in allDefs:
+    if d.name == name and d.loc.line > 0 and d.loc.source.len > 0 and
+        not d.loc.source.startsWith("<"):
+      return d.loc.source & ":" & $d.loc.line & ":" & $d.loc.col
 
 proc diagnosticSourceLoc(n: NimNode): DiagnosticSourceLoc =
   ## The string form puts each checked definition on one line. Prefer the
@@ -5870,16 +5875,15 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       checkedReport.add("  none\n")
     else:
       for assumption in assumptions:
-        let sourceLoc = checkedPostulateSourceLoc(body, assumption)
+        let sourceLoc = checkedPostulateSourceLoc(body, allDefs, assumption)
         checkedReport.add("  " & assumption)
         if sourceLoc.len > 0:
           checkedReport.add(" (" & sourceLoc & ")")
         checkedReport.add("\n")
     checkedReport.add("These are assumptions used by the checked term; the " &
       "Trust section above describes host bindings and runtime mappings.\n")
-    checkedReport.add("Local postulates include their Nim source line. " &
-      "Imported postulates are named without a location because `.ep` " &
-      "declaration positions are not retained in this macro metadata.\n")
+    checkedReport.add("Local postulates include their Nim source line; " &
+      "imported `.ep` postulates include file, line, and column when retained.\n")
     definitionHovers.add(DefinitionHoverInfo(name: d.name,
       nimLine: sourceLoc.line, nimCol: sourceLoc.col,
       report: checkedReport))
