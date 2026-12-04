@@ -4925,8 +4925,8 @@ proc elabCheck*(src: string, handlers: seq[ConvHandler] = @[]): seq[ElabDef] =
   ## for the dynamic extent of the whole program (e.g. @[cacheConvHandler]).
   elabCheckState(src, handlers).defs
 
-proc elabCheckHoles*(src: string): tuple[defs: seq[ElabDef], ms: MetaStore,
-    errLoc: Loc, errMsg: string] =
+proc elabCheckHolesStateG*(src: string): tuple[defs: seq[ElabDef],
+    globals: Globals, ms: MetaStore, errLoc: Loc, errMsg: string] =
   profilePhase(epOther):
       ## Issue #58: hole-tolerant elaboration for tooling (LSP hover).
       ## Like elabCheckState, but unsolved metavariables (surface `?` holes)
@@ -4964,7 +4964,15 @@ proc elabCheckHoles*(src: string): tuple[defs: seq[ElabDef], ms: MetaStore,
           errLoc = e.loc
           errMsg = e.msg
           break
-      (defs, ms, errLoc, errMsg)
+      (defs, globals, ms, errLoc, errMsg)
+
+proc elabCheckHoles*(src: string): tuple[defs: seq[ElabDef], ms: MetaStore,
+    errLoc: Loc, errMsg: string] =
+  ## Compatibility projection of `elabCheckHolesStateG` for tools that only
+  ## need open-hole state. Issue #579 uses the globals as well to resolve a
+  ## checked definition's trust dependencies.
+  let checked = elabCheckHolesStateG(src)
+  (checked.defs, checked.ms, checked.errLoc, checked.errMsg)
 
 # --- Issue #49: multi-file programs via `import` ------------------------------
 

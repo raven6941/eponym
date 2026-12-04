@@ -5,7 +5,9 @@
 # - Shed status (issue #134): white/yellow/brown per shed, read from the
 #   `<nimfile>.sheds.json` sidecar the eponymBlock macro writes; published
 #   as diagnostics (yellow -> Warning, brown -> Error, white -> none)
-# - Hover (issue #58): goal type + context at `?` holes
+# - Hover (issues #58/#579): goal type + context at holes; checked
+#   definition type and reachable term-level postulates in standalone `.ep`
+#   files (host Nim mappings are only available in an enclosing macro block)
 # - Code actions (issue #58): refine, case-split, give at holes
 # - `eponym/refineShed` (issue #137): the server-owned refine round-trip
 #   for real `.nim` shed documents -- fill the hole in the macro-recorded
@@ -32,6 +34,7 @@ import tables
 import os  # fileExists (issue #134: shed sidecar)
 import streams
 import elab
+import codegen
 import preterm
 import eponym_init  # `$` for Term (issue #58)
 import parse_surf
@@ -276,14 +279,35 @@ proc findHoleAt*(ms: MetaStore, line, col: int): int =
   -1
 
 proc hoverAt*(src: string, line, col: int): string =
-  ## Issue #58: goal type + context at a `?` hole.
-  ## `line`, `col` are 0-based (LSP positions). Returns markdown, or ""
-  ## when no hole sits at the position or the document does not elaborate.
+  ## Issues #58/#579: goal type + context at a `?` hole, or trust/boundary
+  ## context on a checked definition's name. `line`, `col` are 0-based.
   try:
-    let (_, ms, _, _) = elabCheckHoles(src)
+    let checked = elabCheckHolesStateG(src)
+    let ms = checked.ms
     let i = findHoleAt(ms, line, col)
     if i >= 0:
       return renderShedHover(ms, semanticShedState(ms, ms.holes[i]))
+    let lines = src.splitLines()
+    if line < 0 or line >= lines.len: return ""
+    for d in checked.defs:
+      if d.loc.line != line + 1: continue
+      let nameCol = lines[line].find(d.name)
+      if nameCol < 0 or col < nameCol or col >= nameCol + d.name.len:
+        continue
+      let signature = prettyTerm(d.tyTm, @[], ms.refNames, ms.recordFields)
+      let dependencies = reachablePostulateDependencies(d, checked.globals,
+        checked.defs)
+      result = "**Checked definition:** `" & d.name & "`\n\n" &
+        "**Eponym type:** `" & signature & "`\n\n" &
+        "**Nim boundary:** unavailable in a standalone `.ep` document; " &
+          "host mappings are declared by the enclosing `eponymBlock`.\n\n" &
+        "**Trust dependencies:**\n"
+      if dependencies.len == 0:
+        result.add("- No reachable term-level postulates.\n")
+      else:
+        for name in dependencies:
+          result.add("- Postulate `" & name & "` (its host behavior is trusted).\n")
+      return
   except ParseError, ElabError:
     discard
   ""

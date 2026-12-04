@@ -63,6 +63,23 @@ let mdNat = hoverAt(natGoalSrc, 4, 2)
 check(mdNat.contains("goal : Nat"),
   "hover goal resolves a global type name (`Nat`)")
 
+# --- issue #579: definition hover surfaces core type and trust dependencies --
+const trustSrc = """postulate(Int, Univ)
+postulate(unchecked, Pi(x: Int, Int))
+proc wraps (x : Int) : Int = unchecked x
+"""
+let definitionHover = hoverAt(trustSrc, 2, 6) # the `wraps` identifier
+check(definitionHover.contains("**Eponym type:**"),
+  "definition hover shows the checked Eponym type")
+check(definitionHover.contains("**Nim boundary:** unavailable"),
+  "standalone .ep hover states that host mappings are not available")
+check(definitionHover.contains("Postulate `unchecked`"),
+  "definition hover lists reachable term-level postulates")
+check(not definitionHover.contains("Postulate `Int`"),
+  "definition hover excludes type-former postulates from trust dependencies")
+check(hoverAt(trustSrc, 2, 0) == "",
+  "definition hover is limited to the declared definition name")
+
 # --- protocol: scripted session through handleMessage --------------------
 var server = LspServer(documents: initTable[string, string]())
 

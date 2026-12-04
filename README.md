@@ -269,6 +269,12 @@ create checker-validated proof-state branches. Undo selects a known prior
 state immediately; save the chosen source projection to persist it and refresh
 the sidecar.
 
+In standalone `.ep` files, hovering a checked definition name shows its
+Eponym type and reachable term-level postulate dependencies. Nim boundary
+representations are declared by the enclosing Nim `eponymBlock`, so the
+standalone language server reports that context as unavailable instead of
+guessing a host representation.
+
 - Try the [shed walkthrough](examples/embedded/sheds_walkthrough.nim) for
   guided examples of the editor actions.
 - Find setup and usage instructions in the [VS Code extension guide](editors/vscode/README.md)
