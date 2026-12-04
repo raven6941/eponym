@@ -105,8 +105,10 @@ logic, but it does not turn an arbitrary host implementation into a proof.
 
 The first outward-boundary slice currently emits standalone Nim generic
 procs for generic definitions whose checked body returns one runtime
-argument unchanged. Other generic bodies continue through call-site
-specialization when possible. This keeps the initial generic signature
-change parametric without claiming that arbitrary generic operations have a
-Nim representation. The indexed-family and parity slices remain required
-before claiming the full #581 contract.
+argument unchanged and whose boundary has no pure length binders. Other
+generic bodies and indexed/vector generics continue through the existing
+specialization and Value-wrapper paths, preserving their existing `seq`
+wrapper shape. This keeps the initial generic signature change parametric without
+claiming that arbitrary generic operations have a Nim representation. The
+indexed-family and parity slices remain required before claiming the full
+#581 contract.

@@ -4353,6 +4353,12 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
   try: info = ctx.compiledReprInfo(d)
   except CgUnsupported: return false
   if not info.genericTypePositions.anyIt(it): return false
+  # A generic definition with a pure length binder can currently map its
+  # direct representation boundary to `array[n, T]`, while the established
+  # callable wrapper uses `seq[T]`. Keep that shape on call-site
+  # specialization until the generic wrapper can preserve the public seq
+  # signature and still call the static-array proc efficiently.
+  if info.staticPositions.anyIt(it): return false
   var body = info.erasedBody
   var ty = d.tyTm
   var binderQuantities: seq[Quantity] = @[]
@@ -4942,6 +4948,10 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       if cand.name == name: d = cand
     let refId = defRefIds.getOrDefault(name, -1)
     if refId < 0:
+      continue
+    if ctx.isInlineGenericDef(d) and not ctx.canCompileGenericDefRepr(d):
+      reprFailures[name] =
+        "generic definition keeps its established call-site/wrapper path"
       continue
     var sig: seq[ReprType]
     var staticPositions: seq[bool]
