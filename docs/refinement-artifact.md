@@ -1,8 +1,8 @@
 # Proof-preserving refinement as a first-class artifact
 
-Issue #584. Status: schema v1.1 and emitter implementation are staged here;
-the supplied reversal artifact remains v1 until its invalid generalization
-step is given a sound proof shape.
+Issue #584. Status: schema v1.1 and the strict `.ep` projection emitter are
+landed. The v1 reversal shape remains as a compatibility fixture, while the
+worked example uses the sound nil-specialized Eq chain.
 
 ## What a refinement is
 
@@ -41,7 +41,7 @@ A node is one of:
 | kind | fields | meaning |
 | --- | --- | --- |
 | `spec` | `term`, `file` | the specification term; the single root |
-| `step` | `parent`, `from`, `to`, `telescope`, `toType`, `justification`, `status` | one justified rewrite; `telescope` is an array of `{name, type}` binders in scope for the terms and `toType` is the type of `to` under those binders |
+| `step` | `parent`, `from`, `to`, `telescope`, `toType`, `justification`, `status` | one justified rewrite; `telescope` is an array of `{name, type}` binders in scope for the terms and `toType` is the type of `to` under those binders. `from`/`to` are `.ep` surface terms with explicit type arguments (e.g. `reverse A xs`, not the compact `reverse xs`); the emitter embeds them verbatim, so an artifact that abbreviates them does not elaborate |
 | `branch` | `parent`, `note` | an alternative derivation sharing the prefix (a second `step` with the same `parent` is a branch; no separate kind is needed in v1) |
 
 `parent` is the previous node's `id`; the nodes form a DAG (a tree in
@@ -123,14 +123,38 @@ to do with a refinement.
 
 ## Worked example
 
-`examples/refinement-reversal.json` (currently v1 for compatibility) records the #583 reversal
-derivation in this format: spec `reverse`, generalization over the
-accumulator (`appendNilR`), the induction step (`revAccCorrect`,
-`listElim` with a Pi motive), and the projection to `revAcc` certified
-by `revAccNil`. Validate it with:
+`examples/refinement-reversal.json` records the #583 reversal derivation in
+this format: spec `reverse`, the nil instance (`appendNilR`), the nil
+specialization of the generalized induction proof (`revAccCorrect`,
+`listElim` with a Pi motive), and the projection to `revAcc` certified by
+`revAccNil`. The v1 generalization step from `reverse xs` to
+`append (reverse xs) acc` was unsound as an `Eq` step: `appendNilR` proves
+only the nil instance. Strict emitter elaboration caught this, and the
+finding is recorded here rather than hidden. The explicit `generalize`
+step kind is issue #609; it is not part of v1.1.
+
+The chain's two forward step proofs compose with `calc2` and then `sym` to
+give exactly the statement of `revAccNil`. The emitter preserves the
+telescopes, emits checked term and Eq definitions for each step, supplies
+all calc endpoints, and applies each cited proof using its own telescope
+binders. `cong` justifications use their v1 `ref` field, with `proc` as a
+compatibility fallback. It embeds artifact terms verbatim — it never
+rewrites, interprets, or abbreviates a term — so the artifact is the
+source of the generated code, and an artifact whose terms are not valid
+`.ep` surface fails elaboration loudly instead of being silently repaired.
+
+Validate it with:
 
 ```
 nim c -r tools/check_refinement_artifact.nim examples/refinement-reversal.json
+```
+
+The v1 compatibility fixture is `examples/refinement-reversal-v1.json`.
+Generate the checked golden outputs with:
+
+```
+nim c -r tools/emit_refinement_ep.nim examples/refinement-reversal.json examples/refinement-reversal.generated.ep
+nim c -r tools/emit_refinement_ep.nim examples/refinement-trans.json examples/refinement-trans.generated.ep
 ```
 
 ## Non-goals for v1
