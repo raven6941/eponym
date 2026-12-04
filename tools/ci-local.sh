@@ -196,6 +196,8 @@ run_step sh tests/test_trust_report.sh
 # Docs consistency: "current limitation" claims citing an issue must point
 # at an open issue (issue #573; tools/check-doc-limitations.py).
 run_step python3 tools/check-doc-limitations.py
+# Refinement artifact validation (#584)
+run_step nim c -r $NC --hints:off $P "tools/check_refinement_artifact.nim" "examples/refinement-reversal.json"
 # Adversarial trust-attribution regression tests (#544, #546, #550)
 run_step nim c -r $NC --hints:off $P "tests/trust_adversarial.nim"
 # Default-path conversion-cache reuse (issue #595)
