@@ -552,15 +552,9 @@ proc cgAppChain(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
         # closure over the missing arguments (an ordinary vHostFunc value).
         return cgElimClosure(ctx, r, head.refId, appArgs, env, bnd)
       if appArgs.len > r.nargs:
-        var baseArgs: seq[NimNode] = @[]
-        for i in 0 ..< r.nargs:
-          baseArgs.add(cg(ctx, appArgs[i], env, bnd))
-        var acc = newCall(ident(elimProcName(r.name)), bracketOf(baseArgs), bnd)
-        for i in r.nargs ..< appArgs.len:
-          acc = newCall(bindSym"vCompiledAppWithBindings", acc,
-            cg(ctx, appArgs[i], env, bnd), bnd)
-        ctx.usedElims[head.refId] = true
-        return acc
+        raise newException(CgUnsupported,
+          "eliminator '" & r.name & "' applied to " & $appArgs.len &
+          " args, needs " & $r.nargs & " (over-application is outside the fragment)")
       ctx.usedElims[head.refId] = true
       var argCodes: seq[NimNode] = @[]
       for a in appArgs:
