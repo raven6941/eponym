@@ -171,6 +171,9 @@ nim c -r tools/emit_refinement_ep.nim examples/refinement-trans.json examples/re
 
 ## Follow-ups
 
+- #590 (`docs/spec-validation.md`): separate evidence that a
+  specification matches intent from a checked derivation, with worked
+  reversal and logistic/DCP examples.
 - #585 (agent protocol): what the agent asks for, step by step, when
   it builds a refinement interactively — including the replay command.
 - Shed-DAG `RefinementStep` node kind; artifact root as a proof-state
