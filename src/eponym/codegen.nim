@@ -2388,6 +2388,39 @@ proc flattenFuncType(rt: ReprType): tuple[doms: seq[ReprType], cod: ReprType] =
     cur = cur.funcCod[]
   result.cod = cur
 
+proc termMentionsClosureOuter(t: Term, localDepth: int, depth = 0): bool =
+  ## After peeling a closure's lambda spine, a variable at or beyond the
+  ## lambda-local depth refers to the surrounding codegen environment.  Keep
+  ## genuinely closed closures as nimcall procs: Nim otherwise shares the
+  ## enclosing closure environment between sibling closures, which can make
+  ## a nil-case closure capture the fold's accumulator and create a cycle.
+  if t.isNil: return false
+  case t.kind
+  of tV: t.idx >= localDepth + depth
+  of tPi, tSi, tLam:
+    termMentionsClosureOuter(t.dom, localDepth, depth) or
+      termMentionsClosureOuter(t.scope.bdy, localDepth, depth + 1)
+  of tApp:
+    termMentionsClosureOuter(t.fn, localDepth, depth) or
+      termMentionsClosureOuter(t.arg, localDepth, depth)
+  of tPair:
+    termMentionsClosureOuter(t.pFst, localDepth, depth) or
+      termMentionsClosureOuter(t.pSnd, localDepth, depth) or
+      termMentionsClosureOuter(t.pScope.bdy, localDepth, depth + 1)
+  of tFst, tSnd, tAbsurd:
+    termMentionsClosureOuter(t.sub, localDepth, depth)
+  of tLet:
+    termMentionsClosureOuter(t.letVal, localDepth, depth) or
+      termMentionsClosureOuter(t.letTy, localDepth, depth) or
+      termMentionsClosureOuter(t.letScope.bdy, localDepth, depth + 1)
+  of tPrim:
+    termMentionsClosureOuter(t.primTy, localDepth, depth)
+  of tMeta:
+    for s in t.metaSpine:
+      if termMentionsClosureOuter(s, localDepth, depth): return true
+    false
+  else: false
+
 proc cgReprClosure(ctx: var CodegenCtx, t: Term,
                    env: seq[NimNode], expected: ReprType): NimNode =
   ## Representation closure for a checked lambda passed as a function value.
@@ -2399,6 +2432,7 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
   let resultRt = flattened.cod
   var formal: seq[NimNode] = @[nimReprType(resultRt)]
   var innerEnv = env
+  var localDepth = 0
   while not cur.isNil and cur.kind == tLam:
     if cur.qty == q0:
       innerEnv = @[newLit(0)] & innerEnv
@@ -2409,11 +2443,14 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
       let psym = genSym(nskParam, "cgClosureArg")
       formal.add(newIdentDefs(psym, nimReprType(rt), newEmptyNode()))
       innerEnv = @[psym] & innerEnv
+    inc localDepth
     cur = cur.scope.bdy
   if cur.isNil:
     raise newException(CgUnsupported, "nil closure body")
+  let capturesOuter = termMentionsClosureOuter(cur, localDepth)
   result = newProc(params = formal,
-    pragmas = newTree(nnkPragma, ident"closure"),
+    pragmas = if capturesOuter: newTree(nnkPragma, ident"closure")
+              else: newEmptyNode(),
     body = newStmtList(newTree(nnkReturnStmt, cgRepr(ctx, cur, innerEnv))))
 
 proc cgReprArg(ctx: var CodegenCtx, t: Term,
@@ -2729,14 +2766,16 @@ proc termUsesInnerBinder(t: Term, nInner: int, depth: int = 0): bool =
   else:
     return false
 
-proc dpsRebuildHead(ctx: CodegenCtx, body: Term): Term =
-  ## #331: recognize the cons-rebuild shape `cons A [n] xHead ih`, where
-  ## the tail is exactly the fold accumulator (`ih`, de Bruijn 0 in the
-  ## cons-case scope) and the head mentions neither the accumulator nor
-  ## the materialized tail (`tl`/`xs2`, de Bruijn 1). The vector/list
-  ## distinction follows the cons's own family (read off the constructor),
-  ## not the enclosing eliminator. Returns the head term, or nil when the
-  ## shape does not apply (the caller keeps the allocating fold).
+proc dpsConsHead(ctx: CodegenCtx, body: Term, nInnerHead: int): Term =
+  ## Shared cons-rebuild recognition for #331 (`nInnerHead = 2`: the head
+  ## mentions neither the accumulator nor the materialized tail) and #602
+  ## (`nInnerHead = 3`: under one extra lambda, the head mentions neither
+  ## the lambda binder, the accumulator, nor the tail). `body` is the cons
+  ## application; the tail must be exactly the innermost binder
+  ## (de Bruijn 0 in `body`'s scope). The vector/list distinction follows
+  ## the cons's own family (read off the constructor), not the enclosing
+  ## eliminator. Returns the head term, or nil when the shape does not
+  ## apply (the caller keeps the allocating fold).
   ##
   ## Soundness note: the destination-passing emission is valid for any
   ## `ih` quantity — the destination is freshly allocated and the initial
@@ -2769,9 +2808,47 @@ proc dpsRebuildHead(ctx: CodegenCtx, body: Term): Term =
       (appArgs[1], appArgs[2])
   if tail.isNil or tail.kind != tV or tail.idx != 0:
     return nil
-  if termUsesInnerBinder(xHead, 2):
+  if termUsesInnerBinder(xHead, nInnerHead):
     return nil
   xHead
+
+proc dpsRebuildHead(ctx: CodegenCtx, body: Term): Term =
+  ## #331: recognize the cons-rebuild shape `cons A [n] xHead ih`, where
+  ## the tail is exactly the fold accumulator (`ih`, de Bruijn 0 in the
+  ## cons-case scope) and the head mentions neither the accumulator nor
+  ## the materialized tail (`tl`/`xs2`, de Bruijn 1). The vector/list
+  ## distinction follows the cons's own family (read off the constructor),
+  ## not the enclosing eliminator. Returns the head term, or nil when the
+  ## shape does not apply (the caller keeps the allocating fold).
+  dpsConsHead(ctx, body, 2)
+
+proc dpsPiRebuildHead(ctx: CodegenCtx, body: Term): Term =
+  ## #602: recognize the Pi-motive cons-rebuild shape
+  ##   `lam(a). ih (cons A [n] xHead a)`
+  ## in the cons-case body of a function-valued `listElim`, where the tail
+  ## is exactly the lambda's own binder (`a`, de Bruijn 0 inside the
+  ## lambda) and the head mentions neither `a`, the accumulator `ih`, nor
+  ## the materialized tail `tl`. Returns the head term, or nil when the
+  ## shape does not apply (the caller keeps the closure-chain fold, which
+  ## is correct but O(n^2) for seq cons).
+  ##
+  ## Soundness: the fold's accumulator after processing `x_k..x_{n-1}` is
+  ## `lam(a). f0([x_{n-1}, .., x_k] & a)` with `f0` the nil-case function,
+  ## so the whole fold is `lam(a). f0(prefix & a)` with `prefix` the
+  ## reversed element list — exactly what the destination-passing emission
+  ## builds. The head check (`nInnerHead = 3`) is what keeps the
+  ## destination fill independent of the accumulator, as in #331.
+  if body.isNil or body.kind != tLam:
+    return nil
+  let inner = body.scope.bdy
+  var fn = inner
+  var revArgs: seq[Term] = @[]
+  while fn.kind == tApp:
+    revArgs.add(fn.arg)
+    fn = fn.fn
+  if fn.isNil or fn.kind != tV or fn.idx != 1 or revArgs.len != 1:
+    return nil
+  dpsConsHead(ctx, revArgs[0], 3)
 
 proc dpsFilterShape(ctx: CodegenCtx, body: Term):
     tuple[cond, head: Term] =
@@ -2943,6 +3020,69 @@ proc cgDpsFilterBlock(xsCode, nilCode, condCode, headCode, elemType: NimNode,
   blk.add(stmts)
   blk
 
+proc cgDpsPiFoldBlock(xsCode, nilCode, headCode, elemType: NimNode,
+                      kSym, xSym: NimNode, resultRt: ReprType): NimNode =
+  ## #602: destination-passing fold for the Pi-motive rebuild shape
+  ## `lam(a). ih (cons A xHead a)`: allocate one destination of `xs.len`,
+  ## fill it right-to-left in time so `dst[m-1-k] = x_k` (the reversed
+  ## prefix), then return the single closure `lam(a). f0(dst & a)` where
+  ## `f0` is the nil-case function. One allocation and O(n) element writes
+  ## replace the closure chain's O(n^2) seq concats. The result closure is
+  ## created once, outside the loop, so no loop-closure capture issue
+  ## arises. `headCode` may mention `xSym` only (bound per iteration to
+  ## `xs[k]`); `nilCode` is the nil-case closure value, bound once. The
+  ## result type's domains may be curried (`Pi a. Pi b. R` is one closure
+  ## taking both), so the closure applies `f0` to `dst & a` and the
+  ## remaining arguments.
+  let flattened = flattenFuncType(resultRt)
+  if flattened.doms.len < 1:
+    raise newException(CgUnsupported,
+      "Pi-motive DPS fold needs a function-valued result")
+  let xsSym = genSym(nskLet, "cgDpsPiXs")
+  let f0Sym = genSym(nskLet, "cgDpsPiF0")
+  let mSym = genSym(nskLet, "cgDpsPiM")
+  let dstSym = genSym(nskVar, "cgDpsPiDst")
+  var stmts = newStmtList()
+  stmts.add(newLetStmt(xsSym, xsCode))
+  stmts.add(newLetStmt(f0Sym, nilCode))
+  stmts.add(newLetStmt(mSym, newCall(bindSym"len", xsSym)))
+  stmts.add(newVarStmt(dstSym,
+    newTree(nnkCall,
+      newTree(nnkBracketExpr, ident"newSeq", elemType), mSym)))
+  var loopBody = newStmtList()
+  loopBody.add(newLetStmt(xSym,
+    newTree(nnkBracketExpr, xsSym, kSym)))
+  loopBody.add(newTree(nnkAsgn,
+    newTree(nnkBracketExpr, dstSym,
+      newTree(nnkInfix, ident"-",
+        newTree(nnkInfix, ident"-", mSym, kSym), newLit(1))),
+    headCode))
+  stmts.add(newTree(nnkForStmt, kSym,
+    newCall(ident"countdown",
+      newTree(nnkInfix, ident"-", mSym, newLit(1)), newLit(0)),
+    loopBody))
+  var formal: seq[NimNode] = @[nimReprType(flattened.cod)]
+  var argSyms: seq[NimNode] = @[]
+  for d in flattened.doms:
+    let aSym = genSym(nskParam, "cgDpsPiArg")
+    argSyms.add(aSym)
+    formal.add(newIdentDefs(aSym, nimReprType(d), newEmptyNode()))
+  var applyNode = newNimNode(nnkCall)
+  applyNode.add(f0Sym)
+  applyNode.add(newTree(nnkInfix, ident"&", dstSym, argSyms[0]))
+  for i in 1 ..< argSyms.len:
+    applyNode.add(argSyms[i])
+  let closureNode = newProc(params = formal,
+    pragmas = newTree(nnkPragma, ident"closure"),
+    body = newStmtList(newTree(nnkReturnStmt, applyNode)))
+  let resSym = genSym(nskLet, "cgDpsPiRes")
+  stmts.add(newLetStmt(resSym, closureNode))
+  stmts.add(resSym)
+  var blk = newNimNode(nnkBlockStmt)
+  blk.add(newEmptyNode())
+  blk.add(stmts)
+  blk
+
 proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                     env: seq[NimNode]): NimNode =
   ## `listElim A motive nilC consC xs` over the `seq[int]` representation,
@@ -3020,15 +3160,18 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     else:
       # de Bruijn: V0 = ih (innermost), V1 = tl, V2 = x; env
       # innermost-first.
-      let bodyCode =
-        if resultRt.kind == repFunc:
-          cgReprClosure(ctx, ihLam.scope.bdy,
-            @[accSym, tlSym, xSym] & env, resultRt)
-        else:
-          cgRepr(ctx, ihLam.scope.bdy, @[accSym, tlSym, xSym] & env)
+      if resultRt.kind == repFunc:
+        let piHead = dpsPiRebuildHead(ctx, ihLam.scope.bdy)
+        if not piHead.isNil:
+          # Pi-motive destination-passing fold: the head mentions only x
+          # (de Bruijn 3 in the lambda scope), so the loop env pads three
+          # binders before xSym.
+          let headCode = cgRepr(ctx, piHead,
+            @[newEmptyNode(), newEmptyNode(), newEmptyNode(), xSym] & env)
+          return cgDpsPiFoldBlock(xsCode, nilCode, headCode, elemType,
+            kSym, xSym, resultRt)
       var stmts = newStmtList()
       stmts.add(newLetStmt(xsSym, xsCode))
-      stmts.add(newVarStmt(accSym, nilCode))
       var loopBody = newStmtList()
       loopBody.add(newLetStmt(xSym,
         newTree(nnkBracketExpr, xsSym, kSym)))
@@ -3036,7 +3179,48 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         newTree(nnkBracketExpr, xsSym,
           newTree(nnkInfix, ident"..^", newTree(nnkInfix, ident"+", kSym,
             newLit(1)), newLit(1)))))
-      loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
+      if resultRt.kind == repFunc:
+        # Function-valued fold: each step wraps the previous accumulator
+        # in a closure. A closure literal created in the loop body is
+        # wrong here: Nim lifts captured loop-body lets into one env cell
+        # shared across iterations, so every step ends up calling the
+        # final accumulator (itself) and recurses forever. Build each
+        # step through a helper proc instead: every call has a fresh
+        # frame, so each returned closure captures its own (prev, x, tl).
+        # Verified with a standalone Nim repro of both shapes: the
+        # literal-in-loop shape recurses, the helper-per-step shape
+        # terminates with the right result.
+        let stepSym = genSym(nskProc, "cgListStep")
+        let stepPrevSym = genSym(nskParam, "cgListStepPrev")
+        let stepXSym = genSym(nskParam, "cgListStepX")
+        let stepTlSym = genSym(nskParam, "cgListStepTl")
+        let stepClosure = cgReprClosure(ctx, ihLam.scope.bdy,
+          @[stepPrevSym, stepTlSym, stepXSym] & env, resultRt)
+        var formal = newNimNode(nnkFormalParams)
+        formal.add(nimReprType(resultRt))
+        formal.add(newIdentDefs(stepPrevSym, nimReprType(resultRt),
+          newEmptyNode()))
+        formal.add(newIdentDefs(stepXSym, elemType, newEmptyNode()))
+        formal.add(newIdentDefs(stepTlSym,
+          newTree(nnkBracketExpr, ident"seq", elemType), newEmptyNode()))
+        var stepProc = newNimNode(nnkProcDef)
+        stepProc.add(stepSym)
+        stepProc.add(newEmptyNode())
+        stepProc.add(newEmptyNode())
+        stepProc.add(formal)
+        stepProc.add(newTree(nnkPragma, ident"closure"))
+        stepProc.add(newEmptyNode())
+        stepProc.add(newStmtList(newTree(nnkReturnStmt, stepClosure)))
+        stmts.add(stepProc)
+        stmts.add(newTree(nnkVarSection,
+          newIdentDefs(accSym, nimReprType(resultRt), nilCode)))
+        loopBody.add(newTree(nnkAsgn, accSym,
+          newCall(stepSym, accSym, xSym, tlSym)))
+      else:
+        let bodyCode = cgRepr(ctx, ihLam.scope.bdy,
+          @[accSym, tlSym, xSym] & env)
+        stmts.add(newVarStmt(accSym, nilCode))
+        loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
       stmts.add(newTree(nnkForStmt, kSym,
         newCall(ident"countdown",
           newTree(nnkInfix, ident"-", newCall(bindSym"len", xsSym), newLit(1)),
