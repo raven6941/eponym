@@ -22,10 +22,12 @@ merged work.
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 
 The assumption inventory (#576), LSP trust/boundary hovers (#579), and Vec
-representation guidance (#578) have local implementations in separate clean
-worktrees, but are not merged. #576 and #579 are direct prerequisites for
-#586. Review and land those before treating the trust policy as implementable
-on the shared branch.
+representation guidance (#578) have local implementations, but are not
+merged. `/workspace/eponym-576-579-combined` combines the #576 assumption
+inventory with #579's standalone imported-definition hover resolution; its
+LSP builds with Nim 2.4.0. The original issue worktrees remain intact. #576
+and #579 are direct prerequisites for #586. Review and land those before
+treating the trust policy as implementable on the shared branch.
 
 ## Recommended order
 
