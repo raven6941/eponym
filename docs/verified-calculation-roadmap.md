@@ -11,7 +11,7 @@ merged work.
 | --- | --- | --- |
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifact design and v1.1 projection emitter landed in PRs #607 and #610. |
-| #585 | In progress | Round 1 merged in #611; round 2 is underway and round 3 is queued. |
+| #585 | In progress | Round 1 merged in #611; round 2 part 1 is on `585-agent-protocol-round2`, and round 3 has been dispatched. |
 | #586 | Open | Trust policy; depends on the completed assumption inventory (#576), LSP reporting (#579), and the agent workflow (#585). |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Controlled comparison; gate before investing in #587 or #589. |
