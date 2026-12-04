@@ -41,8 +41,9 @@ proc main(): int =
   except CatchableError as e:
     return fail(@["cannot parse " & path & ": " & e.msg])
 
-  if root.getOrDefault("schema").getStr() != "eponym.refinement/v1":
-    errors.add("schema must be eponym.refinement/v1")
+  let schema = root.getOrDefault("schema").getStr()
+  if schema notin ["eponym.refinement/v1", "eponym.refinement/v1.1"]:
+    errors.add("schema must be eponym.refinement/v1 or eponym.refinement/v1.1")
 
   let spec = root.getOrDefault("spec")
   if spec.isNil or spec.kind != JObject:
@@ -107,6 +108,17 @@ proc main(): int =
         n.getOrDefault("from").getStr() & " vs " & parentTo & ")")
     if n.getOrDefault("to").getStr().len == 0:
       errors.add("node " & id & ": empty to term")
+    if kind == "step" and schema == "eponym.refinement/v1.1":
+      let telescope = n.getOrDefault("telescope")
+      if telescope.isNil or telescope.kind != JArray:
+        errors.add("node " & id & ": v1.1 step needs a telescope array")
+      else:
+        for binder in telescope:
+          if binder.kind != JObject or binder.getOrDefault("name").getStr().len == 0 or
+              binder.getOrDefault("type").getStr().len == 0:
+            errors.add("node " & id & ": telescope binders need name and type strings")
+      if n.getOrDefault("toType").getStr().len == 0:
+        errors.add("node " & id & ": v1.1 step needs toType")
     # Walk ancestors: a checked node needs all ancestors checked.
     if status == "checked":
       var cur = parentId
@@ -124,6 +136,15 @@ proc main(): int =
       errors.add("node " & id & ": missing justification")
       continue
     let jkind = j.getOrDefault("kind").getStr()
+    if j.hasKey("args"):
+      if j["args"].kind != JArray:
+        errors.add("node " & id & ": justification args must be an array")
+      else:
+        for arg in j["args"]:
+          if arg.kind != JString:
+            errors.add("node " & id & ": justification args must be term strings")
+    if j.hasKey("direction") and j["direction"].getStr() notin ["fwd", "sym"]:
+      errors.add("node " & id & ": justification direction must be fwd or sym")
     case jkind
     of "refl", "cong":
       discard

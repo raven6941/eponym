@@ -198,6 +198,13 @@ run_step sh tests/test_trust_report.sh
 run_step python3 tools/check-doc-limitations.py
 # Refinement artifact validation (#584)
 run_step nim c -r $NC --hints:off $P "tools/check_refinement_artifact.nim" "examples/refinement-reversal.json"
+run_step nim c -r $NC --hints:off $P "tools/check_refinement_artifact.nim" "examples/refinement-reversal-v1.json"
+# Emit steps compile+run in one step: the emitter binary must not be assumed
+# present across shards (a separate compile step lands on a different shard
+# than the run steps, so shards 0/3 and 2/3 failed with exit 127).
+run_step nim c -r $NC --hints:off $P "tools/emit_refinement_ep.nim" "examples/refinement-reversal.json" "/tmp/eponym-refinement-reversal.generated.ep"
+run_step nim c -r $NC --hints:off $P "tools/emit_refinement_ep.nim" "examples/refinement-trans.json" "/tmp/eponym-refinement-trans.generated.ep"
+run_step nim c -r $NC --hints:off $P "tests/test_refinement_emitter.nim"
 # Adversarial trust-attribution regression tests (#544, #546, #550)
 run_step nim c -r $NC --hints:off $P "tests/trust_adversarial.nim"
 # Default-path conversion-cache reuse (issue #595)
