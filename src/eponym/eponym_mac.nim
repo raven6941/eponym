@@ -1248,21 +1248,21 @@ proc checkedDefinitionSourceLoc(body: NimNode, name: string):
       if info.line > 0:
         return (info.line, max(1, info.column + 1))
 
-proc checkedPostulateSourceLoc(body: NimNode, allDefs: seq[ElabDef],
+proc checkedPostulateSourceLoc(body: NimNode, globals: Globals,
     name: string): string =
   ## Prefer the Nim AST location for a postulate declared in this block.
-  ## Imported `.ep` postulates retain their parser source location on the
-  ## corresponding ElabDef, so expose that file/line/column when available.
+  ## Imported postulates retain their parser location on the global entry,
+  ## so expose that file/line/column when available.
   for st in body:
     if st.kind == nnkCall and st.len >= 2 and $st[0] == "postulate" and
         $st[1] == name:
       let info = st.lineInfoObj
       if info.line > 0:
         return extractFilename(info.filename) & ":" & $info.line
-  for d in allDefs:
-    if d.name == name and d.loc.line > 0 and d.loc.source.len > 0 and
-        not d.loc.source.startsWith("<"):
-      return d.loc.source & ":" & $d.loc.line & ":" & $d.loc.col
+  if name in globals:
+    let loc = globals[name].loc
+    if loc.line > 0 and loc.source.len > 0 and not loc.source.startsWith("<"):
+      return loc.source & ":" & $loc.line & ":" & $loc.col
 
 proc diagnosticSourceLoc(n: NimNode): DiagnosticSourceLoc =
   ## The string form puts each checked definition on one line. Prefer the
@@ -5875,7 +5875,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       checkedReport.add("  none\n")
     else:
       for assumption in assumptions:
-        let sourceLoc = checkedPostulateSourceLoc(body, allDefs, assumption)
+        let sourceLoc = checkedPostulateSourceLoc(body, checkedGlobals,
+          assumption)
         checkedReport.add("  " & assumption)
         if sourceLoc.len > 0:
           checkedReport.add(" (" & sourceLoc & ")")
