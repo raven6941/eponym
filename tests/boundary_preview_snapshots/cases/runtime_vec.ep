@@ -1,0 +1,8 @@
+import "lib/vec.ep"
+postulate(Int, Univ)
+proc copyByElim (n : Nat) (values : Vec Int n) : Vec Int n =
+  vecElim Int (lam(i: Nat) => lam(v: Vec Int i) => Vec Int i)
+    (nil Int)
+    (lam(i: Nat) => lam(x: Int) => lam(xs: Vec Int i) =>
+      lam(ih: Vec Int i) => cons Int i x ih)
+    n values

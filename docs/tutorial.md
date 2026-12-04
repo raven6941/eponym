@@ -112,8 +112,10 @@ length against a preceding Nat field. Any index relationship the selected
 field codec cannot check remains trusted.
 
 The standard length-indexed `Vec` family can map to Nim sequences. Opt in with
-`runtimeVector(Vec)`; the wrapper checks that each sequence length agrees with
-its Nat index and encodes the checked `nil`/`cons` constructors:
+`runtimeVector(Vec)`; a runtime length uses `seq` and a wrapper check that the
+sequence length agrees with its Nat index. A literal or static length at a
+supported first-order boundary can instead use a fixed Nim array. The
+representation choice and the `nil`/`cons` codec are shown here:
 
 ```nim
 eponymBlock:
@@ -134,7 +136,10 @@ doAssert doubleVector(3, @[2, 3, 5]) == @[4, 6, 10]
 Vector elements use their own runtime codec, including opaque Nim values
 passed through a generic type parameter; nested vectors map to nested Nim
 sequences. Nat length expressions support indices, `zero`, `suc`, `add`, and
-`mul`.
+`mul`. `vecElim` results remain sequence-based, and nested callback positions
+do not gain array coercions; see the
+[representation limits](known-limitations.md#checked-definitions-need-a-runtime-path)
+for the exact boundary rules.
 
 Pass a runtime length as an ordinary checked `Nat` parameter. Strict
 representation code checks it against the sequence length before running the

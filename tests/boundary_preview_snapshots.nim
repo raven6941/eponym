@@ -9,6 +9,8 @@ import codegen
 type Case = tuple[file: string, defName: string]
 const cases: seq[Case] = @[
   ("tests/boundary_preview_snapshots/cases/vec.ep", "f"),
+  ("tests/boundary_preview_snapshots/cases/callback_vec.ep", "callbackAndArray"),
+  ("tests/boundary_preview_snapshots/cases/runtime_vec.ep", "copyByElim"),
   ("tests/boundary_preview_snapshots/cases/sig.ep", "pack"),
   ("tests/boundary_preview_snapshots/cases/opaque.ep", "keep"),
   ("tests/boundary_preview_snapshots/cases/bound_postulate.ep", "use"),
@@ -60,6 +62,10 @@ macro reportFor(file: static[string], defName: static[string]): untyped =
     entry.reason, checked.allDefs, trustLines))
 
 const reportVec = reportFor("tests/boundary_preview_snapshots/cases/vec.ep", "f")
+const reportCallbackVec = reportFor(
+  "tests/boundary_preview_snapshots/cases/callback_vec.ep", "callbackAndArray")
+const reportRuntimeVec = reportFor(
+  "tests/boundary_preview_snapshots/cases/runtime_vec.ep", "copyByElim")
 const reportSig = reportFor("tests/boundary_preview_snapshots/cases/sig.ep", "pack")
 const reportOpaque = reportFor("tests/boundary_preview_snapshots/cases/opaque.ep", "keep")
 const reportBound = reportFor("tests/boundary_preview_snapshots/cases/bound_postulate.ep", "use")
@@ -69,6 +75,8 @@ const reportFallback = reportFor("tests/boundary_preview_snapshots/cases/fallbac
 proc checkCase(c: Case, bless: bool): bool =
   let actual = (case c.defName
     of "f": reportVec
+    of "callbackAndArray": reportCallbackVec
+    of "copyByElim": reportRuntimeVec
     of "pack": reportSig
     of "keep": reportOpaque
     of "use": reportBound
