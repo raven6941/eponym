@@ -29,8 +29,8 @@ reports the Nim boundary as unavailable rather than guessing a host type.
 In a saved Nim file, hover a checked declaration inside `eponymBlock` to see
 the actual Nim signature, generated checks, host trust boundaries, reachable
 postulates used by the checked term, and `compileTimeOnly` status. Local
-postulates include a source line; imported postulates are named without a
-location when the `.ep` declaration position is unavailable. The first hover
+local postulates show their host source line; imported `.ep` postulates show
+their source file, line, and column when available. The first hover
 compiles the file when its metadata sidecar is missing or stale; unsaved Nim
 text has no boundary hover until it is saved.
 
