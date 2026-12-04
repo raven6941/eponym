@@ -33,6 +33,7 @@ import sequtils
 import strutils
 import tables
 import os  # fileExists (issue #134: shed sidecar)
+import uri
 import streams
 import elab
 import codegen
@@ -180,8 +181,10 @@ proc makeDiagnostic(uri: string, line, col: int, msg: string): JsonNode =
 # --- issue #134: shed status diagnostics ----------------------------------
 
 proc uriToPath(uri: string): string =
-  ## `file:///abs/path` -> `/abs/path`.
-  if uri.startsWith("file://"): uri[len("file://") .. ^1]
+  ## `file:///abs/path%20with%20spaces` -> `/abs/path with spaces`.
+  ## A plus sign is literal in a file path, unlike a form-encoded query.
+  if uri.startsWith("file://"):
+    decodeUrl(uri[len("file://") .. ^1], decodePlus = false)
   else: uri
 
 proc shedDiagnostics*(uri: string): JsonNode =
