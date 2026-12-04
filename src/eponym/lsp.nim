@@ -157,6 +157,63 @@ proc agentFailureCode(why: string): string =
     return "action-arguments"
   "elab-failed"
 
+proc agentDefine(file, name, typ, term, kind: string): tuple[ok: bool, why: string, result: JsonNode] =
+  ## Check a proposed declaration in memory; callers decide whether to save it.
+  if file.len == 0 or name.len == 0 or typ.len == 0:
+    return (false, "define needs file, name, and type", nil)
+  if kind notin ["proc", "lemma"]:
+    return (false, "define kind must be proc or lemma", nil)
+  if splitFile(file).ext != ".ep":
+    return (false, "define file must be an .ep source file", nil)
+  if not fileExists(file): return (false, "define file does not exist", nil)
+  let source = readFile(file)
+  let candidateTerm = if term.len == 0: "_" else: term
+  let declaration = "\nproc " & name & " : " & typ & " = " & candidateTerm & "\n"
+  let proposed = source & declaration
+  try:
+    let checked = elabCheckDirStateAllHoles(proposed, parentDir(file))
+    if checked.errMsg.len > 0:
+      return (false, checked.errMsg, nil)
+  except CatchableError as e:
+    return (false, e.msg, nil)
+  (true, "", %*{"file": file, "name": name, "kind": kind,
+    "checked": candidateTerm != "_",
+    "status": (if candidateTerm == "_": "open" else: "checked"),
+    "documentText": proposed, "declaration": declaration})
+
+proc agentReplay(artifact: JsonNode, baseDir: string): tuple[ok: bool, why: string, result: JsonNode] =
+  ## Re-elaborate every distinct cited file. This is the documented whole-file
+  ## fallback until the elaborator exposes per-procedure checking.
+  if artifact.isNil or artifact.kind != JObject or "nodes" notin artifact or
+      artifact["nodes"].kind != JArray:
+    return (false, "replay artifact needs a nodes array", nil)
+  var files = initTable[string, bool]()
+  proc cite(raw: string): string =
+    if raw.len == 0: return ""
+    let path = if raw.isAbsolute: raw else: baseDir / raw
+    normalizedPath(path)
+  let spec = artifact.getOrDefault("spec")
+  if not spec.isNil and spec.kind == JObject and "file" in spec:
+    files[cite(spec["file"].getStr())] = true
+  for node in artifact["nodes"]:
+    if node.kind != JObject: continue
+    let j = node.getOrDefault("justification")
+    if not j.isNil and j.kind == JObject and j.hasKey("file"):
+      files[cite(j["file"].getStr())] = true
+  let projection = artifact.getOrDefault("projection")
+  if not projection.isNil and projection.kind == JObject and "file" in projection:
+    files[cite(projection["file"].getStr())] = true
+  var results = newJArray()
+  for file in files.keys:
+    if file.len == 0 or not fileExists(file):
+      return (false, "replay cited file not found: " & file, nil)
+    try:
+      discard elabCheckFile(file)
+      results.add(%*{"file": file, "checked": true})
+    except CatchableError as e:
+      return (false, "replay failed for " & file & ": " & e.msg, nil)
+  (true, "", %*{"checked": true, "files": results})
+
 proc makeDiagnostic(uri: string, line, col: int, msg: string): JsonNode =
   %*{
     "uri": uri,
@@ -3295,6 +3352,29 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     let r = applyLemmaShed(server, params["textDocument"]["uri"].getStr(),
       params["stateId"].getStr(), params["goalId"].getStr(),
       params["lemma"], nodes)
+    if not r.ok:
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
+    return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
+  of "eponym/define":
+    let id = msg["id"]
+    let params = msg["params"]
+    for key in ["file", "name", "type", "kind"]:
+      if key notin params:
+        return agentError(id, -32602, "define needs file, name, type, and kind",
+          "action-arguments")
+    let term = if "term" in params: params["term"].getStr() else: ""
+    let r = agentDefine(params["file"].getStr(), params["name"].getStr(),
+      params["type"].getStr(), term, params["kind"].getStr())
+    if not r.ok:
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
+    return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
+  of "eponym/replay":
+    let id = msg["id"]
+    let params = msg["params"]
+    if "artifact" notin params:
+      return agentError(id, -32602, "replay needs artifact", "action-arguments")
+    let baseDir = if "baseDir" in params: params["baseDir"].getStr() else: getCurrentDir()
+    let r = agentReplay(params["artifact"], baseDir)
     if not r.ok:
       return agentError(id, -32602, r.why, agentFailureCode(r.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
