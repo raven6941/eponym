@@ -1,0 +1,5 @@
+import "lib/vec.ep"
+postulate(Int, Univ)
+proc callbackAndArray
+    (f : Pi(values: Vec Int 3, Int))
+    (values : Vec Int 3) : Pi(values: Vec Int 3, Int) = f
