@@ -1,0 +1,3 @@
+postulate(Int, Univ)
+postulate(unchecked, Pi(x: Int, Int))
+proc wraps (x : Int) : Int = unchecked x

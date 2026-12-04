@@ -16,10 +16,21 @@
   "activationEvents": [
     "onCommand:eponym.showShedLayout",
     "onCommand:eponym.expandShed",
-    "onLanguage:nim"
+    "onLanguage:nim",
+    "onLanguage:eponym"
   ],
   "contributes": {
     "languages": [
+      {
+        "id": "eponym",
+        "aliases": [
+          "Eponym",
+          "eponym"
+        ],
+        "extensions": [
+          ".ep"
+        ]
+      },
       {
         "id": "nim",
         "aliases": [

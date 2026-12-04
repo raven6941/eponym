@@ -413,6 +413,36 @@ export function activate(ctx: vscode.ExtensionContext) {
   // the editor. protocol.ts stays vscode-free; the mapping lives here.
   const eponymDiagnostics = vscode.languages.createDiagnosticCollection("eponym");
   ctx.subscriptions.push(eponymDiagnostics);
+  const epSelector: vscode.DocumentSelector = [
+    { language: "eponym", scheme: "file" },
+  ];
+  ctx.subscriptions.push(
+    vscode.languages.registerHoverProvider(epSelector, {
+      provideHover: async (doc, position) => {
+        try {
+          const client = await inlineClient(doc);
+          if (!client) return undefined;
+          const response = await client.request("textDocument/hover", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: position.line, character: position.character },
+          });
+          if (!response?.contents) return undefined;
+          const contents = response.contents;
+          const markdown = typeof contents === "string"
+            ? contents
+            : Array.isArray(contents)
+              ? contents.map((part: any) => String(part.value ?? part)).join("\n")
+              : String(contents.value ?? "");
+          return markdown.length > 0
+            ? new vscode.Hover(new vscode.MarkdownString(markdown))
+            : undefined;
+        } catch (e) {
+          out.appendLine(`[eponym] hover request failed: ${String(e)}`);
+          return undefined;
+        }
+      },
+    }),
+  );
   const sevMap = {
     1: vscode.DiagnosticSeverity.Error,
     2: vscode.DiagnosticSeverity.Warning,

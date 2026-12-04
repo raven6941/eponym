@@ -23,6 +23,9 @@ describe what is in the tree.
 - Interactive sheds in VS Code: seven actions (Intro, Construct,
   Apply, Rewrite, Refine, Give, Case-split) over client-selected,
   branchable proof states.
+- Standalone `.ep` hover: checked definitions show their Eponym type and
+  reachable term-level postulate dependencies. The actual Nim representation
+  remains available only from its enclosing `eponymBlock` context.
 - LSP first-use setup: with no explicit server path, the extension
   discovers Eponym sources from a checkout or a nimble-installed
   package and builds the server into global storage; sidecar

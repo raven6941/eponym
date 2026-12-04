@@ -14,7 +14,6 @@ async function run() {
   }
   const fixture = path.join(__dirname, "..", "..", "fixtures", "type-error.ep");
   const doc = await vscode.workspace.openTextDocument(fixture);
-  await vscode.languages.setTextDocumentLanguage(doc, "nim");
   await vscode.window.showTextDocument(doc);
   // No command needed: opening the .ep file starts the client, whose
   // didOpen triggers the server's publishDiagnostics notification.
