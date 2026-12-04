@@ -19,12 +19,11 @@ Surface syntax → PreTerm → Elaboration → Core Term → (usage check) → N
 2. **Elaboration** (`elab.nim`): bidirectional type checking (`inferTm`,
    `checkTm`) producing core `Term`s. Handles implicits, metavariables,
    unification, and conversion.
-3. **Core** (`eponym_init.nim`, eponym.nim): the ETT type theory — `Term` AST
-   (de Bruijn), evaluator (NbE-style with explicit environments), and
-   the core typechecker. eponym.nim is the finally-tagless alternative
-   encoding; `eponym_init.nim` is the initial encoding used by the elaborator.
-4. **Usage check** (`usage_check.nim`): post-elaboration pass enforcing
-   quantitative binder usage (Issue #64). Linear (`q1`) binders must be
+3. **Core and audit** (`eponym_init.nim`, `kernel_check.nim`): the QTT core
+   `Term` AST (de Bruijn), evaluator, and core checker; the independent kernel
+   checker audits elaborated terms and reduction rules.
+4. **Usage check** (`usage_check.nim`): quantitative binder usage checking
+   (Issue #66). Linear (`q1`) binders must be
    used exactly once; erased (`q0`) binders must not be used.
 5. **Embedding** (`eponym_mac.nim`, `eponym_embed.nim`): the `eponym"..."` and
    `eponymBlock` macros plus runtime support for calling elaborated
@@ -34,9 +33,9 @@ Surface syntax → PreTerm → Elaboration → Core Term → (usage check) → N
    `eponymBlock` supports `import "path.ep"` (Issue #131): Eponym-module
    imports resolved relative to the calling Nim file's directory, so
    embedded code shares the `lib/*.ep` prelude instead of redefining
-   `Nat`/`Vec`/etc. per file. At runtime the generated wrappers
-   evaluate through `eponym_embed.callValueFuncDir`, which resolves the same
-   imports and caches the runtime terms after first use.
+   `Nat`/`Vec`/etc. per file. Runtime wrappers use generated representation
+   code where supported, with interpreter-backed entry points retained for
+   dynamic `Value` access.
 
 ## Files
 
@@ -52,16 +51,16 @@ Surface syntax → PreTerm → Elaboration → Core Term → (usage check) → N
   #83); see "Debugging: the elaboration trace" below
 - `eponym_init.nim` — core `Term`, `tmPi`/`tmLam`/`tmLet` constructors,
   evaluator, `check`/`infer`/`areEqual`
+- `kernel_check.nim` — independent audit of elaborated terms and reductions
 - `abilities.nim` — ambient abilities (Frank-style), issue #177
 - `eponym_mac.nim` — `eponym`, `eponymBlock` macros
-- `eponym_embed.nim` — runtime: definition cache, `callIntFunc`
+- `eponym_embed.nim` — runtime wrappers and binding-aware evaluation
+- `codegen.nim`, `derive_repr.nim` — compiled runtime code and representations
 - `sha256.nim`, `shed_state_dag.nim` — canonical shed state identifiers and
   Merkle node cache used by the LSP. These are production package modules;
   experimental probes remain under `src/experimental/`.
 - `egraph.nim` — e-graph conversion cache (Experiment 10)
 - `lsp.nim` — language server (Experiment 7)
-- `heap.nim` — heap for the evaluator
-- `qtt_proto.nim` — standalone QTT prototype (Issue #64 experiment)
 - `usage_check.nim` — linear/erased usage verification (Issue #64)
 
 ## Debugging: the elaboration trace (Issue #83)

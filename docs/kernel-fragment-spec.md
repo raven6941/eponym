@@ -108,8 +108,10 @@ suite.
 
 ## Current status (v2)
 
-41 files, 87 definitions PASS, 0 SKIP (out of kernel fragment),
-0 DISAGREE, 15 negative tests rejected as expected. The v1 skips
+81 files, 174 definitions PASS, 0 SKIP (out of kernel fragment),
+0 DISAGREE, 31 negative tests rejected as expected, as last checked with
+the audit command recorded in `.agents/skills/verifier-assurance/SKILL.md`.
+The v1 skips
 (24 eliminator-iota, 8 primop/nat-literal) are all genuinely audited
 now. No iota rule in the corpus failed the motive check.
 

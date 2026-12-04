@@ -262,11 +262,10 @@ elaborator and an embedded Nim library:
 
 Eponym includes a Language Server Protocol (LSP) server and a [VS Code
 extension](https://marketplace.visualstudio.com/items?itemName=raven6941.eponym-sheds) for interactive development with sheds. The extension shows each
-goal with its context in an inline 2D view, and provides seven commands
-in all: four checked proof actions — introduce a goal binder, refine,
-case-split, and give — that create client-selected proof-state branches,
-and three view commands for showing, expanding, and collapsing the shed
-layout. Undo selects a known prior
+goal with its context in an inline 2D view, and provides seven checked proof
+actions — Intro, Construct, Apply, Rewrite, Refine, Give, and Case-split —
+plus three commands for viewing and arranging the shed layout. These actions
+create checker-validated proof-state branches. Undo selects a known prior
 state immediately; save the chosen source projection to persist it and refresh
 the sidecar.
 

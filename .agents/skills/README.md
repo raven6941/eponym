@@ -11,7 +11,8 @@ agent working in this repo makes the same decisions the same way.
 | `issue-scoping` | Filing, splitting, and closing issues: technique-proving experiments (narrow scope is correct) vs feature changes (must be comprehensive over the claimed surface). |
 | `pr-merge-discipline` | Issue claims, worktrees, squash PRs, the CI matrix and merge gate, review conduct. |
 | `benchmarking-discipline` | Fair baselines, first-measurement skepticism, profiling surprising results. |
-| `capability-completeness` | "Done" = described + documented + demonstrated; the docs-codegen sync rule. |
+| `capability-completeness` | "Done" = described + documented + demonstrated; same-change sync across user docs, limitations, trust, architecture, and release notes. |
+| `verifier-assurance` | When changing verification tooling, keep claims scoped and prove the checker/harness detects representative defects. |
 | `mistake-retrospectives` | When work (yours or another agent's) turns out to have been a mistake — mis-scoped, a hidden limiting decision, a false claim — deciding whether it is a repeatable pattern and turning it into a skill change via PR. |
 
 To use them, point your agent harness at this directory (or copy /
