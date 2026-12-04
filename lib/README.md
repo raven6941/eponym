@@ -54,6 +54,9 @@ chain. `tests/run_examples.nim` elaborates every file with
   output occurs only when a checked runtime wrapper executes.
 - **list.ep** — `List`, `map`/`append`/`length`; lemmas `mapId`,
   `mapComp` (fusion), `appendAssoc`, `appendNilR`, `lengthAppend`.
+- **reverse.ep** — quadratic specification `reverse`, accumulator
+  implementation `revAcc`, and checked induction proofs
+  `revAccCorrect`/`revAccNil`.
 - **nat_lemmas.ep** — `addZeroR`/`addSucR` (induction), `addComm`/`addAssoc`
   (`by arith`, #41), `mulZeroR`, plus the computational check
   `twoPlusTwoIsFour` (`by refl` — `add 2 2` really computes to `4`).
