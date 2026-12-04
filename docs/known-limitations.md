@@ -215,6 +215,12 @@ The (B) proof is large enough that elaboration needs raised VM fuel:
 knobs, not a proof shortcut: elaboration and the QTT usage check still run
 to completion.
 
+In VS Code, hover `lemmaB` and `varianceIdentity` in the embedded test to see
+their checked types, `compileTimeOnly` status, and the transitive postulates
+reachable from each checked term. The inventory follows imported checked
+definitions and excludes postulates that the theorem does not use. It names
+assumptions; it does not prove the postulates or the host Float operations.
+
 ## Checked definitions need a runtime path
 
 When strict codegen rejects a checked definition, the diagnostic now explains

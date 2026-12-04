@@ -1002,19 +1002,23 @@ proc definitionTrustLines*(d: ElabDef, globals: Globals, allDefs: seq[ElabDef],
   definitionTrustLinesWithGraph(d, globals, graph, declaredPostulates,
     postulateTrust, runtimeTypes, trustedPairs, trustedRecords)
 
-proc reachablePostulateDependencies*(d: ElabDef, globals: Globals,
-                                    allDefs: seq[ElabDef]): seq[string] =
+proc reachablePostulateDependenciesWithGraph*(d: ElabDef, globals: Globals,
+    graph: DefinitionDependencyGraph): seq[string] =
   ## Names of term-level postulates reachable from a checked definition.
-  ## This is the editor-facing subset of `definitionTrustLines`: an LSP
-  ## query has no enclosing Nim block's host bindings, so it can report the
-  ## dependency names without inventing binding or runtime-mapping details.
-  let graph = buildDefinitionDependencyGraph(globals, allDefs)
+  ## Reuse the macro's checked call graph when projecting reports for every
+  ## local definition in an eponymBlock.
   let via = reachableDependencyPaths(d, graph)
   for name in via.keys:
     if name notin globals or not globals[name].isPostulate: continue
     if isTypeFormerTy(globals[name].ty): continue
     result.add(name)
   result.sort()
+
+proc reachablePostulateDependencies*(d: ElabDef, globals: Globals,
+                                    allDefs: seq[ElabDef]): seq[string] =
+  ## Compatibility helper for a one-off query such as standalone `.ep` hover.
+  let graph = buildDefinitionDependencyGraph(globals, allDefs)
+  reachablePostulateDependenciesWithGraph(d, globals, graph)
 
 proc collectRuntimeRefIds(t: Term, acc: var Table[int, bool]) =
   ## Collect every `tR` refId occurring in a *runtime term position* of an

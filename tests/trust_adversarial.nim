@@ -66,6 +66,9 @@ proc runChecks(): bool {.compileTime.} =
   result = check("channel 1: imported postulate is reported as cross-block",
     trustFor(imported, "g", initHashSet[string](), boundTrust, @[]),
     @[externalLine], @[]) and result
+  result = check("channel 1: assumption inventory follows an imported definition",
+    reachablePostulateDependencies(findDef(imported.defs, "g"),
+      imported.globals, imported.allDefs), @["p"], @[]) and result
   # Realistic variant: B has no binding info at all; the external line must
   # still appear (the postulate is reachable, so silence would be a lie).
   result = check("channel 1: realistic empty bindings still report p",

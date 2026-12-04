@@ -1248,6 +1248,17 @@ proc checkedDefinitionSourceLoc(body: NimNode, name: string):
       if info.line > 0:
         return (info.line, max(1, info.column + 1))
 
+proc checkedPostulateSourceLoc(body: NimNode, name: string): string =
+  ## Local postulate declarations retain a Nim source location. Imported
+  ## Eponym declarations are read from `.ep` files and are not Nim AST nodes;
+  ## keep their names visible without inventing a host-file location.
+  for st in body:
+    if st.kind == nnkCall and st.len >= 2 and $st[0] == "postulate" and
+        $st[1] == name:
+      let info = st.lineInfoObj
+      if info.line > 0:
+        return extractFilename(info.filename) & ":" & $info.line
+
 proc diagnosticSourceLoc(n: NimNode): DiagnosticSourceLoc =
   ## The string form puts each checked definition on one line. Prefer the
   ## source location of its final body expression so elaboration errors point
@@ -5842,10 +5853,36 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     let trustLines = definitionTrustLinesWithGraph(d, checkedGlobals,
       dependencyGraph, declaredPostulateNames(body), postulateTrust, runtimeTypes,
       trustedRuntimePairs, trustedRuntimeRecords)
+    let assumptions = reachablePostulateDependenciesWithGraph(d,
+      checkedGlobals, dependencyGraph)
+    var checkedReport = boundaryPreviewReport(d, checkedGlobals, baseDir, src,
+      runtimeTypes, entry.tier, entry.reason, allDefs, trustLines)
+    let compileTimeOnlyStatus =
+      if d.name in compileTimeOnlyNames:
+        "explicitly marked compileTimeOnly"
+      elif d.name in compileTimeOnlyDefs:
+        "compileTimeOnly (" & compileTimeOnlyDefs[d.name] & ")"
+      else:
+        "not marked compileTimeOnly"
+    checkedReport.add("Checked status:\n  " & compileTimeOnlyStatus & "\n")
+    checkedReport.add("Checked term assumptions (reachable postulates):\n")
+    if assumptions.len == 0:
+      checkedReport.add("  none\n")
+    else:
+      for assumption in assumptions:
+        let sourceLoc = checkedPostulateSourceLoc(body, assumption)
+        checkedReport.add("  " & assumption)
+        if sourceLoc.len > 0:
+          checkedReport.add(" (" & sourceLoc & ")")
+        checkedReport.add("\n")
+    checkedReport.add("These are assumptions used by the checked term; the " &
+      "Trust section above describes host bindings and runtime mappings.\n")
+    checkedReport.add("Local postulates include their Nim source line. " &
+      "Imported postulates are named without a location because `.ep` " &
+      "declaration positions are not retained in this macro metadata.\n")
     definitionHovers.add(DefinitionHoverInfo(name: d.name,
       nimLine: sourceLoc.line, nimCol: sourceLoc.col,
-      report: boundaryPreviewReport(d, checkedGlobals, baseDir, src,
-        runtimeTypes, entry.tier, entry.reason, allDefs, trustLines)))
+      report: checkedReport))
   if definitionHovers.len > 0:
     writeShedSidecar(nimFile, sheds, "", definitionHovers)
 

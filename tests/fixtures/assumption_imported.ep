@@ -1,0 +1,3 @@
+# Imported term postulate used by an embedded checked theorem in the test.
+postulate(Int, Univ)
+postulate(importedAxiom, Int)

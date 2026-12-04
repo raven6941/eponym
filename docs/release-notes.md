@@ -25,8 +25,9 @@ describe what is in the tree.
   branchable proof states.
 - Definition hover in VS Code: standalone `.ep` files show the checked type
   and reachable postulates; saved Nim `eponymBlock` definitions show the
-  actual generated signature, checks, and trust boundaries from compile-time
-  metadata.
+  actual generated signature, checks, host trust boundaries, reachable
+  postulates used by the checked term, and `compileTimeOnly` status from
+  compile-time metadata.
 - LSP first-use setup: with no explicit server path, the extension
   discovers Eponym sources from a checkout or a nimble-installed
   package and builds the server into global storage; sidecar

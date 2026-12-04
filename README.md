@@ -273,7 +273,9 @@ In standalone `.ep` files, hovering a checked definition name shows its
 Eponym type and reachable term-level postulate dependencies. In Nim files,
 hovering a checked declaration shows the generated Nim signature, checks, and
 trust boundaries from its enclosing `eponymBlock` when its metadata sidecar
-is available.
+is available. The same report lists reachable postulates used by the checked
+term and whether the definition is marked `compileTimeOnly`; the list is
+derived from checked dependencies and omits unrelated block postulates.
 
 - Try the [shed walkthrough](examples/embedded/sheds_walkthrough.nim) for
   guided examples of the editor actions.
