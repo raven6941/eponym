@@ -128,11 +128,13 @@ agent names the file and no new file format is introduced. The result returns
 `proc` or `lemma` (both use the existing `proc` surface declaration), and an
 omitted term proposes `_`.
 
-`replay {artifact,baseDir?}` re-elaborates every distinct cited `.ep` file.
-Relative paths resolve against `baseDir` (default: current working directory).
-A per-procedure checking entry point does not yet exist, so whole-file
-re-elaboration is the specified fallback. Replay currently accepts the
-artifact form; replay from a state ID and transition list remains future work.
+`replay {artifact,baseDir?}` walks parent and trans-step dependencies before
+re-elaborating each distinct cited `.ep` file in first-use order. It checks
+that cited procedures exist in their file. Relative paths resolve against
+`baseDir` (default: current working directory). A per-procedure checking
+entry point does not yet exist, so whole-file re-elaboration is the fallback.
+Replay currently accepts the artifact form; replay from a state ID and
+transition list remains future work.
 
 A `RefinementStep` node will become content-addressed in the shed-state DAG in
 the same way as a shed transition (see `docs/refinement-artifact.md`).
