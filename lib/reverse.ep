@@ -1,0 +1,55 @@
+# Eponym common library: list reversal by checked calculation (issue #583).
+#
+# Quadratic `reverse` is the specification; linear `revAcc` is the
+# derived program, proved equal to `reverse xs ++ acc` by induction
+# (motive: a Pi type over the accumulator). Specializing the accumulator
+# to `nil` gives `revAcc xs [] = reverse xs` with no new axioms:
+# every step is `refl` (definitional), `cong`, `trans` (`calc2`), or
+# the already-proved `appendAssoc` / `appendNilR` from `list.ep`.
+import "nat.ep"
+import "list.ep"
+import "calc.ep"
+
+proc reverse (A : Univ) (xs : List A) : List A =
+  listElim A (lam(u: List A) => List A)
+           (nil A)
+           (lam(x: A) => lam(tl: List A) => lam(ih: List A) =>
+             append A ih (cons A x (nil A)))
+           xs
+
+# Accumulator version: the eliminator motive is a function type, so the
+# recursive call receives the extended accumulator.
+proc revAcc (A : Univ) (xs : List A) (acc : List A) : List A =
+  listElim A (lam(u: List A) => List A -> List A)
+           (lam(a: List A) => a)
+           (lam(x: A) => lam(tl: List A) => lam(ih: List A -> List A) =>
+             lam(a: List A) => ih (cons A x a))
+           xs acc
+
+proc revAccCorrect (A : Univ) (xs : List A)
+    : Pi(acc: List A, Eq (List A) (revAcc A xs acc)
+                             (append A (reverse A xs) acc)) =
+  listElim A
+           (lam(u: List A) => Pi(acc: List A, Eq (List A) (revAcc A u acc)
+                                                     (append A (reverse A u) acc)))
+           (lam(acc: List A) => refl (List A) acc)
+           (lam(x: A) => lam(tl: List A) =>
+             lam(ih: Pi(acc: List A, Eq (List A) (revAcc A tl acc)
+                                                  (append A (reverse A tl) acc))) =>
+             lam(acc: List A) =>
+               calc2 (List A)
+                 (revAcc A (cons A x tl) acc)
+                 (append A (reverse A tl) (cons A x acc))
+                 (append A (reverse A (cons A x tl)) acc)
+                 (ih (cons A x acc))
+                 (appendAssoc A (reverse A tl) (cons A x (nil A)) acc))
+           xs
+
+proc revAccNil (A : Univ) (xs : List A)
+    : Eq (List A) (revAcc A xs (nil A)) (reverse A xs) =
+  calc2 (List A)
+        (revAcc A xs (nil A))
+        (append A (reverse A xs) (nil A))
+        (reverse A xs)
+        (revAccCorrect A xs (nil A))
+        (appendNilR A (reverse A xs))

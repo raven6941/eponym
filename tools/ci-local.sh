@@ -205,6 +205,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_convex_opt_vec_runtime.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_logistic_lbfgs.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_paxos_session_runtime.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_borrow_runtime.nim"
+# Checked list reversal by calculation, runtime scaling separation (#602, #583)
+run_step nim c -r $NC --hints:off $P "tests/test_reversal.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_nat_binding_identity.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_nat_to_int.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_int_to_nat.nim"
