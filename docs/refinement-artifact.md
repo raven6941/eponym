@@ -1,7 +1,8 @@
 # Proof-preserving refinement as a first-class artifact
 
-Issue #584. Status: design v1 + worked example + validator (this run);
-the shed-DAG integration and the `.ep` projection emitter are follow-ups.
+Issue #584. Status: schema v1.1 and emitter implementation are staged here;
+the supplied reversal artifact remains v1 until its invalid generalization
+step is given a sound proof shape.
 
 ## What a refinement is
 
@@ -21,13 +22,13 @@ No new core type theory is needed for v1: every justification kind
 below already exists in the checker or the library (`calc.ep`,
 `list.ep`, `lib/reverse.ep` from #583).
 
-## Artifact format (v1, `eponym.refinement/v1`)
+## Artifact format (v1.1, `eponym.refinement/v1.1`)
 
 A refinement artifact is one JSON file:
 
 ```json
 {
-  "schema": "eponym.refinement/v1",
+  "schema": "eponym.refinement/v1.1",
   "program": "reversal",
   "spec": {"file": "lib/reverse.ep", "proc": "reverse"},
   "nodes": [ ... ],
@@ -40,7 +41,7 @@ A node is one of:
 | kind | fields | meaning |
 | --- | --- | --- |
 | `spec` | `term`, `file` | the specification term; the single root |
-| `step` | `parent`, `from`, `to`, `justification`, `status` | one justified rewrite |
+| `step` | `parent`, `from`, `to`, `telescope`, `toType`, `justification`, `status` | one justified rewrite; `telescope` is an array of `{name, type}` binders in scope for the terms and `toType` is the type of `to` under those binders |
 | `branch` | `parent`, `note` | an alternative derivation sharing the prefix (a second `step` with the same `parent` is a branch; no separate kind is needed in v1) |
 
 `parent` is the previous node's `id`; the nodes form a DAG (a tree in
@@ -57,8 +58,8 @@ records which direction the cited proc proves in its note.
 | `refl` | — | definitional equality; no lemma |
 | `cong` | `ref` | congruence; `ref` names the congruence lemma/proc |
 | `trans` | `steps` | a calc chain; `steps` lists the step ids it composes (`calc2`/`calc3`/`calc4` in `lib/calc.ep`) |
-| `lemma` | `file`, `proc` | an already-proved proc, e.g. `appendAssoc` in `lib/list.ep` |
-| `induction` | `file`, `proc`, `eliminator`, `motive` | eliminator application with an explicit motive — the #583 pattern (`listElim` with a Pi motive over the accumulator) |
+| `lemma` | `file`, `proc`, optional `args`, optional `direction` | an already-proved proc; `args` instantiate its binders in order and `direction` is `fwd` (default) or `sym` |
+| `induction` | `file`, `proc`, `eliminator`, `motive`, optional `args`, optional `direction` | eliminator application with an explicit motive — the #583 pattern (`listElim` with a Pi motive over the accumulator) |
 | `shed` | `goalId` | backward step: introduces a goal; the node is speculative until the shed is filled |
 
 `file`/`proc` references are checked by the validator: the named proc
@@ -94,12 +95,15 @@ follow-up (it needs the per-proc checking entry point #585 will use).
 ### Projection
 
 `projection` names the final executable term and the proc proving it
-equal to the spec (`revAcc` / `revAccNil`). Projecting is extraction,
-not re-proof: emit the `term` proc as the program and keep the `proof`
-proc as its certificate. The `.ep` projection emitter (generate the
-term proc from the artifact instead of hand-writing it) is a follow-up;
-v1 artifacts are written against already-existing `.ep` procs, so the
-projection is a pointer, not a generator.
+equal to the spec (`revAcc` / `revAccNil`). The v1.1 emitter generates
+one `<step-id>_term` definition and one `<step-id>_eq` certificate per
+step, then emits the final derived term. It imports every file cited by
+a step or justification, but does not import a file merely to re-define
+an emitted proc. Generated terms are elaborated by the normal `.ep`
+checker; the emitter never interprets or weakens proofs.
+
+v1 artifacts remain valid under the validator, but cannot be emitted
+because they lack the v1.1 telescope and result type.
 
 ## Relation to sheds and proof state
 
@@ -119,12 +123,11 @@ to do with a refinement.
 
 ## Worked example
 
-`examples/refinement-reversal.json` records the #583 reversal
+`examples/refinement-reversal.json` (currently v1 for compatibility) records the #583 reversal
 derivation in this format: spec `reverse`, generalization over the
 accumulator (`appendNilR`), the induction step (`revAccCorrect`,
 `listElim` with a Pi motive), and the projection to `revAcc` certified
-by `revAccNil` — the projection's proof is the specialization to the
-`nil` accumulator, so no separate specialization node is needed. Validate it with:
+by `revAccNil`. Validate it with:
 
 ```
 nim c -r tools/check_refinement_artifact.nim examples/refinement-reversal.json
@@ -148,7 +151,6 @@ nim c -r tools/check_refinement_artifact.nim examples/refinement-reversal.json
   it builds a refinement interactively — including the replay command.
 - Shed-DAG `RefinementStep` node kind; artifact root as a proof-state
   root.
-- `.ep` projection emitter: generate the term proc from the artifact.
 - Per-step elaboration cost: #591 measures whether interactive
   per-step checking is feasible; if a step is too expensive to check
   on demand, large justified steps (one lemma proc per step, #567
