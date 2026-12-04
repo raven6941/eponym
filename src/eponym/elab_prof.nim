@@ -74,6 +74,11 @@ when ElabProfile:
   var evalRepeats*: int
   var evalNanos*: int64
   var evalRepeatNanos*: int64
+  var evalEmptyEnv*: int
+  var evalNonEmptyEnv*: int
+  var evalRepeatEmptyEnv*: int
+  var evalRepeatNonEmptyEnv*: int
+  var evalRepeatEqualEnv*: int
   var convEvalDepth: int
   var convDefinedUnfolds*: int
   var convHeadMismatchUnfolds*: int
@@ -85,12 +90,16 @@ when ElabProfile:
 
   proc termIdentity(t: pointer): uint = cast[uint](t)
 
-  proc profileEvalEnter*(t: pointer): EvalToken =
+  proc profileEvalEnter*(t: pointer, envLen = 0, bindingsLen = 0): EvalToken =
     let key = termIdentity(t)
     let prior = evalSeen.getOrDefault(key, 0)
     evalSeen[key] = prior + 1
     inc evalCalls
-    if prior > 0: inc evalRepeats
+    if envLen == 0: inc evalEmptyEnv else: inc evalNonEmptyEnv
+    if prior > 0:
+      inc evalRepeats
+      if envLen == 0: inc evalRepeatEmptyEnv else: inc evalRepeatNonEmptyEnv
+      if envLen == 0 and bindingsLen == 0: inc evalRepeatEqualEnv
     EvalToken(started: getMonoTime(), repeated: prior > 0)
 
   proc profileEvalLeave*(t: pointer, token: EvalToken) =
@@ -111,7 +120,10 @@ when ElabProfile:
     let repeatPct = if evalCalls > 0: 100.0 * evalRepeats.float / evalCalls.float else: 0.0
     let timePct = if evalNanos > 0: 100.0 * evalRepeatNanos.float / evalNanos.float else: 0.0
     "eval identity: " & $evalCalls & " calls, " & $evalRepeats &
-      " repeats (" & $repeatPct & "%), repeat time " & $timePct & "%"
+      " repeats (" & $repeatPct & "%), repeat time " & $timePct & "%" &
+      "; env empty/nonempty " & $evalEmptyEnv & "/" & $evalNonEmptyEnv &
+      "; repeated empty/nonempty " & $evalRepeatEmptyEnv & "/" &
+      $evalRepeatNonEmptyEnv & "; repeated empty+no-bindings " & $evalRepeatEqualEnv
 
   proc report599Conv*(): string =
     "conversion defined-constant unfolds: " & $convDefinedUnfolds &
@@ -124,6 +136,11 @@ when ElabProfile:
     evalRepeats = 0
     evalNanos = 0
     evalRepeatNanos = 0
+    evalEmptyEnv = 0
+    evalNonEmptyEnv = 0
+    evalRepeatEmptyEnv = 0
+    evalRepeatNonEmptyEnv = 0
+    evalRepeatEqualEnv = 0
     convEvalDepth = 0
     convDefinedUnfolds = 0
     convHeadMismatchUnfolds = 0

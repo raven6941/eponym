@@ -185,6 +185,43 @@ type
     syn*: Term   # the syntax, glued (§6.6) -- makes instantiation easy
     whnf*: Whnf
 
+const WhnfMemo* {.booldefine.} = false
+
+when WhnfMemo:
+  var whnfMemo = initTable[uint, Value]()
+  var whnfMemoHits*: int
+  var whnfMemoMisses*: int
+
+proc resetWhnfMemo*() =
+  when WhnfMemo:
+    whnfMemo = initTable[uint, Value]()
+    whnfMemoHits = 0
+    whnfMemoMisses = 0
+
+proc invalidateWhnfMemo*() =
+  when WhnfMemo: whnfMemo.clear()
+
+proc whnfMemoEntries*(): int =
+  when WhnfMemo: whnfMemo.len else: 0
+
+proc whnfMemoBytesEstimate*(): int =
+  whnfMemoEntries() * (sizeof(uint) + 2 * sizeof(pointer))
+
+proc whnfMemoSafeTerm(t: Term): bool =
+  ## Only immutable, reference-free syntax is stable across elaboration.
+  if t.isNil: return true
+  case t.kind
+  of tR, tV, tMeta: false
+  of tPi, tSi, tLam: whnfMemoSafeTerm(t.dom) and whnfMemoSafeTerm(t.scope.bdy)
+  of tPair: whnfMemoSafeTerm(t.pFst) and whnfMemoSafeTerm(t.pSnd) and
+            whnfMemoSafeTerm(t.pScope.bdy)
+  of tApp: whnfMemoSafeTerm(t.fn) and whnfMemoSafeTerm(t.arg)
+  of tFst, tSnd, tAbsurd: whnfMemoSafeTerm(t.sub)
+  of tLet: whnfMemoSafeTerm(t.letVal) and whnfMemoSafeTerm(t.letTy) and
+           whnfMemoSafeTerm(t.letScope.bdy)
+  of tPrim: whnfMemoSafeTerm(t.primTy)
+  else: true
+
 ## --- constructors ------------------------------------------------------------
 
 proc mkR(id: int, typ: Value, isDefn: bool, dval: Value): Term =
@@ -494,6 +531,7 @@ proc attachRedCase*(elim: Term, ctorId: int, tmpl: Term, nParams = 0,
     w.rule.nParams = nParams
   elif w.rule.nParams != nParams:
     raise newException(ValueError, "inconsistent param count in reduction rules")
+  invalidateWhnfMemo()
 
 proc markRedCasesComplete*(elim: Term, ctorIds: openArray[int]) =
   ## Mark an eliminator generated from a complete `data` declaration after
@@ -510,6 +548,7 @@ proc markRedCasesComplete*(elim: Term, ctorIds: openArray[int]) =
     w.rule.completeCases[id] = true
     w.rule.caseRecursiveFields[id] = @[]
     w.rule.caseRecursiveSupported[id] = true
+  invalidateWhnfMemo()
 
 proc redRuleCaseArities*(elim: Term): Table[int, int] =
   let w = elim.refVal.whnf
@@ -527,6 +566,7 @@ proc setRedCaseRecursiveFields*(elim: Term, ctorId: int,
     raise newException(ValueError, "unknown complete constructor case")
   w.rule.caseRecursiveFields[ctorId] = @fieldPositions
   w.rule.caseRecursiveSupported[ctorId] = supported
+  invalidateWhnfMemo()
 
 proc redRuleCaseRecursiveFields*(elim: Term, ctorId: int): seq[int] =
   let w = elim.refVal.whnf
@@ -947,8 +987,18 @@ proc evalWithBindings*(t: Term, env: seq[Value],
   ## remain rigid neutral references.
   profilePhase(epEval):
     when ElabProfile:
-      let evalStarted = profileEvalEnter(cast[pointer](t))
+      let evalStarted = profileEvalEnter(cast[pointer](t), env.len, bindings.len)
       defer: profileEvalLeave(cast[pointer](t), evalStarted)
+    when WhnfMemo:
+      if env.len == 0 and bindings.len == 0 and whnfMemoSafeTerm(t):
+        let key = cast[uint](t)
+        if key in whnfMemo:
+          inc whnfMemoHits
+          return whnfMemo[key]
+        inc whnfMemoMisses
+        let v = Value(syn: substEnv(t, env, 0), whnf: evalWhnf(t, env, bindings))
+        whnfMemo[key] = v
+        return v
     Value(syn: substEnv(t, env, 0), whnf: evalWhnf(t, env, bindings))
 
 ## --- smart value constructors (§6.5) ------------------------------------------

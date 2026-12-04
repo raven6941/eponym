@@ -5248,6 +5248,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         let rNode = checkedGlobals[d.name].tm
         rNode.refIsDefn = true
         rNode.refVal = tmV
+        invalidateWhnfMemo()
       else:
         let dtm = newDefRef(supply, tyV, tmV)
         checkedGlobals[d.name] = GEntry(tm: dtm, ty: d.tyTm, peg: nil)

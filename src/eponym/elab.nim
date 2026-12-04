@@ -4795,6 +4795,7 @@ proc elabMutualDecl(cds: seq[ClausesDef], blocLoc: Loc, globals: var Globals,
     rNode.refTyp = tyV2
     rNode.refIsDefn = true
     rNode.refVal = tmV
+    invalidateWhnfMemo()
     globals[sdef.name] = GEntry(tm: rNode, ty: tyT2, peg: ab)
     result.add(ElabDef(name: sdef.name, tyTm: tyT2, tmTm: tmT, loc: sdef.loc))
 
@@ -4988,6 +4989,7 @@ type
       ## that `elabFile`'s return value omits as "imported".
 
 proc initModuleDriver*(handlers: seq[ConvHandler] = @[]): ModuleDriver =
+  resetWhnfMemo()
   result.ms = initMetaStore()  # includes fresh convCache (Experiment 10)
   for h in handlers: result.ms.convHandlers.add(h)
   result.globals = initTable[string, GEntry]()
