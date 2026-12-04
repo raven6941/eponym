@@ -552,9 +552,15 @@ proc cgAppChain(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
         # closure over the missing arguments (an ordinary vHostFunc value).
         return cgElimClosure(ctx, r, head.refId, appArgs, env, bnd)
       if appArgs.len > r.nargs:
-        raise newException(CgUnsupported,
-          "eliminator '" & r.name & "' applied to " & $appArgs.len &
-          " args, needs " & $r.nargs & " (over-application is outside the fragment)")
+        var baseArgs: seq[NimNode] = @[]
+        for i in 0 ..< r.nargs:
+          baseArgs.add(cg(ctx, appArgs[i], env, bnd))
+        var acc = newCall(ident(elimProcName(r.name)), bracketOf(baseArgs), bnd)
+        for i in r.nargs ..< appArgs.len:
+          acc = newCall(bindSym"vCompiledAppWithBindings", acc,
+            cg(ctx, appArgs[i], env, bnd), bnd)
+        ctx.usedElims[head.refId] = true
+        return acc
       ctx.usedElims[head.refId] = true
       var argCodes: seq[NimNode] = @[]
       for a in appArgs:
@@ -2229,7 +2235,7 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
       defsByRefId[globals[d.name].tm.refId] = d
   # Representability of each definition's type.
   var typeUnrep = initTable[string, string]()  # def name -> reason
-  for d in localDefs:
+  for d in allDefs:
     if d.name in globals and not globals[d.name].tm.isNil and
         globals[d.name].tm.kind == tR and globals[d.name].tm.refIsDefn:
       try:
@@ -2264,7 +2270,7 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
         globals[name].tm.kind != tR:
       raise newException(CgUnsupported,
         "compileTimeOnly names no checked definition: " & name)
-  for d in localDefs:
+  for d in allDefs:
     if d.name in explicitCompileTimeOnly: continue
     if ctx.isInlineGenericDef(d):
       # An abstract generic helper can disappear only when a representable
@@ -2407,6 +2413,7 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
   if cur.isNil:
     raise newException(CgUnsupported, "nil closure body")
   result = newProc(params = formal,
+    pragmas = newTree(nnkPragma, ident"closure"),
     body = newStmtList(newTree(nnkReturnStmt, cgRepr(ctx, cur, innerEnv))))
 
 proc cgReprArg(ctx: var CodegenCtx, t: Term,
@@ -2451,6 +2458,12 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         # Issue #407 slice 2: a partially-applied eliminator eta-expands
         # into a typed closure proc instead of falling back.
         return cgReprElimClosure(ctx, rh, appArgs, env)
+      if appArgs.len > rh.nargs:
+        let elimCode = cgReprElim(ctx, rh, appArgs[0 ..< rh.nargs], env)
+        var acc = elimCode
+        for i in rh.nargs ..< appArgs.len:
+          acc = newCall(acc, cgReprArg(ctx, appArgs[i], env))
+        return acc
       return cgReprElim(ctx, rh, appArgs, env)
     if rh.kind == cgkCtor:
       return cgReprCtor(ctx, rh, appArgs, env)
@@ -2965,6 +2978,7 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let elemRt = ctx.checkSeqElemArg(appArgs, "listElim")
   let elemType = nimReprType(elemRt)
   ctx.checkMotiveKind(r, appArgs, 1)
+  let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[1]))
   let consLam = appArgs[3]
   if consLam.kind != tLam or consLam.scope.bdy.kind != tLam or
       consLam.scope.bdy.scope.bdy.kind != tLam:
@@ -2975,7 +2989,11 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   if consLam.dom.isNil or not sameReprType(ctx.reprTypeOf(consLam.dom), elemRt):
     raise newException(CgUnsupported,
       "listElim element domain outside the scalar representation fragment")
-  let nilCode = cgRepr(ctx, appArgs[2], env)
+  let nilCode =
+    if resultRt.kind == repFunc:
+      cgReprClosure(ctx, appArgs[2], env, resultRt)
+    else:
+      cgRepr(ctx, appArgs[2], env)
   let xsCode = cgRepr(ctx, appArgs[4], env)
   let xsSym = genSym(nskLet, "cgListXs")
   let accSym = genSym(nskVar, "cgListAcc")
@@ -3002,8 +3020,12 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     else:
       # de Bruijn: V0 = ih (innermost), V1 = tl, V2 = x; env
       # innermost-first.
-      let bodyCode = cgRepr(ctx, ihLam.scope.bdy,
-        @[accSym, tlSym, xSym] & env)
+      let bodyCode =
+        if resultRt.kind == repFunc:
+          cgReprClosure(ctx, ihLam.scope.bdy,
+            @[accSym, tlSym, xSym] & env, resultRt)
+        else:
+          cgRepr(ctx, ihLam.scope.bdy, @[accSym, tlSym, xSym] & env)
       var stmts = newStmtList()
       stmts.add(newLetStmt(xsSym, xsCode))
       stmts.add(newVarStmt(accSym, nilCode))

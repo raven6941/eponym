@@ -3,7 +3,7 @@
 ## The proof definitions are elaborated and checked at compile time.  The two
 ## computational definitions are also emitted as ordinary Nim and exercised
 ## through typed runtime wrappers below.
-import std/[monotimes, sequtils, times]
+import std/[algorithm, monotimes, sequtils, strutils, times]
 import eponym_mac
 
 eponymBlock:
