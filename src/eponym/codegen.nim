@@ -2573,7 +2573,8 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
           if not adapter.isTypeBinder[i]:
             call.add(cgReprArg(ctx, appArgs[i], env))
         return call
-    if rh.kind in {cgkDefn, cgkPostulate} and head.refId in ctx.reprProcs:
+    if rh.kind in {cgkDefn, cgkPostulate} and head.refId in ctx.reprProcs and
+        head.refId notin ctx.inlineGenericDefs:
       # Issue #401: a bound postulate with an emitted forwarder (see
       # `compilePostulateProcRepr`) is called directly, like a compiled
       # definition. A postulate without a forwarder stays outside the
