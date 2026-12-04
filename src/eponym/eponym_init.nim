@@ -648,6 +648,12 @@ proc substEnv(t: Term, env: seq[Value], depth: int): Term =
   when ElabProfile:
     let substT0 = profileSubstEnter(env.len == 0)
     defer: profileSubstLeave(substT0)
+  if env.len == 0:
+    # With an empty environment no substitution can occur (bound variables
+    # are returned as-is; a free variable would index out of bounds, so
+    # none can exist). The walk below would only rebuild a structurally
+    # identical tree, so return the term itself.
+    return t
   case t.kind
   of tV:
     let j = t.idx
