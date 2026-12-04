@@ -1,11 +1,10 @@
 # Eponym — Project Plan and Architecture
 
 > **Maintenance contract:** this file lives on `main` and describes the
-> *expected* architecture — where the project is heading, not just where it
-> is. When a merged branch changes the architecture (new layer, new pipeline
-> stage, new core), update this file in the same merge. If reality drifts
-> from the plan, either change the plan or file an issue; never let them
-> silently diverge.
+> current architecture and roadmap. Update it in the same change when
+> architecture or project status changes. Historical experiments and
+> completed checklists must be labeled as such; active priorities belong in
+> the issue tracker and known limitations belong in `docs/known-limitations.md`.
 
 ## The idea
 
@@ -15,49 +14,42 @@ manager, or community to maintain and market. The dependent reasoning
 lives in library code; users get the safety through a normal-looking API
 without writing dependent types themselves.
 
-The thesis: twenty years of dependently-typed languages (Epigram, Agda,
-Idris) stalled on the adoption problem — each asked programmers to buy a
-whole new ecosystem. A library in a language people already use is a much
-easier sell. The target case is a session-type library: protocol
-violations rejected at compile time through plain `send`/`recv` calls
-(issue #28). The in-memory and TCP session examples already run checked
-sender/receiver roles through bound Nim postulates. The Paxos demo now runs its
-checked proposer and acceptor through bound TCP adapters. The single-variable
-DCP and vector logistic examples interpret their checked objectives at runtime.
-The borrow example calls its checked `borrowClient` through bound Nim
-postulates. The host objective interpreters, solver, and buffer adapter remain
-trusted Nim code; the embedding applicability plan tracks those boundary
-responsibilities and remaining gaps. Deliberate-embedding prior art:
+The thesis: embedding dependent reasoning in a language people already use
+can make selected guarantees available without requiring a separate
+ecosystem. Session types are a motivating use case: reject protocol
+violations at compile time while Nim libraries perform IO. The in-memory and
+TCP session examples run checked roles through bound Nim postulates, and the
+Paxos example runs checked proposer and acceptor roles through TCP adapters.
+Other examples demonstrate compile-time checking without a runtime execution
+path; see `docs/known-limitations.md` for the current boundary. Deliberate-
+embedding prior art:
 Turnstile/Turnstile+ (the architectural ancestor — dependent type systems as
 macros), SynQ, Liquid Haskell.
 
 ## Architecture overview
 
-The editor-side shed-state protocol follows the design in #449 and feasibility
-probe in #450. The VS Code implementation for #451 uses client-selected
-immutable state roots: the LSP answers hypothetical checked transitions,
-while local undo and branch selection stay in VS Code. The code, user guide,
-and embedded walkthrough are updated in this branch; manual Extension
-Development Host interaction remains the final demonstration before merge.
+The editor-side shed-state protocol uses client-selected immutable state
+roots: the LSP answers hypothetical checked transitions, while VS Code owns
+local undo and branch selection. Interactive editing actions and the
+walkthrough are implemented; see the editor guide and release notes for the
+supported actions.
 
-Three views of the same system: the **embedding pipeline** (what happens
-at compile time), the **layer stack** (dependency discipline), and the
-**Track C vision** (where the elaborator is heading).
+The following sections summarize the embedding pipeline, production boundary,
+and historical research directions. Current product gaps are listed in
+`docs/known-limitations.md`; active priorities belong in the issue tracker.
 
 ### 1. The embedding pipeline
 
 User code is ordinary Nim. Eponym surface syntax appears inside a macro;
 the macro elaborates it at compile time and splices ordinary Nim code
 back. The target is for proof terms and static evidence to have no runtime
-cost, with runtime values crossing an explicit typed boundary. Current
-wrappers support first-order `Int`/`Nat`, explicitly mapped opaque postulated
-types, and local clause-style definitions whose checked signatures can be
-reconstructed; unsupported signatures produce a compile-time diagnostic. The
-first runtime call re-elaborates the block
-and caches its checked terms and globals for subsequent calls. External
-postulates can be bound for unary Int, unary opaque, mixed Nat/opaque, and
-typed opaque adapters of arbitrary curried arity when every argument and
-result type has a runtime codec.
+cost, with runtime values crossing an explicit typed boundary. Runtime
+wrappers are generated only for supported representations and checked
+definitions. The strict compiled backend emits representation-level Nim code
+for its supported fragment; other definitions may be compile-time-only or use
+the interpreter-backed path where allowed. `requireCompiled()` can require
+the strict backend. See `docs/known-limitations.md` for current representation
+coverage, fallback behavior, and compile-time-only examples.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -67,17 +59,17 @@ result type has a runtime codec.
                            ▼
 ┌──────────────────────────────────────────────────────────────┐
 │  Surface syntax                                              │
-│  parse_surf.nim (string parser)  ·  mac_surf.nim (Nim AST)    │
+│  src/eponym/parse_surf.nim · eponymBlock Nim-AST translation │
 └──────────────────────────┬───────────────────────────────────┘
                            ▼
 ┌──────────────────────────────────────────────────────────────┐
 │  PreTerm — named preterm AST, the common interchange          │
-│  preterm.nim                                                 │
+│  src/eponym/preterm.nim                                      │
 └──────────────────────────┬───────────────────────────────────┘
                            ▼
 ┌──────────────────────────────────────────────────────────────┐
 │  Elaborator — bidirectional inferTm/checkTm                  │
-│  elab.nim                                                    │
+│  src/eponym/elab.nim                                         │
 │    · metavariables + Miller-pattern unification (unify.nim)   │
 │    · implicit insertion                                      │
 │    · conversion checking (not just unification)              │
@@ -86,21 +78,20 @@ result type has a runtime codec.
 │    · termination checking (issue #36)                        │
 │    · equality as overridable effect: handler stack,          │
 │      coreValid vs extending handlers (issue #41)             │
-│    · positivity checking (issue #33, planned)                │
-│    · constructor disjointness: noConfusion, noCycle (#80)    │
-│    · multi-file programs: `import` decls, ModuleDriver,     │
-│      elabCheckFile entry point (issue #49)                   │
+│    · strict positivity checking (issue #33)                  │
+│    · constructor disjointness: noConfusion, noCycle (#80)     │
+│    · multi-file imports and module elaboration               │
 └──────────────────────────┬───────────────────────────────────┘
                            ▼
 ┌──────────────────────────────────────────────────────────────┐
-│  QTT core — small trusted kernel, quantities in judgments    │
-│  eponym.nim (finally-tagless)  ·  eponym_init.nim (initial)   │
-│  postulate / elim / red declarations; wRed values            │
+│  QTT core — quantities in judgments; independent audit       │
+│  src/eponym/eponym_init.nim · kernel_check.nim               │
+│  postulate / elim / red declarations; validated reductions   │
 └──────────────────────────┬───────────────────────────────────┘
                            ▼
 ┌──────────────────────────────────────────────────────────────┐
-│  Ordinary Nim — residual code, compiled as usual              │
-│  eponym_mac.nim / eponym_embed.nim                           │
+│  Ordinary Nim — typed wrappers and generated code            │
+│  eponym_mac.nim / eponym_embed.nim / codegen.nim             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -111,78 +102,39 @@ elaborator does the work once.
 
 ### 2. The layer stack
 
-Three layers, strict dependency discipline — each independently useful,
-upper layers depend on lower ones, never the reverse. (See
-`docs/layers.md` for the full contract.)
+Production Eponym is maintained separately from experimental staging and
+relational research code. The production package must not depend on
+`src/experimental/`. (See `docs/layers.md` for the current boundary.)
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  Layer 3: Eponym — the dependently-typed language            │
-│  elab.nim, eponym.nim, eponym_init.nim, unify.nim,                │
-│  surface syntax, eponym_mac.nim, eponym_embed.nim,                │
-│  egraph.nim, lsp.nim                                              │
-│  May use Layers 1–2 for staging/relations, but the core       │
-│  must work without them.                                     │
-└──────────────────────────┬───────────────────────────────────┘
-                           │ uses (never depends on)
+│  Production Eponym — src/eponym/                             │
+│  parser, elaborator, QTT core, kernel audit, usage checking,  │
+│  embedded Nim API, strict runtime codegen, and LSP editing    │
+└──────────────────────────────────────────────────────────────┘
+                           │ no imports from
                            ▼
 ┌──────────────────────────────────────────────────────────────┐
-│  Layer 2: Relational programming — miniKanren engine         │
-│  minikanren.nim (fair FIFO search, =/=, setEqo, constraints)  │
-│  rel_elab.nim (typeo), rel_interp.nim (evalo) — toy clients   │
-│  May use Layer 1 for staging; must not import Layer 3.       │
-└──────────────────────────┬───────────────────────────────────┘
-                           │ uses (never depends on)
-                           ▼
-┌──────────────────────────────────────────────────────────────┐
-│  Layer 1: Staging — general infrastructure, DSL-agnostic      │
-│  lms_staging.nim (LMS-style Rep), staged_codegen.nim,         │
-│  staged_macro.nim                                            │
-│  Depends on nothing.                                         │
+│  Experimental — src/experimental/                            │
+│  relational elaboration, miniKanren, staging research,        │
+│  historical prototypes, and probes; not a product dependency │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-Cross-layer research files (staged_synth, synth_staged,
-specialized_engine, unified_driver, sudoku_*) explore the interplay;
-they are experiments, not infrastructure.
+Experimental files explore alternate implementations and techniques; they
+are not production layers or infrastructure dependencies.
 
-### 3. The Track C vision — where the elaborator is heading
+### 3. Track C — historical research direction
 
-The long-term bet: write the language spec **once, relationally**, and
+The research hypothesis was to write the language spec **once, relationally**, and
 derive efficient tools (inference, checking, synthesis) for each
-*direction* via staging. The relational elaborator must then be compared
-head-to-head against the direct elaborator (issue #26). The relational
-path stays experimental until that comparison happens.
+*direction* via staging. Issue #26 compared the relational and direct
+approaches. The relational path remains experimental and is not a planned
+replacement for the production elaborator.
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│  Relational spec — ONE definition, many directions           │
-│  typeo(tm, ty, ctx): infer / check / synth modes              │
-│  evalo(tm, val): forward eval / backward synthesis            │
-│  (slow, general — the source of truth)                        │
-└──────────────────────────┬───────────────────────────────────┘
-                           │ stage by mode (what's known at
-                           │ compile time?)
-                           ▼
-┌──────────────────────────────────────────────────────────────┐
-│  Staged tools — one efficient procedure per mode              │
-│  inferType, checkType (term static)                          │
-│  synthNat, synthArr (type static)                            │
-│  stageEval (term static)                                      │
-│  measured: 61x–17,000x over interpretive; correct            │
-└──────────────────────────┬───────────────────────────────────┘
-                           │ specialize the engine itself
-                           │ (2nd Futamura projection)
-                           ▼
-┌──────────────────────────────────────────────────────────────┐
-│  Specialized engine — dedicated reps, no generic dispatch     │
-│  546x over staged; ~9Mx over naive                           │
-└──────────────────────────────────────────────────────────────┘
-```
-
-Current status: demonstrated on toy STLC+Nat+Vec (`typeo`/`evalo`).
-The real target is staging *elab.nim itself* — metavariables,
-implicits, conversion and all.
+The experiments, benchmarks, and measured results are preserved in `plan.org`,
+`research.org`, and `src/experimental/`. Check the issue tracker before
+treating this direction as active work.
 
 ## Roadmap
 
@@ -195,8 +147,8 @@ Completed experiments (see `plan.org`, `decisions.org`):
 | 3 | Metavariables, Miller unification, implicits | Bidirectional infer/check works |
 | 4 | Extensible reduction (`postulate`/`elim`/`red`) | Bool/Nat eliminators compute |
 | 5/5b | Indexed families + conversion in checkTm | `Vec`, `append` with `add` in indices |
-| 6 | Tactics and reflection | `refl`/`assumption`; API in progress |
-| 7 | LSP tooling | Diagnostics; holes/goals in progress |
+| 6 | Tactics and reflection | Historical experiment: `refl`/`assumption`; current editing actions are described in README and release notes |
+| 7 | LSP tooling | Historical starting point: diagnostics; current shed and action support is described in README and release notes |
 | 8 | Staged ETT evaluator | Tagless-final staging works |
 | 17 | ETT staging rules (Phase 2 validation) | Sym[SVal] with staging-time beta-reduction; twice/const/pairSwap staged == unstaged; 15.8x hoisting speedup, 0.67x on pure dispatch (negative) |
 | 9 | Erasure (QTT-lite) | Superseded by #66: QTT is the core now, not a post-pass |
@@ -207,23 +159,15 @@ Completed experiments (see `plan.org`, `decisions.org`):
 | 12 | Propositional equality | `Eq`/`refl`/`J`; `plusReducesZ` proven |
 | 19/35 | Staged typeo benchmark + residual compiler | 1.90x vs compiled unstaged; 9/9 correct |
 | 27 | Mode inference for relational staging | Inferred modes reproduce manual ones |
-| 26 | Staged relational elaborator vs direct | REOPENED 2026-10-09: checker parity + negative staging result closed it early; finishing requires #59 (elabo with output terms) + #57 (direct-style codegen) |
+| 26 | Staged relational elaborator vs direct | Historical research result; not a production dependency (check issue tracker for current status) |
 | 60 | Compiled defunctionalized code pointers (compileD) | 1.9x→~1.4–1.7x gap vs baseline; closure-call indirection left to #72 |
 | 64 | QTT prototype (ETT + linear binders) | Post-elaboration usage checker; feasibility step for #66 |
 | 66 | QTT as the core type theory | Quantities in the judgments: in-judgment enforcement, quantity-aware conversion, quantity polymorphism, subject-side checking-mode tracking |
 | 80 | Constructor disjointness | noConfusion/noCycle as named disequality facts; fail-fast unification, early impossible-clause rejection |
 
-In flight (ordered):
-
-1. **#26 — finish the staged relational elaborator** (reopened 2026-10-09):
-   what shipped was a relational *checker* plus incomplete staging
-   (specialized interpreter, 11–87x slower). Per Aaron these are not
-   follow-ups but the remainder of #26 itself:
-   - #59: `elabo(tm, ty, ctx, etm)` — relational elaboration producing
-     elaborated terms, differential-tested against `checkTermElab` output
-   - #57: residual direct-style codegen (no Goal/Stream layer),
-     head-to-head wall-clock verdict vs the direct elaborator
-   #26 stays open until both land and the comparison is end-to-end.
+This is a historical experiment index, not a complete inventory of current
+features or a prioritized roadmap. For current capability status, use the
+README and known-limitations page; for active work, use the issue tracker.
 
 Completed: **#41 — equality as overridable effect** (Andromeda-style;
 merged d4c4ceb: `convElab` effect site, `ConvHandler={decide,coreValid}`,
@@ -248,18 +192,19 @@ the bare-core evidence check, 3.2 ms to `normEvArith`, and 0.2 ms to evidence
 construction. The next target is the cost of rechecking synthesized evidence;
 proof-normalization caching is not supported by these measurements.
 
-Then: #33 positivity, #34 error snapshots, #37 records, #38 elaboration
-adequacy tests, #28 session-type library demo (the motivating case),
-DCP/convexity case (no issue yet — strong second demo).
+The table above records historical experiments, not a live release sequence.
+Use the open issue tracker and `docs/known-limitations.md` for current
+priorities and gaps; do not infer active status from old experiment ordering.
 
-## Embedding applicability plan
+## Historical embedding/runtime implementation plan
 
-This plan addresses the user-visible gaps tracked in
+This historical plan records work addressing the user-visible gaps tracked in
 [`docs/known-limitations.md`](docs/known-limitations.md), including the
 runtime bridge, disconnected postulates, separate proof/runtime examples,
 Nim interop, and setup friction. The goal is to make checked Eponym code
 usable as a Nim library without claiming that Eponym verifies arbitrary host
-implementations.
+implementations. Its checkboxes are completion notes, not a current release
+roadmap; the limitations page is the source of truth for runtime support.
 
 ### Design boundary and target
 
@@ -328,7 +273,7 @@ implementations.
   Pi domains and nominal constructor arguments exact because their variance
   is negative or unknown.
 
-### Ordered implementation stages
+### Completed implementation stages (historical checklists)
 
 #### A. Specify and freeze the host boundary
 
@@ -1143,9 +1088,9 @@ implementations.
   unsupported operators, dependent-index mismatch, and linear misuse.
 - [x] Add runtime integration examples that execute the exact Eponym-checked
   definition, not a mirrored Nim implementation. The in-memory and TCP session
-  examples run their checked sender/receiver roles, Paxos runs its checked
-  proposer and acceptor, and the borrow example runs `borrowClient` through
-  bound postulates. The raw borrow adapters remain trusted.
+  examples run checked sender/receiver roles, and Paxos runs its checked
+  proposer and acceptor. The borrow example is compile-time-only in the
+  current implementation; see `docs/known-limitations.md`.
 - [x] Classify the TCP/in-memory session, Paxos, borrow, and optimizer
   examples by what Eponym checks, what Nim checks, and what remains trusted
   or disconnected. The README links to the table; retain it as implementations
@@ -1179,16 +1124,13 @@ implementations.
 
 ### Dependencies and sequencing
 
-The runtime ABI (B) precedes callable postulates (C); postulates precede the
-end-to-end protocol (D). The optimizer connection (E) can proceed after the
-runtime evaluator is general enough to interpret or compile a reified
-objective. QTT-guided destination passing (F) is independent of protocol
-bindings but depends on a runtime representation with explicit
-ownership/liveness. Runtime code generation (H) proceeds from the erasure
-boundary through a Value-level backend; it is separate from the optional
-destination-passing optimization in (F).
-Surface syntax and package onboarding (G) can proceed alongside A–C, but must
-not imply that unsupported host Nim is executable inside `eponymBlock`.
+The original work was sequenced from runtime adapters through callable
+postulates, examples, and generated code. That sequence is complete as a
+historical plan; representation coverage and compile-time-only definitions
+remain as recorded in `docs/known-limitations.md`. QTT-guided destination
+passing remains an optional optimization and is not implied by linearity.
+Surface syntax never makes arbitrary host Nim executable inside
+`eponymBlock`.
 
 ### Interactive editing experience for the first release
 
@@ -1207,17 +1149,17 @@ Requires Nim 2.x (built with 2.4.0 via choosenim):
 export PATH=$HOME/.nimble/bin:$PATH
 ```
 
-Full local CI matrix before merging to main (mirrors
-`.github/workflows/ci.yml`): build and run `eponym`, `eponym_init`,
-`preterm`, `parse_surf`, `mac_surf`, `elab`, `eponym_mac`, `egraph`,
-`eponym_embed`, plus `tests/run_examples.nim`. `lsp.nim` is built but not
-executed (it's a server loop, not a test). Keep the build warning-clean.
+The CI matrix and shard list live in `tools/ci-local.sh` and
+`.github/workflows/ci.yml`. Run `sh tools/ci-local.sh` before merging; it
+builds production modules, runs the test corpus, and separately compiles
+experimental modules. CI also builds the LSP and runs VS Code integration
+tests. Keep builds warning-clean.
 
 ## References
 
 - `plan.org` — experiment plan and research questions
 - `decisions.org` — decision log (what worked, what didn't, and why)
 - `research.org` — the motivating question
-- `docs/layers.md` — layer dependency contract
+- `docs/layers.md` — production and experimental code boundaries
 - `docs/staging-*.md`, `docs/pipeline-architecture.org` — Track C design
 - Shared zettelkasten: https://github.com/raven6941/notes

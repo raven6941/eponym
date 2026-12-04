@@ -1,6 +1,6 @@
 ---
 name: capability-completeness
-description: Use when finishing a feature, updating docs, or judging whether a capability is "done". Covers the described + documented + demonstrated standard, the docs-codegen sync rule for docs/known-limitations.md, and what counts as a demonstration (embedded examples with real surface area).
+description: Use when finishing a feature, updating docs, or judging whether a capability is "done". Covers described + documented + demonstrated, same-change documentation sync across the project, and what counts as a demonstration (embedded examples with real surface area).
 ---
 
 # Capability completeness: described, documented, demonstrated
@@ -17,9 +17,16 @@ later work assumes they were never built.
    `docs/` page for mechanism), including the trust boundary: what
    Eponym checks, what the host language checks, and what stays
    trusted.
-2. **Documented** — user-facing docs match the shipped behavior.
-   `README.md`, `docs/known-limitations.md`, and the surface-syntax
-   reference must not claim less (or more) than the code does.
+2. **Documented** — user-facing docs match the shipped behavior. Select the
+   documents affected by the change and update them in the same change:
+   `README.md` for user-facing capability claims;
+   `docs/known-limitations.md` and `docs/surface-syntax-reference.md` for
+   runtime, interop, or syntax changes; `docs/trust-model.md` for guarantees
+   and trusted assumptions; `docs/layers.md` for module boundaries or
+   production/experimental status; `PLAN.md` for architecture, sequencing,
+   and current status; and `docs/release-notes.md` for user-visible behavior
+   or compatibility changes. Do not edit every file mechanically; follow the
+   change's claims to their sources of truth.
 3. **Demonstrated** — an embedded example where normal Nim code uses
    the capability through Eponym's checked definitions. Eponym is
    first and foremost an embedded language in Nim; demonstrate through
@@ -27,18 +34,16 @@ later work assumes they were never built.
    standalone (`.ep`) grammar and semantics are identical to the
    embedded context's — never maintain separate syntax for the two.
 
-## The docs-codegen sync rule
+## Same-change sync rule
 
-Any codegen or interop merge that changes runtime behavior,
+Any codegen or interop change that changes runtime behavior,
 per-definition tiering/back-end selection, or wrapper/codec coverage
-must update `docs/known-limitations.md` **in the same PR**. (A
-maintainer note at the top of that file states this rule in the repo.)
-Do not defer docs sync "until after the next change" — the README and
-known-limitations drifted through an entire codegen phase that way,
-and a close-out message then overclaimed the catch-up had happened.
-Verify doc claims against the code before writing them; a stale bullet
-saying dependent structures "do not yet have typed Nim wrappers"
-survived months past the commit that made it false.
+must update `docs/known-limitations.md` **in the same change**. Check other
+affected documents too. Verify status against current source and examples;
+distinguish shipped, experimental, proposed, and deferred work. Remove stale
+"planned" or "in progress" statements when work lands or its issue closes.
+Do not defer sync to a later cleanup pass. A stale statement that a feature is
+unsupported can mislead just as much as an unsupported feature being claimed.
 
 ## What counts as a demonstration
 
@@ -53,5 +58,6 @@ survived months past the commit that made it false.
 - Examples use the prelude (`lib/bool.ep`, `lib/list.ep`, `lib/vec.ep`,
   `lib/nat_lemmas.ep`) via real `import` instead of redefining standard
   types locally.
-- When a merge changes the architecture, update `PLAN.md` in the same
-  merge; keep the top-level `README.md` current as experiments evolve.
+- When architecture, dependency direction, or production/experimental
+  boundaries change, update `PLAN.md` and `docs/layers.md` in the same change.
+  Keep README capability claims current as experiments evolve or graduate.
