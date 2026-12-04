@@ -217,6 +217,13 @@ to completion.
 
 ## Checked definitions need a runtime path
 
+Issue [#581](https://github.com/raven6941/eponym/issues/581) tracks the gap
+between the language accepted by the checker and the definitions strict
+codegen can execute. The current direct representation tier is a subset;
+indexed user data families such as the `VExpr[n]`/`CExpr` logistic AST do not
+yet have a typed direct representation. The target contract and proposed
+implementation sequence are in [codegen coverage](codegen-coverage.md).
+
 When strict codegen rejects a checked definition, the diagnostic now explains
 that checking succeeded but no supported Nim runtime representation exists for
 a callable proc, and points to `runtimeType`/`runtimeCodec`, `{.stagedType.}`,

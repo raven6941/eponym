@@ -95,6 +95,10 @@ coverage, fallback behavior, and compile-time-only examples.
 └──────────────────────────────────────────────────────────────┘
 ```
 
+The checker and direct representation code generator currently accept
+different runtime fragments. Issue #581 defines the parity target and the
+staged implementation path in [`docs/codegen-coverage.md`](docs/codegen-coverage.md).
+
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator
 applications and reduction rules. The trusted core stays small; the
