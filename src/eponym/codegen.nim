@@ -230,6 +230,10 @@ type
   CodegenCtx* = object
     refs*: Table[int, CgRef]
     inlineGenericDefs*: Table[int, ElabDef]
+    reprTypeVars*: seq[NimNode]
+      ## Nim type parameters in the current generic definition, innermost
+      ## first. A nil entry is a runtime/erased term binder; a non-nil entry
+      ## maps a checked `Univ` binder to its host generic type.
     baseDir*: string
     src*: string
     badElims*: Table[int, bool]   # elim refIds unusable (cycles, bad templates)
@@ -393,6 +397,7 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
   result = CodegenCtx(refs: initTable[int, CgRef](), baseDir: baseDir,
     src: src, badElims: initTable[int, bool](),
     inlineGenericDefs: initTable[int, ElabDef](),
+    reprTypeVars: @[],
     usedElims: initTable[int, bool](),
     reps: initTable[int, HostRuntimeType](),
     reprProcs: initTable[int, tuple[name: string, arity: int, sig: seq[ReprType],
@@ -1440,16 +1445,18 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
   raise newException(CgUnsupported,
     "runtime representation outside the fragment")
 
-proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false): ReprType
+proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
+                typeVars: seq[NimNode] = @[]): ReprType
 
-proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection"): ReprType =
+proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
+                         typeVars: seq[NimNode] = @[]): ReprType =
   ## Collection elements may be scalar int or opaque host values. Composite
   ## elements remain outside the repr tier until their codecs and operations
   ## are audited end to end.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
-  result = ctx.reprTypeOf(t)
+  result = ctx.reprTypeOf(t, typeVars = typeVars)
   if result.kind notin {repInt, repOpaque}:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
@@ -1504,7 +1511,8 @@ const sigmaMarkerRefId = -401
   ## a `tSi` codomain for representation selection (issue #401). `subst`
   ## leaves `tR` nodes alone, so the marker is never shifted or dropped.
 
-proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false): ReprType =
+proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
+                typeVars: seq[NimNode] = @[]): ReprType =
   ## The host representation of a binder domain or result type: an atomic
   ## `tR` in the int fragment, a fully-applied `Vec`/`List`/`Option`
   ## family over int elements, a concrete `runtimeType` mapping used as an
@@ -1519,6 +1527,12 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false): ReprType =
   ## false, so callbacks remain seq-based.
   if t.isNil:
     raise newException(CgUnsupported, "nil type")
+  if t.kind == tV:
+    if t.idx >= 0 and t.idx < typeVars.len and not typeVars[t.idx].isNil:
+      return ReprType(kind: repOpaque,
+                      hostType: copyNimTree(typeVars[t.idx]))
+    raise newException(CgUnsupported,
+      "type variable outside the generic representation fragment")
   if t.kind == tR:
     let k = ctx.reprKindOf(t.refId)
     if k == repOpaque:
@@ -1535,10 +1549,10 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false): ReprType =
     # positions (opaque families) — a live index (a `Vec` length) mentioning
     # the bound value has no host denotation without a runtime check the
     # tuple boundary cannot express, so it is honestly rejected.
-    let first = ctx.reprTypeOf(t.dom, allowArray)
+    let first = ctx.reprTypeOf(t.dom, allowArray, typeVars)
     let marker = Term(kind: tR, refId: sigmaMarkerRefId)
     let opened = subst(t.scope.bdy, 0, marker)
-    let second = ctx.reprTypeOf(opened, allowArray)
+    let second = ctx.reprTypeOf(opened, allowArray, typeVars)
     if reprTypeLiveMentionsMarker(second, sigmaMarkerRefId):
       raise newException(CgUnsupported,
         "Sigma codomain mentions the bound value in a live index position")
@@ -1554,10 +1568,10 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false): ReprType =
     if t.qty == q0:
       raise newException(CgUnsupported,
         "quantity-0 function domain has no host representation")
-    let domRt = ctx.reprTypeOf(t.dom)
+    let domRt = ctx.reprTypeOf(t.dom, typeVars = typeVars)
     let marker = Term(kind: tR, refId: sigmaMarkerRefId)
     let opened = subst(t.scope.bdy, 0, marker)
-    let codRt = ctx.reprTypeOf(opened)
+    let codRt = ctx.reprTypeOf(opened, typeVars = typeVars)
     if reprTypeLiveMentionsMarker(codRt, sigmaMarkerRefId):
       raise newException(CgUnsupported,
         "function codomain mentions the bound value in a live index position")
@@ -1582,7 +1596,7 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false): ReprType =
       if appArgs.len != 2:
         raise newException(CgUnsupported,
           "Vec application has " & $appArgs.len & " args, needs 2")
-      let elem = ctx.collectionElemRepr(appArgs[0], "Vec")
+      let elem = ctx.collectionElemRepr(appArgs[0], "Vec", typeVars)
       if allowArray and appArgs[1].kind == tNatLit:
         return ReprType(kind: repArray, arrayLen: appArgs[1].natLitVal,
                         elem: boxRepr(elem))
@@ -1595,13 +1609,13 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false): ReprType =
       if appArgs.len != 1:
         raise newException(CgUnsupported,
           "List application has " & $appArgs.len & " args, needs 1")
-      let elem = ctx.collectionElemRepr(appArgs[0], "List")
+      let elem = ctx.collectionElemRepr(appArgs[0], "List", typeVars)
       return ReprType(kind: repSeq, isVector: false, elem: boxRepr(elem))
     if m.isRuntimeOption:
       if appArgs.len != 1:
         raise newException(CgUnsupported,
           "Option application has " & $appArgs.len & " args, needs 1")
-      let elem = ctx.collectionElemRepr(appArgs[0], "Option")
+      let elem = ctx.collectionElemRepr(appArgs[0], "Option", typeVars)
       return ReprType(kind: repOption, elem: boxRepr(elem))
     if m.isOpaqueIdentityMapping:
       # Issue #401: an applied family with a concrete `runtimeType`
@@ -1945,7 +1959,18 @@ proc demoteNonStaticArrays(rt: var ReprType, binderPos: int,
     demoteNonStaticArrays(rt.elem[], binderPos, staticPositions)
   else: discard
 
+proc isUniverseDomain(ctx: CodegenCtx, t: Term): bool =
+  not t.isNil and (t.kind == tType or
+    (t.kind == tR and t.refId in ctx.refs and
+     ctx.refs[t.refId].name == "Univ"))
+
+proc genericTypeName(binderPos: int): NimNode =
+  ## Use generated names so source binder names cannot collide with Nim
+  ## keywords or with value parameters in the emitted proc.
+  ident("eponymT" & $binderPos)
+
 proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
+  var typeVars: seq[NimNode] = @[]
   var cur = ty
   var pos = 0
   while cur != nil and cur.kind == tPi:
@@ -1953,20 +1978,25 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
       # Issue #386: keep the established "non-atomic binder domain"
       # diagnostic (see reprSigOfType).
       try:
-        var rt = ctx.reprTypeOf(cur.dom, allowArray = true)
+        var rt = ctx.reprTypeOf(cur.dom, allowArray = true,
+                                typeVars = typeVars)
         annotateArrayNames(rt, pos)
         result.add(rt)
       except CgUnsupported as e:
         raise newException(CgUnsupported,
           "non-atomic binder domain (" & e.msg & ")")
+    typeVars = @[if ctx.isUniverseDomain(cur.dom):
+      genericTypeName(pos) else: NimNode(nil)] & typeVars
     inc pos
     cur = cur.scope.bdy
-  var rt = ctx.reprTypeOf(cur, allowArray = true)
+  var rt = ctx.reprTypeOf(cur, allowArray = true, typeVars = typeVars)
   annotateArrayNames(rt, pos)
   result.add(rt)
 
 proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
-    sig: seq[ReprType], staticPositions: seq[bool], erasedBody: Term] =
+    sig: seq[ReprType], staticPositions: seq[bool],
+    genericTypePositions: seq[bool], genericTypeNames: seq[string],
+    erasedBody: Term] =
   ## Erases q0/index arguments first and returns the erased body:
   ## `pureLengthBinders` must see the body codegen sees, and
   ## `compileDefProcRepr` reuses this erasure instead of erasing again.
@@ -1978,6 +2008,12 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
   except ValueError as e:
     raise newException(CgUnsupported, "quantity erasure failed: " & e.msg)
   result.staticPositions = pureLengthBinders(ctx, d.tyTm, result.erasedBody)
+  var genericTy = d.tyTm
+  while genericTy != nil and genericTy.kind == tPi:
+    result.genericTypePositions.add(ctx.isUniverseDomain(genericTy.dom))
+    result.genericTypeNames.add(if ctx.isUniverseDomain(genericTy.dom):
+      $genericTypeName(result.genericTypePositions.high) else: "")
+    genericTy = genericTy.scope.bdy
   var full = ctx.reprSigWithArrayNames(d.tyTm)
   var cur = d.tyTm
   var fullIdx = 0
@@ -2118,6 +2154,8 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
   reportText.add("Nim boundary:\n")
   var sig: seq[ReprType] = @[]
   var staticPositions: seq[bool] = @[]
+  var genericTypePositions: seq[bool] = @[]
+  var genericTypeNames: seq[string] = @[]
   var representable = true
   # The preview must show the signature emission actually uses: pure
   # length binders are static generic parameters (not runtime formals)
@@ -2128,6 +2166,8 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
     let info = ctx.compiledReprInfo(d)
     sig = info.sig
     staticPositions = info.staticPositions
+    genericTypePositions = info.genericTypePositions
+    genericTypeNames = info.genericTypeNames
   except CgUnsupported: representable = false
   if tier == cgtRepr and representable:
     var formal: seq[string] = @[]
@@ -2144,8 +2184,11 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
       ty = ty.scope.bdy
       inc binderPos
     var genericPart = ""
-    for i, isStatic in staticPositions:
-      if isStatic:
+    for i in 0 ..< max(staticPositions.len, genericTypePositions.len):
+      if i < genericTypePositions.len and genericTypePositions[i]:
+        genericPart.add(if genericPart.len == 0: "[" else: ", ")
+        genericPart.add(genericTypeNames[i])
+      elif i < staticPositions.len and staticPositions[i]:
         genericPart.add(if genericPart.len == 0: "[" else: ", ")
         genericPart.add("eponymN" & $i & ": static[int]")
     if genericPart.len > 0: genericPart.add("]")
@@ -2184,6 +2227,8 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
   reportText.add("  Sig maps to a host tuple; opaque families use their declared host type.\n")
   reportText.add("  compilation tier: " & tierName & " (" & reason & ").\n")
   reportText
+
+proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool
 
 proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
                              globals: Globals,
@@ -2233,7 +2278,10 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
     if d.name in globals and not globals[d.name].tm.isNil and
         globals[d.name].tm.kind == tR and globals[d.name].tm.refIsDefn:
       try:
-        discard ctx.reprSigOfType(d.tyTm)
+        if ctx.isInlineGenericDef(d):
+          discard ctx.reprSigWithArrayNames(d.tyTm)
+        else:
+          discard ctx.reprSigOfType(d.tyTm)
       except CgUnsupported as e:
         typeUnrep[d.name] = e.msg
   # Reference census: for every referenced refId, the (referencer name,
@@ -2278,7 +2326,7 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
             not typeUnrep.hasKey(rName):
           hasRuntimeCaller = true
           break
-      if hasRuntimeCaller:
+      if hasRuntimeCaller and not ctx.canCompileGenericDefRepr(d):
         compileTimeOnly[d.name] =
           "generic helper is specialized at compiled call sites"
         continue
@@ -2433,7 +2481,7 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
     else:
       if cur.dom.isNil:
         raise newException(CgUnsupported, "nil closure lambda domain")
-      let rt = ctx.reprTypeOf(cur.dom)
+      let rt = ctx.reprTypeOf(cur.dom, typeVars = ctx.reprTypeVars)
       let psym = genSym(nskParam, "cgClosureArg")
       formal.add(newIdentDefs(psym, nimReprType(rt), newEmptyNode()))
       innerEnv = @[psym] & innerEnv
@@ -2638,7 +2686,8 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       # let-bound symbol's Nim type is inferred from the argument.
       # (Issue #386: the fallback report keeps the established
       # diagnostic for a non-representable binder domain.)
-      try: discard ctx.reprTypeOf(head.dom)
+      try: discard ctx.reprTypeOf(head.dom,
+        typeVars = ctx.reprTypeVars)
       except CgUnsupported:
         raise newException(CgUnsupported, "non-atomic binder domain")
       let psym = genSym(nskLet, "cgReprBeta")
@@ -2702,7 +2751,8 @@ proc checkSeqElemArg(ctx: CodegenCtx, appArgs: seq[Term], elimName: string): Rep
     raise newException(CgUnsupported, "eliminator '" & elimName &
       "' has no element type")
   try:
-    result = ctx.collectionElemRepr(appArgs[0], "eliminator '" & elimName & "'")
+    result = ctx.collectionElemRepr(appArgs[0],
+      "eliminator '" & elimName & "'", ctx.reprTypeVars)
   except CgUnsupported as e:
     raise newException(CgUnsupported, e.msg)
 
@@ -2723,7 +2773,7 @@ proc checkMotiveKind(ctx: CodegenCtx, r: CgRef, appArgs: seq[Term],
   if cod.isNil:
     raise newException(CgUnsupported, "eliminator '" & r.name &
       "' has no motive codomain")
-  discard ctx.reprTypeOf(cod)
+  discard ctx.reprTypeOf(cod, typeVars = ctx.reprTypeVars)
 
 proc termUsesInnerBinder(t: Term, nInner: int, depth: int = 0): bool =
   ## Scope-aware variable check for the #331 destination-passing fold:
@@ -3112,7 +3162,8 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let elemRt = ctx.checkSeqElemArg(appArgs, "listElim")
   let elemType = nimReprType(elemRt)
   ctx.checkMotiveKind(r, appArgs, 1)
-  let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[1]))
+  let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[1]),
+    typeVars = ctx.reprTypeVars)
   let consLam = appArgs[3]
   if consLam.kind != tLam or consLam.scope.bdy.kind != tLam or
       consLam.scope.bdy.scope.bdy.kind != tLam:
@@ -3120,7 +3171,8 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       "listElim cons case is not a syntactic triple lambda")
   let tlLam = consLam.scope.bdy
   let ihLam = tlLam.scope.bdy
-  if consLam.dom.isNil or not sameReprType(ctx.reprTypeOf(consLam.dom), elemRt):
+  if consLam.dom.isNil or not sameReprType(
+      ctx.reprTypeOf(consLam.dom, typeVars = ctx.reprTypeVars), elemRt):
     raise newException(CgUnsupported,
       "listElim element domain outside the scalar representation fragment")
   let nilCode =
@@ -3269,7 +3321,8 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let ihLam = xsLam.scope.bdy
   for (lam, what) in [(consLam, "index"), (xLam, "element")]:
     if lam.dom.isNil or
-        (what == "element" and not sameReprType(ctx.reprTypeOf(lam.dom), elemRt)) or
+        (what == "element" and not sameReprType(
+          ctx.reprTypeOf(lam.dom, typeVars = ctx.reprTypeVars), elemRt)) or
         (what == "index" and (lam.dom.kind != tR or
           ctx.reprKindOf(lam.dom.refId) != repInt)):
       raise newException(CgUnsupported,
@@ -3347,7 +3400,8 @@ proc cgReprOptionElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     raise newException(CgUnsupported,
       "optionElim some case is not a syntactic lambda")
   if someLam.dom.isNil or
-      not sameReprType(ctx.reprTypeOf(someLam.dom), elemRt):
+      not sameReprType(ctx.reprTypeOf(someLam.dom,
+        typeVars = ctx.reprTypeVars), elemRt):
     raise newException(CgUnsupported,
       "optionElim value domain outside the scalar representation fragment")
   let noneCode = cgRepr(ctx, appArgs[2], env)
@@ -3534,7 +3588,8 @@ proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   # Computed here because the optionElim override below needs it: its
   # noneC parameter is the result value, not the element.
   let resRt =
-    try: ctx.reprTypeOf(motiveCodomain(appArgs[motiveIdx]))
+    try: ctx.reprTypeOf(motiveCodomain(appArgs[motiveIdx]),
+      typeVars = ctx.reprTypeVars)
     except CgUnsupported as e:
       raise newException(CgUnsupported, "eliminator '" & r.name &
         "' closure result outside the representation fragment: " & e.msg)
@@ -3693,7 +3748,8 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           "nil applied to " & $appArgs.len & " args, needs 1")
       newTree(nnkCall,
       newTree(nnkBracketExpr, ident"newSeq",
-        nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName))))
+        nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName,
+          ctx.reprTypeVars))))
     of "cons":
       let (xArg, xsArg) =
         if m.isRuntimeVector:
@@ -3739,7 +3795,8 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         raise newException(CgUnsupported,
           "none applied to " & $appArgs.len & " args, needs 1")
       newCall(ident"none",
-        nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName)))
+        nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName,
+          ctx.reprTypeVars)))
     of "some":
       if appArgs.len != 2:
         raise newException(CgUnsupported,
@@ -3851,14 +3908,14 @@ proc tryChainLift(ctx: var CodegenCtx, t: Term,
     raise newException(ChainNotLiftable, "not a let spine")
   var mode = cmSeq
   try:
-    let rt0 = ctx.reprTypeOf(tys[0])
+    let rt0 = ctx.reprTypeOf(tys[0], typeVars = ctx.reprTypeVars)
     if rt0.kind == repInt:
       mode = cmInt
     elif not (rt0.kind == repSeq and not rt0.isVector):
       raise newException(ChainNotLiftable,
         "binding 0 is not a liftable repr")
     for i in 1 ..< vals.len:
-      let rt = ctx.reprTypeOf(tys[i])
+      let rt = ctx.reprTypeOf(tys[i], typeVars = ctx.reprTypeVars)
       let ok = case mode
         of cmSeq: rt.kind == repSeq and not rt.isVector
         of cmInt: rt.kind == repInt
@@ -4110,6 +4167,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       return nil
   let sig = reprInfo.sig
   let staticPositions = reprInfo.staticPositions
+  let genericTypePositions = reprInfo.genericTypePositions
+  let genericTypeNames = reprInfo.genericTypeNames
   var body = reprInfo.erasedBody
   var params: seq[NimNode] = @[]
   var paramTypes: seq[NimNode] = @[]
@@ -4122,6 +4181,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var vecChecks: seq[tuple[psym: NimNode, index: Term,
                            preQtys: seq[Quantity],
                            preEnv: seq[NimNode]]] = @[]
+  var reprTypeVars: seq[NimNode] = @[]
   var sigIdx = 0
   var ty = d.tyTm
   var binderPos = 0
@@ -4132,6 +4192,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     if ty.qty == q0:
       envOuterToInner.add(newLit(0))
       qtyOuterToInner.add(q0)
+      reprTypeVars = @[if binderPos < genericTypePositions.len and
+          genericTypePositions[binderPos]: ident(genericTypeNames[binderPos])
+        else: nil] & reprTypeVars
     else:
       let isStatic = binderPos < staticPositions.len and
         staticPositions[binderPos]
@@ -4139,6 +4202,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         let nname = ident("eponymN" & $binderPos)
         envOuterToInner.add(nname)
         qtyOuterToInner.add(ty.qty)
+        reprTypeVars = @[NimNode(nil)] & reprTypeVars
         body = body.scope.bdy
         ty = ty.scope.bdy
         inc binderPos
@@ -4171,6 +4235,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         vecChecks.add((psym, rt.index, preQtys, preEnv))
       envOuterToInner.add(psym)
       qtyOuterToInner.add(ty.qty)
+      reprTypeVars = @[NimNode(nil)] & reprTypeVars
     body = body.scope.bdy
     ty = ty.scope.bdy
     inc binderPos
@@ -4215,17 +4280,23 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         newTree(nnkInfix, ident"!=", newCall(bindSym"len", vc.psym), nSym),
         newStmtList(newTree(nnkRaiseStmt,
           newCall(ident"newException", ident"ValueError", msg))))))
-  let bodyCode =
+  let savedTypeVars = ctx.reprTypeVars
+  ctx.reprTypeVars = reprTypeVars
+  var bodyCode: NimNode
+  try:
     try:
       let recordProjection = cgReprRecordProjection(d.name, env, sig)
       if not recordProjection.isNil:
-        recordProjection
+        bodyCode = recordProjection
       else:
         let recordTuple = cgReprRecordTuple(ctx, body, env, sig[^1])
-        if recordTuple.isNil: cgRepr(ctx, body, env) else: recordTuple
+        bodyCode = if recordTuple.isNil: cgRepr(ctx, body, env)
+                   else: recordTuple
     except CgUnsupported as e:
       failureReason = e.msg
       return nil
+  finally:
+    ctx.reprTypeVars = savedTypeVars
   var formal = newNimNode(nnkFormalParams)
   formal.add(nimReprType(sig[^1]))
   for i, psym in params:
@@ -4244,8 +4315,11 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   procNode.add(newTree(nnkPostfix, ident"*", ident(emitName)))
   procNode.add(newEmptyNode())
   var genericParams = newNimNode(nnkGenericParams)
-  for i, isStatic in staticPositions:
-    if isStatic:
+  for i in 0 ..< max(staticPositions.len, genericTypePositions.len):
+    if i < genericTypePositions.len and genericTypePositions[i]:
+      genericParams.add(newIdentDefs(ident(genericTypeNames[i]),
+        newEmptyNode(), newEmptyNode()))
+    elif i < staticPositions.len and staticPositions[i]:
       genericParams.add(newIdentDefs(ident("eponymN" & $i),
         newTree(nnkBracketExpr, ident"static", ident"int"), newEmptyNode()))
   procNode.add(if genericParams.len > 0: genericParams else: newEmptyNode())
@@ -4262,6 +4336,34 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   bodyStmts.add(bodyCode)
   procNode.add(bodyStmts)
   procNode
+
+proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
+  ## Probe the same representation emitter used by the runtime closure pass.
+  ## Start with representation-preserving projections: the body returns one
+  ## of its runtime arguments unchanged. Other generic bodies keep the
+  ## established call-site specialization path until their operations have
+  ## an explicit parametric lowering rule.
+  var probeCtx = ctx
+  var info: typeof(ctx.compiledReprInfo(d))
+  try: info = ctx.compiledReprInfo(d)
+  except CgUnsupported: return false
+  if not info.genericTypePositions.anyIt(it): return false
+  var body = info.erasedBody
+  var ty = d.tyTm
+  var binderQuantities: seq[Quantity] = @[]
+  while not ty.isNil and ty.kind == tPi:
+    if body.isNil or body.kind != tLam: return false
+    binderQuantities.add(ty.qty)
+    body = body.scope.bdy
+    ty = ty.scope.bdy
+  if body.isNil or body.kind != tV or body.idx >= binderQuantities.len:
+    return false
+  # De Bruijn indices count erased binders too. A q0 variable is represented
+  # by the codegen environment's placeholder and must never be emitted as a
+  # runtime projection.
+  if binderQuantities[binderQuantities.high - body.idx] == q0: return false
+  var reason = ""
+  not compileDefProcRepr(d, probeCtx, "", 0, reason).isNil
 
 proc compilePostulateProcRepr(postulateName: string, ty: Term,
                               binding: PostulateReprBinding,
@@ -4838,10 +4940,14 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       continue
     var sig: seq[ReprType]
     var staticPositions: seq[bool]
+    var genericTypePositions: seq[bool]
+    var genericTypeNames: seq[string]
     try:
       let info = ctx.compiledReprInfo(d)
       sig = info.sig
       staticPositions = info.staticPositions
+      genericTypePositions = info.genericTypePositions
+      genericTypeNames = info.genericTypeNames
     except CgUnsupported as e:
       reprFailures[name] = e.msg
       continue
@@ -4858,8 +4964,11 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprName = reprName & "_" & $n
     takenReprNames.incl(reprName)
     var genericParams = newNimNode(nnkGenericParams)
-    for i, isStatic in staticPositions:
-      if isStatic:
+    for i in 0 ..< max(staticPositions.len, genericTypePositions.len):
+      if i < genericTypePositions.len and genericTypePositions[i]:
+        genericParams.add(newIdentDefs(ident(genericTypeNames[i]),
+          newEmptyNode(), newEmptyNode()))
+      elif i < staticPositions.len and staticPositions[i]:
         genericParams.add(newIdentDefs(ident("eponymN" & $i),
           newTree(nnkBracketExpr, ident"static", ident"int"), newEmptyNode()))
     ctx.reprProcs[refId] = (name: reprName, arity: sig.len - 1,

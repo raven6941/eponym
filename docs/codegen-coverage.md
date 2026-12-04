@@ -103,6 +103,10 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    generated proc signatures and typed wrappers. Preserve checks only for
    invariants not carried by the host type or already proven statically.
 
-The first slice does not claim that all checked programs are already
-executable. The indexed-family and parity slices remain required before
-claiming the full #581 contract.
+The first outward-boundary slice currently emits standalone Nim generic
+procs for generic definitions whose checked body returns one runtime
+argument unchanged. Other generic bodies continue through call-site
+specialization when possible. This keeps the initial generic signature
+change parametric without claiming that arbitrary generic operations have a
+Nim representation. The indexed-family and parity slices remain required
+before claiming the full #581 contract.
