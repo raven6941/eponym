@@ -35,6 +35,8 @@ examples/**
 !examples/**/*.nim
 !examples/**/*.ep
 !examples/**/*.md
+# Refinement artifacts (issue #584) are sources, not build outputs.
+!examples/**/*.json
 # Shed metadata sidecars (issue #133): written by the eponymBlock macro
 # next to the calling Nim file for the LSP server; regenerated on compile.
 *.sheds.json
