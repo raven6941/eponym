@@ -237,17 +237,35 @@ runtime values. Common runtime representations include:
 - non-dependent `Sig` pairs, named records, and the standard `Vec`, `List`,
   and `Option` types.
 
-For example, `runtimeVector(Vec)` maps variable-length `Vec[Int, n]` to
-`seq[int]` and `Vec[Float, n]` to `seq[float]`, checking that the sequence
-length matches `n`. When a `Vec` length is a literal known at compile time,
-the representation backend maps it to a fixed Nim array in first-order
-parameters, results, and `Sig` fields: `Vec[Float, 3]` crosses as
-`array[3, float]`, so Nim's type system enforces the length. Such values
-must be supplied by an array parameter, built by a direct `cons` chain with
-literal indices, or returned by a host procedure whose declaration uses the
-array type. The host procedure at a postulate boundary is called directly;
-its declared type is the contract. There are no O(n) seq-to-array or
-array-to-seq coercions at any boundary.
+For `runtimeVector(Vec)`, the Nim representation follows the checked
+definition's boundary shape and use of its length:
+
+- At a first-order parameter, result, or `Sig` field, a literal length such
+  as `Vec[Float, 3]` crosses as `array[3, float]`. A length binder used only
+  in `Vec` indices and erased from the runtime body becomes a Nim
+  `static[int]` parameter, so `Vec[Float, n]` crosses as
+  `array[n, float]`.
+- If the length binder is used as a runtime value, it remains an `int`
+  parameter and the vector crosses as `seq[float]`. The generated entry
+  check verifies that the sequence length matches the binder.
+- Nested function and callback positions do not use fixed arrays. A callback
+  whose type contains a length-indexed `Vec` currently has no supported
+  closure-entry point for checking that length, so codegen rejects it with a
+  boundary-preview reason instead of emitting an unchecked callback type.
+  `vecElim` results are also sequence-based, including when the surrounding
+  type has a literal length. These paths do not get implicit array/sequence
+  coercions.
+
+The representation is therefore predictable from the boundary position,
+whether the length is available statically, and whether the body computes
+with that length. `{.boundaryPreview.}` prints the actual generated Nim
+signature and runtime length checks for a definition, so the selected
+`array` or `seq` can be inspected at each representable first-order boundary
+position. Unsupported positions report their fallback reason instead of
+claiming a Nim representation.
+Values crossing a fixed-array postulate boundary must use the declared array
+type; the host procedure is called directly. There are no O(n)
+sequence/array conversions at any boundary.
 
 `vecElim` remains variable-length code: its literal-Vec results stay `seq`
 and cannot cross as arrays. A standalone `nil` at a literal Vec type is not

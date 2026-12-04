@@ -111,9 +111,10 @@ eponymBlock:
   values) covers the compiled fragment, including dependent and indexed
   definitions such as the Paxos session roles; the representation backend
   emits direct host code where a representation mapping applies
-  (`Int`/`Nat`/`Bool` as `int`, `Vec`/`List` as `seq[int]`, `Option` as
-  `Option[int]`, with destination-passing folds for sequence
-  eliminators). A typed Nim wrapper for a definition needs a runtime
+  (`Int`/`Nat`/`Bool` as `int`, runtime-length `Vec` and `List` as
+  sequences, fixed-length `Vec` at supported first-order boundaries as Nim
+  arrays, and `Option` as `Option[int]`, with destination-passing folds for
+  sequence eliminators). A typed Nim wrapper for a definition needs a runtime
   representation mapping or codec for its type: without one, strict
   codegen rejects the wrapper instead of silently falling back to the
   interpreter (the checked logistic AST is the standing example — see
