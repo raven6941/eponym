@@ -139,7 +139,10 @@ proc put*(cache: var NodeCache, id: NodeId, node: MerkleNode) =
     raise newException(CacheError, "node hash does not match canonical content")
   cache.nodes[id] = node
   cache.touch(id)
-  while cache.nodes.len > cache.maxNodes:
+  # A zero-initialized cache has maxNodes 0; treat that as the default cap
+  # rather than evicting everything just stored.
+  let cap = max(1, cache.maxNodes)
+  while cache.nodes.len > cap:
     let victim = cache.lru[0]
     cache.lru.delete(0)
     cache.nodes.del(victim)
