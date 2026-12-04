@@ -1,0 +1,108 @@
+# Code generation coverage and Nim boundaries
+
+This document scopes issue [#581](https://github.com/raven6941/eponym/issues/581).
+It separates two related promises: checked Eponym programs should have a
+runtime path, and values crossing between Eponym and Nim should use the
+cheapest representation that preserves the declared contract.
+
+## Current pipeline
+
+Checking and runtime generation are separate stages. The elaborator can
+accept a term that has no Nim representation. The generated runtime then has
+three possible routes:
+
+| Route | Generated runtime | Boundary cost | Strict `requireCompiled()` |
+| --- | --- | --- | --- |
+| Interpreter | Evaluate checked `Value` terms | Value conversion and interpreter dispatch | Rejected |
+| Phase 1 | Ahead-of-time Nim procedures over Eponym `Value`s | Typed codecs encode/decode values | Rejected |
+| Phase 2 | Nim procedures over mapped host types (`int`, `seq[T]`, arrays, tuples, closures, opaque mapped types) | Identity when the wrapper types agree; required checks remain | Accepted |
+
+The compiler reports the highest emitted tier per definition. A tier report
+does not by itself guarantee that a typed Nim wrapper can be generated; the
+wrapper must also reconstruct the checked Pi telescope and map each live
+argument and result to a Nim type. `compileTimeOnly(name)` explicitly opts a
+definition out of runtime generation. An unmarked runtime definition that
+cannot be represented must fail strict compilation with a reason naming the
+missing representation or operation.
+
+## Target contract
+
+For every checked definition reachable from a runtime entry point, either:
+
+1. Eponym emits a callable Nim implementation and a boundary that preserves
+   the checked signature; or
+2. the programmer explicitly marks the definition `compileTimeOnly`, in
+   which case it cannot be called from Nim or from a runtime definition.
+
+This contract is about Eponym's checked language. It does not mean arbitrary
+Nim bodies are verified, nor that a Nim type proves a dependent index it
+cannot express. Runtime checks remain necessary when the host type cannot
+encode an Eponym invariant, such as a sequence length indexed by a dynamic
+Nat. A `runtimeType` mapping remains a trusted claim about host layout.
+
+## Representation selection
+
+At a callable boundary, classify each Pi binder consistently:
+
+| Eponym binder | Nim boundary form |
+| --- | --- |
+| `Univ` type parameter | Nim generic type parameter when the body is parametric in it |
+| Pure length/index parameter used only in types | `static[int]` generic parameter |
+| Computational index | Ordinary runtime formal with the mapped primitive representation |
+| Quantity-zero binder | Erased; no runtime formal |
+| Other runtime value | Mapped Nim formal, with a codec only when representations differ |
+
+Emit standalone Nim generic procedures where the checked body supports them.
+Keep call-site specialization as a fallback for generic shapes that cannot be
+expressed safely as a Nim generic proc. The generated signature and call
+lowering must use the same classification; a generic declaration must not be
+silently treated as compile-time-only merely because the current compiler
+inlines it.
+
+For data families, indices may be erased from the host layout only when the
+runtime representation retains enough information to validate the family
+constructor and payload. `RuntimeVariant` is a useful checked Value codec,
+but its string tag and `Value` payloads are not a zero-cost representation.
+The direct representation backend needs a typed family representation and
+constructor/eliminator lowering (or an explicit user-supplied mapping with
+the required constructor adapters). An indexed family such as `VExpr[n]`
+must preserve the index obligations that are observable at the Nim boundary.
+
+## Boundary costs and trust
+
+On an identity boundary, a value already represented as its declared Nim
+type should pass directly to the generated code. A codec must not encode a
+value into `Value` and decode it again when the generated proc accepts the
+same Nim type. When Eponym cannot express a host-side invariant in Nim's type
+system, retain a runtime validator and identify it in the boundary report.
+This distinction is especially important for dependent indices: avoiding
+redundant conversion is safe; dropping a necessary index check is not.
+
+Inbound host values have a distinct trust story from generated output. Nim's
+static type checks the declared host type, while Eponym's runtime codec may
+still need to validate constructor identity, payload types, or dynamic
+indices. Codec derivation can remove duplicated hand-written conversion
+logic, but it does not turn an arbitrary host implementation into a proof.
+
+## Implementation sequence
+
+1. **Generic procedures:** emit a Nim generic proc for parametric
+   `Univ`-polymorphic definitions. Start with identity and simple
+   representation-preserving bodies; retain specialization fallback for
+   unsupported bodies. This is the first outward-boundary slice.
+2. **Indexed data:** define and implement a direct host representation for
+   indexed constructors, with generated constructor and eliminator cases and
+   runtime index checks where the host type cannot state the invariant. Use
+   the checked logistic `VExpr`/`CExpr` AST from #574 as an end-to-end case.
+3. **Boundary parity:** enumerate supported type and term shapes in the
+   codegen report and fixtures. For every runtime-reachable checked
+   definition, strict compilation must either emit the direct backend or
+   fail with a named, intentional unsupported case; it must not silently
+   drop the definition or route through the interpreter.
+4. **Avoid redundant conversions:** use the same representation mapping for
+   generated proc signatures and typed wrappers. Preserve checks only for
+   invariants not carried by the host type or already proven statically.
+
+The first slice does not claim that all checked programs are already
+executable. The indexed-family and parity slices remain required before
+claiming the full #581 contract.
