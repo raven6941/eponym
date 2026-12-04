@@ -33,6 +33,9 @@ eponymBlock:
   compileTimeOnly(evalRevAccThree)
   proc reverseNat(xs: List[Int]): List[Int] = reverse Int xs
   proc revAccNat(xs: List[Int]): List[Int] = revAcc Int xs (vecnil[Int]())
+  # #602 Gap 3: the eliminator applied directly to the accumulator (the
+  # over-application spelling), not only through the `revAcc` def.
+  proc revAccDirect(xs: List[Int]): List[Int] = listElim Int (lam(u: List Int) => Pi(a: List Int, List Int)) (lam(a: List Int) => a) (lam(x: Int) => lam(tl: List Int) => lam(ih: Pi(a: List Int, List Int)) => lam(a: List Int) => ih (cons Int x a)) xs (vecnil[Int]())
 
 proc median3(a, b, c: float): float =
   [a, b, c].sorted(cmp[float])[1]
@@ -54,6 +57,7 @@ when isMainModule:
     let want = xs.reversed
     doAssert reverseNat(xs) == want
     doAssert revAccNat(xs) == want
+    doAssert revAccDirect(xs) == want
   echo "test_reversal: checked proof conversions and runtime results passed"
 
   echo "size reverse_ms revAcc_ms reverse_share revAcc_share"
