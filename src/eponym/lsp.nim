@@ -150,6 +150,10 @@ proc agentError(id: JsonNode, rpcCode: int, message, code: string,
 
 proc agentFailureCode(why: string): string =
   let lower = why.toLowerAscii()
+  if "no checked rewrite occurrence" in lower:
+    return "rewrite-no-match"
+  if "rewrite is ambiguous" in lower:
+    return "rewrite-ambiguous-occurrence"
   if "unknown proof state" in lower or "invalid proof state" in lower:
     return "unknown-state"
   if "unknown goal" in lower or "selected goal" in lower:
@@ -1662,7 +1666,9 @@ proc refineFromContextShed*(nimFile, shedName: string, selected = ""):
 
 proc refineEqualityShedPlan*(nimFile, shedName: string, selected: string,
                          inputSheds: seq[ShedInfo], inputErrMsg: string,
-                         updatedSheds: var seq[ShedInfo]):
+                         updatedSheds: var seq[ShedInfo],
+                         additionalProofName = "",
+                         additionalProofType: Term = nil):
     tuple[ok: bool, why: string, candidates: seq[string], term: string,
           nimLine, nimCol: int, status: string, yellowCount: int] =
   ## Equality rewrite (#428). Offer each orientation of an in-scope Eq proof
@@ -1709,14 +1715,18 @@ proc refineEqualityShedPlan*(nimFile, shedName: string, selected: string,
             @[], "", 0, 0, "", 0)
   let (line, col) = sourcePosition(oldSrc, p)
   let goal = zonk(ms, target.holeGoal)
+  var proofCtx = target.holeCtx
+  if additionalProofName.len > 0 and not additionalProofType.isNil:
+    proofCtx.add(HoleContextBinder(name: additionalProofName,
+      ty: additionalProofType, qty: qOmega))
   var ctx: Ctx = @[]
-  for b in target.holeCtx:
+  for b in proofCtx:
     ctx.add(CtxEntry(name: b.name, ty: zonk(ms, b.ty), qty: b.qty))
   var candidates: seq[string] = @[]
   var selectedTerm = ""
   var selectedClientTerm = ""
 
-  for b in target.holeCtx:
+  for b in proofCtx:
     let eqTy = zonk(ms, b.ty)
     let eqSpine = applicationSpine(eqTy)
     if eqSpine.head == nil or eqSpine.head.kind != tR or
@@ -1735,9 +1745,9 @@ proc refineEqualityShedPlan*(nimFile, shedName: string, selected: string,
         shiftedGoal, shiftedStart, 1).count
       if occurrenceCount == 0: continue
 
-      let zName = freshen("rewriteValue", target.holeCtx.mapIt(it.name))
-      let qName = freshen("rewriteProof", target.holeCtx.mapIt(it.name) & @[zName])
-      let pName = freshen("rewriteGoal", target.holeCtx.mapIt(it.name) & @[zName, qName])
+      let zName = freshen("rewriteValue", proofCtx.mapIt(it.name))
+      let qName = freshen("rewriteProof", proofCtx.mapIt(it.name) & @[zName])
+      let pName = freshen("rewriteGoal", proofCtx.mapIt(it.name) & @[zName, qName])
       let zCtx = @[CtxEntry(name: zName, ty: aTy, qty: qOmega)] & ctx
       let xAtZ = weaken(start)
       let aAtZ = weaken(aTy)
@@ -1780,15 +1790,15 @@ proc refineEqualityShedPlan*(nimFile, shedName: string, selected: string,
         for entry in qCtx:
           qHoleCtx.add(HoleContextBinder(name: entry.name,
             ty: entry.ty, qty: entry.qty))
-        if not nimTypeExpr(aTy, target.holeCtx, ms, nimAText) or
-           not nimTypeExpr(start, target.holeCtx, ms, nimStart) or
-           not nimTypeExpr(finish, target.holeCtx, ms, nimFinish) or
-           not nimTypeExpr(x, target.holeCtx, ms, nimX) or
-           not nimTypeExpr(y, target.holeCtx, ms, nimY) or
+        if not nimTypeExpr(aTy, proofCtx, ms, nimAText) or
+           not nimTypeExpr(start, proofCtx, ms, nimStart) or
+           not nimTypeExpr(finish, proofCtx, ms, nimFinish) or
+           not nimTypeExpr(x, proofCtx, ms, nimX) or
+           not nimTypeExpr(y, proofCtx, ms, nimY) or
            not nimTypeExpr(qTy, zHoleCtx, ms, nimQTy) or
            not nimTypeExpr(replaced.term, qHoleCtx, ms, nimRewritten) or
            not nimTypeExpr(goalUnderMotive, qHoleCtx, ms, nimGoalUnder) or
-           not nimTypeExpr(goal, target.holeCtx, ms, nimGoal):
+           not nimTypeExpr(goal, proofCtx, ms, nimGoal):
           continue
         let nimProof = if reverse:
           "sym[" & nimAText & "](" & nimX & ", " & nimY & ", " & b.name & ")"
@@ -3061,7 +3071,9 @@ proc validateStateForQuery(uri: string, state: var ShedProofState): tuple[ok: bo
       return (false, marker.why)
   (true, "")
 
-proc stateActionsForGoal(uri: string, state: ShedProofState, goalId: string):
+proc stateActionsForGoal(uri: string, state: ShedProofState, goalId: string,
+                         additionalProofName = "",
+                         additionalProofType: Term = nil):
     tuple[ok: bool, why: string, result: JsonNode] =
   let target = findStateShed(state, goalId)
   if not target.found: return (false, "unknown goal ID in this proof state", nil)
@@ -3120,12 +3132,17 @@ proc stateActionsForGoal(uri: string, state: ShedProofState, goalId: string):
     actions.add(actionDescriptor("apply", "apply", "Apply a local hypothesis",
       "candidate", "feasible-application", choices, %*{"kind": "byChoice"}))
   let rewrites = refineEqualityShedPlan(nimFile, target.shed.name, "",
-    state.sheds, "", ignored)
+    state.sheds, "", ignored, additionalProofName, additionalProofType)
   if rewrites.ok and rewrites.candidates.len > 0:
     var choices = newJArray()
     for item in rewrites.candidates: choices.add(%item)
-    actions.add(actionDescriptor("rewrite", "rewrite", "Rewrite using an equality",
-      "rewrite", "checked-equality-rewrite", choices, %*{"kind": "one-residual-goal"}))
+    let rewriteAction = actionDescriptor("rewrite", "rewrite",
+      "Rewrite using an equality", "rewrite", "checked-equality-rewrite",
+      choices, %*{"kind": "one-residual-goal"})
+    if additionalProofName.len > 0:
+      rewriteAction["arguments"].add(%*{"name": "lemma",
+        "type": "checked-lemma-citation", "required": true})
+    actions.add(rewriteAction)
   (true, "", %*{"stateId": idText(state.id), "goalId": goalId,
                  "goal": target.shed.goal, "context": target.shed.ctx,
                  "actions": actions})
@@ -3213,7 +3230,9 @@ proc bootstrapShedState(server: var LspServer, uri: string):
                  "goals": goals, "environment": state.environment})
 
 proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
-                         actionId: string, arguments, nodeParams: JsonNode):
+                         actionId: string, arguments, nodeParams: JsonNode,
+                         additionalProofName = "",
+                         additionalProofType: Term = nil):
     tuple[ok: bool, why: string, result: JsonNode] =
   let root = NodeId(stateId)
   let imported = handleStateNodes(server, nodeParams, root)
@@ -3227,7 +3246,8 @@ proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
   except CatchableError as e: return (false, "invalid proof state: " & e.msg, nil)
   let validity = validateStateForQuery(uri, state)
   if not validity.ok: return (false, validity.why, nil)
-  let available = stateActionsForGoal(uri, state, goalId)
+  let available = stateActionsForGoal(uri, state, goalId,
+    additionalProofName, additionalProofType)
   if not available.ok: return (false, available.why, nil)
   var descriptor: JsonNode
   for item in available.result["actions"]:
@@ -3273,7 +3293,8 @@ proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
     status = plan.status; yellowCount = plan.yellowCount
   of "rewrite":
     let plan = refineEqualityShedPlan(nimFile, target.name,
-      arguments["rewrite"].getStr(), state.sheds, "", updated)
+      arguments["rewrite"].getStr(), state.sheds, "", updated,
+      additionalProofName, additionalProofType)
     if not plan.ok: return (false, plan.why, nil)
     term = plan.term; nimLine = plan.nimLine; nimCol = plan.nimCol
     status = plan.status; yellowCount = plan.yellowCount
@@ -3345,6 +3366,95 @@ proc applyLemmaShed(server: var LspServer, uri, stateId, goalId: string,
     return (false, "applyLemma lemma file is empty", nil)
   evaluateStateAction(server, uri, stateId, goalId, "refine",
                       %*{"term": procName}, nodeParams)
+
+proc namedEqualityType(uri: string, state: ShedProofState, goalId,
+                       procName: string): tuple[ok: bool, why: string,
+                                                 proofType: Term] =
+  ## Resolve a zero-argument, checked Eq proof from the goal's Eponym module.
+  ## The citation is recorded by the protocol; the checked source determines
+  ## whether the proc is actually in scope and what equality it proves.
+  let target = findStateShed(state, goalId)
+  if not target.found: return (false, "unknown goal ID in this proof state", nil)
+  try:
+    let checked = elabCheckDirStateAllHoles(target.shed.genSrc,
+      parentDir(uriToPath(uri)))
+    if checked.errMsg.len > 0:
+      return (false, "state source is not checker-valid: " & checked.errMsg, nil)
+    if procName notin checked.globals:
+      return (false, "named lemma '" & procName &
+        "' is not declared in the checked module", nil)
+    let proofType = zonk(checked.ms, checked.globals[procName].ty)
+    if proofType.isNil or proofType.kind == tPi:
+      return (false, "named lemma '" & procName &
+        "' must be a zero-argument equality proof", nil)
+    let eq = applicationSpine(proofType)
+    if eq.head.isNil or eq.head.kind != tR or
+       checked.ms.refNames.getOrDefault(eq.head.refId, "") != "Eq" or
+       eq.args.len != 3:
+      return (false, "named lemma '" & procName &
+        "' does not have a checked Eq type", nil)
+    (true, "", proofType)
+  except ParseError as e:
+    (false, "recorded source no longer parses: " & e.msg, nil)
+  except CatchableError as e:
+    (false, "cannot resolve named equality lemma: " & e.msg, nil)
+
+proc rewriteShed(server: var LspServer, uri, stateId, goalId: string,
+                 lemma: JsonNode, occurrence: JsonNode, direction: string,
+                 nodeParams: JsonNode):
+    tuple[ok: bool, why: string, result: JsonNode] =
+  if lemma.isNil or lemma.kind != JObject or "file" notin lemma or
+     "proc" notin lemma or lemma["file"].kind != JString or
+     lemma["proc"].kind != JString or lemma["file"].getStr().len == 0 or
+     lemma["proc"].getStr().len == 0:
+    return (false, "rewriteShed lemma needs non-empty file and proc", nil)
+  if direction notin ["", "forward", "reverse"]:
+    return (false, "rewriteShed direction must be forward or reverse", nil)
+  if not occurrence.isNil and (occurrence.kind != JInt or
+      occurrence.getInt() < 0):
+    return (false, "rewriteShed occurrence must be a non-negative integer", nil)
+  let root = NodeId(stateId)
+  let imported = handleStateNodes(server, nodeParams, root)
+  if not imported.ok: return (false, imported.why, nil)
+  if imported.missing.len > 0:
+    var missing = newJArray()
+    for id in imported.missing: missing.add(%idText(id))
+    return (true, "", %*{"needsNodes": missing, "stateId": stateId})
+  var state: ShedProofState
+  try: state = restoreShedProofState(server.stateNodeCache, root)
+  except CatchableError as e:
+    return (false, "invalid proof state: " & e.msg, nil)
+  let validity = validateStateForQuery(uri, state)
+  if not validity.ok: return (false, validity.why, nil)
+  let target = findStateShed(state, goalId)
+  if not target.found: return (false, "unknown goal ID in this proof state", nil)
+  let procName = lemma["proc"].getStr()
+  let resolved = namedEqualityType(uri, state, goalId, procName)
+  if not resolved.ok: return (false, resolved.why, nil)
+
+  var ignored: seq[ShedInfo] = @[]
+  let plans = refineEqualityShedPlan(uriToPath(uri), target.shed.name, "",
+    state.sheds, "", ignored, procName, resolved.proofType)
+  if not plans.ok: return (false, plans.why, nil)
+  let directionPrefix = if direction.len == 0: "" else: procName & " " &
+    direction & " occurrence "
+  var choices: seq[string] = @[]
+  for candidate in plans.candidates:
+    if not candidate.startsWith(procName & " "): continue
+    if directionPrefix.len > 0 and not candidate.startsWith(directionPrefix):
+      continue
+    if not occurrence.isNil:
+      let expected = "occurrence " & $(occurrence.getInt() + 1)
+      if not candidate.endsWith(expected): continue
+    choices.add(candidate)
+  if choices.len == 0:
+    return (false, "named lemma has no checked rewrite occurrence in this goal", nil)
+  if choices.len > 1:
+    return (false, "named lemma rewrite is ambiguous; select direction and/or " &
+      "zero-based occurrence", nil)
+  evaluateStateAction(server, uri, stateId, goalId, "rewrite",
+    %*{"rewrite": choices[0], "lemma": {"file": lemma["file"].getStr(),
+      "proc": procName}}, nodeParams, procName, resolved.proofType)
 
 
 proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
@@ -3493,6 +3603,34 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     let r = applyLemmaShed(server, params["textDocument"]["uri"].getStr(),
       params["stateId"].getStr(), params["goalId"].getStr(),
       params["lemma"], nodes)
+    if not r.ok:
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
+    return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
+  of "eponym/rewriteShed":
+    let id = msg["id"]
+    let params = msg["params"]
+    for key in ["textDocument", "stateId", "goalId", "lemma"]:
+      if key notin params:
+        return agentError(id, -32602,
+          "rewriteShed needs textDocument, stateId, goalId, and lemma",
+          "action-arguments")
+    if params["textDocument"].kind != JObject or
+       "uri" notin params["textDocument"] or
+       params["textDocument"]["uri"].kind != JString or
+       params["stateId"].kind != JString or params["goalId"].kind != JString:
+      return agentError(id, -32602,
+        "rewriteShed textDocument.uri, stateId, and goalId must be strings",
+        "action-arguments")
+    if "direction" in params and params["direction"].kind != JString:
+      return agentError(id, -32602, "rewriteShed direction must be a string",
+        "action-arguments")
+    let nodes = if "nodes" in params: params else: newJObject()
+    let occurrence = if "occurrence" in params: params["occurrence"] else: nil
+    let direction = if "direction" in params:
+      params["direction"].getStr() else: ""
+    let r = rewriteShed(server, params["textDocument"]["uri"].getStr(),
+      params["stateId"].getStr(), params["goalId"].getStr(),
+      params["lemma"], occurrence, direction, nodes)
     if not r.ok:
       return agentError(id, -32602, r.why, agentFailureCode(r.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}

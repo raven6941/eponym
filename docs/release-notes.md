@@ -31,6 +31,8 @@ describe what is in the tree.
 - Interactive sheds in VS Code: seven actions (Intro, Construct,
   Apply, Rewrite, Refine, Give, Case-split) over client-selected,
   branchable proof states.
+- Headless agents can rewrite an open goal with a named, checked equality
+  proof and select a unique direction and occurrence through the state DAG.
 - Definition hover in VS Code: standalone `.ep` files show the checked type
   and reachable postulates; saved Nim `eponymBlock` definitions show the
   actual generated signature, checks, host trust boundaries, reachable

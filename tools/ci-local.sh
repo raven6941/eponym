@@ -308,6 +308,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol_stdio.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol_demo.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol_round3.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol_rewrite.nim"
 # Mutual termination graph tests (issue #42)
 run_step nim c -r $NC --hints:off $P "tests/test_mutual_termination.nim"
 

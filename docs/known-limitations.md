@@ -969,6 +969,9 @@ The headless agent protocol currently transports terms as surface-syntax
 strings; pretty-print to parse round-tripping is not proven for every term.
 Goal IDs are document-root-derived and change after edits, so clients must
 re-identify goals by file, shed name, and position after recompilation. The
-per-step checking cost is unmeasured: state validation re-elaborates every
-yellow shed source for each request and therefore scales with the whole file
-(issue #591).
+Named equality rewriting supports zero-argument definitions with a checked
+`Eq` type. Direction and zero-based occurrence selection must identify one
+feasible rewrite; postulated equality proofs remain assumptions under the
+trust model. The per-step checking cost is unmeasured: state validation
+re-elaborates every yellow shed source for each request and therefore scales
+with the whole file (issue #591).
