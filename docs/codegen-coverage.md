@@ -63,10 +63,22 @@ For data families, indices may be erased from the host layout only when the
 runtime representation retains enough information to validate the family
 constructor and payload. `RuntimeVariant` is a useful checked Value codec,
 but its string tag and `Value` payloads are not a zero-cost representation.
-The direct representation backend needs a typed family representation and
-constructor/eliminator lowering (or an explicit user-supplied mapping with
-the required constructor adapters). An indexed family such as `VExpr[n]`
-must preserve the index obligations that are observable at the Nim boundary.
+There are now two distinct cases:
+
+- **Opaque postulated family:** map the family to a Nim host type with
+  `runtimeType`, then bind its checked operations with typed `bindPostulate`
+  adapters. This produces direct host calls for indexed AST construction,
+  including indices erased from nullary host adapters. The checker sees only
+  the postulated signatures: the mapping and adapters are trusted, and this
+  route does not establish constructor disjointness or reduce transparent
+  family eliminators. See `tests/test_indexed_host_ast.nim` for an end-to-end
+  example.
+- **Transparent Eponym `data` family:** still needs a direct typed family
+  representation plus constructor and eliminator lowering. An indexed
+  family such as `VExpr[n]` must preserve the index obligations observable
+  at Nim boundaries. `RuntimeVariant` continues to provide the checked Value
+  boundary, but does not implement direct representation codegen for these
+  constructors or eliminators.
 
 ## Boundary costs and trust
 
@@ -90,10 +102,11 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    `Univ`-polymorphic definitions. Start with identity and simple
    representation-preserving bodies; retain specialization fallback for
    unsupported bodies. This is the first outward-boundary slice.
-2. **Indexed data:** define and implement a direct host representation for
-   indexed constructors, with generated constructor and eliminator cases and
-   runtime index checks where the host type cannot state the invariant. Use
-   the checked logistic `VExpr`/`CExpr` AST from #574 as an end-to-end case.
+2. **Indexed data:** extend beyond the opaque postulate-and-adapter route:
+   define and implement a direct host representation for transparent indexed
+   constructors, with generated constructor and eliminator cases and runtime
+   index checks where the host type cannot state the invariant. Use the
+   checked logistic `VExpr`/`CExpr` AST from #574 as an end-to-end case.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked
    definition, strict compilation must either emit the direct backend or
