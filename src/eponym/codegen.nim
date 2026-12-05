@@ -2719,13 +2719,10 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         raise newException(CgUnsupported,
           "generic helper '" & rh.name & "' cannot be inlined: " & e.msg)
       appArgs = specializedArgs
-  # Beta-reduce immediately-applied lambdas. A lambda in this fragment has
-  # an int type only when fully applied (a bare lambda has a Pi type, which
-  # the signature check rejects, and the only int-typed positions are
-  # applied ones), so running out of binders or arguments is a hard error
-  # that falls back to the Phase 1 backend. Arguments sit outside the
-  # lambdas' scope, so each compiles under the original environment; only
-  # the final body sees the bound parameters.
+  # Beta-reduce immediately-applied lambdas. For ordinary binders, arguments
+  # compile under the original environment; function-valued lambda arguments
+  # use the binder's expected representation so they can be passed as Nim
+  # closures. Only the final body sees the bound parameters.
   var curEnv = env
   var argIdx = 0
   var preStmts = newStmtList()
@@ -2737,16 +2734,24 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
     else:
       if head.dom.isNil:
         raise newException(CgUnsupported, "nil lambda domain")
-      # The binder must denote a representation in the fragment; the
-      # let-bound symbol's Nim type is inferred from the argument.
+      # The binder must denote a representation in the fragment. A lambda
+      # argument needs the expected function representation to produce the
+      # matching closure type; other let-bound symbols infer their Nim type
+      # from the argument.
       # (Issue #386: the fallback report keeps the established
       # diagnostic for a non-representable binder domain.)
-      try: discard ctx.reprTypeOf(head.dom,
+      var binderRt: ReprType
+      try: binderRt = ctx.reprTypeOf(head.dom,
         typeVars = ctx.reprTypeVars)
       except CgUnsupported:
         raise newException(CgUnsupported, "non-atomic binder domain")
       let psym = genSym(nskLet, "cgReprBeta")
-      preStmts.add(newLetStmt(psym, cgReprArg(ctx, appArgs[argIdx], env)))
+      let argCode =
+        if appArgs[argIdx].kind == tLam and binderRt.kind == repFunc:
+          cgReprClosure(ctx, appArgs[argIdx], env, binderRt)
+        else:
+          cgReprArg(ctx, appArgs[argIdx], env)
+      preStmts.add(newLetStmt(psym, argCode))
       curEnv = @[psym] & curEnv
     head = head.scope.bdy
     inc argIdx

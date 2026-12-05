@@ -261,6 +261,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_erasure.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase1.nim"
 # Phase 2 codegen differential tests + benchmark (issue #330)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase2.nim"
+# Generic higher-order call-site specialization (issue #581)
+run_step nim c -r $NC --hints:off $P "tests/test_codegen_generic_apply.nim"
 # Phase 2 Vec codegen differential tests + benchmark (issue #330 v3)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase2_vec.nim"
 # Phase 2 List codegen differential tests + benchmark (issue #330 v3)
