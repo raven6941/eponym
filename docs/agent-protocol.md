@@ -69,7 +69,7 @@ failure: it changes no source, sidecar, accepted state, or DAG root.
 
 This is NOT an occurrence rewrite. A true rewrite — naming a lemma and
 rewriting the goal at a selected occurrence, with equality transport — is
-`eponym/rewriteShed`, specified in §3 for round 2; it generalizes
+`eponym/rewriteShed`, specified in §3; it generalizes
 `refineEqualityShedPlan` (`src/eponym/lsp.nim:1441`) from server-discovered
 context hypotheses to an agent-named proc, reusing its occurrence
 enumeration and `replaceOccurrenceAt` (`src/eponym/lsp.nim:486`).
@@ -93,33 +93,35 @@ Agent-method failures retain JSON-RPC `-32601` (unknown method) and `-32602`
 * `action-arguments` — arguments do not match the affordance;
 * `elab-failed` — checking, parsing, or the selected plan failed.
 
-Round 2 adds, for `eponym/rewriteShed` (§3): `rewrite-no-match` — the
+`eponym/rewriteShed` (§3) uses `rewrite-no-match` — the
 named lemma has no checked occurrence; `rewrite-ambiguous-occurrence` —
-omitted occurrence is not unique.
+the supplied selection leaves more than one candidate.
 
 The checker may put the wanted goal type in `expected` and one actionable
 suggestion in `hint`; absent values are omitted rather than sent as empty
 strings. Standard LSP method errors keep their existing contract.
 
-## 3. Round 2 shapes
+## 3. Named equality rewrite
 
-`rewriteShed {stateId, goalId, lemma: {file, proc}, occurrence?}` — a true
-occurrence rewrite, generalizing `refineEqualityShedPlan`
-(`src/eponym/lsp.nim:1441`) from server-discovered context hypotheses to an
-agent-named proc: resolve the named proc's type in the checked module,
-find its endpoint occurrences in the goal (reusing the plan's occurrence
-enumeration and `replaceOccurrenceAt`), build the `eqElim` transport term
-the same way, and select by `occurrence` (zero-based preorder; omitted
-means the only/first matching occurrence, and more than one match without
-an explicit occurrence rejects with `rewrite-ambiguous-occurrence`). The
-general (non-equality) case uses the same goal-directed checked-plan
-boundary as `refineFromContextShedPlan`. A rejected rewrite changes no
-source, sidecar, accepted state, or DAG root; rejection safety is tested
-by asserting the prior state is byte-identical after a failed rewrite.
+`eponym/rewriteShed` accepts:
 
-`commit {stateId}` will record acceptance of a successor root server-side and
-return the adopted `documentText` plus the refinement-artifact extension. It
-adds no disk-write semantics beyond `transitionShedState`'s returned edit.
+```json
+{"textDocument":{"uri":"file:///…"},"stateId":"…","goalId":"…",
+ "lemma":{"file":"…","proc":"zeroCalc"},"direction":"forward",
+ "occurrence":0,"nodes":[…]}
+```
+
+`nodes`, `direction`, and `occurrence` are optional. The named proc must be a
+zero-argument checked `Eq A x y` definition in the current module. The server
+enumerates checked endpoint occurrences and builds the `eqElim` transport
+using the same plan as interactive rewrite. `direction` is `forward` or
+`reverse`; `occurrence` is a zero-based preorder index among matching
+occurrences. Omitting either is accepted only when the remaining selection
+identifies one candidate; ambiguous requests return
+`rewrite-ambiguous-occurrence`. The lemma file and proc are recorded in the
+transition arguments. A rejected rewrite changes no source, sidecar, accepted
+state, or DAG root. Postulated equality proofs remain trusted assumptions;
+the protocol does not certify their host behavior.
 
 `define {file,name,type,term?,kind}` appends an agent-named definition or lemma
 to that `.ep` file, then re-elaborates the proposal in memory to check it; the
@@ -136,8 +138,13 @@ entry point does not yet exist, so whole-file re-elaboration is the fallback.
 Replay currently accepts the artifact form; replay from a state ID and
 transition list remains future work.
 
-A `RefinementStep` node will become content-addressed in the shed-state DAG in
-the same way as a shed transition (see `docs/refinement-artifact.md`).
+`RefinementStep` nodes are content-addressed in the shed-state DAG in the same
+way as shed transitions (see `docs/refinement-artifact.md`).
+
+`commit {stateId}` remains future work: it will record acceptance of a
+successor root server-side and return the adopted `documentText` plus the
+refinement-artifact extension. It adds no disk-write semantics beyond
+`transitionShedState`'s returned edit.
 
 ## Decisions
 
