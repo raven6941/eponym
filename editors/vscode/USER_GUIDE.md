@@ -22,6 +22,18 @@ Nim compiles the file on disk. Compilation errors appear in the **Eponym** Outpu
 an error notification. Configure `eponym.nimPath` if VS Code cannot find
 your Nim executable.
 
+For standalone `.ep` files, hover a checked definition name to see its
+Eponym type and reachable term-level postulate dependencies. The standalone
+file does not contain its enclosing Nim `eponymBlock` mappings, so its hover
+reports the Nim boundary as unavailable rather than guessing a host type.
+In a saved Nim file, hover a checked declaration inside `eponymBlock` to see
+the actual Nim signature, generated checks, host trust boundaries, reachable
+postulates used by the checked term, and `compileTimeOnly` status. Local
+local postulates show their host source line; imported `.ep` postulates show
+their source file, line, and column when available. The first hover
+compiles the file when its metadata sidecar is missing or stale; unsaved Nim
+text has no boundary hover until it is saved.
+
 While it is expanded, press **i** to introduce a function binder, **r** to
 refine, **g** to give, or **c** to case-split. Use the **Apply**, **Construct**,
 and **Rewrite** buttons in the inline view to choose a checked candidate from

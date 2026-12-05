@@ -42,6 +42,13 @@ proc sidecarNames(nimFile: string): seq[string] =
   for s in j["sheds"].elems:
     result.add(s["name"].getStr)
 
+proc sidecarDefinitionNames(nimFile: string): seq[string] =
+  let (dir, base, _) = splitFile(nimFile)
+  let j = parseJson(readFile(dir / (base & ".sheds.json")))
+  if not j.hasKey("definitionHovers"): return
+  for info in j["definitionHovers"].elems:
+    result.add(info["name"].getStr)
+
 proc writeSrc(dir, name, body: string): string =
   result = dir / name
   writeFile(result, "import eponym_mac\n\n" & body)
@@ -73,6 +80,8 @@ when isMainModule:
   if not r.ok: echo r.output
   check(r.ok, "second compile (sidecar exists) succeeds")
   check(sidecarNames(f1) == @["alpha"], "second compile sidecar still [alpha]")
+  check(sidecarDefinitionNames(f1) == @["constA"],
+    "definition hover metadata survives sidecar rewrite")
 
   # 3. Edit the source: the new compilation resets, no ghost of alpha.
   let f3 = writeSrc(dir, "twice.nim", """eponymBlock:
@@ -84,6 +93,8 @@ when isMainModule:
   if not r.ok: echo r.output
   check(r.ok, "recompile after edit succeeds")
   check(sidecarNames(f3) == @["beta"], "edited source resets: sidecar = [beta], no ghost")
+  check(sidecarDefinitionNames(f3) == @["constB"],
+    "edited source resets definition hover metadata without ghosts")
 
   # 4. Two eponymBlocks in one compilation merge.
   let f4 = writeSrc(dir, "twoblocks.nim", """eponymBlock:
@@ -102,6 +113,11 @@ eponymBlock:
   let names4 = sidecarNames(f4)
   check(names4.len == 2 and "gamma" in names4 and "delta" in names4,
     "two eponymBlocks in one compilation merge: " & names4.join(","))
+  let definitions4 = sidecarDefinitionNames(f4)
+  check(definitions4.len == 2 and "constA" in definitions4 and
+      "constB" in definitions4,
+    "two eponymBlocks also merge definition hover metadata: " &
+      definitions4.join(","))
 
   removeDir(dir)
   echo "ALL SIDECAR RESET CHECKS PASSED"

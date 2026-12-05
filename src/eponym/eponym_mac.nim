@@ -1237,6 +1237,33 @@ proc defCallToEponym(st: NimNode): string =
 
 type DiagnosticSourceLoc = tuple[filename: string, line, column: int]
 
+proc checkedDefinitionSourceLoc(body: NimNode, name: string):
+    tuple[line, col: int] =
+  ## Find the Nim declaration that generated a local Eponym definition.
+  ## Imported definitions have no source declaration in this macro body and
+  ## are intentionally omitted from editor hover metadata.
+  for st in body:
+    if st.kind == nnkProcDef and $st[0] == name:
+      let info = st[0].lineInfoObj
+      if info.line > 0:
+        return (info.line, max(1, info.column + 1))
+
+proc checkedPostulateSourceLoc(body: NimNode, globals: Globals,
+    name: string): string =
+  ## Prefer the Nim AST location for a postulate declared in this block.
+  ## Imported postulates retain their parser location on the global entry,
+  ## so expose that file/line/column when available.
+  for st in body:
+    if st.kind == nnkCall and st.len >= 2 and $st[0] == "postulate" and
+        $st[1] == name:
+      let info = st.lineInfoObj
+      if info.line > 0:
+        return extractFilename(info.filename) & ":" & $info.line
+  if name in globals:
+    let loc = globals[name].loc
+    if loc.line > 0 and loc.source.len > 0 and not loc.source.startsWith("<"):
+      return loc.source & ":" & $loc.line & ":" & $loc.col
+
 proc diagnosticSourceLoc(n: NimNode): DiagnosticSourceLoc =
   ## The string form puts each checked definition on one line. Prefer the
   ## source location of its final body expression so elaboration errors point
@@ -5797,6 +5824,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   # Issue #523: preview is a read-only diagnostic.  It is deliberately
   # emitted after the normal codegen decision, so it cannot affect emitted
   # code, tier selection, or whether the block succeeds.
+  let dependencyGraph = buildDefinitionDependencyGraph(checkedGlobals, allDefs)
   for d in defs:
     if d.name notin boundaryPreviewNames: continue
     let entry = cgBlock.report.getOrDefault(d.name,
@@ -5806,11 +5834,62 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     var postulateTrust = initTable[string, string]()
     for binding in bindings:
       postulateTrust[binding.postulateName] = postulateTrustLine(binding)
-    let trustLines = definitionTrustLines(d, checkedGlobals, allDefs,
-      declaredPostulateNames(body), postulateTrust, runtimeTypes,
+    let trustLines = definitionTrustLinesWithGraph(d, checkedGlobals,
+      dependencyGraph, declaredPostulateNames(body), postulateTrust, runtimeTypes,
       trustedRuntimePairs, trustedRuntimeRecords)
     echo boundaryPreviewReport(d, checkedGlobals, baseDir, src, runtimeTypes,
       entry.tier, entry.reason, allDefs, trustLines)
+
+  # Issue #579: project the same signature/check/trust report into the
+  # sidecar for editor hover. This uses the actual runtime mappings and
+  # postulate bindings from this eponymBlock, unlike standalone `.ep` LSP
+  # queries which cannot know their enclosing Nim host context.
+  var definitionHovers: seq[DefinitionHoverInfo] = @[]
+  for d in defs:
+    let sourceLoc = checkedDefinitionSourceLoc(body, d.name)
+    if sourceLoc.line <= 0: continue
+    let entry = cgBlock.report.getOrDefault(d.name,
+      CodegenReportEntry(tier: cgtInterpreter,
+        reason: "definition was outside the generated runtime closure",
+        slowPaths: @[]))
+    var postulateTrust = initTable[string, string]()
+    for binding in bindings:
+      postulateTrust[binding.postulateName] = postulateTrustLine(binding)
+    let trustLines = definitionTrustLinesWithGraph(d, checkedGlobals,
+      dependencyGraph, declaredPostulateNames(body), postulateTrust, runtimeTypes,
+      trustedRuntimePairs, trustedRuntimeRecords)
+    let assumptions = reachablePostulateDependenciesWithGraph(d,
+      checkedGlobals, dependencyGraph)
+    var checkedReport = boundaryPreviewReport(d, checkedGlobals, baseDir, src,
+      runtimeTypes, entry.tier, entry.reason, allDefs, trustLines)
+    let compileTimeOnlyStatus =
+      if d.name in compileTimeOnlyNames:
+        "explicitly marked compileTimeOnly"
+      elif d.name in compileTimeOnlyDefs:
+        "compileTimeOnly (" & compileTimeOnlyDefs[d.name] & ")"
+      else:
+        "not marked compileTimeOnly"
+    checkedReport.add("Checked status:\n  " & compileTimeOnlyStatus & "\n")
+    checkedReport.add("Checked term assumptions (reachable postulates):\n")
+    if assumptions.len == 0:
+      checkedReport.add("  none\n")
+    else:
+      for assumption in assumptions:
+        let sourceLoc = checkedPostulateSourceLoc(body, checkedGlobals,
+          assumption)
+        checkedReport.add("  " & assumption)
+        if sourceLoc.len > 0:
+          checkedReport.add(" (" & sourceLoc & ")")
+        checkedReport.add("\n")
+    checkedReport.add("These are assumptions used by the checked term; the " &
+      "Trust section above describes host bindings and runtime mappings.\n")
+    checkedReport.add("Local postulates include their Nim source line; " &
+      "imported `.ep` postulates include file, line, and column when retained.\n")
+    definitionHovers.add(DefinitionHoverInfo(name: d.name,
+      nimLine: sourceLoc.line, nimCol: sourceLoc.col,
+      report: checkedReport))
+  if definitionHovers.len > 0:
+    writeShedSidecar(nimFile, sheds, "", definitionHovers)
 
   # Issue #408: publish this block's compiled import-origin definitions
   # into the cross-block registry for later blocks in this compilation.

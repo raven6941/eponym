@@ -1,7 +1,7 @@
 {
   "name": "eponym-sheds",
   "displayName": "Eponym Sheds",
-  "description": "Renders Eponym shed proof states (Epigram-style 2D boxes) from the eponym LSP server.",
+  "description": "Shows checked Eponym definition hovers and renders shed proof states from the Eponym LSP server.",
   "version": "0.1.20",
   "publisher": "raven6941",
   "license": "MIT",
@@ -16,10 +16,21 @@
   "activationEvents": [
     "onCommand:eponym.showShedLayout",
     "onCommand:eponym.expandShed",
-    "onLanguage:nim"
+    "onLanguage:nim",
+    "onLanguage:eponym"
   ],
   "contributes": {
     "languages": [
+      {
+        "id": "eponym",
+        "aliases": [
+          "Eponym",
+          "eponym"
+        ],
+        "extensions": [
+          ".ep"
+        ]
+      },
       {
         "id": "nim",
         "aliases": [

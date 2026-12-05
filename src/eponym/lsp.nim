@@ -5,7 +5,10 @@
 # - Shed status (issue #134): white/yellow/brown per shed, read from the
 #   `<nimfile>.sheds.json` sidecar the eponymBlock macro writes; published
 #   as diagnostics (yellow -> Warning, brown -> Error, white -> none)
-# - Hover (issue #58): goal type + context at `?` holes
+# - Hover (issues #58/#579): goal type + context at holes; checked
+#   definition type and reachable term-level postulates in standalone `.ep`
+#   files, following file-relative imports (host Nim mappings are only
+#   available in an enclosing macro block)
 # - Code actions (issue #58): refine, case-split, give at holes
 # - `eponym/refineShed` (issue #137): the server-owned refine round-trip
 #   for real `.nim` shed documents -- fill the hole in the macro-recorded
@@ -30,8 +33,10 @@ import sequtils
 import strutils
 import tables
 import os  # fileExists (issue #134: shed sidecar)
+import uri
 import streams
 import elab
+import codegen
 import preterm
 import eponym_init  # `$` for Term (issue #58)
 import parse_surf
@@ -311,8 +316,10 @@ proc makeDiagnostic(uri: string, line, col: int, msg: string): JsonNode =
 # --- issue #134: shed status diagnostics ----------------------------------
 
 proc uriToPath(uri: string): string =
-  ## `file:///abs/path` -> `/abs/path`.
-  if uri.startsWith("file://"): uri[len("file://") .. ^1]
+  ## `file:///abs/path%20with%20spaces` -> `/abs/path with spaces`.
+  ## A plus sign is literal in a file path, unlike a form-encoded query.
+  if uri.startsWith("file://"):
+    decodeUrl(uri[len("file://") .. ^1], decodePlus = false)
   else: uri
 
 proc shedDiagnostics*(uri: string): JsonNode =
@@ -410,16 +417,68 @@ proc findHoleAt*(ms: MetaStore, line, col: int): int =
       return i
   -1
 
+proc hoverFromCheckedState(src: string, line, col: int,
+    defs: seq[ElabDef], globals: Globals, allDefs: seq[ElabDef],
+    ms: MetaStore): string =
+  ## Project holes and definition dependencies from a checked source state.
+  let i = findHoleAt(ms, line, col)
+  if i >= 0:
+    return renderShedHover(ms, semanticShedState(ms, ms.holes[i]))
+  let lines = src.splitLines()
+  if line < 0 or line >= lines.len: return ""
+  for d in defs:
+    if d.loc.line != line + 1: continue
+    let nameCol = lines[line].find(d.name)
+    if nameCol < 0 or col < nameCol or col >= nameCol + d.name.len:
+      continue
+    let signature = prettyTerm(d.tyTm, @[], ms.refNames, ms.recordFields)
+    let dependencies = reachablePostulateDependencies(d, globals, allDefs)
+    result = "**Checked definition:** `" & d.name & "`\n\n" &
+      "**Eponym type:** `" & signature & "`\n\n" &
+      "**Nim boundary:** unavailable in a standalone `.ep` document; " &
+        "host mappings are declared by the enclosing `eponymBlock`.\n\n" &
+      "**Trust dependencies:**\n"
+    if dependencies.len == 0:
+      result.add("- No reachable term-level postulates.\n")
+    else:
+      for name in dependencies:
+        result.add("- Postulate `" & name & "` (its host behavior is trusted).\n")
+    return
+
 proc hoverAt*(src: string, line, col: int): string =
-  ## Issue #58: goal type + context at a `?` hole.
-  ## `line`, `col` are 0-based (LSP positions). Returns markdown, or ""
-  ## when no hole sits at the position or the document does not elaborate.
+  ## Issues #58/#579: goal type + context at a `?` hole, or trust/boundary
+  ## context on a checked definition's name. `line`, `col` are 0-based.
   try:
-    let (_, ms, _, _) = elabCheckHoles(src)
-    let i = findHoleAt(ms, line, col)
-    if i >= 0:
-      return renderShedHover(ms, semanticShedState(ms, ms.holes[i]))
+    let checked = elabCheckHolesStateG(src)
+    result = hoverFromCheckedState(src, line, col, checked.defs, checked.globals,
+      checked.defs, checked.ms)
   except ParseError, ElabError:
+    result = ""
+
+proc hoverAtInDir*(src, baseDir: string, line, col: int): string =
+  ## File-aware `.ep` hover. Resolve imports relative to the open document and
+  ## include imported definitions when following transitive postulates.
+  try:
+    let checked = elabCheckDirStateAllHoles(src, baseDir)
+    result = hoverFromCheckedState(src, line, col, checked.defs, checked.globals,
+      checked.allDefs, checked.ms)
+  except ParseError, ElabError:
+    result = ""
+
+proc definitionHoverAtNimFile*(nimFile, src: string, line, col: int): string =
+  ## Embedded Nim blocks carry their real host mappings in the compile-time
+  ## sidecar. Only show that report when the editor buffer is the saved file;
+  ## otherwise the report could describe a different checked definition.
+  if not fileExists(nimFile) or readFile(nimFile) != src: return ""
+  let path = sidecarPath(nimFile)
+  if not fileExists(path): return ""
+  try:
+    for info in readDefinitionHoverSidecar(path):
+      let startCol = info.nimCol - 1
+      if info.nimLine == line + 1 and col >= startCol and
+          col < startCol + info.name.len:
+        return "```text\n" & info.report.strip() & "\n```"
+  except JsonParsingError, IOError, KeyError, ValueError:
     discard
   ""
 
@@ -3330,7 +3389,11 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     let col = msg["params"]["position"]["character"].getInt()
     if uri notin server.documents:
       return %*{"jsonrpc": "2.0", "id": id, "result": nil}
-    let md = hoverAt(server.documents[uri], line, col)
+    let nimFile = uriToPath(uri)
+    let md = if nimFile.endsWith(".nim"):
+      definitionHoverAtNimFile(nimFile, server.documents[uri], line, col)
+    else:
+      hoverAtInDir(server.documents[uri], parentDir(nimFile), line, col)
     if md == "":
       return %*{"jsonrpc": "2.0", "id": id, "result": nil}
     return %*{

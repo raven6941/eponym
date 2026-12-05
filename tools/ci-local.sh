@@ -235,6 +235,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_bq_bound.nim"
 # The (B) assembly needs raised VM fuel (elaboration + usage check share one
 # budget; see docs/known-limitations.md CG section).
 run_step nim c -r $NC --hints:off --maxCallDepthVM:30000 --maxLoopIterationsVM:1000000000 $P "tests/test_cg_bound.nim"
+# Inspect the sidecar produced by the CG compile without recompiling its macro.
+run_step nim c -r $NC --hints:off $P "tests/test_cg_bound_assumption_inventory.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_calc.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_order.nim"
 # Staging soundness fuzz (issue #29, fixed seed; experimental paths)
@@ -283,6 +285,10 @@ run_step nim c -r $NC --hints:off $P "tests/pbt_unify.nim"
 # blocks on stdin, not a test suite. (Was hanging CI since Experiment 7.)
 # LSP hole-session tests (issue #58, headless mock-LSP)
 run_step nim c -r $NC --hints:off $P "tests/test_lsp_holes.nim"
+# Macro-derived boundary and trust data in LSP hover (issue #579)
+run_step nim c -r $NC --hints:off $P "tests/test_boundary_hover_sidecar.nim"
+# Checked theorem assumption inventories, including imports (issue #576)
+run_step nim c -r $NC --hints:off $P "tests/test_assumption_inventory.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_lsp_actions.nim"
 # Sheds tests (issues #133-135, #137)
 run_step nim c -r $NC --hints:off $P "tests/test_sheds.nim"

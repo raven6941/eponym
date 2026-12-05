@@ -176,6 +176,15 @@ type
                           # ShedSemanticState for the sidecar/layout
     status*: ShedStatus  # issue #134: white/yellow/brown elaboration status
 
+  DefinitionHoverInfo* = object
+    ## Compile-time boundary and trust report anchored to a checked Nim
+    ## declaration. The LSP reads this projection from the same sidecar as
+    ## shed data; host mapping details must come from the actual macro block.
+    name*: string
+    nimLine*: int      # 1-based source line for the checked definition
+    nimCol*: int       # 1-based source column for its Nim declaration
+    report*: string    # boundaryPreviewReport with this block's mappings
+
 proc isShedNode*(n: NimNode): bool =
   ## `![ ... ]`: prefix `!` applied to a bracket.
   n.kind == nnkPrefix and n.len == 2 and
@@ -351,6 +360,21 @@ proc shedsToJson*(sheds: seq[ShedInfo]): JsonNode =
 proc shedsFromJson*(j: JsonNode): seq[ShedInfo] =
   for e in j.elems: result.add(shedFromJson(e))
 
+proc definitionHoverToJson(info: DefinitionHoverInfo): JsonNode =
+  %*{"name": info.name, "nimLine": info.nimLine, "nimCol": info.nimCol,
+      "report": info.report}
+
+proc definitionHoverFromJson(j: JsonNode): DefinitionHoverInfo =
+  DefinitionHoverInfo(name: j["name"].getStr, nimLine: j["nimLine"].getInt,
+    nimCol: j["nimCol"].getInt, report: j["report"].getStr)
+
+proc definitionHoversToJson(infos: seq[DefinitionHoverInfo]): JsonNode =
+  result = newJArray()
+  for info in infos: result.add(definitionHoverToJson(info))
+
+proc definitionHoversFromJson(j: JsonNode): seq[DefinitionHoverInfo] =
+  for e in j.elems: result.add(definitionHoverFromJson(e))
+
 proc sidecarPath*(nimFile: string): string =
   ## `<dir>/<base>.sheds.json` -- the metadata file the LSP server reads.
   let (dir, base, _) = splitFile(nimFile)
@@ -378,7 +402,8 @@ proc sidecarPath*(nimFile: string): string =
 var sidecarResetDone {.compileTime.}: seq[string] = @[]
 
 proc writeShedSidecar*(nimFile: string, sheds: seq[ShedInfo],
-                       errMsg = "")
+                       errMsg = "",
+                       definitionHovers: seq[DefinitionHoverInfo] = @[])
 
 proc clearStaleSidecar*(nimFile: string) =
   ## Issue #478: a file whose sheds were all filled (or removed) must
@@ -398,12 +423,14 @@ proc clearStaleSidecar*(nimFile: string) =
   writeShedSidecar(nimFile, @[])
 
 proc writeShedSidecar*(nimFile: string, sheds: seq[ShedInfo],
-                       errMsg = "") =
+                       errMsg = "",
+                       definitionHovers: seq[DefinitionHoverInfo] = @[]) =
   ## Write the sidecar for the LSP server (see reset rule above).
   ## `errMsg` (issue #134): the elaboration failure, if any, so the LSP
   ## server can show *why* a brown shed is brown.
   let path = sidecarPath(nimFile)
   var old: seq[ShedInfo] = @[]
+  var oldHovers: seq[DefinitionHoverInfo] = @[]
   if path in sidecarResetDone:
     # Later eponymBlock expansion for this file in the same compilation:
     # merge with what earlier expansions wrote.
@@ -411,6 +438,8 @@ proc writeShedSidecar*(nimFile: string, sheds: seq[ShedInfo],
       let j = parseJson(readFile(path))
       if j.hasKey("sheds"):
         old = shedsFromJson(j["sheds"])
+      if j.hasKey("definitionHovers"):
+        oldHovers = definitionHoversFromJson(j["definitionHovers"])
     except JsonParsingError, IOError:
       discard
   else:
@@ -433,8 +462,21 @@ proc writeShedSidecar*(nimFile: string, sheds: seq[ShedInfo],
         break
     if not replaced:
       merged.add(s)
+  # Blocks are emitted independently during one Nim compilation. Preserve
+  # reports from earlier blocks and replace a matching source declaration.
+  var mergedHovers = oldHovers
+  for info in definitionHovers:
+    var replaced = false
+    for i in 0 ..< mergedHovers.len:
+      if mergedHovers[i].name == info.name and
+          mergedHovers[i].nimLine == info.nimLine:
+        mergedHovers[i] = info
+        replaced = true
+        break
+    if not replaced: mergedHovers.add(info)
   writeFile(path, pretty(%*{"file": nimFile, "errMsg": errMsg,
-                            "sheds": shedsToJson(merged)}))
+                            "sheds": shedsToJson(merged),
+                            "definitionHovers": definitionHoversToJson(mergedHovers)}))
 
 proc readShedSidecarEx*(path: string): tuple[sheds: seq[ShedInfo], errMsg: string] =
   ## Read a sidecar file plus the document-level elaboration failure
@@ -446,6 +488,12 @@ proc readShedSidecarEx*(path: string): tuple[sheds: seq[ShedInfo], errMsg: strin
 proc readShedSidecar*(path: string): seq[ShedInfo] =
   ## Read a sidecar file (LSP server side, issues #134/#135).
   readShedSidecarEx(path).sheds
+
+proc readDefinitionHoverSidecar*(path: string): seq[DefinitionHoverInfo] =
+  ## Definition reports are absent from older sidecars.
+  let j = parseJson(readFile(path))
+  if j.hasKey("definitionHovers"):
+    result = definitionHoversFromJson(j["definitionHovers"])
 
 # --- issue #134: shed status tracking (white/yellow/brown) ----------------
 

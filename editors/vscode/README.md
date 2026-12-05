@@ -55,7 +55,8 @@ untouched while the selected proof-state branch remains available.
 
 ### Syntax support and releases
 
-This extension adds the shed editing UI for Nim files. It does not ship a
+This extension adds the shed editing UI and checked-definition hover for Nim
+files, plus a hover provider for standalone `.ep` files. It does not ship a
 separate Eponym grammar, snippets, or syntax diagnostics; Eponym parsing and
 checking remain in the Nim macro and language-server backend. The extension's
 Nim language configuration pairs square brackets, including the explicit

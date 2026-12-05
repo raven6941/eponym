@@ -118,6 +118,7 @@ type
   GEntry* = object
     tm*: Term                     # the R node, for building terms
     ty*: Term                     # elaborated + zonked type, for implicits
+    loc*: Loc                     # declaration source position when known
     isElim*: bool                 # Experiment 4: declared with 'elim'
     elimNargs*: int               # Experiment 4: eliminator arity (incl. scrutinee)
     isDataConstructor*: bool     # constructed data values are valid runtime results
@@ -2573,7 +2574,7 @@ proc elabDefDecl(d: SurfDef, globals: var Globals, supply: var Supply,
           raise elabErr(d.loc,
             "ill-formed type of '" & d.name & "': " & sanitizeKernelMsg(e.msg))
       let tm = newPostulateRef(supply, tyV)  # Issue #139: register the name
-      globals[d.name] = GEntry(tm: tm, ty: tyT, peg: ab)
+      globals[d.name] = GEntry(tm: tm, ty: tyT, peg: ab, loc: d.loc)
       ms.refNames[tm.refId] = d.name
     return ElabDef(name: d.name, tyTm: tyT, tmTm: tmT, loc: d.loc)
   # 3. the core verifies the zonked (meta-free) terms — unless a
@@ -2593,7 +2594,7 @@ proc elabDefDecl(d: SurfDef, globals: var Globals, supply: var Supply,
           "\n  expected: " & $d.desugarTy() &
           "\n  body:     " & $d.desugarTm())
   let dtm = newDefRef(supply, tyV, tmV)  # Issue #139: register the name
-  globals[d.name] = GEntry(tm: dtm, ty: tyT, peg: ab)
+  globals[d.name] = GEntry(tm: dtm, ty: tyT, peg: ab, loc: d.loc)
   ms.refNames[dtm.refId] = d.name
   ElabDef(name: d.name, tyTm: tyT, tmTm: tmT, loc: d.loc)
 
@@ -2646,8 +2647,8 @@ proc elabPostulateDecl(name: string, ty: PreTerm, loc: Loc,
     if isElim: newRedRef(supply, tyV, nargs)
     else: newPostulateRef(supply, tyV)
   if name == "Int": markQttGroundType(tm)
-  globals[name] = GEntry(tm: tm, ty: tyT, isElim: isElim, elimNargs: nargs,
-                         isPostulate: not isElim, peg: ab)
+  globals[name] = GEntry(tm: tm, ty: tyT, loc: loc, isElim: isElim,
+                         elimNargs: nargs, isPostulate: not isElim, peg: ab)
   ms.refNames[tm.refId] = name  # Issue #139: name-resolving pretty-printer
 
 proc flattenAppSpine(pre: PreTerm): seq[PreTerm] =
@@ -4925,8 +4926,8 @@ proc elabCheck*(src: string, handlers: seq[ConvHandler] = @[]): seq[ElabDef] =
   ## for the dynamic extent of the whole program (e.g. @[cacheConvHandler]).
   elabCheckState(src, handlers).defs
 
-proc elabCheckHoles*(src: string): tuple[defs: seq[ElabDef], ms: MetaStore,
-    errLoc: Loc, errMsg: string] =
+proc elabCheckHolesStateG*(src: string): tuple[defs: seq[ElabDef],
+    globals: Globals, ms: MetaStore, errLoc: Loc, errMsg: string] =
   profilePhase(epOther):
       ## Issue #58: hole-tolerant elaboration for tooling (LSP hover).
       ## Like elabCheckState, but unsolved metavariables (surface `?` holes)
@@ -4964,7 +4965,15 @@ proc elabCheckHoles*(src: string): tuple[defs: seq[ElabDef], ms: MetaStore,
           errLoc = e.loc
           errMsg = e.msg
           break
-      (defs, ms, errLoc, errMsg)
+      (defs, globals, ms, errLoc, errMsg)
+
+proc elabCheckHoles*(src: string): tuple[defs: seq[ElabDef], ms: MetaStore,
+    errLoc: Loc, errMsg: string] =
+  ## Compatibility projection of `elabCheckHolesStateG` for tools that only
+  ## need open-hole state. Issue #579 uses the globals as well to resolve a
+  ## checked definition's trust dependencies.
+  let checked = elabCheckHolesStateG(src)
+  (checked.defs, checked.ms, checked.errLoc, checked.errMsg)
 
 # --- Issue #49: multi-file programs via `import` ------------------------------
 

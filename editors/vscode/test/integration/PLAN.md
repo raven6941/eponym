@@ -1,7 +1,10 @@
-# Integration tests — implementation plan (issue #502)
+# Integration tests — implementation notes (issues #502/#579)
 
-Status: LANDED (branch `502-integration-tests`). All 4 scenarios green
-under `xvfb-run -a npm run test:integration` on the dev VM, plus a CI job.
+Status: LANDED. The 4 original shed/diagnostic scenarios were verified under
+`xvfb-run -a npm run test:integration` on the dev VM, plus a CI job. Two
+definition-hover scenarios now cover standalone `.ep` and embedded Nim
+boundary reports; their source and protocol components are also exercised by
+headless LSP tests.
 
 ## What exists
 
@@ -17,14 +20,14 @@ under `xvfb-run -a npm run test:integration` on the dev VM, plus a CI job.
   (b) a stale `1.85-main.sock` in a reused user-data dir crashes startup,
   hence the fresh profile per run.
 - `suite/index.js` — sequential scenario runner, no mocha dependency.
-- `suite/scenarios/01-activation.js` — opens `fixtures/hello.ep` as nim,
-  asserts the extension activated via `onLanguage:nim` (polls 15s).
+- `suite/scenarios/01-activation.js` — opens `fixtures/hello.ep` in Eponym
+  language mode and asserts the extension activates from `onLanguage:eponym`.
 - `suite/scenarios/02-server-initialize.js` — `eponym.expandShed` on the
   shed fixture drives the extension's own `inlineClient` path
   (ensureServerBinary → spawn → initialize → didOpen → shedLayout);
   asserts the inline view renders.
-- `suite/scenarios/03-diagnostics.js` — opens `fixtures/type-error.ep`
-  as nim; the extension opens an LSP client for `.ep` files on open
+- `suite/scenarios/03-diagnostics.js` — opens `fixtures/type-error.ep`;
+  the extension opens an LSP client for `.ep` files on open
   (`maybeStartEpClient`), the server answers didOpen with
   `textDocument/publishDiagnostics`; asserts a severity-Error diagnostic
   arrives via `vscode.languages.getDiagnostics`.
@@ -32,6 +35,12 @@ under `xvfb-run -a npm run test:integration` on the dev VM, plus a CI job.
   `![basic]` marker line, `eponym.expandShed`, assert the inline view
   text appears, `eponym.collapseShed`, assert byte-identical restore.
   (This is the wiring the headless mocks explicitly do not cover.)
+- `suite/scenarios/05-definition-hover.js` — opens a standalone `.ep` file
+  and calls VS Code's registered hover provider; checks the Eponym type and
+  reachable postulate are rendered.
+- `suite/scenarios/06-nim-boundary-hover.js` — opens a Nim file with a real
+  `eponymBlock`; the hover path compiles its metadata sidecar and checks the
+  actual mapped Nim signature and trust statement.
 - `fixtures/` — `hello.ep`, `type-error.ep` (standalone `.ep` syntax;
   the server elaborates `.ep` text directly), `shed_basic.nim`
   (embedded syntax — shed blocks live in `eponymBlock`) plus its
@@ -47,7 +56,9 @@ under `xvfb-run -a npm run test:integration` on the dev VM, plus a CI job.
   `forwardDiagnostics`; the document-client construction passes it.
   `.ep` files get an LSP client on open (`maybeStartEpClient`, deduped
   via `documentClients`, shut down on close) — standard language-server
-  behavior, and what makes scenario 03 meaningful.
+  behavior, and what makes scenario 03 meaningful. Hover requests are
+  routed to the LSP for `.ep` and Nim; Nim hover first refreshes the saved
+  file's compile-time boundary metadata when needed.
 
 ## CI job (`.github/workflows/ci.yml`)
 
