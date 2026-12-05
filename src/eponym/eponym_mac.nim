@@ -2245,19 +2245,22 @@ proc runtimeSigmaFields(n: NimNode, allowDependent = false):
 
 proc runtimeVectorComponents(n: NimNode, familyName: string):
     tuple[elementType, length: NimNode] =
-  if n.kind notin {nnkCall, nnkObjConstr, nnkBracketExpr} or n.len != 3 or
+  if n.kind notin {nnkCall, nnkCommand, nnkObjConstr, nnkBracketExpr} or
+      n.len != 3 or
       n[0].kind != nnkIdent or $n[0] != familyName:
     return
   (n[1], n[2])
 
 proc runtimeListElementType(n: NimNode, familyName: string): NimNode =
-  if n.kind notin {nnkCall, nnkObjConstr, nnkBracketExpr} or n.len != 2 or
+  if n.kind notin {nnkCall, nnkCommand, nnkObjConstr, nnkBracketExpr} or
+      n.len != 2 or
       n[0].kind != nnkIdent or $n[0] != familyName:
     return nil
   n[1]
 
 proc runtimeOptionElementType(n: NimNode, familyName: string): NimNode =
-  if n.kind notin {nnkCall, nnkObjConstr, nnkBracketExpr} or n.len != 2 or
+  if n.kind notin {nnkCall, nnkCommand, nnkObjConstr, nnkBracketExpr} or
+      n.len != 2 or
       n[0].kind != nnkIdent or $n[0] != familyName:
     return nil
   n[1]
@@ -3836,21 +3839,30 @@ proc unreconstructableRuntimeWrapper(defName: string,
 
 proc runtimePiValueSlots(globals: Globals, defName: string,
                          wrapperNames: seq[string]):
-                         tuple[slots: seq[bool], aligned: bool] =
+                         tuple[slots: seq[bool], aligned: bool,
+                               prefixAligned: bool] =
   ## Whether each checked Pi binder needs a runtime argument. Also verify
-  ## that wrapper values correspond to binders in the same order; otherwise
-  ## generated code must keep the interpreter path.
+  ## that wrapper values correspond to binders in the same order. A checked
+  ## suffix after the wrapper telescope can be a function-valued result;
+  ## `prefixAligned` records that case without claiming the whole telescope
+  ## is aligned.
   result.aligned = defName in globals
+  result.prefixAligned = result.aligned
   if not result.aligned: return
   var ty = globals[defName].ty
   var i = 0
   while not ty.isNil and ty.kind == tPi:
-    if i >= wrapperNames.len or
+    if i < wrapperNames.len and
         cmpIgnoreStyle(ty.scope.adv, wrapperNames[i]) != 0:
+      result.prefixAligned = false
+      result.aligned = false
+    elif i >= wrapperNames.len:
       result.aligned = false
     result.slots.add(ty.qty != q0)
     ty = ty.scope.bdy
     inc i
+  if i < wrapperNames.len:
+    result.prefixAligned = false
   if i != wrapperNames.len:
     result.aligned = false
 
@@ -3966,6 +3978,15 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   let q0Values = newNimNode(nnkBracket)
   let slotAlignmentMatches = piValueSlots.aligned and
     piRuntimeSlots.len == values.len
+  let returnedPi = runtimeEponymPiParts(params[0])
+  var partialFunctionResult = piValueSlots.prefixAligned and
+    piRuntimeSlots.len > values.len and
+    returnedPi.argTypes.len == piRuntimeSlots.len - values.len
+  if partialFunctionResult:
+    for i in values.len ..< piRuntimeSlots.len:
+      if not piRuntimeSlots[i]:
+        partialFunctionResult = false
+        break
   if slotAlignmentMatches:
     for i, value in values:
       if piRuntimeSlots[i]: runtimeValues.add(value)
@@ -3977,7 +3998,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   let runtimeValue = genSym(nskLet, "runtimeValue")
   var compiledName = compiled.getOrDefault(defName, "")
   let compiledReprName = compiledRepr.getOrDefault(defName, "")
-  if compiledName.len > 0 and not slotAlignmentMatches:
+  if compiledName.len > 0 and not slotAlignmentMatches and
+      not partialFunctionResult:
     # The legacy interpreter path re-elaborates omitted implicits. Keep it
     # when the macro-time source telescope cannot be aligned exactly with
     # the checked Pi telescope used by generated code.
@@ -3997,17 +4019,31 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   # `compileBlockProcs` (`compiledReprTypes`), not just shape-checked, so
   # a wrapper whose surface types disagree with the compiled repr proc
   # keeps the Value path instead of mis-calling it.
-  var useRepr = compiledReprName.len > 0 and slotAlignmentMatches
+  var returnedArgTypes: seq[NimNode] = @[]
+  var returnedResultType: NimNode = nil
+  var useRepr = compiledReprName.len > 0 and
+    (slotAlignmentMatches or partialFunctionResult)
   if useRepr:
     # Compare against the runtime slots only: the repr signature erases
     # q0 binders, while the surface formals still declare them.
     let wantTypes = compiledReprTypes.getOrDefault(defName, @[])
+    if partialFunctionResult:
+      for argType in returnedPi.argTypes:
+        let nimArgType = runtimeNimType(argType, codecMappings, records,
+          allowDependentSigma)
+        if nimArgType.isNil:
+          useRepr = false
+          break
+        returnedArgTypes.add(nimArgType)
+      returnedResultType = runtimeNimType(returnedPi.resultType,
+        codecMappings, records, allowDependentSigma)
+      if returnedResultType.isNil: useRepr = false
     var runtimeTypes: seq[NimNode] = @[]
     for i, at in argNimTypes:
       let slot = generic.genericNames.len + i
       if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
         runtimeTypes.add(at)
-    if wantTypes.len != runtimeTypes.len + 1:
+    if wantTypes.len != runtimeTypes.len + returnedArgTypes.len + 1:
       useRepr = false
     else:
       var wantArg = 0
@@ -4018,7 +4054,15 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           useRepr = false
           break
         inc wantArg
-      if useRepr and not nimTypeMatchesRepr(reprFormal[0], wantTypes[^1]):
+      if useRepr and partialFunctionResult:
+        for nimArgType in returnedArgTypes:
+          if not nimTypeMatchesRepr(nimArgType, wantTypes[wantArg]):
+            useRepr = false
+            break
+          inc wantArg
+      let reprResultType = if partialFunctionResult:
+        returnedResultType else: reprFormal[0]
+      if useRepr and not nimTypeMatchesRepr(reprResultType, wantTypes[^1]):
         useRepr = false
   if requireCompiled and not useRepr:
     # Issue #515: a `[n: Nat]`-style static binder used as a runtime value is
@@ -4122,7 +4166,33 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       "matches its compiled representation", decl)
   if useRepr:
     if piRuntimeSlots.len != generic.genericNames.len + argSyms.len:
-      useRepr = false
+      if not partialFunctionResult: useRepr = false
+    if useRepr and partialFunctionResult:
+      var closureParams: seq[NimNode] = @[returnedResultType]
+      var closureArgs: seq[NimNode] = @[]
+      for i, argType in returnedArgTypes:
+        let argSym = genSym(nskParam, "partialResultArg" & $i)
+        closureArgs.add(argSym)
+        closureParams.add(newIdentDefs(argSym, argType, newEmptyNode()))
+      var partialCall = newCall(ident(compiledReprName))
+      for i, argSym in argSyms:
+        let slot = generic.genericNames.len + i
+        if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
+          partialCall.add(argSym)
+      for argSym in closureArgs:
+        partialCall.add(argSym)
+      let closure = newProc(params = closureParams,
+        pragmas = newTree(nnkPragma, ident"closure"),
+        body = newStmtList(newTree(nnkReturnStmt, partialCall)))
+      result = newNimNode(nnkProcDef)
+      result.add(newTree(nnkPostfix, ident("*"), ident(defName)))
+      result.add(newEmptyNode())
+      result.add(generic.genericParams)
+      result.add(reprFormal)
+      result.add(newEmptyNode())
+      result.add(newEmptyNode())
+      result.add(newStmtList(closure))
+      return
     var reprCall = newCall(ident(compiledReprName))
     for i, argSym in argSyms:
       let slot = generic.genericNames.len + i

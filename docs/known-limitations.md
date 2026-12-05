@@ -349,6 +349,13 @@ supported Nim codecs and other unsupported imported signatures use the raw
 `Value` interface, which checks argument count while callers supply well-typed
 values. Imported checked bodies can call postulates bound in the same block.
 
+In a strict `eponymBlock`, a definition whose checked body returns a Pi-valued
+function can expose it as a Nim `{.closure.}` when its flattened argument and
+result types match the representation backend. The generated wrapper captures
+the arguments supplied at the outer boundary and applies them when the Nim
+closure is called. Quantity-0 closure domains, dependent live-index shapes, and
+other Pi domains outside the representation fragment remain unsupported.
+
 Generic type parameters can pass values through as opaque host values when
 their wrapper shape is supported; Eponym does not inspect the host
 representation. Structural and indexed values need codecs to inspect their
@@ -742,7 +749,10 @@ see two Nim references aliasing the same resource.
 Nim proc values with supported codecs can cross as callback arguments;
 noncapturing callbacks with the default `nimcall` convention are supported.
 Callbacks returned to Nim must use `{.closure.}`, since checked functions can
-capture runtime state. Eponym checks callback types, not Nim bodies or effects.
+capture runtime state. Definitions returning Pi-valued functions use a direct
+representation wrapper when the flattened function shape is supported.
+Eponym checks callback types, not Nim bodies or effects; after a closure crosses
+to Nim, subsequent calls and their frequency are outside the checker.
 Async values such as `Future[T]` may pass through as opaque mapped values;
 Eponym does not await, observe failure, cancel, or track async effects. Nim
 exceptions from adapters propagate unchanged to the caller.
@@ -873,8 +883,12 @@ call-site specialization applies (#602: the generic-helper exemption covers
 imported defs, so `reverse`/`revAcc` from `lib/reverse.ep` execute as Nim);
 an eliminator result applied to further arguments (over-application) applies
 the extra arguments to the eliminator's result. A definition whose value is a
-Pi-typed term that is not a lambda spine — e.g. a bare eliminator application
-returning a Pi — still has no Phase 2 representation (#603). In the Phase 1 `Value` backend, a partially-applied or
+Pi-typed term that is not a lambda spine can now use Phase 2 when the returned
+function has a supported flattened representation (#603): the repr proc
+eta-applies it to the remaining Pi arguments, and the typed Nim wrapper
+returns a closure over the already supplied arguments. Quantity-0 function
+domains, dependent live-index domains, and mismatched host representations
+remain unsupported. In the Phase 1 `Value` backend, a partially-applied or
 bare eliminator eta-expands at macro time into nested `vHostFunc` closures
 over the missing arguments whose innermost body is the saturated eliminator
 dispatch call (#407) — the closure is an ordinary first-class function value,

@@ -112,3 +112,11 @@ wrapper shape. This keeps the initial generic signature change parametric withou
 claiming that arbitrary generic operations have a Nim representation. The
 indexed-family and parity slices remain required before claiming the full
 #581 contract.
+
+Returned Pi-valued functions are another supported slice: when the function
+domains and final result agree with the flattened representation signature,
+the direct proc eta-applies the returned function to the remaining arguments
+and the typed wrapper returns a closure over the arguments supplied at the
+outer Nim call. This closes #603's ordinary runtime-domain case; erased
+quantity-0 domains, dependent live-index domains, and representation mismatches
+remain compile-time errors.

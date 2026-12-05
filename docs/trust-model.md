@@ -223,6 +223,11 @@ time.
   type and recursively encodes both fields. `bindPostulatePairTrusted` permits
   a dependent result when its fields have codecs; Nim does not prove that a
   host field matches its Eponym index, so the adapter author owns that guarantee.
+- **Returned Pi closures.** A strict wrapper may expose a checked
+  function-valued result as a Nim closure when the flattened representation is
+  supported. The checked body and generated representation are validated at
+  compile time; after crossing into Nim, closure calls are ordinary host calls
+  and are not individually checked or effect-tracked by Eponym.
 - **Runtime Nat range.** The interpreter and Phase 1 keep Nat as `zero`/`suc`
   `Value`s, so they can construct a value above `high(int)` while memory
   permits. Converting such a value to Nim with `valueToNat` raises

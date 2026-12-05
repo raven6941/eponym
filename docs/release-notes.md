@@ -20,6 +20,8 @@ describe what is in the tree.
   definitions with no runtime API. `requireCompiled()` remains a redundant
   compatibility marker, and
   `-d:eponymCodegenReport` names each definition's backend.
+- Strict wrappers can return a checked Pi-valued function as a Nim closure
+  when its flattened argument and result types have supported representations.
 - Interactive sheds in VS Code: seven actions (Intro, Construct,
   Apply, Rewrite, Refine, Give, Case-split) over client-selected,
   branchable proof states.

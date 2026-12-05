@@ -58,9 +58,11 @@ Most examples show compile-time checking of Eponym models. The runtime bridge
 generates typed Nim wrappers for the representation fragment documented on
 the [known limitations](docs/known-limitations.md) page: primitive `Int`,
 `Nat`, and `Bool`, explicitly mapped opaque types, supported `Sig` pairs and
-records, `Vec`/`List`/`Option`, and compiled closure forms. The session runtime
-demo connects checked roles to Nim adapters, and `paxos_session.nim` runs its
-checked proposer and acceptor through bound TCP adapters. The QTT borrow
+records, `Vec`/`List`/`Option`, and compiled closure forms, including returned
+Pi-valued functions when their flattened representation is supported. The
+session runtime demo connects checked roles to Nim adapters, and
+`paxos_session.nim` runs its checked proposer and acceptor through bound TCP
+adapters. The QTT borrow
 callbacks and the convex expression trees remain checked at compile time
 but are marked `compileTimeOnly`: the borrow clients need a
 representation-compiled closure adapter before they can run against Nim

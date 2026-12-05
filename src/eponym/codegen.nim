@@ -4237,11 +4237,84 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                            preQtys: seq[Quantity],
                            preEnv: seq[NimNode]]] = @[]
   var reprTypeVars: seq[NimNode] = @[]
+  var etaParams: seq[NimNode] = @[]
+  var bodyEnvOuterToInner: seq[NimNode] = @[]
+  var bodyReprTypeVars: seq[NimNode] = @[]
+  var etaExpanded = false
   var sigIdx = 0
   var ty = d.tyTm
   var binderPos = 0
   while ty != nil and ty.kind == tPi:
-    if body.isNil or body.kind != tLam or body.qty != ty.qty:
+    if body.isNil:
+      failureReason = "definition body has no term at a Pi binder"
+      return nil
+    if body.kind != tLam:
+      # A checked definition may return a function value without spelling a
+      # lambda at the definition boundary (for example, a Pi-motive
+      # eliminator). Keep the usual uncurried representation-proc ABI by
+      # eta-applying that value to the remaining runtime Pi arguments.
+      var returnedFunc: ReprType
+      try:
+        returnedFunc = ctx.reprTypeOf(ty, typeVars = reprTypeVars)
+      except CgUnsupported as e:
+        failureReason = "function-valued result outside the representation " &
+          "fragment (" & e.msg & ")"
+        return nil
+      if returnedFunc.kind != repFunc:
+        failureReason = "checked lambda structure does not match its Pi type"
+        return nil
+      let returned = flattenFuncType(returnedFunc)
+      if not sameReprType(returned.cod, sig[^1]):
+        failureReason = "function-valued result representation does not " &
+          "match its checked result type"
+        return nil
+      bodyEnvOuterToInner = envOuterToInner
+      bodyReprTypeVars = reprTypeVars
+      var etaTy = ty
+      var etaDomainIdx = 0
+      while etaTy != nil and etaTy.kind == tPi:
+        if etaTy.qty == q0:
+          failureReason = "quantity-0 function domain has no host representation"
+          return nil
+        if binderPos < staticPositions.len and staticPositions[binderPos]:
+          failureReason = "returned function has a static binder that cannot " &
+            "be passed through a runtime closure"
+          return nil
+        if sigIdx >= sig.len - 1 or etaDomainIdx >= returned.doms.len:
+          failureReason = "function-valued result has an unsupported Pi telescope"
+          return nil
+        let rt = sig[sigIdx]
+        if not sameReprType(rt, returned.doms[etaDomainIdx]):
+          failureReason = "returned function argument representation differs " &
+            "from its compiled Pi domain"
+          return nil
+        inc sigIdx
+        let psym = genSym(nskParam, "cgReprEtaArg" & $etaDomainIdx)
+        let ptype = nimReprType(rt)
+        params.add(psym)
+        paramTypes.add(ptype)
+        paramQtys.add(etaTy.qty)
+        paramRts.add(rt)
+        if rt.kind == repSeq and rt.isVector:
+          var preQtys: seq[Quantity] = @[]
+          var preEnv: seq[NimNode] = @[]
+          for i in countdown(qtyOuterToInner.high, 0):
+            preQtys.add(qtyOuterToInner[i])
+            preEnv.add(envOuterToInner[i])
+          vecChecks.add((psym, rt.index, preQtys, preEnv))
+        etaParams.add(psym)
+        envOuterToInner.add(psym)
+        qtyOuterToInner.add(etaTy.qty)
+        reprTypeVars = @[NimNode(nil)] & reprTypeVars
+        etaTy = etaTy.scope.bdy
+        inc binderPos
+        inc etaDomainIdx
+      if etaDomainIdx != returned.doms.len:
+        failureReason = "returned function representation has unmatched Pi domains"
+        return nil
+      etaExpanded = true
+      break
+    if body.qty != ty.qty:
       failureReason = "checked lambda structure does not match its Pi type"
       return nil
     if ty.qty == q0:
@@ -4300,8 +4373,10 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     failureReason = "definition body retains a lambda after its Pi binders"
     return nil
   var env: seq[NimNode] = @[]
-  for i in countdown(envOuterToInner.high, 0):
-    env.add(envOuterToInner[i])
+  let codegenEnv = if etaExpanded: bodyEnvOuterToInner
+                   else: envOuterToInner
+  for i in countdown(codegenEnv.high, 0):
+    env.add(codegenEnv[i])
   var prologue = newStmtList()
   for vc in vecChecks:
     var idxVars = initTable[int, bool]()
@@ -4336,7 +4411,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         newStmtList(newTree(nnkRaiseStmt,
           newCall(ident"newException", ident"ValueError", msg))))))
   let savedTypeVars = ctx.reprTypeVars
-  ctx.reprTypeVars = reprTypeVars
+  ctx.reprTypeVars = if etaExpanded: bodyReprTypeVars else: reprTypeVars
   var bodyCode: NimNode
   try:
     try:
@@ -4352,6 +4427,11 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       return nil
   finally:
     ctx.reprTypeVars = savedTypeVars
+  if etaExpanded:
+    var appliedBody = newCall(bodyCode)
+    for etaParam in etaParams:
+      appliedBody.add(etaParam)
+    bodyCode = appliedBody
   var formal = newNimNode(nnkFormalParams)
   formal.add(nimReprType(sig[^1]))
   for i, psym in params:
