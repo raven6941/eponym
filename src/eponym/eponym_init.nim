@@ -747,10 +747,16 @@ type RuntimeBindings* = Table[int, Value]
 proc evalWithBindings*(t: Term, env: seq[Value],
                        bindings: RuntimeBindings): Value  # forward
 
-proc evalScope(sc: Scope, env: seq[Value],
+proc evalWithSyn(t, syn: Term, env: seq[Value],
+                 bindings: RuntimeBindings): Value  # forward
+
+proc evalScope(sc, syn: Scope, env: seq[Value],
                bindings: RuntimeBindings): ScoVal =
-  ScoVal(syn: Scope(adv: sc.adv, bdy: substEnv(sc.bdy, env, 1)),
+  ScoVal(syn: syn,
          fn: proc(x: Value): Value =
+           # A runtime Value may have no syntax (for example, a host payload).
+           # Rebuild this scope's syntax through the environment-aware path,
+           # which preserves that representation across binders.
            evalWithBindings(sc.bdy, envAdd(env, x), bindings))
 
 proc applyWhnfWithBindings(f, a: Value,
@@ -905,7 +911,7 @@ proc vSnd(p: Value): Value = sndValue(p)
 
 proc vAbsurdV(z: Value): Value = absurdValue(z)
 
-proc evalWhnf(t: Term, env: seq[Value],
+proc evalWhnf(t, syn: Term, env: seq[Value],
               bindings: RuntimeBindings): Whnf =
   case t.kind
   of tR:
@@ -929,15 +935,17 @@ proc evalWhnf(t: Term, env: seq[Value],
   of tNatLit: Whnf(kind: wNatLit, natLitVal: t.natLitVal)
   of tNatSing: Whnf(kind: wNatSing, natSingVal: t.natSingVal)
   of tPrim: Whnf(kind: wPrim, op: t.primOp, pargs: @[])
-  of tPi: Whnf(kind: wPi, dom: evalWithBindings(t.dom, env, bindings), tscope: evalScope(t.scope, env, bindings), qty: t.qty)
-  of tSi: Whnf(kind: wSi, dom: evalWithBindings(t.dom, env, bindings), tscope: evalScope(t.scope, env, bindings), qty: t.qty)
-  of tLam: Whnf(kind: wLam, lscope: evalScope(t.scope, env, bindings))
-  of tPair: Whnf(kind: wPair, fstV: evalWithBindings(t.pFst, env, bindings), sndV: evalWithBindings(t.pSnd, env, bindings))
-  of tApp: applyWhnfWithBindings(evalWithBindings(t.fn, env, bindings), evalWithBindings(t.arg, env, bindings), bindings)
-  of tFst: projWhnf(evalWithBindings(t.sub, env, bindings), true)
-  of tSnd: projWhnf(evalWithBindings(t.sub, env, bindings), false)
-  of tAbsurd: vAbsurdV(evalWithBindings(t.sub, env, bindings)).whnf
-  of tLet: evalWhnf(t.letScope.bdy, envAdd(env, evalWithBindings(t.letVal, env, bindings)), bindings)
+  of tPi: Whnf(kind: wPi, dom: evalWithSyn(t.dom, syn.dom, env, bindings), tscope: evalScope(t.scope, syn.scope, env, bindings), qty: t.qty)
+  of tSi: Whnf(kind: wSi, dom: evalWithSyn(t.dom, syn.dom, env, bindings), tscope: evalScope(t.scope, syn.scope, env, bindings), qty: t.qty)
+  of tLam: Whnf(kind: wLam, lscope: evalScope(t.scope, syn.scope, env, bindings))
+  of tPair: Whnf(kind: wPair, fstV: evalWithSyn(t.pFst, syn.pFst, env, bindings), sndV: evalWithSyn(t.pSnd, syn.pSnd, env, bindings))
+  of tApp: applyWhnfWithBindings(evalWithSyn(t.fn, syn.fn, env, bindings), evalWithSyn(t.arg, syn.arg, env, bindings), bindings)
+  of tFst: projWhnf(evalWithSyn(t.sub, syn.sub, env, bindings), true)
+  of tSnd: projWhnf(evalWithSyn(t.sub, syn.sub, env, bindings), false)
+  of tAbsurd: vAbsurdV(evalWithSyn(t.sub, syn.sub, env, bindings)).whnf
+  of tLet:
+    let letVal = evalWithSyn(t.letVal, syn.letVal, env, bindings)
+    evalWithBindings(t.letScope.bdy, envAdd(env, letVal), bindings).whnf
   of tMeta:
     # The elaborator zonks (substitutes all solutions) before any core
     # operation; reaching here means the invariant was violated.
@@ -955,10 +963,19 @@ proc evalWithBindings*(t: Term, env: seq[Value],
   ## environment is separate from compile-time evaluation, where postulates
   ## remain rigid neutral references.
   profilePhase(epEval):
+    let syn = substEnv(t, env, 0)
+    evalWithSyn(t, syn, env, bindings)
+
+proc evalWithSyn(t, syn: Term, env: seq[Value],
+                 bindings: RuntimeBindings): Value =
+  ## Evaluate a source node while reusing its already-substituted syntax.
+  ## Recursive evaluation passes matching children from `syn`, avoiding a
+  ## fresh substEnv walk over every descendant at each recursive call.
+  profilePhase(epEval):
     when ElabProfile:
       let evalStarted = profileEvalEnter(cast[pointer](t))
       defer: profileEvalLeave(cast[pointer](t), evalStarted)
-    Value(syn: substEnv(t, env, 0), whnf: evalWhnf(t, env, bindings))
+    Value(syn: syn, whnf: evalWhnf(t, syn, env, bindings))
 
 ## --- smart value constructors (§6.5) ------------------------------------------
 
