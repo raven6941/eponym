@@ -1,5 +1,5 @@
-## Issue #581: call-site specialization passes typed callbacks through
-## higher-order generic helpers in the representation backend.
+## Issue #581: a higher-order generic helper gets one reusable Nim generic
+## implementation and passes typed callbacks directly.
 import eponym_mac
 
 eponymBlock:
@@ -12,6 +12,9 @@ eponymBlock:
   requireCompiled()
 
 when isMainModule:
+  doAssert declared(eponymCompiledRepr_genericApply)
+  doAssert eponymCompiledRepr_genericApply[int](
+    proc (y: int): int = y + 1, 41) == 42
   doAssert genericApply[int](proc (y: int): int = y + 1, 41) == 42
   doAssert applyTwice(21) == 42
   echo "test_codegen_generic_apply: generic callback passed"
