@@ -6,23 +6,41 @@ families or a claim of general indexed-family support.
 
 ## Chosen host representation
 
-For each eligible family `F`, generate a family-specific Nim object:
+`runtimeIndexedNat(F)` opts an eligible family into a shared generic Nim
+object whose static string parameter makes its type family-specific:
 
 ```nim
-type FReprConstructor = enum
-  fCtorA, fCtorB
-
-type FRepr = object
-  constructor: FReprConstructor
+type RuntimeIndexedNatVariant*[familyKey: static[string]] = object
+  ## Fields stay private; generated consumer modules use the exported
+  ## constructor and accessors below.
+  constructor: int
   index: int
+
+proc initRuntimeIndexedNatVariant*[familyKey: static[string]](
+    constructor, index: int): RuntimeIndexedNatVariant[familyKey]
+proc runtimeIndexedNatConstructor*[familyKey: static[string]](
+    value: RuntimeIndexedNatVariant[familyKey]): int
+proc runtimeIndexedNatIndex*[familyKey: static[string]](
+    value: RuntimeIndexedNatVariant[familyKey]): int
 ```
 
-The enum identifies the transparent Eponym constructor. `index` stores the
-family's Nat index. The generated object has no payload fields: for this
-slice, a constructor's only runtime field is its index. A family-specific
-type prevents values from unrelated families being confused by the host type
-system. The index is a nonnegative Nim `int`, following the existing Nat
-representation.
+Generated code in a consuming module cannot access private fields, so it
+must construct and inspect values through these exported routines. The
+initializer does not establish validity: every generated boundary and
+eliminator still checks ordinal bounds and index invariants.
+
+`familyKey` is derived from the normalized absolute defining Nim source path
+and family name, so repeated blocks and imports resolving to that same source
+path use the same Nim type while unrelated families remain distinct. This
+identity is stable across blocks in one compilation environment, not a
+portable serialized ABI: relocating the source tree changes the key. The
+macro must normalize the same source path for all blocks importing that
+definition. `constructor` is an ordinal in the
+lexically sorted constructor-name list for that family. `index` stores the
+family's nonnegative Nat index as a Nim `int`. The object has no payload
+fields: for this slice, a constructor's only runtime field is its index.
+Generated code and the boundary codec validate the ordinal and index; the
+ordinal alone is not a trust boundary.
 
 ## Accepted Eponym declarations
 
@@ -82,6 +100,13 @@ constructor tag belongs to `F`. Internal eliminator checks remain in place:
 they protect each use against a mismatched index even when a value was
 constructed earlier in the same generated procedure.
 
+The wrapper's ordinary Value fallback uses a bidirectional codec for the
+same object. Encoding verifies the constructor ordinal, nonnegative index,
+constructor-specific index form, and expected `F[n]` type before constructing
+the checked Eponym constructor value. Decoding validates the expected Eponym
+type, then reconstructs the ordinal and index. This keeps non-repr callers
+correct and prevents fallback wrappers from silently erasing the index.
+
 Do not route these values through `Value` to implement the direct path. The
 host object is generated per family, and its constructor tag and index remain
 visible to generated code. Any host-side construction or mutation of the
@@ -104,8 +129,8 @@ uses it.
 - two or more family indices or explicit family parameters;
 - constructor payloads other than the one Nat index;
 - arbitrary index expressions and indexed eliminator results;
-- opaque `runtimeType` mappings, `RuntimeVariant` Value codecs, and
-  constructor adapters;
+- opaque `runtimeType` mappings, `RuntimeVariant` mappings, and constructor
+  adapters (the `runtimeIndexedNat` codec is the only family codec here);
 - partial eliminator application and families outside this exact shape.
 
 After this slice, the logistic AST remains unsupported by direct codegen. The
