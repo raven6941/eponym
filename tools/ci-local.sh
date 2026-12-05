@@ -220,6 +220,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_reversal.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_pi_result.nim"
 # Indexed opaque families erase static indices at the direct host boundary.
 run_step nim c -r $NC --hints:off $P "tests/test_indexed_opaque_nullary.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_indexed_host_ast.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_nat_binding_identity.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_nat_to_int.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_int_to_nat.nim"

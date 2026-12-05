@@ -180,6 +180,10 @@ An indexed nullary constructor such as `Pi(n: Nat, Expr[n])` can bind to a
 Nim `proc(): HostExpr` when the family has an explicit `runtimeType` mapping.
 Its index is retained in Eponym's checked type and erased from the Nim value;
 this is an index-independent host representation, not runtime index evidence.
+The checker sees the declared postulate signatures for these constructors;
+the host AST stays opaque, so this mapping does not add Eponym pattern
+matching or constructor-disjointness proofs. A direct typed AST-building path
+is exercised in `tests/test_indexed_host_ast.nim`.
 Opaque bindings support `T -> T`, `T -> U`, `T -> Nat`,
 `Nat -> T -> U`, and curried contracts of arbitrary arity when every argument
 and result has a runtime codec. Opaque values need explicit `runtimeType`
