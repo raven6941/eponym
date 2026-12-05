@@ -61,6 +61,12 @@ expected index argument; reject a mismatch. Dispatch on its constructor enum.
 For `at`, instantiate the constructor-field variable in the reduction
 contractum with the stored index; the fixed-index case has no constructor
 field. Compile the selected contractum through the ordinary repr compiler.
+The contractum environment is innermost-first: constructor fields in reverse
+application order, followed by eliminator arguments in reverse application
+order. In this restricted slice, `at`'s sole field occupies slot 0. The
+eliminator's case and motive variables must still be placed in their correct
+slots when compiling the contractum; the index position alone does not define
+the whole environment.
 
 The eliminator motive must have a supported, index-independent result type in
 this first slice. Returning another indexed family would require deriving and
@@ -82,6 +88,16 @@ visible to generated code. Any host-side construction or mutation of the
 object remains a trust boundary; the entry and exit checks validate the
 family/index facts Eponym relies on.
 
+The macro must emit and register the generated family type for both direct
+procedure signatures and typed wrappers. Give it a deterministic identity
+derived from the defining Eponym module and family name, export that type for
+wrapper signatures, and emit it once when multiple blocks see the same
+family. This lets compiled definitions from separate blocks share one Nim
+representation. Nim callers can hold values returned by generated wrappers;
+convenient host constructor functions are outside this first slice. Direct
+boundary entry still validates any received object before the compiled proc
+uses it.
+
 ## Explicit exclusions
 
 - `VExpr[n]` constructors with matrix, vector, or recursive expression fields;
@@ -95,3 +111,12 @@ family/index facts Eponym relies on.
 After this slice, the logistic AST remains unsupported by direct codegen. The
 next extension should add typed constructor payloads and recursively checked
 indexed fields, then demonstrate the logistic AST end to end.
+
+## Implementation checks
+
+- `eponymBlock` can derive the expected family index from each checked
+  wrapper telescope and instantiate it in both argument and result checks.
+- Generated family type names remain stable for imported definitions and
+  repeated blocks, without duplicate type declarations.
+- Direct eliminator lowering binds the full reduction-template environment
+  in the same order as the Value backend.
