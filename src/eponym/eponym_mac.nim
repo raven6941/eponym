@@ -3557,6 +3557,16 @@ proc genericRuntimeValueArgs(generic: tuple[genericParams: NimNode,
       else:
         result.add(newCall(bindSym"runtimeTypeWitnessOrUniverse", typeWitness))
 
+proc isOpaqueNullaryBinding(binding: HostPostulateBinding,
+                            checkedGlobals: Globals): bool =
+  if binding.eponymTypes.len != 1: return false
+  try:
+    discard validateHostOpaqueNullaryType(checkedGlobals,
+      binding.postulateName, binding.eponymTypes[0])
+    true
+  except ValueError:
+    false
+
 proc bindingCall(binding: HostPostulateBinding, bindingsSym, globalsSym: NimNode,
                  mappings: seq[HostRuntimeType], records: seq[HostRecord],
                  checkedGlobals: Globals): NimNode =
@@ -3603,6 +3613,20 @@ proc bindingCall(binding: HostPostulateBinding, bindingsSym, globalsSym: NimNode
               body = newStmtList(encoded))
             return newCall(bindSym"bindHostValue", bindingsSym, globalsSym,
               nameLit, newCall(bindSym"vHostFunc", adapter))
+  if isOpaqueNullaryBinding(binding, checkedGlobals):
+    var nimType: NimNode = nil
+    for mapping in mappings:
+      if mapping.eponymName == binding.eponymTypes[0]:
+        nimType = mapping.nimType
+        break
+    if nimType.isNil:
+      error("bindPostulate for '" & binding.postulateName &
+        "' needs runtimeType(" & binding.eponymTypes[0] & ", NimType)")
+    var genericAdapter = newNimNode(nnkBracketExpr)
+    genericAdapter.add(bindSym"bindHostOpaqueNullary")
+    genericAdapter.add(nimType)
+    return newCall(genericAdapter, bindingsSym, globalsSym, nameLit,
+      newLit(binding.eponymTypes[0]), binding.implementation)
   if binding.pairResult:
     let bindingForm = if binding.trustedPairIndex:
       "bindPostulatePairTrusted"
@@ -5584,12 +5608,16 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       of 0:
         validateHostIntUnaryType(checkedGlobals, binding.postulateName)
       of 1:
-        let required = validateHostOpaqueUnaryType(checkedGlobals,
-                                                    binding.postulateName)
-        if required != binding.eponymTypes[0]:
-          raise newException(ValueError,
-            "postulate '" & binding.postulateName & "' requires opaque Eponym type '" &
-            required & "', not '" & binding.eponymTypes[0] & "'")
+        if isOpaqueNullaryBinding(binding, checkedGlobals):
+          discard validateHostOpaqueNullaryType(checkedGlobals,
+            binding.postulateName, binding.eponymTypes[0])
+        else:
+          let required = validateHostOpaqueUnaryType(checkedGlobals,
+                                                      binding.postulateName)
+          if required != binding.eponymTypes[0]:
+            raise newException(ValueError,
+              "postulate '" & binding.postulateName & "' requires opaque Eponym type '" &
+              required & "', not '" & binding.eponymTypes[0] & "'")
       of 2:
         if isCheckedIntType(checkedGlobals, binding.eponymTypes[0]) and
             isCheckedNatType(checkedGlobals, binding.eponymTypes[1]):

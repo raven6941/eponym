@@ -176,6 +176,10 @@ but cannot inspect a `ChannelHandle` or prove that the Nim implementation
 follows a protocol. Opaque `runtimeType` mappings must name postulated Eponym
 types or indexed type families. A nullary, unindexed `data` declaration may
 instead map to a Nim enum whose members use the same constructor names.
+An indexed nullary constructor such as `Pi(n: Nat, Expr[n])` can bind to a
+Nim `proc(): HostExpr` when the family has an explicit `runtimeType` mapping.
+Its index is retained in Eponym's checked type and erased from the Nim value;
+this is an index-independent host representation, not runtime index evidence.
 Opaque bindings support `T -> T`, `T -> U`, `T -> Nat`,
 `Nat -> T -> U`, and curried contracts of arbitrary arity when every argument
 and result has a runtime codec. Opaque values need explicit `runtimeType`
