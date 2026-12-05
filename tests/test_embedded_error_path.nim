@@ -258,7 +258,7 @@ for expected in [
 # runtime representation, so a callable wrapper over the checked objective
 # must fail in strict codegen. Blocker reproducer for the #574 spike.
 if not checkFixture("tests/fixtures/embedded_err_574_logistic_checked_ast.nim",
-    "checked successfully, but checking is not code generation"):
+    "RuntimeVariant mapping for 'CExpr' supports the checked Value boundary"):
   inc failed
 
 if failed > 0:

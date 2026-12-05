@@ -34,12 +34,15 @@ eponymBlock:
   runtimeType(Float, float)
   runtimeType(Mat, FMat)
   runtimeType(VectorData, FVec)
+  runtimeVariant(VExpr)
+  runtimeVariant(CExpr)
   runtimeVector(Vec)
   requireCompiled()
 
   # This is the concrete route under test: call the same checked definition
   # from a runtime wrapper. Strict codegen must reject it because CExpr/VExpr
-  # are indexed data families with no runtime representation/codec.
+  # are indexed data families. RuntimeVariant supplies their checked Value
+  # boundary codec, but not the direct family representation required here.
   proc executeChecked(m, n: Nat, a: Mat[m, n], b: VectorData[m]): CExpr =
     lrTerm(m, n, a, b)
 
