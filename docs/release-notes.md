@@ -25,6 +25,9 @@ describe what is in the tree.
 - Call-site specialization of higher-order generic helpers can pass a typed
   lambda as a Nim closure when its callback argument and result have supported
   representations.
+- Generic definitions whose bodies are supported by the direct representation
+  backend, including callback application, can emit standalone Nim generic
+  procedures; unsupported generic bodies retain call-site specialization.
 - Interactive sheds in VS Code: seven actions (Intro, Construct,
   Apply, Rewrite, Refine, Give, Case-split) over client-selected,
   branchable proof states.

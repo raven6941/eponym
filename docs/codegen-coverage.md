@@ -103,15 +103,14 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    generated proc signatures and typed wrappers. Preserve checks only for
    invariants not carried by the host type or already proven statically.
 
-The first outward-boundary slice emits standalone Nim generic procs for
-generic definitions whose checked body returns one runtime argument unchanged
-and whose boundary has no pure length binders. Other generic definitions keep
-call-site specialization. This includes passing a typed lambda through a
-higher-order helper when its callback type has a representation in the direct
-backend; the specialized caller emits the callback as a Nim closure. Indexed
-families and arbitrary generic operations remain outside this slice. The
-indexed-family and parity work remains required before claiming the full #581
-contract.
+Standalone Nim generic procs are emitted when the direct representation
+backend can lower the checked body under its declared type parameters and the
+boundary has no pure length binders. This includes identity projections and
+generic callback application such as `f x`; the callback crosses as a Nim
+closure. Other generic definitions keep call-site specialization when their
+body cannot be lowered parametrically. Indexed families remain outside this
+slice. The indexed-family and parity work remains required before claiming the
+full #581 contract.
 
 Returned Pi-valued functions are another supported slice: when the function
 domains and final result agree with the flattened representation signature,

@@ -4479,10 +4479,10 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
 
 proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
   ## Probe the same representation emitter used by the runtime closure pass.
-  ## Start with representation-preserving projections: the body returns one
-  ## of its runtime arguments unchanged. Other generic bodies keep the
-  ## established call-site specialization path until their operations have
-  ## an explicit parametric lowering rule.
+  ## Emit a standalone Nim generic whenever the direct representation
+  ## backend can lower the checked body with the declared type parameters.
+  ## Unsupported operations still keep the established call-site
+  ## specialization path.
   var probeCtx = ctx
   var info: typeof(ctx.compiledReprInfo(d))
   try: info = ctx.compiledReprInfo(d)
@@ -4494,20 +4494,6 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
   # specialization until the generic wrapper can preserve the public seq
   # signature and still call the static-array proc efficiently.
   if info.staticPositions.anyIt(it): return false
-  var body = info.erasedBody
-  var ty = d.tyTm
-  var binderQuantities: seq[Quantity] = @[]
-  while not ty.isNil and ty.kind == tPi:
-    if body.isNil or body.kind != tLam: return false
-    binderQuantities.add(ty.qty)
-    body = body.scope.bdy
-    ty = ty.scope.bdy
-  if body.isNil or body.kind != tV or body.idx >= binderQuantities.len:
-    return false
-  # De Bruijn indices count erased binders too. A q0 variable is represented
-  # by the codegen environment's placeholder and must never be emitted as a
-  # runtime projection.
-  if binderQuantities[binderQuantities.high - body.idx] == q0: return false
   var reason = ""
   not compileDefProcRepr(d, probeCtx, "", 0, reason).isNil
 

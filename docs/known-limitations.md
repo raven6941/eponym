@@ -292,11 +292,12 @@ declared sequence/array type. A generic definition may call another generic
 definition with the same length; a length binder used as a runtime value
 stays a runtime parameter with the sequence representation and its entry
 length check.
-Call-site specialization can also pass a typed lambda through a higher-order
-generic helper when the callback's flattened argument and result types have
-direct representations. The callback is emitted as a Nim closure; this does
-not add standalone generic code generation for arbitrary generic operations
-or indexed families.
+Standalone generic definitions whose bodies the direct representation backend
+can lower are emitted as Nim generic procs. This includes a higher-order
+helper that applies its callback (`f x`) when the callback's argument and
+result types have direct representations. For generic bodies outside that
+lowerable fragment, call-site specialization remains the fallback. Indexed
+families remain unsupported by this representation tier.
 Vectors and lists of mapped opaque scalar values work when their element type
 has a codec. Nested vectors and other composite collection elements remain
 outside the direct representation tier. Dynamic generic value
