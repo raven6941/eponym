@@ -2013,6 +2013,13 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
   ## Erases q0/index arguments first and returns the erased body:
   ## `pureLengthBinders` must see the body codegen sees, and
   ## `compileDefProcRepr` reuses this erasure instead of erasing again.
+  ## Open definitions are valid during hole-tolerant elaboration (for LSP
+  ## previews), but the representation tier only classifies closed checked
+  ## bodies. In particular, a hole may still consume a linear binder, so a
+  ## strict erasure usage check would incorrectly reject the partial term.
+  if not d.tmTm.isNil and hasUnresolvedMetas(d.tmTm):
+    raise newException(CgUnsupported,
+      "definition body has unresolved holes")
   try:
     var preserveQ0Apps = initHashSet[int]()
     for refId in ctx.inlineGenericDefs.keys:
