@@ -59,15 +59,19 @@ lowering must use the same classification; a generic declaration must not be
 silently treated as compile-time-only merely because the current compiler
 inlines it.
 
-For data families, indices may be erased from the host layout only when the
-runtime representation retains enough information to validate the family
-constructor and payload. `RuntimeVariant` is a useful checked Value codec,
-but its string tag and `Value` payloads are not a zero-cost representation.
-There are now two distinct cases:
+For transparent data families, indices may be erased from the host layout
+only when the direct representation retains enough information to validate
+the family constructor and payload. An explicit opaque host mapping is a
+trusted exception: it may erase indices because the host mapping and adapters
+are the trust anchor, not because the generated representation validates
+them. `RuntimeVariant` is a useful checked Value codec, but its string tag
+and `Value` payloads are not a zero-cost representation. There are now two
+distinct cases:
 
 - **Opaque postulated family:** map the family to a Nim host type with
   `runtimeType`, then bind its checked operations with typed `bindPostulate`
-  adapters. This produces direct host calls for indexed AST construction,
+  adapters. For this mapped opaque-postulate case, codegen emits direct host
+  calls for indexed AST construction,
   including indices erased from nullary host adapters. The checker sees only
   the postulated signatures: the mapping and adapters are trusted, and this
   route does not establish constructor disjointness or reduce transparent
