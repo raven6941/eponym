@@ -9,7 +9,9 @@ eponymBlock:
   proc genericApply[A: Univ](f: Pi(x: A, A), x: A): A = f x
   proc applyTwice(x: Int): Int =
     genericApply[Int](lam(y: Int) => addInt(y, y), x)
+  requireCompiled()
 
 when isMainModule:
+  doAssert genericApply[int](proc (y: int): int = y + 1, 41) == 42
   doAssert applyTwice(21) == 42
   echo "test_codegen_generic_apply: generic callback passed"
