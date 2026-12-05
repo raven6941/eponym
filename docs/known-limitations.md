@@ -225,10 +225,13 @@ assumptions; it does not prove the postulates or the host Float operations.
 
 Issue [#581](https://github.com/raven6941/eponym/issues/581) tracks the gap
 between the language accepted by the checker and the definitions strict
-codegen can execute. The current direct representation tier is a subset;
-indexed user data families such as the `VExpr[n]`/`CExpr` logistic AST do not
-yet have a typed direct representation. The target contract and proposed
-implementation sequence are in [codegen coverage](codegen-coverage.md).
+codegen can execute. The current direct representation tier is a subset.
+Transparent indexed user data families such as the `VExpr[n]`/`CExpr`
+logistic AST do not yet have a typed direct representation. A mapped opaque
+postulate plus typed host adapters can build a Nim AST directly, but that
+trusted route does not give the checker transparent constructors or
+eliminators. The target contract and implementation sequence are in
+[codegen coverage](codegen-coverage.md).
 
 When strict codegen rejects a checked definition, the diagnostic now explains
 that checking succeeded but no supported Nim runtime representation exists for
