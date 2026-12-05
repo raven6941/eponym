@@ -77,6 +77,8 @@ proc hostIntToNat*(implementation: proc(x: int): int,
                    globals: Globals): Value
 proc intToNatHost*(value: int): int
 proc hostOpaqueUnary*[T](implementation: proc(x: T): T): Value
+proc hostOpaqueIndexedNullary*[T](indexArity: int,
+                                  implementation: proc(): T): Value
 proc hostOpaqueMapUnary*[A, B](implementation: proc(x: A): B): Value
 proc hostOpaqueBinary*[A, B, C](implementation: proc(x: A, y: B): C): Value
 proc hostOpaqueTernary*[A, B, C, D](
@@ -765,6 +767,25 @@ proc validateHostOpaqueUnaryType*(globals: Globals,
       "' to have type Opaque -> Opaque")
   opaqueTypeName(globals, domainId, postulateName)
 
+proc validateHostOpaqueNullaryType*(globals: Globals, postulateName,
+                                    resultTypeName: string): int =
+  ## Validate a type-indexed nullary constructor such as
+  ## `Pi(n: Nat, Expr[n])`, whose index is erased at the host boundary.
+  if postulateName notin globals:
+    raise newException(ValueError, "postulate not found: " & postulateName)
+  let entry = globals[postulateName]
+  if entry.tm.isNil or entry.tm.kind != tR or entry.tm.refIsDefn:
+    raise newException(ValueError,
+      "runtime binding target is not a postulate: " & postulateName)
+  let ty = stripLeadingIndexBinders(globals, entry.ty, 0)
+  result = countSpineBinders(entry.ty) - countSpineBinders(ty)
+  let resultId = opaqueTypeHeadId(ty)
+  let expectedId = opaqueTypeId(globals, resultTypeName, postulateName)
+  if resultId < 0 or resultId != expectedId:
+    raise newException(ValueError,
+      "opaque nullary adapter requires postulate '" & postulateName &
+      "' to return " & resultTypeName & " after erased indices")
+
 proc validateHostOpaqueMapUnaryType*(globals: Globals, postulateName,
                                      argTypeName, resultTypeName: string) =
   ## Validate a unary opaque contract `A -> B`, where the Nim representations
@@ -1089,6 +1110,13 @@ proc bindHostOpaqueUnary*[T](bindings: var RuntimeBindings, globals: Globals,
       requiredType & "', not '" & eponymTypeName & "'")
   bindHostValue(bindings, globals, postulateName,
                 hostOpaqueUnary[T](implementation))
+
+proc bindHostOpaqueNullary*[T](bindings: var RuntimeBindings, globals: Globals,
+    postulateName, resultTypeName: string, implementation: proc(): T) =
+  let indexArity = validateHostOpaqueNullaryType(globals, postulateName,
+                                                  resultTypeName)
+  bindHostValue(bindings, globals, postulateName,
+    hostOpaqueIndexedNullary[T](indexArity, implementation))
 
 proc bindHostOpaqueMapUnary*[A, B](bindings: var RuntimeBindings,
     globals: Globals, postulateName, argTypeName, resultTypeName: string,
@@ -1657,6 +1685,16 @@ proc hostOpaqueUnary*[T](implementation: proc(x: T): T): Value =
   ## without inspecting it; the callback and its adapter define its meaning.
   vHostFunc(proc(value: Value): Value =
     toHostValue(implementation(valueToHost[T](value))))
+
+proc hostOpaqueIndexedNullary*[T](indexArity: int,
+                                  implementation: proc(): T): Value =
+  ## Adapt an opaque host constructor whose only Eponym arguments are static
+  ## indices. The Value tier still applies those binders, so consume and
+  ## ignore them before returning the index-independent host value.
+  if indexArity <= 0:
+    return toHostValue(implementation())
+  vHostFunc(proc(index: Value): Value =
+    hostOpaqueIndexedNullary[T](indexArity - 1, implementation))
 
 proc hostOpaqueMapUnary*[A, B](implementation: proc(x: A): B): Value =
   ## Adapt a unary Nim callback between distinct opaque Eponym mappings.
