@@ -75,6 +75,13 @@ wrapper boundary using the supported runtime types. See the
 boundary; a planned experiment may add a small *pure* expression subset
 whose forms translate to checked Eponym terms rather than running as Nim.
 
+When a checked definition returns a Pi-valued function, its Nim wrapper can
+return a `{.closure.}` that captures the definition's supplied arguments. This
+uses the representation backend and requires supported flattened argument and
+result types; quantity-0 or dependent live-index closure domains remain
+unsupported. Once returned, calls to the closure are ordinary Nim calls and
+are not checked individually.
+
 Build with `-d:eponymTrustReport` to print a compile-time inventory of the
 block's explicit runtime trust boundaries. It lists postulate adapters,
 custom or opaque runtime mappings, and dependent-pair/record trust opt-ins,

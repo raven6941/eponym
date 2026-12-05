@@ -216,6 +216,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_paxos_session_runtime.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_borrow_runtime.nim"
 # Checked list reversal by calculation, runtime scaling separation (#602, #583)
 run_step nim c -r $NC --hints:off $P "tests/test_reversal.nim"
+# Pi-valued checked definitions return direct Nim closures (#603)
+run_step nim c -r $NC --hints:off $P "tests/test_codegen_pi_result.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_nat_binding_identity.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_nat_to_int.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_int_to_nat.nim"
