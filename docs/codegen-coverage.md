@@ -112,6 +112,11 @@ body cannot be lowered parametrically. Indexed families remain outside this
 slice. The indexed-family and parity work remains required before claiming the
 full #581 contract.
 
+The embedded regression `tests/test_codegen_generic_apply.nim` checks this
+capability separately from the public wrapper: it asserts the generated
+`eponymCompiledRepr_genericApply[A]` exists and calls that generic proc
+directly.
+
 Returned Pi-valued functions are another supported slice: when the function
 domains and final result agree with the flattened representation signature,
 the direct proc eta-applies the returned function to the remaining arguments
