@@ -59,14 +59,30 @@ lowering must use the same classification; a generic declaration must not be
 silently treated as compile-time-only merely because the current compiler
 inlines it.
 
-For data families, indices may be erased from the host layout only when the
-runtime representation retains enough information to validate the family
-constructor and payload. `RuntimeVariant` is a useful checked Value codec,
-but its string tag and `Value` payloads are not a zero-cost representation.
-The direct representation backend needs a typed family representation and
-constructor/eliminator lowering (or an explicit user-supplied mapping with
-the required constructor adapters). An indexed family such as `VExpr[n]`
-must preserve the index obligations that are observable at the Nim boundary.
+For transparent data families, indices may be erased from the host layout
+only when the direct representation retains enough information to validate
+the family constructor and payload. An explicit opaque host mapping is a
+trusted exception: it may erase indices because the host mapping and adapters
+are the trust anchor, not because the generated representation validates
+them. `RuntimeVariant` is a useful checked Value codec, but its string tag
+and `Value` payloads are not a zero-cost representation. There are now two
+distinct cases:
+
+- **Opaque postulated family:** map the family to a Nim host type with
+  `runtimeType`, then bind its checked operations with typed `bindPostulate`
+  adapters. For this mapped opaque-postulate case, codegen emits direct host
+  calls for indexed AST construction,
+  including indices erased from nullary host adapters. The checker sees only
+  the postulated signatures: the mapping and adapters are trusted, and this
+  route does not establish constructor disjointness or reduce transparent
+  family eliminators. See `tests/test_indexed_host_ast.nim` for an end-to-end
+  example.
+- **Transparent Eponym `data` family:** still needs a direct typed family
+  representation plus constructor and eliminator lowering. An indexed
+  family such as `VExpr[n]` must preserve the index obligations observable
+  at Nim boundaries. `RuntimeVariant` continues to provide the checked Value
+  boundary, but does not implement direct representation codegen for these
+  constructors or eliminators.
 
 ## Boundary costs and trust
 
@@ -90,10 +106,11 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    `Univ`-polymorphic definitions. Start with identity and simple
    representation-preserving bodies; retain specialization fallback for
    unsupported bodies. This is the first outward-boundary slice.
-2. **Indexed data:** define and implement a direct host representation for
-   indexed constructors, with generated constructor and eliminator cases and
-   runtime index checks where the host type cannot state the invariant. Use
-   the checked logistic `VExpr`/`CExpr` AST from #574 as an end-to-end case.
+2. **Indexed data:** extend beyond the opaque postulate-and-adapter route:
+   define and implement a direct host representation for transparent indexed
+   constructors, with generated constructor and eliminator cases and runtime
+   index checks where the host type cannot state the invariant. Use the
+   checked logistic `VExpr`/`CExpr` AST from #574 as an end-to-end case.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked
    definition, strict compilation must either emit the direct backend or
@@ -111,6 +128,11 @@ closure. Other generic definitions keep call-site specialization when their
 body cannot be lowered parametrically. Indexed families remain outside this
 slice. The indexed-family and parity work remains required before claiming the
 full #581 contract.
+
+The embedded regression `tests/test_codegen_generic_apply.nim` checks this
+capability separately from the public wrapper: it asserts the generated
+`eponymCompiledRepr_genericApply[A]` exists and calls that generic proc
+directly.
 
 Returned Pi-valued functions are another supported slice: when the function
 domains and final result agree with the flattened representation signature,
