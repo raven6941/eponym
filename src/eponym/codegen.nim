@@ -1483,6 +1483,11 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
     return repSeq
   if m.isRuntimeOption:
     return repOption
+  if m.isRuntimeVariant:
+    raise newException(CgUnsupported,
+      "RuntimeVariant mapping for '" & m.eponymName & "' supports the " &
+      "checked Value boundary, but direct representation codegen does not " &
+      "lower data-family constructors or eliminators")
   if m.isOpaqueIdentityMapping:
     return repOpaque
   raise newException(CgUnsupported,
@@ -1660,6 +1665,11 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
           "Option application has " & $appArgs.len & " args, needs 1")
       let elem = ctx.collectionElemRepr(appArgs[0], "Option", typeVars)
       return ReprType(kind: repOption, elem: boxRepr(elem))
+    if m.isRuntimeVariant:
+      raise newException(CgUnsupported,
+        "RuntimeVariant mapping for '" & m.eponymName & "' supports the " &
+        "checked Value boundary, but direct representation codegen does " &
+        "not lower data-family constructors or eliminators")
     if m.isOpaqueIdentityMapping:
       # Issue #401: an applied family with a concrete `runtimeType`
       # mapping denotes the declared host type for every index tuple —
