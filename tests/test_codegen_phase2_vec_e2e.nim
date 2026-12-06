@@ -47,6 +47,9 @@ eponymBlock:
     cons[Int, 2](a, cons[Int, 1](b, cons[Int, 0](c, vecnil[Int]())))
   proc literalVecFlow(a: Int, b: Int, c: Int): Vec[Int, 3] =
     literalVec3(a, b, c)
+  proc castVec(n: Nat, xs: Vec[Int, n]): Vec[Int, n] =
+    eqElim[Nat, n](lam(i: Nat) => lam(q: Eq[Nat, n, i]) => Vec[Int, i],
+      xs, n, refl[Nat, n]())
   postulate(addQ, Vec[Int, 3] -> Vec[Int, 3] -> Vec[Int, 3])
   bindPostulate(addQ, hostAddQ, Vec, Vec, Vec)
   proc wAddQ(a: Vec[Int, 3], b: Vec[Int, 3]): Vec[Int, 3] =
@@ -96,6 +99,7 @@ proc expect(ok: bool, message: string) =
   echo "ok: ", message
 
 when isMainModule:
+  doAssert declared(eponymCompiledRepr_castVec)
   doAssert declared(eponymCompiledRepr_genericVecId)
   doAssert declared(eponymCompiledRepr_genericVecDouble)
   doAssert declared(eponymCompiledRepr_genericTypedVecId)
@@ -129,6 +133,8 @@ when isMainModule:
     "direct-cons literal Vec result crosses as array[3, int]")
   expect(literalVecFlow(4, 5, 6) == [4, 5, 6],
     "def-to-def literal Vec result flow stays array-coherent")
+  expect(castVec(3, @[4, 5, 6]) == @[4, 5, 6],
+    "erased Eq elimination preserves an indexed Vec representation")
   expect(wAddQ([1, 2, 3], [4, 5, 6]) == [5, 7, 9],
     "postulate forwarder passes literal Vec arrays without coercion")
   raised = false
