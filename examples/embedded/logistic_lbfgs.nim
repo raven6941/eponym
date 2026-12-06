@@ -146,22 +146,10 @@ eponymBlock:
       w: Vec[Float, n]): Vec[Float, n] = logisticGrad(m, n, a, b, w)
 
   proc evalResidual(n: Nat, environment: EvalEnv,
-      expression: VExpr[n]): Vec[Float, n] =
-    vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i])
-      (lam(i: Nat) => lookupVar(i, environment))
-      (lam(i: Nat) => lam(values: VectorData[i]) => dataToVector(i, values))
-      (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) =>
-        lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) =>
-          subVectors(i, leftValue, rightValue))
-      (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) =>
-        lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) =>
-          evalMatVec(m, n, matrix, childValue)) n expression
+      expression: VExpr[n]): Vec[Float, n] = vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i]) (lam(i: Nat) => lookupVar(i, environment)) (lam(i: Nat) => lam(values: VectorData[i]) => dataToVector(i, values)) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) => lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) => subVectors(i, leftValue, rightValue)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) => evalMatVec(m, n, matrix, childValue)) n expression
 
   proc checkedLogisticLoss(environment: EvalEnv,
-      expression: CExpr): Float =
-    cExprElim (lam(c: CExpr) => Float)
-      (lam(rows: Nat) => lam(ast: VExpr[rows]) =>
-        softplusSum(rows, evalResidual(rows, environment, ast))) expression
+      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(rows: Nat) => lam(ast: VExpr[rows]) => softplusSum(rows, evalResidual(rows, environment, ast))) expression
 
   # Mapping the identity over a vector is the identity — but only a real
   # Vec admits the eliminator: this would not typecheck for VectorData.
