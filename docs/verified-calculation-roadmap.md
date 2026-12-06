@@ -39,9 +39,9 @@ needs general artifact, host-adapter, and host-semantics coverage.
    example now constructs and evaluates a checked CExpr/VExpr computation
    through generated code, including the index-changing `vMatVec` fold. Its
    data conversion, vector subtraction, and matrix multiplication remain
-   explicit trusted Nim bindings; stable scalar softplus and float addition
-   are host primitives, while the vector traversal and accumulation are
-   checked. Dependent-result eliminators are unsupported, and LBFGS remains
+   explicit trusted Nim bindings; scalar softplus, float addition, and the
+   zero seed are host primitives, while the vector traversal and accumulation
+   are checked. Dependent-result eliminators are unsupported, and LBFGS remains
    host-driven. The next acceptance step
    should move one remaining computation into the checked/generated path and
    retain an independent result check.

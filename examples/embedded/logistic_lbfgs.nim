@@ -71,6 +71,7 @@ proc hostSoftplus(value: float): float =
   if value > 0: value + ln(1.0 + exp(-value))
   else: ln(1.0 + exp(value))
 proc hostAddFloat(left, right: float): float = left + right
+proc hostFloatZero(_: int): float = 0.0
 
 eponymBlock:
   import "../../lib/nat.ep"
@@ -128,6 +129,7 @@ eponymBlock:
   postulate(lookupVar, Pi(n: Nat, EvalEnv -> Vec[Float, n]))
   postulate(softplusAtom, Float -> Float)
   postulate(addFloat, Float -> Float -> Float)
+  postulate(floatZero, Nat -> Float)
   runtimeType(EvalEnv, FVec)
   bindPostulate(dataToVector, hostDataToVector, VectorData, Vec)
   bindPostulate(subVectors, hostSubtractVectors, Vec, Vec, Vec)
@@ -137,6 +139,7 @@ eponymBlock:
   # primitives; the traversal and accumulation below are checked Eponym code.
   bindPostulate(softplusAtom, hostSoftplus, Float, Float)
   bindPostulate(addFloat, hostAddFloat, Float, Float, Float)
+  bindPostulate(floatZero, hostFloatZero, Nat, Float)
 
   postulate(logisticLoss, Pi(m: Nat, n: Nat, Mat[m, n] -> VectorData[m] ->
     Vec[Float, n] -> Float))
@@ -155,7 +158,7 @@ eponymBlock:
 
   proc checkedSoftplusSum(n: Nat, values: Vec[Float, n]): Float =
     vecElim[Float](lam(i: Nat) => lam(v: Vec[Float, i]) => Float,
-      0.0,
+      floatZero(zero),
       lam(i: Nat) => lam(x: Float) => lam(xs: Vec[Float, i]) =>
         lam(ih: Float) => addFloat(softplusAtom(x), ih), n, values)
 
