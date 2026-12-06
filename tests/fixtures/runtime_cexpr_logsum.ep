@@ -1,0 +1,15 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+postulate(Int, Univ)
+postulate(Float, Univ)
+postulate(Mat, Nat -> Nat -> Univ)
+postulate(VectorData, Nat -> Univ)
+
+data(VExpr, Nat -> Univ) where
+| vVar (n : Nat) : VExpr n
+| vData (n : Nat) (values : VectorData n) : VExpr n
+| vMinus (n : Nat) (e1 : VExpr n) (e2 : VExpr n) : VExpr n
+| vMatVec (m : Nat) (n : Nat) (A : Mat m n) (e : VExpr n) : VExpr m
+
+data(CExpr, Univ) where
+| vLogSum (n : Nat) (e : VExpr n) : CExpr

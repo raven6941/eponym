@@ -59,6 +59,9 @@ type
     runtimeIndexedNatRecursiveMinusName*: string
     runtimeIndexedNatRecursiveMatVecName*: string
     runtimeIndexedNatRecursiveHasMatVec*: bool
+    isRuntimeCExprLogSum*: bool
+    runtimeCExprLogSumConstructorName*: string
+    runtimeCExprFamilyName*: string
     isRuntimeCodec*: bool
     hasRecordCodec*: bool  ## Issue #401: the Eponym type also has a
       ## `runtimeRecordTrusted` codec. The codec defines the boundary
@@ -1353,6 +1356,38 @@ type RuntimeIndexedNatRecursiveVariant*[familyKey: static[string]] = ref object
 proc validateRuntimeIndexedNatValue*[key: static[string]](
     value: RuntimeIndexedNatRecursiveVariant[key], expectedIndex: int)
 
+type RuntimeCExprLogSum*[familyKey: static[string]] = ref object
+  ## One transparent unindexed outer constructor over a typed indexed child.
+  index: int
+  expression: RuntimeIndexedNatRecursiveVariant[familyKey]
+
+proc initRuntimeCExprLogSum*[key: static[string]](index: int,
+    expression: RuntimeIndexedNatRecursiveVariant[key]):
+    RuntimeCExprLogSum[key] =
+  if index < 0:
+    raise newException(ValueError, "runtime CExpr index cannot be negative")
+  validateRuntimeIndexedNatValue(expression, index)
+  RuntimeCExprLogSum[key](index: index, expression: expression)
+
+proc runtimeCExprLogSumIndex*[key: static[string]](
+    value: RuntimeCExprLogSum[key]): int =
+  if value.isNil or value.expression.isNil:
+    raise newException(ValueError, "invalid runtime CExpr log-sum value")
+  validateRuntimeIndexedNatValue(value.expression, value.index)
+  value.index
+
+proc runtimeCExprLogSumExpression*[key: static[string]](
+    value: RuntimeCExprLogSum[key]): RuntimeIndexedNatRecursiveVariant[key] =
+  if value.isNil or value.expression.isNil:
+    raise newException(ValueError, "invalid runtime CExpr log-sum value")
+  validateRuntimeIndexedNatValue(value.expression, value.index)
+  value.expression
+
+proc validateRuntimeCExprLogSum*[key: static[string]](
+    value: RuntimeCExprLogSum[key]) =
+  discard runtimeCExprLogSumIndex(value)
+
+
 proc initRuntimeIndexedNatRecursiveVariant*[key: static[string]](
     constructor, index, inputIndex: int, payload: seq[float64],
     matrix: seq[seq[float64]],
@@ -1581,6 +1616,59 @@ proc runtimeIndexedNatRecursiveShape*(globals: Globals,
       result.matVecConstructorName = name
     else: discard
     result.constructorNames.add(name)
+
+proc runtimeCExprLogSumShape*(globals: Globals, cexprName,
+    vexprName: string): string =
+  ## Accept one unindexed `logSum(n, VExpr[n])` constructor only.
+  if cexprName notin globals or vexprName notin globals or
+      "Nat" notin globals:
+    raise newException(ValueError,
+      "runtimeCExprLogSum requires CExpr, VExpr, and Nat declarations")
+  let cexpr = globals[cexprName]
+  let vexpr = globals[vexprName]
+  let natId = globals["Nat"].tm.refId
+  if cexpr.tm.isNil or cexpr.tm.kind != tR or cexpr.ty.isNil or
+      cexpr.ty.kind != tType or vexpr.tm.isNil or vexpr.tm.kind != tR or
+      globals["Nat"].tm.isNil:
+    raise newException(ValueError,
+      "runtimeCExprLogSum requires an unindexed CExpr type")
+  var constructors: seq[string] = @[]
+  for candidate, entry in globals.pairs:
+    if not entry.isDataConstructor or entry.ty.isNil: continue
+    var candidateResult = entry.ty
+    while not candidateResult.isNil and candidateResult.kind == tPi:
+      candidateResult = candidateResult.scope.bdy
+    if opaqueTypeHeadId(candidateResult) == cexpr.tm.refId:
+      constructors.add(candidate)
+  if constructors.len != 1:
+    raise newException(ValueError,
+      "runtimeCExprLogSum requires exactly one CExpr constructor")
+  let constructorName = constructors[0]
+  var binders: seq[Term] = @[]
+  var ret = globals[constructorName].ty
+  while not ret.isNil and ret.kind == tPi:
+    binders.add(ret)
+    ret = ret.scope.bdy
+  proc args(term: Term): seq[Term] =
+    var current = term
+    while not current.isNil and current.kind == tApp:
+      result.add(current.arg)
+      current = current.fn
+    result.reverse()
+  if binders.len != 2 or binders[0].dom.isNil or
+      binders[0].dom.kind != tR or binders[0].dom.refId != natId or
+      binders[0].qty == q0 or binders[0].impl or
+      binders[1].qty == q0 or binders[1].impl or
+      opaqueTypeHeadId(binders[1].dom) != vexpr.tm.refId:
+    raise newException(ValueError,
+      "runtimeCExprLogSum constructor must take Nat and VExpr[n]")
+  let indexedArgs = args(binders[1].dom)
+  if indexedArgs.len != 1 or indexedArgs[0].kind != tV or
+      indexedArgs[0].idx != 0 or opaqueTypeHeadId(ret) != cexpr.tm.refId:
+    raise newException(ValueError,
+      "runtimeCExprLogSum constructor must have shape " &
+      "vLogSum(n: Nat, expr: VExpr[n]): CExpr")
+  constructorName
 
 proc runtimeIndexedNatShape*(globals: Globals,
     familyName: string): RuntimeIndexedNatShape =
@@ -1845,6 +1933,45 @@ proc valueToRuntimeIndexedNatRecursive*[key: static[string]](
   discard prototype
   valueToRuntimeIndexedNatRecursive[key](value, globals, familyName,
     expectedIndex)
+
+proc runtimeCExprLogSumToValue*[key: static[string]](
+    value: RuntimeCExprLogSum[key], globals: Globals, familyName,
+    constructorName, indexedFamilyName: string): Value =
+  let actualConstructor = runtimeCExprLogSumShape(globals, familyName,
+    indexedFamilyName)
+  if actualConstructor != constructorName:
+    raise newException(ValueError,
+      "runtime CExpr constructor mapping does not match " & familyName)
+  validateRuntimeCExprLogSum(value)
+  let index = runtimeCExprLogSumIndex(value)
+  let indexValue = natToValue(index, globals)
+  let expression = runtimeIndexedNatRecursiveToValue(
+    runtimeCExprLogSumExpression(value), globals, indexedFamilyName, index)
+  result = callRuntimeValue(eval(globals[constructorName].tm, @[]),
+    @[indexValue, expression])
+  validateRuntimeValueAgainstType(result, eval(globals[familyName].tm, @[]),
+    globals)
+
+proc valueToRuntimeCExprLogSum*[key: static[string]](value: Value,
+    globals: Globals, familyName, constructorName,
+    indexedFamilyName: string): RuntimeCExprLogSum[key] =
+  let actualConstructor = runtimeCExprLogSumShape(globals, familyName,
+    indexedFamilyName)
+  if actualConstructor != constructorName:
+    raise newException(ValueError,
+      "runtime CExpr constructor mapping does not match " & familyName)
+  validateRuntimeValueAgainstType(value, eval(globals[familyName].tm, @[]),
+    globals)
+  if value.whnfKind != wRef or
+      value.whnfRefId != globals[constructorName].tm.refId or
+      value.whnfSpineLen != 2 or value.whnfSpineKind(0) != eApp or
+      value.whnfSpineKind(1) != eApp:
+    raise newException(ValueError,
+      "runtime value is not the supported CExpr log-sum constructor")
+  let index = valueToNat(value.whnfSpineArg(0), globals)
+  let expression = valueToRuntimeIndexedNatRecursive[key](
+    value.whnfSpineArg(1), globals, indexedFamilyName, index)
+  initRuntimeCExprLogSum[key](index, expression)
 
 proc runtimeIndexedNatToValue*[key: static[string]](
     value: RuntimeIndexedNatVariant[key], globals: Globals,

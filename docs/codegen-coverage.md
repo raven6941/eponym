@@ -101,8 +101,12 @@ distinct cases:
   Optional `vMatVec(m,n,Mat[m,n],F[n]):F[m]` requires a Mat mapping
   compatible with `seq[seq[float64]]`; codecs check rows=m and every row
   length=n. The opaque `runtimeType(Mat,FMat)` mapping alone does not establish
-  shape. Other constructors, eliminators, and unindexed `CExpr` remain
-  unsupported.
+  shape. Other constructors and eliminators remain unsupported.
+- **Unindexed expression wrapper:** `runtimeCExprLogSum(CExpr,VExpr)` accepts
+  exactly `vLogSum(n:Nat, VExpr[n]):CExpr`, requires the typed recursive VExpr
+  mapping, and provides direct construction plus checked Value conversion for
+  this single constructor. Other CExpr constructors and proof families remain
+  unsupported; this is not the full logistic AST/demo.
 
 ## Boundary costs and trust
 
