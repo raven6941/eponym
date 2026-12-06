@@ -15,7 +15,7 @@
     "verifierSha256": "7ce563c4d0c512fabb53462f1200935e73417429616c13ddc70e5297f67e412e",
     "emitterSha256": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
     "elabSha256": "cfc0b34361c88dd706a8d4158f4be511731557b714576329db10c03128a68d3f",
-    "codegenSha256": "3eae79e4bccbdd588074d4fc048e9d8e65de589134fe90a69f54365751bbfff0",
+    "codegenSha256": "5aa2763e9dea3a8166b81158b6b8365622fc4da0d4f3c8e3919301b965ce8068",
     "kernelSha256": "f09154b839c9f674076683f526fcf737742a2848eb8aee239a37508ef61bb868",
     "nimVersion": "2.4.0"
   },
@@ -40,7 +40,7 @@
     "lib/calc.ep": "37f00a82a0b547e103883ad018ddaae2f72b0a688f3e814bc2a4cbde49739ecb",
     "lib/eq.ep": "b3e9a225e0c4a624cd30bff385abbd19f62453f91bd4143aab67cc332e7de951",
     "lib/list.ep": "164b9c1cfcdf4de023afe64153d02f7a82a6de7f49677ee9baac7c046b61fd14",
-    "lib/nat.ep": "979554b134c401efaf759fd5c054d2e52a287ace5fc4b59e78a9b09f48f2ec51",
+    "lib/nat.ep": "7b5d47e3a8f10ef682b56707174b2313c332fa55ce7d44eaf9fc9538e51c3d5e",
     "lib/reverse.ep": "c02298f6518c4029bbd00eb0056d20aaf89dcc03b9dfc436ea3fc0b934da0fe9"
   },
   "allowedAssumptions": ["Eq", "List", "cons", "nil", "refl"]
