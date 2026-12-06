@@ -4106,3 +4106,27 @@
   thing (the representation mapping); staged-inject diagnostics say
   `stagedType`. Old-spelling pragmas fail loudly with the new name rather
   than silently dropping the staging marker.
+
+* 2026-12-06 — Build Squiggol proof workflows as a layer over Eponym
+
+  Context: the project is pursuing both (A) dependent types and checked
+  Nim interoperability, and (B) agent-directed Squiggol calculations with
+  reviewable proof artifacts. A clean architecture could eventually make
+  the Squiggol workflow a separate library depending on Eponym.
+  Options considered: treat A and B as competing directions; couple the
+  workflow into the Eponym core; or build B as a one-way application of A,
+  with a future package split if the boundary proves stable.
+  Decision: pursue both through the one-way layering. Eponym owns the
+  language, elaboration, kernel checking, and explicit runtime boundary.
+  Squiggol calculation and artifact tooling should consume those checked
+  definitions and verification APIs; Eponym should not depend on the
+  Squiggol layer. Artifact acceptance must use Eponym's checker and make
+  specification identity, trust policy, and runtime assumptions explicit.
+  Keep the implementation in this repository while validating the module
+  seam; consider a separate library only after the APIs and end-to-end
+  verification workflow are stable.
+  Consequences: prioritize strict artifact verification and a complete
+  producer-to-consumer example as the architectural test. A package split
+  is a possible outcome, not a current commitment. This extends the
+  2026-10-11 decision to keep recursion schemes as library combinators
+  over Eponym's generated eliminators.
