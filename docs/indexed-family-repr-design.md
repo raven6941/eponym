@@ -2,8 +2,8 @@
 
 **Status: implemented narrow slices for issue #581.** `runtimeIndexedNat(F)`
 supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`
-supports one exact three-constructor same-index recursive shape described
-later. Neither represents the full logistic `VExpr`/`CExpr` families or
+supports one exact same-index recursive shape plus an optional fourth
+index-changing matrix-vector constructor. Neither represents the full logistic `VExpr`/`CExpr` families or
 claims general indexed-family support.
 
 ## Accepted family shape
@@ -26,8 +26,8 @@ rejected.
 
 `runtimeIndexedNatRecursive(F)` is a separate opt-in with a distinct host type
 so the original `RuntimeIndexedNatVariant` and `RuntimeIndexedNatVecVariant`
-ABI stays unchanged. It accepts exactly three constructors, in declaration
-order:
+ABI stays unchanged. It accepts either exactly three same-index constructors or those three
+followed by one matrix-vector constructor, in declaration order:
 
 ```text
 var(n: Nat): F[n]
@@ -40,10 +40,15 @@ Use `runtimeType(VectorData, FVec)` before the mapping, where `FVec` is
 and Nat index, stores a typed sequence for `data`, and stores typed recursive
 children for `minus`. Construction, typed wrapper boundaries, and recursive
 Value conversion validate node indices and VectorData length. Constructor
-tags follow declaration order. Other constructor lists and shapes are rejected
-at mapping setup; `vMatVec` and `CExpr` are not supported by this API.
+tags follow declaration order. The optional `vMatVec(m,n,Mat[m,n],F[n]):F[m]`
+node retains both indices and accepts only `FMat` compatible with
+`seq[seq[float64]]`; construction and Value conversion validate row count
+and every row width. `runtimeType(Mat,FMat)` alone is a trusted host type
+assertion and does not prove matrix shape. Other constructor lists and shapes
+are rejected; `CExpr` is not supported.
 Eliminator lowering for this recursive representation is not implemented.
-The end-to-end fixture is `tests/test_runtime_indexed_nat_recursive.nim`.
+The same-index fixture is `tests/test_runtime_indexed_nat_recursive.nim`; the
+matrix-vector fixture is `tests/test_runtime_indexed_nat_matvec.nim`.
 
 ## Host representation and identity
 

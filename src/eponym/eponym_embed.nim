@@ -57,6 +57,8 @@ type
     runtimeIndexedNatRecursiveVarName*: string
     runtimeIndexedNatRecursiveDataName*: string
     runtimeIndexedNatRecursiveMinusName*: string
+    runtimeIndexedNatRecursiveMatVecName*: string
+    runtimeIndexedNatRecursiveHasMatVec*: bool
     isRuntimeCodec*: bool
     hasRecordCodec*: bool  ## Issue #401: the Eponym type also has a
       ## `runtimeRecordTrusted` codec. The codec defines the boundary
@@ -1328,23 +1330,50 @@ proc raiseInvalidRuntimeIndexedNat*() {.noReturn.} =
   raise newException(ValueError,
     "runtime indexed Nat value has an invalid constructor tag")
 
+proc validateRuntimeMatrixDimensions*(matrix: seq[seq[float64]],
+    expectedRows, expectedCols: int) =
+  if expectedRows < 0 or expectedCols < 0 or matrix.len != expectedRows:
+    raise newException(ValueError,
+      "runtime Mat row count does not match its indexed dimensions")
+  for row in matrix:
+    if row.len != expectedCols:
+      raise newException(ValueError,
+        "runtime Mat column count does not match its indexed dimensions")
+
 type RuntimeIndexedNatRecursiveVariant*[familyKey: static[string]] = ref object
   ## Typed recursive representation for a narrow same-index indexed family.
   ## Constructor tags follow the source declaration order.
   constructor: int
   index: int
+  inputIndex: int
   payload: seq[float64]
+  matrix: seq[seq[float64]]
   left, right: RuntimeIndexedNatRecursiveVariant[familyKey]
 
 proc validateRuntimeIndexedNatValue*[key: static[string]](
     value: RuntimeIndexedNatRecursiveVariant[key], expectedIndex: int)
 
 proc initRuntimeIndexedNatRecursiveVariant*[key: static[string]](
+    constructor, index, inputIndex: int, payload: seq[float64],
+    matrix: seq[seq[float64]],
+    left, right: RuntimeIndexedNatRecursiveVariant[key]):
+    RuntimeIndexedNatRecursiveVariant[key]
+
+proc initRuntimeIndexedNatRecursiveVariant*[key: static[string]](
     constructor, index: int, payload: seq[float64],
     left, right: RuntimeIndexedNatRecursiveVariant[key]):
     RuntimeIndexedNatRecursiveVariant[key] =
+  initRuntimeIndexedNatRecursiveVariant[key](constructor, index, -1, payload,
+    @[], left, right)
+
+proc initRuntimeIndexedNatRecursiveVariant*[key: static[string]](
+    constructor, index, inputIndex: int, payload: seq[float64],
+    matrix: seq[seq[float64]],
+    left, right: RuntimeIndexedNatRecursiveVariant[key]):
+    RuntimeIndexedNatRecursiveVariant[key] =
   result = RuntimeIndexedNatRecursiveVariant[key](constructor: constructor,
-    index: index, payload: payload, left: left, right: right)
+    index: index, inputIndex: inputIndex, payload: payload, matrix: matrix,
+    left: left, right: right)
   validateRuntimeIndexedNatValue(result, index)
 
 proc runtimeIndexedNatConstructor*[key: static[string]](
@@ -1361,6 +1390,16 @@ proc runtimeIndexedNatRecursivePayload*[key: static[string]](
     value: RuntimeIndexedNatRecursiveVariant[key]): seq[float64] =
   if value.isNil: raiseInvalidRuntimeIndexedNat()
   value.payload
+
+proc runtimeIndexedNatRecursiveInputIndex*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key]): int =
+  if value.isNil: raiseInvalidRuntimeIndexedNat()
+  value.inputIndex
+
+proc runtimeIndexedNatRecursiveMatrix*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key]): seq[seq[float64]] =
+  if value.isNil: raiseInvalidRuntimeIndexedNat()
+  value.matrix
 
 proc runtimeIndexedNatRecursiveLeft*[key: static[string]](
     value: RuntimeIndexedNatRecursiveVariant[key]):
@@ -1381,18 +1420,28 @@ proc validateRuntimeIndexedNatValue*[key: static[string]](
       "runtime indexed Nat value has the wrong index")
   case value.constructor
   of 0: # nullary variable
-    if value.payload.len != 0 or not value.left.isNil or not value.right.isNil:
+    if value.inputIndex != -1 or value.payload.len != 0 or
+        value.matrix.len != 0 or not value.left.isNil or not value.right.isNil:
       raiseInvalidRuntimeIndexedNat()
   of 1: # vector data
-    if value.payload.len != expectedIndex or
+    if value.inputIndex != -1 or value.matrix.len != 0 or
+        value.payload.len != expectedIndex or
         not value.left.isNil or not value.right.isNil:
       raise newException(ValueError,
         "runtime indexed Nat VectorData length does not match its index")
   of 2: # recursive binary node
-    if value.payload.len != 0 or value.left.isNil or value.right.isNil:
+    if value.inputIndex != -1 or value.matrix.len != 0 or
+        value.payload.len != 0 or value.left.isNil or value.right.isNil:
       raiseInvalidRuntimeIndexedNat()
     validateRuntimeIndexedNatValue(value.left, expectedIndex)
     validateRuntimeIndexedNatValue(value.right, expectedIndex)
+  of 3: # matrix-vector node, output index is m and child index is n
+    if value.inputIndex < 0 or value.payload.len != 0 or value.left.isNil or
+        not value.right.isNil:
+      raiseInvalidRuntimeIndexedNat()
+    validateRuntimeMatrixDimensions(value.matrix, expectedIndex,
+      value.inputIndex)
+    validateRuntimeIndexedNatValue(value.left, value.inputIndex)
   else:
     raiseInvalidRuntimeIndexedNat()
 
@@ -1401,6 +1450,7 @@ type RuntimeIndexedNatRecursiveShape* = object
   varConstructorName*: string
   dataConstructorName*: string
   minusConstructorName*: string
+  matVecConstructorName*: string
 
 type RuntimeIndexedNatShape* = object
   constructorNames*: seq[string] # source/declaration order
@@ -1411,9 +1461,10 @@ type RuntimeIndexedNatShape* = object
 
 proc runtimeIndexedNatRecursiveShape*(globals: Globals,
     familyName: string): RuntimeIndexedNatRecursiveShape =
-  ## The initial transparent recursive slice has exactly three constructors:
+  ## The transparent recursive slices have three or four constructors:
   ## nullary-at-index `var(n)`, `data(n, VectorData[n])`, and binary
-  ## same-index `minus(n, F[n], F[n])`. Keep the order explicit because it is
+  ## same-index `minus(n, F[n], F[n])`, optionally followed by
+  ## `matVec(m,n,Mat[m,n],F[n]):F[m]`. Keep the order explicit because it is
   ## also the host tag ABI. Broader constructor shapes are rejected here.
   if familyName notin globals or "Nat" notin globals or
       "VectorData" notin globals:
@@ -1442,10 +1493,13 @@ proc runtimeIndexedNatRecursiveShape*(globals: Globals,
       ctors.add((name: name, refId: entry.tm.refId, entry: entry))
   ctors.sort(proc(a, b: tuple[name: string, refId: int,
       entry: GEntry]): int = cmp(a.refId, b.refId))
-  if ctors.len != 3:
+  if ctors.len notin {3, 4}:
     raise newException(ValueError,
-      "runtimeIndexedNatRecursive requires exactly three constructors in " &
-      "order: variable, VectorData payload, same-index binary node")
+      "runtimeIndexedNatRecursive requires three same-index constructors " &
+      "and may add one final index-changing Mat-vector constructor")
+  if ctors.len == 4 and "Mat" notin globals:
+    raise newException(ValueError,
+      "runtimeIndexedNatRecursive Mat-vector constructor requires Mat")
 
   proc args(term: Term): seq[Term] =
     if term.isNil: return
@@ -1456,6 +1510,12 @@ proc runtimeIndexedNatRecursiveShape*(globals: Globals,
     if term.isNil or opaqueTypeHeadId(term) != headId: return false
     let parts = args(term)
     parts.len == 1 and parts[0].kind == tV and parts[0].idx == index
+  proc indexedMatrix(term: Term, headId, firstIndex, secondIndex: int): bool =
+    if term.isNil or opaqueTypeHeadId(term) != headId: return false
+    let parts = args(term)
+    parts.len == 2 and parts[0].kind == tV and
+      parts[0].idx == firstIndex and parts[1].kind == tV and
+      parts[1].idx == secondIndex
   proc isNat(term: Term): bool =
     not term.isNil and term.kind == tR and term.refId == natId
   proc isNatIndexedResult(term: Term, index: int): bool =
@@ -1500,6 +1560,25 @@ proc runtimeIndexedNatRecursiveShape*(globals: Globals,
         raise newException(ValueError,
           "runtimeIndexedNatRecursive third constructor must carry two F[n] fields")
       result.minusConstructorName = name
+    of 3:
+      let matId = globals["Mat"].tm.refId
+      let matFamily = globals["Mat"]
+      if matFamily.tm.isNil or matFamily.tm.kind != tR or
+          matFamily.ty.isNil or matFamily.ty.kind != tPi or
+          not isNat(matFamily.ty.dom) or
+          matFamily.ty.scope.bdy.isNil or
+          matFamily.ty.scope.bdy.kind != tPi or
+          not isNat(matFamily.ty.scope.bdy.dom):
+        raise newException(ValueError,
+          "runtimeIndexedNatRecursive Mat must have shape Nat -> Nat -> Univ")
+      if ctors.len != 4 or binders.len != 4 or
+          not isNat(binders[1].dom) or
+          not indexedMatrix(binders[2].dom, matId, 1, 0) or
+          not familyIndex(binders[3].dom, family.tm.refId, 1):
+        raise newException(ValueError,
+          "runtimeIndexedNatRecursive fourth constructor must be " &
+          "Mat-vector F[n] -> F[m]")
+      result.matVecConstructorName = name
     else: discard
     result.constructorNames.add(name)
 
@@ -1624,11 +1703,12 @@ proc validateRuntimeIndexedNatVecShape(globals: Globals, familyName,
 
 proc validateRuntimeIndexedNatRecursiveShape*(globals: Globals,
     familyName, varConstructorName, dataConstructorName,
-    minusConstructorName: string) =
+    minusConstructorName: string, matVecConstructorName = "") =
   let shape = runtimeIndexedNatRecursiveShape(globals, familyName)
   if shape.varConstructorName != varConstructorName or
       shape.dataConstructorName != dataConstructorName or
-      shape.minusConstructorName != minusConstructorName:
+      shape.minusConstructorName != minusConstructorName or
+      shape.matVecConstructorName != matVecConstructorName:
     raise newException(ValueError,
       "runtimeIndexedNatRecursive constructor mapping does not match " &
       familyName)
@@ -1658,6 +1738,18 @@ proc runtimeIndexedNatRecursiveToValue*[key: static[string]](
       runtimeIndexedNatRecursiveRight(value), globals, familyName, index)
     result = callRuntimeValue(eval(globals[shape.minusConstructorName].tm, @[]),
       @[nat, left, right])
+  of 3:
+    if shape.matVecConstructorName.len == 0:
+      raiseInvalidRuntimeIndexedNat()
+    let inputIndex = runtimeIndexedNatRecursiveInputIndex(value)
+    let inputNat = natToValue(inputIndex, globals)
+    let matType = callRuntimeValue(eval(globals["Mat"].tm, @[]), @[nat, inputNat])
+    let matrix = toHostValueWithType(
+      runtimeIndexedNatRecursiveMatrix(value), matType)
+    let child = runtimeIndexedNatRecursiveToValue(
+      runtimeIndexedNatRecursiveLeft(value), globals, familyName, inputIndex)
+    result = callRuntimeValue(eval(globals[shape.matVecConstructorName].tm,
+      @[]), @[nat, inputNat, matrix, child])
   else:
     raiseInvalidRuntimeIndexedNat()
   let expectedType = callRuntimeValue(eval(globals[familyName].tm, @[]), @[nat])
@@ -1676,8 +1768,10 @@ proc valueToRuntimeIndexedNatRecursive*[key: static[string]](
   if value.whnfKind != wRef:
     raise newException(ValueError,
       "runtime value is not an indexed constructor of '" & familyName & "'")
-  let ctorNames = [shape.varConstructorName, shape.dataConstructorName,
+  var ctorNames = @[shape.varConstructorName, shape.dataConstructorName,
     shape.minusConstructorName]
+  if shape.matVecConstructorName.len > 0:
+    ctorNames.add(shape.matVecConstructorName)
   for tag, ctorName in ctorNames:
     if value.whnfRefId != globals[ctorName].tm.refId: continue
     case tag
@@ -1717,6 +1811,29 @@ proc valueToRuntimeIndexedNatRecursive*[key: static[string]](
         value.whnfSpineArg(2), globals, familyName, index)
       return initRuntimeIndexedNatRecursiveVariant[key](2, index, @[],
         left, right)
+    of 3:
+      if value.whnfSpineLen != 4 or value.whnfSpineKind(0) != eApp or
+          value.whnfSpineKind(1) != eApp or
+          value.whnfSpineKind(2) != eApp or
+          value.whnfSpineKind(3) != eApp:
+        break
+      let index = valueToNat(value.whnfSpineArg(0), globals)
+      let inputIndex = valueToNat(value.whnfSpineArg(1), globals)
+      if index != expectedIndex:
+        raise newException(ValueError, "runtime value has the wrong Nat index")
+      let inputNat = natToValue(inputIndex, globals)
+      let matType = callRuntimeValue(eval(globals["Mat"].tm, @[]),
+        @[expectedNat, inputNat])
+      let encodedMatrix = value.whnfSpineArg(2)
+      validateRuntimeValueAgainstType(encodedMatrix, matType, globals)
+      let matrix = valueToHost[seq[seq[float64]]](encodedMatrix)
+      validateRuntimeMatrixDimensions(matrix, index, inputIndex)
+      let child = valueToRuntimeIndexedNatRecursive[key](
+        value.whnfSpineArg(3), globals, familyName, inputIndex)
+      return initRuntimeIndexedNatRecursiveVariant[key](3, index,
+        inputIndex, @[], matrix, child, nil)
+    else:
+      break
   raise newException(ValueError,
     "runtime value is not a supported recursive constructor of '" &
     familyName & "'")

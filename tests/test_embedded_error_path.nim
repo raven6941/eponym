@@ -271,11 +271,15 @@ if not checkFixture("tests/fixtures/embedded_err_574_logistic_checked_ast.nim",
 
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_nat_recursive_vmatvec.nim",
-    "requires exactly three constructors"):
+    "requires runtimeType(Mat, FMat) first"):
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_nat_recursive_cexpr.nim",
     "family must have shape Nat -> Univ"):
+  inc failed
+if not checkFixture(
+    "tests/fixtures/embedded_err_runtime_indexed_nat_matvec_mapping.nim",
+    "requires FMat compatible with seq[seq[float64]]"):
   inc failed
 
 if failed > 0:

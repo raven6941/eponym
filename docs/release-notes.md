@@ -61,12 +61,12 @@ VectorData requires `runtimeType(VectorData, FVec)` with FVec compatible with
 length against the index; Vec decoding also validates tail indices. Other
 payload and recursive constructors remain unsupported by this mapping.
 
-`runtimeIndexedNatRecursive(F)` adds a separate typed recursive node for an
-exact three-constructor, same-index shape: one nullary constructor, one with
-`VectorData[n]`, and one with two `F[n]` children. It validates indices and
-payload length through constructors, typed wrappers, and Value conversions.
-It rejects extra constructors and does not yet support eliminators, the
-index-changing `vMatVec`, or unindexed `CExpr`.
+`runtimeIndexedNatRecursive(F)` now accepts an optional fourth constructor,
+`vMatVec(m,n,Mat[m,n],F[n]):F[m]`, after the existing three same-index
+constructors. It requires nested `seq[seq[float64]]` storage and validates
+both matrix dimensions through constructors, wrappers, and Value conversions.
+The opaque Mat mapping alone does not prove matrix shape. Eliminator lowering
+and unindexed `CExpr` remain unsupported.
 
 See [known-limitations.md](known-limitations.md) for the current
 boundary: which definitions get wrappers, which shapes the representation
