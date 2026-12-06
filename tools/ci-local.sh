@@ -206,6 +206,8 @@ run_step python3 tools/check-doc-limitations.py
 # Refinement artifact validation (#584)
 run_step nim c -r $NC --hints:off $P "tools/check_refinement_artifact.nim" "examples/refinement-reversal.json"
 run_step nim c -r $NC --hints:off $P "tools/check_refinement_artifact.nim" "examples/refinement-reversal-v1.json"
+run_step nim c -r $NC --hints:off $P "tools/check_refinement_artifact.nim" "examples/refinement-reversal-v1.2.json"
+run_step nim c -r $NC --hints:off $P "tests/test_refinement_generalize.nim"
 # Emit steps compile+run in one step: the emitter binary must not be assumed
 # present across shards (a separate compile step lands on a different shard
 # than the run steps, so shards 0/3 and 2/3 failed with exit 127).

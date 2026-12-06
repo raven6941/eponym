@@ -58,7 +58,10 @@ show a few useful patterns:
   trust policy. The consumer check runs in a fresh source tree without the
   producer's worktree state. It checks the `.ep` theorem relative to the
   reported Eponym checker and allowed assumptions; it does not certify the
-  host implementation. See [refinement artifacts](docs/refinement-artifact.md).
+  host implementation. The v1.2 emitter can represent accumulator
+  generalization as a checked instance transition; strict acceptance remains
+  pinned to the v1.1 reversal profile. See
+  [refinement artifacts](docs/refinement-artifact.md).
 
 Most examples show compile-time checking of Eponym models. The runtime bridge
 generates typed Nim wrappers for the representation fragment documented on
