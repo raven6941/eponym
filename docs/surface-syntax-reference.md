@@ -72,6 +72,13 @@ Eponym source, then the Eponym parser and checker decide their meaning.
 | `debugEcho[A](value)` | Opt-in runtime trace from `lib/debug.ep`; bind `debugEcho` with `debugEchoRuntimeValue` or a custom raw adapter. Type arguments must be statically known: each distinct instantiation gets a generated typed adapter, and int-fragment instantiations additionally get a representation-tier adapter with no `RuntimeValue` in its signature |
 | `echo`, `for`, `var`, effectful Nim control flow, Nim library calls | Not supported as host Nim statements/expressions in the block |
 
+The embedded `and` and `or` operators lower to thunked `ifThenElse`
+applications, so their right operand keeps Nim's short-circuit behavior. The
+ordinary `and` and `or` definitions in `lib/bool.ep` are strict Eponym
+functions; they evaluate both arguments. Standalone `.ep` source can express
+short-circuiting with `ifThenElse` and unit thunks. In either form, the
+checked expression is Eponym code, not an arbitrary Nim expression.
+
 Put ordinary computation, IO, control flow, and Nim library calls outside
 the block. Call the generated wrappers from Nim, and pass values across the
 wrapper boundary using the supported runtime types. See the
