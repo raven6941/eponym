@@ -3,8 +3,9 @@
 Issue #584. Schema v1.1 and its `.ep` projection emitter are landed. The
 strict reversal verifier from #586 and fresh-consumer demonstration from
 #592 are also landed. Schema v1.2 adds an explicit, instance-checked
-generalization transition; the strict verifier remains on its pinned v1.1
-reversal profile until it explicitly adds v1.2 policy support.
+generalization transition; the strict verifier supports both the unchanged
+v1.1 profile and one separately pinned v1.2 accumulator-generalization
+profile.
 
 ## What a refinement is
 
@@ -104,14 +105,18 @@ emitter never interprets or weakens proofs.
 
 ## Strict verification profile: reversal
 
-`tools/verify_refinement_artifact.nim` currently accepts only
-`examples/refinement-reversal.json` under the pinned policy
-`examples/trust-policies/reversal-v1.json`. It composes the two generated
-step certificates into an `Eq` theorem from `reverse A xs` to
-`revAcc A xs (nil A)`. It also checks `revAccNil` in the reverse direction
-against that exact theorem type. Both generated declarations are checked
-by Eponym's ordinary elaboration/kernel path, using the same imported
-definitions the artifact cites.
+`tools/verify_refinement_artifact.nim` accepts two narrow profiles:
+`examples/refinement-reversal.json` with
+`examples/trust-policies/reversal-v1.json`, and the v1.2 generalized reversal
+with `examples/trust-policies/reversal-v1.2-generalize.json`. The v1.1
+profile composes its two generated step certificates into an `Eq` theorem
+from `reverse A xs` to `revAcc A xs (nil A)`. The v1.2 profile allows only
+the accumulator generalization whose recorded instance is `acc = nil A`,
+then specializes the generalized induction step at that instance. Both
+profiles also check `revAccNil` in the reverse direction against the exact
+claim type. The generated declarations go through Eponym's ordinary
+elaboration/kernel path using the same imported definitions the artifacts
+cite.
 
 The policy pins the artifact SHA-256 and the complete five-file `.ep`
 import closure (`calc.ep`, `eq.ep`, `list.ep`, `nat.ep`, and `reverse.ep`).
@@ -130,6 +135,13 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal.json \
   examples/trust-policies/reversal-v1.json <caller-pinned-policy-sha256>
+
+sha256sum examples/trust-policies/reversal-v1.2-generalize.json
+nim c -r --path:src --path:src/eponym --path:tools \
+  tools/verify_refinement_artifact.nim . \
+  examples/refinement-reversal-v1.2.json \
+  examples/trust-policies/reversal-v1.2-generalize.json \
+  759aa6b55702838b4f3b713efc7363ee260d801ed3ba7d175203c0bee0fe804f
 ```
 
 The JSON result includes artifact, policy, spec, and source hashes; the actual
@@ -144,9 +156,10 @@ separate trust evidence as described in `docs/spec-validation.md` and
 ### Independent consumer run (#592)
 
 A consumer needs a checkout containing the verifier and kernel sources, the
-five pinned `.ep` sources, the artifact, and the trust policy. It does not
-need the producer's worktree, process, cache, or generated proof state. The
-following invocation compiles and runs the verifier in a fresh process:
+five pinned `.ep` sources, the artifact, and the matching trust policy. It
+does not need the producer's worktree, process, cache, or generated proof
+state. `tests/test_refinement_consumer.sh` compiles and verifies both pinned
+profiles in a fresh source tree without `.git` metadata.
 
 ```sh
 nim c -r --path:src --path:src/eponym --path:tools \
@@ -234,10 +247,16 @@ invariant across a generalize transition, and accepts `refl`, `lemma`,
 accumulator-generalization profile; broader dependent instances and
 branching remain future work.
 
-The strict source-pinned verifier and the independent-consumer harness
-currently accept only the v1.1 reversal artifact. They reject v1.2 until a
-trust policy and verifier profile explicitly cover its generalize
-semantics. The v1.1 artifacts and generated outputs remain unchanged.
+The strict source-pinned verifier and independent-consumer harness accept the
+v1.1 reversal profile and the specific v1.2 reversal-generalize profile in
+`examples/trust-policies/reversal-v1.2-generalize.json`. This profile permits
+only the recorded `acc = nil A` instance, the checked `appendNilR` step, and
+the generalized `revAccCorrect` step. The emitter generates the generalize
+equality at that instance, specializes the second step through it, and the
+verifier kernel-checks a policy-bound chain against the named projection.
+Other v1.2 artifacts and transitions remain unsupported; changing the schema
+version alone does not enable them. The v1.1 artifact and generated outputs
+remain unchanged.
 
 ## Relation to sheds and proof state
 
