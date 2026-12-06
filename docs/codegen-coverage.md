@@ -25,6 +25,11 @@ definition out of runtime generation. An unmarked runtime definition that
 cannot be represented must fail strict compilation with a reason naming the
 missing representation or operation.
 
+Checked quantity-zero binders are removed from the generated Nim signature
+before their types are mapped. This includes proof-type binders with no runtime
+representation. The checked binder remains in the Pi telescope; Value-backed
+calls use an inert unit witness, while direct representation calls omit it.
+
 ## Target contract
 
 For every checked definition reachable from a runtime entry point, either:
@@ -49,7 +54,7 @@ At a callable boundary, classify each Pi binder consistently:
 | `Univ` type parameter | Nim generic type parameter when the body is parametric in it |
 | Pure length/index parameter used only in types | `static[int]` generic parameter |
 | Computational index | Ordinary runtime formal with the mapped primitive representation |
-| Quantity-zero binder | Erased; no runtime formal |
+| Quantity-zero binder | Erased before host type mapping; no runtime formal |
 | Other runtime value | Mapped Nim formal, with a codec only when representations differ |
 
 Emit standalone Nim generic procedures where the checked body supports them.

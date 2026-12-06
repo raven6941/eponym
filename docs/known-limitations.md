@@ -355,6 +355,12 @@ definition is a compile-time error. A checked but intentionally non-runtime
 proof can use `compileTimeOnly(name)`. That marker does not make a runtime
 codec or Value wrapper available.
 
+A runtime definition may still accept an unmapped proof type through a
+quantity-zero binder: the generated Nim wrapper omits that parameter before
+host type mapping, and compiled calls use an inert unit witness for erasure.
+A live proof binder still needs a runtime representation and is rejected when
+none is declared.
+
 Other types can still be checked by Eponym but may have no representation-tier
 runtime form. A runtime definition using one is rejected; use a supported
 `runtimeType` mapping or mark a proof-only definition with
