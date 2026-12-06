@@ -106,7 +106,8 @@ emitter never interprets or weakens proofs.
 
 ## Strict verification profiles
 
-`tools/verify_refinement_artifact.nim` accepts two narrow reversal profiles:
+`tools/verify_refinement_artifact.nim` accepts three narrow profiles, including
+two reversal profiles:
 `examples/refinement-reversal.json` with
 `examples/trust-policies/reversal-v1.json`, and the v1.2 generalized reversal
 with `examples/trust-policies/reversal-v1.2-generalize.json`. The v1.1
@@ -119,8 +120,10 @@ claim type. The generated declarations go through Eponym's ordinary
 elaboration/kernel path using the same imported definitions the artifacts
 cite.
 
-The policy pins the artifact SHA-256 and the complete five-file `.ep`
-import closure (`calc.ep`, `eq.ep`, `list.ep`, `nat.ep`, and `reverse.ep`).
+Each policy pins checker identity (verifier, emitter, elaborator, codegen,
+kernel, and Nim version), as well as artifact SHA-256 and the `.ep` import
+closure. The reversal policies pin the five-file closure (`calc.ep`, `eq.ep`,
+`list.ep`, `nat.ep`, and `reverse.ep`).
 Its `spec` entry pins both the selected `reverse` definition and the SHA-256
 of its source file; verification requires that identity to equal the
 `sourceHashes` entry for `lib/reverse.ep` and reports it in the result.
@@ -141,12 +144,12 @@ specialization, the telescope `(xs:List Nat)`, and the named
 `mapThenLengthProof` projection witness. It rejects changed endpoints,
 arguments, node order, or projection names.
 
-The caller policy `examples/trust-policies/fold-fusion-v1.json` pins the
-artifact, the source identity, the six-file Eponym import closure, the
-verifier/emitter/elaborator/kernel source hashes, the Nim version, and the
-reachable assumptions `Eq`, `List`, `Nat`, `cons`, `nil`, `refl`, `suc`, and
-`zero`. The fresh-consumer test verifies the policy-pinned artifact without
-producer state or `.git` metadata. The profile demonstrates independent
+Each accepted profile's caller policy pins the artifact, the source identity,
+the complete Eponym import closure, the verifier/emitter/elaborator/codegen/
+kernel source hashes, the Nim version, and the reachable assumptions. The
+fold-fusion profile's assumptions are `Eq`, `List`, `Nat`, `cons`, `nil`,
+`refl`, `suc`, and `zero`. The fresh-consumer test verifies the policy-pinned
+artifact without producer state or `.git` metadata. The profile demonstrates independent
 checking of one non-reversal calculation; it does not make the verifier a
 general artifact checker.
 
@@ -155,7 +158,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-fold-fusion.json \
   examples/trust-policies/fold-fusion-v1.json \
-  8a19151243a438eb4f0ca36cfedfa387ba95c855f4da4219a8cb746f81d72989
+  62c7c7947426f28408a1970cd8e3cd3dccbe460572686f1c14fadcd270bc747f
 ```
 
 ```sh
@@ -170,7 +173,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal-v1.2.json \
   examples/trust-policies/reversal-v1.2-generalize.json \
-  759aa6b55702838b4f3b713efc7363ee260d801ed3ba7d175203c0bee0fe804f
+  9e12d25ef4d393b5200d8352fe70716218a1cbfb4e8018a9d5af45e5eafb03ff
 ```
 
 The JSON result includes artifact, policy, spec, and source hashes; the actual
@@ -196,7 +199,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal.json \
   examples/trust-policies/reversal-v1.json \
-  f21158d0ef5e77874602ee98912dbac19cc73d14f578e913fa5390e7ae52ab64
+  c4cb3f4141a449c6de432b462343ebe3ca3a864104827d1138d4394f6cd0b16e
 ```
 
 The final argument is the consumer's pinned policy digest. Obtain it through
