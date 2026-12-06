@@ -12,13 +12,13 @@ merged work.
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifact design and v1.1 projection emitter landed in PRs #607 and #610. |
 | #585 | In progress | Round 1 merged in #611; round 2 part 1 is on `585-agent-protocol-round2`, and round 3 has been dispatched. |
-| #586 | Open | First strict profile verifies the pinned reversal v1.1 artifact and its projection witness; general artifacts, logistic policy, and host-semantics evidence remain open. |
+| #586 | In progress | Strict reversal verifier is in PR #637; general artifacts, logistic policy, and host-semantics evidence remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Controlled comparison; gate before investing in #587 or #589. |
 | #589 | Open | Pure Nim subset investigation; coordinate with active codegen work in #581. |
 | #590 | Open | Specification authorship and validation; local draft commit `4f787be` in `/workspace/eponym-590`. |
 | #591 | Open | Per-step elaboration profile; local draft commit `623ad54` in `/workspace/eponym-591`. |
-| #592 | Open | Independent-consumer demo; requires the reversal chain (#583) and policy (#586). |
+| #592 | In progress | Fresh-consumer harness is implemented on top of PR #637; it runs without producer worktree state or `.git` metadata. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 
 The strict reversal verifier applies the existing checked-definition
@@ -41,9 +41,10 @@ agent workflow from #585, especially for host adapters and non-reversal claims.
    unresolved goals. Use #590's evidence levels so a checked theorem is not
    presented as proof that its specification or host implementation matches
    intent.
-4. **Complete #592.** Give an independent consumer the immutable
-   specification, artifact, policy, and permitted trust dependencies; record
-   the consumer's verdict and its own trust base.
+4. **Complete #592.** Confirm that the fresh consumer run reaches the expected
+   verdict with the artifact, pinned policy, verifier/kernel sources, and
+   exact `.ep` closure. The report documents what it trusts and excludes host
+   runtime adapters; finish after PR #637 and this harness pass CI.
 5. **Run #588 as the investment gate.** Compare checked incremental
    calculation with conventional implementation-then-proof on the same
    reversal task, tools, and budget. Use the result to decide whether more
