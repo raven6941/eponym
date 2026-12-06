@@ -3681,17 +3681,26 @@ proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
         "runtimeIndexedNat eliminator has an unknown constructor")
     let ctorName = ctx.refs[ctorId].name
     if ctorName == mapping.runtimeConstructorName:
-      if sawDynamic or branch.ctorArity != 1:
+      let dynamicArity = if mapping.runtimeIndexedNatHasVecPayload: 2 else: 1
+      if sawDynamic or branch.ctorArity != dynamicArity:
         raise newException(CgUnsupported,
-          "runtimeIndexedNat dynamic constructor must have one Nat field")
+          "runtimeIndexedNat dynamic constructor has an unsupported field shape")
       let methodSlot = branch.ctorArity + 1 +
         (mapping.runtimeConstructorNames.len - 1 - dynamicOrdinal)
       let contractum = branch.contractum
-      if contractum.isNil or contractum.kind != tApp or
-          contractum.fn.kind != tV or contractum.fn.idx != methodSlot or
-          contractum.arg.kind != tV or contractum.arg.idx != 0:
+      let validContractum = if mapping.runtimeIndexedNatHasVecPayload:
+        not contractum.isNil and contractum.kind == tApp and
+        not contractum.fn.isNil and contractum.fn.kind == tApp and
+        contractum.fn.fn.kind == tV and contractum.fn.fn.idx == methodSlot and
+        contractum.fn.arg.kind == tV and contractum.fn.arg.idx == 1 and
+        contractum.arg.kind == tV and contractum.arg.idx == 0
+      else:
+        not contractum.isNil and contractum.kind == tApp and
+        contractum.fn.kind == tV and contractum.fn.idx == methodSlot and
+        contractum.arg.kind == tV and contractum.arg.idx == 0
+      if not validContractum:
         raise newException(CgUnsupported,
-          "runtimeIndexedNat dynamic case must apply its method to n")
+          "runtimeIndexedNat dynamic case must apply its method to its fields")
       sawDynamic = true
     elif ctorName == mapping.runtimeFixedConstructorName:
       if sawFixed or branch.ctorArity != 0:
@@ -3723,13 +3732,28 @@ proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
   let scrutinee = cgRepr(ctx, appArgs[4], env)
   let valueSym = genSym(nskLet, "indexedNatScrutinee")
   let indexSym = genSym(nskLet, "indexedNatIndex")
+  let payloadSym = genSym(nskLet, "indexedNatPayload")
   let expectedSym = genSym(nskLet, "indexedNatExpected")
   let storedIndex = newCall(bindSym"runtimeIndexedNatIndex", valueSym)
-  let dynamicCode = cgRepr(ctx, dynamicMethod.scope.bdy, @[indexSym] & env)
+  let dynamicCode = if mapping.runtimeIndexedNatHasVecPayload:
+    if dynamicMethod.scope.bdy.isNil or
+        dynamicMethod.scope.bdy.kind != tLam or
+        dynamicMethod.scope.bdy.qty == q0:
+      raise newException(CgUnsupported,
+        "runtimeIndexedNat dynamic method must accept n and Vec payload")
+    cgRepr(ctx, dynamicMethod.scope.bdy.scope.bdy,
+      @[payloadSym, indexSym] & env)
+  else:
+    cgRepr(ctx, dynamicMethod.scope.bdy, @[indexSym] & env)
+  let dynamicBranch = if mapping.runtimeIndexedNatHasVecPayload:
+    newTree(nnkStmtList, newLetStmt(payloadSym,
+      newCall(bindSym"runtimeIndexedNatVecPayload", valueSym)), dynamicCode)
+  else:
+    dynamicCode
   let fixedCode = cgRepr(ctx, fixedMethod, env)
   let dispatch = newTree(nnkCaseStmt,
     newCall(bindSym"runtimeIndexedNatConstructor", valueSym),
-    newTree(nnkOfBranch, newLit(0), dynamicCode),
+    newTree(nnkOfBranch, newLit(0), dynamicBranch),
     newTree(nnkOfBranch, newLit(1), fixedCode),
     newTree(nnkElse, newCall(bindSym"raiseInvalidRuntimeIndexedNat")))
   result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
@@ -3910,13 +3934,25 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       "' of a type without a runtime representation mapping")
   let m = ctx.reps[r.famRefId]
   if m.isRuntimeIndexedNat:
-    let initProc = newTree(nnkBracketExpr,
-      bindSym"initRuntimeIndexedNatVariant", newLit(m.runtimeFamilyKey))
-    if r.name == m.runtimeConstructorName and appArgs.len == 1:
+    let initProcSym = if m.runtimeIndexedNatHasVecPayload:
+      bindSym"initRuntimeIndexedNatVecVariant"
+    else:
+      bindSym"initRuntimeIndexedNatVariant"
+    let initProc = newTree(nnkBracketExpr, initProcSym,
+      newLit(m.runtimeFamilyKey))
+    if r.name == m.runtimeConstructorName and
+        appArgs.len == (if m.runtimeIndexedNatHasVecPayload: 2 else: 1):
       let index = cgRepr(ctx, appArgs[0], env)
       let checkedIndex = newCall(bindSym"natIndexAdd", index, newLit(0))
+      if m.runtimeIndexedNatHasVecPayload:
+        let payload = cgRepr(ctx, appArgs[1], env)
+        return newCall(initProc, newLit(0), checkedIndex, payload)
       return newCall(initProc, newLit(0), checkedIndex)
     if r.name == m.runtimeFixedConstructorName and appArgs.len == 0:
+      if m.runtimeIndexedNatHasVecPayload:
+        let emptyPayload = newCall(newTree(nnkBracketExpr,
+          bindSym"newSeq", ident"float64"), newLit(0))
+        return newCall(initProc, newLit(1), newLit(0), emptyPayload)
       return newCall(initProc, newLit(1), newLit(0))
     raise newException(CgUnsupported,
       "runtimeIndexedNat constructors must be the mapped dynamic or fixed case")

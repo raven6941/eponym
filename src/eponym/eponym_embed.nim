@@ -51,6 +51,7 @@ type
     runtimeConstructorName*: string
     runtimeFixedConstructorName*: string
     runtimeConstructorNames*: seq[string]
+    runtimeIndexedNatHasVecPayload*: bool
     isRuntimeCodec*: bool
     hasRecordCodec*: bool  ## Issue #401: the Eponym type also has a
       ## `runtimeRecordTrusted` codec. The codec defines the boundary
@@ -1272,6 +1273,46 @@ proc validateRuntimeIndexedNatValue*[key: static[string]](
     raise newException(ValueError,
       "runtime indexed Nat value has an invalid constructor or index")
 
+type RuntimeIndexedNatVecVariant*[familyKey: static[string]] = object
+  ## The narrowly supported indexed family whose dynamic constructor carries
+  ## one `Vec[Float, n]` payload. The host vector remains a typed seq.
+  constructor: int
+  index: int
+  payload: seq[float64]
+
+proc initRuntimeIndexedNatVecVariant*[familyKey: static[string]](
+    constructor, index: int, payload: seq[float64]):
+    RuntimeIndexedNatVecVariant[familyKey] =
+  if constructor == 0 and (index < 0 or payload.len != index):
+    raise newException(ValueError,
+      "runtime indexed Nat Vec payload length does not match its index")
+  if constructor == 1 and (index != 0 or payload.len != 0):
+    raise newException(ValueError,
+      "runtime indexed Nat fixed constructor cannot carry a payload")
+  if constructor notin {0, 1}:
+    raise newException(ValueError,
+      "runtime indexed Nat value has an invalid constructor tag")
+  RuntimeIndexedNatVecVariant[familyKey](constructor: constructor,
+    index: index, payload: payload)
+
+proc runtimeIndexedNatConstructor*[key: static[string]](
+    value: RuntimeIndexedNatVecVariant[key]): int = value.constructor
+proc runtimeIndexedNatIndex*[key: static[string]](
+    value: RuntimeIndexedNatVecVariant[key]): int = value.index
+proc runtimeIndexedNatVecPayload*[key: static[string]](
+    value: RuntimeIndexedNatVecVariant[key]): seq[float64] = value.payload
+
+proc validateRuntimeIndexedNatValue*[key: static[string]](
+    value: RuntimeIndexedNatVecVariant[key], expectedIndex: int) =
+  if expectedIndex < 0 or value.index < 0 or
+      (value.constructor == 0 and
+        (value.index != expectedIndex or value.payload.len != expectedIndex)) or
+      (value.constructor == 1 and
+        (value.index != 0 or expectedIndex != 0 or value.payload.len != 0)) or
+      value.constructor notin {0, 1}:
+    raise newException(ValueError,
+      "runtime indexed Nat value has an invalid constructor, index, or payload")
+
 proc raiseInvalidRuntimeIndexedNat*() {.noReturn.} =
   raise newException(ValueError,
     "runtime indexed Nat value has an invalid constructor tag")
@@ -1280,6 +1321,7 @@ type RuntimeIndexedNatShape* = object
   constructorNames*: seq[string] # source/declaration order
   dynamicConstructorName*: string # `at(n): F[n]`
   fixedConstructorName*: string # `base(): F[zero]`
+  dynamicHasVecPayload*: bool
 
 proc runtimeIndexedNatShape*(globals: Globals,
     familyName: string): RuntimeIndexedNatShape =
@@ -1311,6 +1353,12 @@ proc runtimeIndexedNatShape*(globals: Globals,
   familyCtors.sort(proc(a, b: tuple[name: string, refId: int,
       entry: GEntry]): int = cmp(a.refId, b.refId))
 
+  proc termArgs(term: Term): seq[Term] =
+    if term.isNil: return
+    if term.kind == tApp:
+      result = termArgs(term.fn)
+      result.add(term.arg)
+
   for (name, _, entry) in familyCtors:
     var piCount = 0
     var binder: Term = nil
@@ -1324,13 +1372,29 @@ proc runtimeIndexedNatShape*(globals: Globals,
       raise newException(ValueError,
         "runtimeIndexedNat constructor result must be an application of " &
         familyName)
-    if piCount == 1:
+    if piCount in {1, 2}:
       if binder.dom.isNil or binder.dom.kind != tR or
           binder.dom.refId != natId or binder.qty == q0 or binder.impl or
-          resultType.arg.kind != tV or resultType.arg.idx != 0 or
+          resultType.arg.kind != tV or
+          resultType.arg.idx != (if piCount == 1: 0 else: 1) or
           result.dynamicConstructorName.len > 0:
         raise newException(ValueError,
           "runtimeIndexedNat supports one computational `at(n: Nat): F[n]`")
+      if piCount == 2:
+        let payloadBinder = entry.ty.scope.bdy
+        let payloadArgs = termArgs(payloadBinder.dom)
+        if "Vec" notin globals or "Float" notin globals or
+            globals["Vec"].tm.isNil or globals["Float"].tm.isNil or
+            payloadBinder.kind != tPi or payloadBinder.qty == q0 or
+            payloadBinder.impl or payloadArgs.len != 2 or
+            payloadArgs[0].kind != tR or
+            payloadArgs[0].refId != globals["Float"].tm.refId or
+            payloadArgs[1].kind != tV or payloadArgs[1].idx != 0 or
+            opaqueTypeHeadId(payloadBinder.dom) != globals["Vec"].tm.refId:
+          raise newException(ValueError,
+            "runtimeIndexedNat dynamic payload supports only " &
+            "`xs: Vec[Float, n]`")
+        result.dynamicHasVecPayload = true
       result.dynamicConstructorName = name
     elif piCount == 0:
       if "zero" notin globals or globals["zero"].tm.isNil or
@@ -1359,6 +1423,15 @@ proc validateRuntimeIndexedNatShape*(globals: Globals,
       shape.fixedConstructorName != fixedConstructorName:
     raise newException(ValueError,
       "runtimeIndexedNat constructor mapping does not match " & familyName)
+
+proc validateRuntimeIndexedNatVecShape(globals: Globals, familyName,
+    dynamicConstructorName, fixedConstructorName: string) =
+  let shape = runtimeIndexedNatShape(globals, familyName)
+  if not shape.dynamicHasVecPayload or
+      shape.dynamicConstructorName != dynamicConstructorName or
+      shape.fixedConstructorName != fixedConstructorName:
+    raise newException(ValueError,
+      "runtimeIndexedNat Vec payload mapping does not match " & familyName)
 
 proc runtimeIndexedNatToValue*[key: static[string]](
     value: RuntimeIndexedNatVariant[key], globals: Globals,
@@ -1410,6 +1483,65 @@ proc valueToRuntimeIndexedNat*[key: static[string]](
   valueToRuntimeIndexedNat[key](value, globals, familyName,
     dynamicConstructorName, fixedConstructorName,
     expectedIndex)
+
+proc runtimeIndexedNatVecToValue*[key: static[string]](
+    value: RuntimeIndexedNatVecVariant[key], globals: Globals,
+    familyName, dynamicConstructorName, fixedConstructorName: string,
+    expectedIndex: int): Value =
+  validateRuntimeIndexedNatVecShape(globals, familyName,
+    dynamicConstructorName, fixedConstructorName)
+  validateRuntimeIndexedNatValue(value, expectedIndex)
+  if runtimeIndexedNatConstructor(value) == 0:
+    let encodeFloat = proc(item: float64, globals: Globals): Value =
+      toHostValueWithType(item, eval(globals["Float"].tm, @[]))
+    let payload = seqToVecValue(runtimeIndexedNatVecPayload(value),
+      expectedIndex, globals, "Vec", encodeFloat,
+      eval(globals["Float"].tm, @[]))
+    result = callRuntimeValue(eval(globals[dynamicConstructorName].tm, @[]),
+      @[natToValue(expectedIndex, globals), payload])
+  else:
+    result = eval(globals[fixedConstructorName].tm, @[])
+  let expectedType = callRuntimeValue(eval(globals[familyName].tm, @[]),
+    @[natToValue(expectedIndex, globals)])
+  validateRuntimeValueAgainstType(result, expectedType, globals)
+
+proc valueToRuntimeIndexedNatVec*[key: static[string]](
+    value: Value, globals: Globals, familyName, dynamicConstructorName,
+    fixedConstructorName: string, expectedIndex: int):
+    RuntimeIndexedNatVecVariant[key] =
+  validateRuntimeIndexedNatVecShape(globals, familyName,
+    dynamicConstructorName, fixedConstructorName)
+  if expectedIndex < 0:
+    raise newException(ValueError, "expected Nat index cannot be negative")
+  let expectedType = callRuntimeValue(eval(globals[familyName].tm, @[]),
+    @[natToValue(expectedIndex, globals)])
+  validateRuntimeValueAgainstType(value, expectedType, globals)
+  if value.whnfKind == wRef and
+      value.whnfRefId == globals[dynamicConstructorName].tm.refId and
+      value.whnfSpineLen == 2 and value.whnfSpineKind(0) == eApp and
+      value.whnfSpineKind(1) == eApp:
+    let index = valueToNat(value.whnfSpineArg(0), globals)
+    if index != expectedIndex:
+      raise newException(ValueError, "runtime value has the wrong Nat index")
+    let decodeFloat = proc(item: Value, globals: Globals): float64 =
+      valueToHost[float64](item)
+    let payload = vecValueToSeq(value.whnfSpineArg(1), expectedIndex,
+      globals, "Vec", decodeFloat)
+    return initRuntimeIndexedNatVecVariant[key](0, index, payload)
+  if value.whnfKind == wRef and
+      value.whnfRefId == globals[fixedConstructorName].tm.refId and
+      value.whnfSpineLen == 0 and expectedIndex == 0:
+    return initRuntimeIndexedNatVecVariant[key](1, 0, @[])
+  raise newException(ValueError,
+    "runtime value is not an indexed constructor of '" & familyName & "'")
+
+proc valueToRuntimeIndexedNatVec*[key: static[string]](
+    value: Value, prototype: RuntimeIndexedNatVecVariant[key], globals: Globals,
+    familyName, dynamicConstructorName, fixedConstructorName: string,
+    expectedIndex: int): RuntimeIndexedNatVecVariant[key] =
+  discard prototype
+  valueToRuntimeIndexedNatVec[key](value, globals, familyName,
+    dynamicConstructorName, fixedConstructorName, expectedIndex)
 
 proc runtimeVariantArity(entry: GEntry): int =
   var ty = entry.ty

@@ -1,0 +1,11 @@
+import "../../lib/vec.ep"
+
+postulate(Float, Univ)
+
+data(IndexVecCell, Nat -> Univ) where
+| vecAt (n : Nat) (xs : Vec Float n) : IndexVecCell n
+| vecBase : IndexVecCell zero
+
+data(IndexVecCellBaseFirst, Nat -> Univ) where
+| vecBaseFirst : IndexVecCellBaseFirst zero
+| vecAtFirst (n : Nat) (xs : Vec Float n) : IndexVecCellBaseFirst n

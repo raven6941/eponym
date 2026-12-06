@@ -226,14 +226,16 @@ assumptions; it does not prove the postulates or the host Float operations.
 Issue [#581](https://github.com/raven6941/eponym/issues/581) tracks the gap
 between the language accepted by the checker and the definitions strict
 codegen can execute. The current direct representation tier is a subset.
-`runtimeIndexedNat(F)` supports one transparent family shape:
-`F : Nat -> Univ` with exactly `at(n: Nat): F[n]` and `base(): F[zero]`.
-The generated host value retains both its constructor tag and index;
-constructor lowering, typed wrapper boundaries, codecs, and saturated
-eliminators check them. Eliminators require a syntactic method lambda for the
-dynamic case and a supported atomic, index-independent result. Other
-constructors, parameters, payloads, recursive fields, and indexed results
-remain unsupported.
+`runtimeIndexedNat(F)` supports a transparent family `F : Nat -> Univ` with
+`at(n: Nat): F[n]` or `atVec(n: Nat, xs: Vec Float n): F[n]`, and
+`base(): F[zero]`. The Vec payload form requires `runtimeVector(Vec)` and
+`runtimeType(Float, float64)`; construction and codecs check payload length and
+decoded Vec tail indices. The generated host value retains its constructor tag
+and index; constructor lowering, typed wrapper boundaries, codecs, and
+saturated eliminators check them. Eliminators require a syntactic method lambda
+for the dynamic case and a supported atomic, index-independent result. Other
+constructors, parameters, payload types, multiple or recursive fields,
+computed indices, and indexed results remain unsupported.
 Transparent indexed user data families such as the logistic `VExpr[n]`/`CExpr`
 AST still do not have a typed direct representation. A mapped opaque postulate
 plus typed host adapters can build a Nim AST directly, but that trusted route

@@ -62,7 +62,7 @@ Eponym source, then the Eponym parser and checker decide their meaning.
 | `bindPostulate(operation, nimProc)` | Explicit runtime binding; supported shapes are listed in [known limitations](known-limitations.md) |
 | `bindPostulateMutable(operation, nimProc, ArgumentTypes..., ResultType)` | Trusted adapter that passes decoded locals to Nim `var` parameters and encodes the result; shared-reference mutation may still be visible |
 | `runtimeCodec(Tree, NimType, encode, decode)` | Register typed Nim encoders/decoders for a named Eponym type or family; the codec implementation is trusted |
-| `runtimeIndexedNat(F)` | Opt in a parameter-free `F : Nat -> Univ` family with `at(n: Nat): F[n]` and `base(): F[zero]` to the index-retaining generated representation; unsupported family shapes are rejected |
+| `runtimeIndexedNat(F)` | Opt in a parameter-free `F : Nat -> Univ` family with `at(n: Nat): F[n]` or `atVec(n: Nat, xs: Vec Float n): F[n]`, plus `base(): F[zero]`; the Vec payload form requires `runtimeVector(Vec)` and `runtimeType(Float, float64)` earlier in the block |
 | `runtimeValue(checkedDefinition)` | Rejected in strict `eponymBlock`; interpreter-backed runtime wrappers are not emitted |
 | `compileTimeOnly(checkedDefinition)` | Explicitly type-check a definition with no runtime API; runtime callers are rejected and Nim calls produce a compile-time error |
 | `requireCompiled()` | Redundant compatibility marker; all `eponymBlock`s already require representation-compiled runtime definitions and direct typed wrappers |

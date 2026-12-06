@@ -6,12 +6,15 @@ the two-constructor family below; it does not represent the logistic
 
 ## Accepted family shape
 
-`runtimeIndexedNat(F)` is opt-in and accepts only a parameter-free family
-`F : Nat -> Univ` with exactly these constructors: `at(n: Nat): F[n]` and
-`base(): F[zero]`. `at` has one computational Nat binder and its output index
-must be that binder exactly; `base` is nullary and inhabits index zero. Reject
-quantity-zero binders, further constructors, payloads, computed indices,
-additional indices, family parameters, and recursive or dependent fields.
+`runtimeIndexedNat(F)` is opt-in and accepts a parameter-free family
+`F : Nat -> Univ` with a dynamic constructor and a nullary
+`base(): F[zero]`. The dynamic constructor is either `at(n: Nat): F[n]` or
+`atVec(n: Nat, xs: Vec Float n): F[n]`. The Vec payload form requires
+`runtimeVector(Vec)` and `runtimeType(Float, float64)` earlier in the block.
+Its constructor index must be the Nat binder exactly; computed indices,
+additional indices, further constructors, other payload types, multiple
+payloads, recursive fields, family parameters, and quantity-zero binders are
+rejected.
 
 ## Host representation and identity
 
@@ -21,6 +24,11 @@ Use a generic host type with a static family key:
 type RuntimeIndexedNatVariant*[familyKey: static[string]] = object
   constructor: int # at = 0, base = 1
   index: int
+
+type RuntimeIndexedNatVecVariant*[familyKey: static[string]] = object
+  constructor: int # atVec = 0, base = 1
+  index: int
+  payload: seq[float64]
 
 proc initRuntimeIndexedNatVariant*[familyKey: static[string]](
     constructor, index: int): RuntimeIndexedNatVariant[familyKey]
@@ -40,7 +48,9 @@ the source tree changes the key.
 ## Index preservation
 
 Constructor lowering emits tag 0 for `at(n)` with the runtime Nat argument,
-or tag 1 for nullary `base` at index zero. Tags are semantic and do not depend
+or tag 1 for nullary `base` at index zero. The Vec payload form stores the
+payload as a typed `seq[float64]` and checks that its length equals the index.
+Tags are semantic and do not depend
 on declaration order; eliminator method arguments do follow declaration
 order. The Value fallback is bidirectional: encoding checks the family, tag,
 constructor, and expected `F[n]`; decoding checks the expected family/index
@@ -50,7 +60,7 @@ The generated eliminator telescope is motive, one method per constructor in
 declaration order, Nat index, and scrutinee. Lowering finds each method slot
 from the corresponding reduction contractum, checks the scrutinee's stored
 index against the expected index, then applies the dynamic method to that
-stored index or returns the fixed method value. The motive is a two-binder
+stored index and payload, or returns the fixed method value. The motive is a two-binder
 lambda with an atomic mapped, index-independent result. Composite, indexed,
 and otherwise unsupported result types, plus partially applied eliminators,
 are rejected from repr codegen.
@@ -70,11 +80,12 @@ same defining source path use the same Nim instantiation.
 - constructors other than this dynamic-at-plus-fixed-base pair, including
   larger or logistic AST families;
 - family parameters, multiple indices, and computed result indices;
-- constructor payloads other than the sole Nat index;
+- constructor payloads other than the sole Nat index and the accepted
+  `Vec Float n` dynamic payload;
 - indexed eliminator results, partial eliminator application, and unsupported
   motive results;
 - opaque `runtimeType` mappings and `RuntimeVariant` mappings.
 
 The logistic AST remains unsupported by direct codegen after this slice.
-Supporting it requires typed payload codecs and recursively checked indexed
-fields.
+Supporting it requires payloads with other element types and recursively
+checked indexed fields.

@@ -1756,6 +1756,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedNatCtorName = ""
       var indexedNatFixedCtorName = ""
       var indexedNatCtorNames: seq[string] = @[]
+      var indexedNatHasVecPayload = false
       if isIndexedNat:
         if name notin checkedGlobals:
           error("runtimeIndexedNat family '" & name & "' is not declared", st)
@@ -1764,17 +1765,30 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedNatCtorName = indexedShape.dynamicConstructorName
           indexedNatFixedCtorName = indexedShape.fixedConstructorName
           indexedNatCtorNames = indexedShape.constructorNames
+          indexedNatHasVecPayload = indexedShape.dynamicHasVecPayload
+          if indexedNatHasVecPayload:
+            if "Vec" notin checkedGlobals or "Float" notin checkedGlobals or
+                checkedGlobals["Vec"].tm.refId notin reps or
+                not reps[checkedGlobals["Vec"].tm.refId].isRuntimeVector or
+                checkedGlobals["Float"].tm.refId notin reps or
+                reps[checkedGlobals["Float"].tm.refId].isRuntimeCodec or
+                $reps[checkedGlobals["Float"].tm.refId].nimType != "float64":
+              error("runtimeIndexedNat Vec payload requires " &
+                "runtimeVector(Vec) and runtimeType(Float, float64)", st)
         except ValueError as e:
           error("runtimeIndexedNat(" & name & "): " & e.msg, st)
         let definingSource = if checkedGlobals[name].loc.source.len > 0:
           checkedGlobals[name].loc.source else: sourcePath
         indexedNatFamilyKey = normalizedPath(definingSource) & "#" & name
+      let indexedNatTypeSym = if indexedNatHasVecPayload:
+        bindSym"RuntimeIndexedNatVecVariant"
+      else:
+        bindSym"RuntimeIndexedNatVariant"
       let manual = HostRuntimeType(eponymName: name,
         nimType: if isVector or isList: ident"seq"
           elif isVariant: bindSym"RuntimeVariant"
           elif isIndexedNat: newTree(nnkBracketExpr,
-            bindSym"RuntimeIndexedNatVariant",
-            newLit(indexedNatFamilyKey))
+            indexedNatTypeSym, newLit(indexedNatFamilyKey))
           elif isOption: ident"Option" else: st[2],
         isRuntimeVector: isVector, isRuntimeList: isList,
         isRuntimeOption: isOption, isRuntimeVariant: isVariant,
@@ -1783,6 +1797,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         runtimeConstructorName: indexedNatCtorName,
         runtimeFixedConstructorName: indexedNatFixedCtorName,
         runtimeConstructorNames: indexedNatCtorNames,
+        runtimeIndexedNatHasVecPayload: indexedNatHasVecPayload,
         isRuntimeCodec: isCodec,
         isGenericTypeWitnessable: genericTypeWitnessable,
         encoder: if isCodec: st[3] else: nil,
@@ -2281,6 +2296,13 @@ proc runtimeSigmaFields(n: NimNode, allowDependent = false):
 
 proc runtimeVectorComponents(n: NimNode, familyName: string):
     tuple[elementType, length: NimNode] =
+  # The surface parser keeps multi-argument type applications nested as
+  # `Vec (Float n)` in Nim's command AST; accept that alongside the flat
+  # call/bracket forms used by generated syntax.
+  if n.kind == nnkCommand and n.len == 2 and
+      n[0].kind in {nnkIdent, nnkSym} and $n[0] == familyName and
+      n[1].kind == nnkCommand and n[1].len == 2:
+    return (n[1][0], n[1][1])
   if n.kind notin {nnkCall, nnkCommand, nnkObjConstr, nnkBracketExpr} or
       n.len != 3 or
       n[0].kind != nnkIdent or $n[0] != familyName:
@@ -3128,17 +3150,31 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
         let familyName = newLit(mapping.eponymName)
         let dynamicConstructorName = newLit(mapping.runtimeConstructorName)
         let fixedConstructorName = newLit(mapping.runtimeFixedConstructorName)
+        let codecSym = if mapping.runtimeIndexedNatHasVecPayload:
+          bindSym"runtimeIndexedNatVecToValue"
+        else:
+          bindSym"runtimeIndexedNatToValue"
         if toValue:
-          let codec = newTree(nnkBracketExpr,
-            bindSym"runtimeIndexedNatToValue", newLit(mapping.runtimeFamilyKey))
+          let codec = newTree(nnkBracketExpr, codecSym,
+            newLit(mapping.runtimeFamilyKey))
           return newCall(codec, value, globals,
             familyName, dynamicConstructorName, fixedConstructorName,
             expectedIndex)
-        let codec = newTree(nnkBracketExpr,
-          bindSym"valueToRuntimeIndexedNat", newLit(mapping.runtimeFamilyKey))
-        let prototype = newCall(newTree(nnkBracketExpr,
-          bindSym"initRuntimeIndexedNatVariant", newLit(mapping.runtimeFamilyKey)),
-          newLit(0), newLit(0))
+        let decodeSym = if mapping.runtimeIndexedNatHasVecPayload:
+          bindSym"valueToRuntimeIndexedNatVec"
+        else:
+          bindSym"valueToRuntimeIndexedNat"
+        let initSym = if mapping.runtimeIndexedNatHasVecPayload:
+          bindSym"initRuntimeIndexedNatVecVariant"
+        else:
+          bindSym"initRuntimeIndexedNatVariant"
+        let codec = newTree(nnkBracketExpr, decodeSym,
+          newLit(mapping.runtimeFamilyKey))
+        let prototype = newCall(newTree(nnkBracketExpr, initSym,
+          newLit(mapping.runtimeFamilyKey)), newLit(0), newLit(0))
+        if mapping.runtimeIndexedNatHasVecPayload:
+          prototype.add(newCall(newTree(nnkBracketExpr, bindSym"newSeq",
+            ident"float64"), newLit(0)))
         return newCall(codec, value, prototype, globals,
           familyName, dynamicConstructorName, fixedConstructorName,
           expectedIndex)
