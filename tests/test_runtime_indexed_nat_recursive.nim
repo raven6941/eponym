@@ -19,11 +19,13 @@ eponymBlock:
     vData(n, values)
   proc makeMinus(n: Nat, left, right: VExpr[n]): VExpr[n] =
     vMinus(n, left, right)
+  proc nodeCount(n: Nat, expr: VExpr[n]): Nat = vExprElim (lam(i: Nat) => lam(v: VExpr[i]) => Nat) (lam(i: Nat) => suc zero) (lam(i: Nat) => lam(values: VectorData[i]) => suc zero) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftCount: Nat) => lam(right: VExpr[i]) => lam(rightCount: Nat) => suc(add leftCount rightCount)) n expr
 
 static:
   doAssert declared(eponymCompiledRepr_makeVar)
   doAssert declared(eponymCompiledRepr_makeData)
   doAssert declared(eponymCompiledRepr_makeMinus)
+  doAssert declared(eponymCompiledRepr_nodeCount)
 
 let variable = makeVar(3)
 doAssert runtimeIndexedNatConstructor(variable) == 0
@@ -37,6 +39,7 @@ let difference = makeMinus(3, variable, data)
 doAssert runtimeIndexedNatConstructor(difference) == 2
 doAssert runtimeIndexedNatIndex(runtimeIndexedNatRecursiveLeft(difference)) == 3
 doAssert runtimeIndexedNatIndex(runtimeIndexedNatRecursiveRight(difference)) == 3
+doAssert nodeCount(3, difference) == 3
 
 let globals = getGlobalsDir(parentDir(currentSourcePath()),
   "import \"fixtures/runtime_indexed_nat_recursive.ep\"")
