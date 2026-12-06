@@ -12,7 +12,7 @@ merged work.
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifact design and v1.1 projection emitter landed in PRs #607 and #610. |
 | #585 | In progress | Round 1 merged in #611; round 2 part 1 is on `585-agent-protocol-round2`, and round 3 has been dispatched. |
-| #586 | Open | Trust policy; depends on the completed assumption inventory (#576), LSP reporting (#579), and the agent workflow (#585). |
+| #586 | Open | First strict profile verifies the pinned reversal v1.1 artifact and its projection witness; general artifacts, logistic policy, and host-semantics evidence remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Controlled comparison; gate before investing in #587 or #589. |
 | #589 | Open | Pure Nim subset investigation; coordinate with active codegen work in #581. |
@@ -21,13 +21,12 @@ merged work.
 | #592 | Open | Independent-consumer demo; requires the reversal chain (#583) and policy (#586). |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 
-The assumption inventory (#576), LSP trust/boundary hovers (#579), and Vec
-representation guidance (#578) have local implementations, but are not
-merged. `/workspace/eponym-576-579-combined` combines the #576 assumption
-inventory with #579's standalone imported-definition hover resolution; its
-LSP builds with Nim 2.4.0. The original issue worktrees remain intact. #576
-and #579 are direct prerequisites for #586. Review and land those before
-treating the trust policy as implementable on the shared branch.
+The strict reversal verifier applies the existing checked-definition
+dependency graph and reports the exact `.ep` import hashes, policy, checker,
+and allowed postulates. The LSP source replay from #636 remains explicitly
+source-only and unverified; the strict verifier does not change that response.
+The broader #586 policy still depends on trust reports from #576/#579 and the
+agent workflow from #585, especially for host adapters and non-reversal claims.
 
 ## Recommended order
 
@@ -37,10 +36,11 @@ treating the trust policy as implementable on the shared branch.
 2. **Review #576, #579, and #578.** These are already implemented locally.
    Land the assumption and LSP trust reports before #586; keep the Vec
    representation guidance aligned with #581's codegen/boundary work.
-3. **Implement #586.** Pin the specification and allowed trusted base;
-   reject unauthorized assumptions/adapters and unresolved goals. Use
-   #590's evidence levels so a checked theorem is not presented as proof
-   that its specification or host implementation matches intent.
+3. **Complete #586.** Generalize the strict reversal profile's source and
+   assumption pins to other artifacts, then add policy for host adapters and
+   unresolved goals. Use #590's evidence levels so a checked theorem is not
+   presented as proof that its specification or host implementation matches
+   intent.
 4. **Complete #592.** Give an independent consumer the immutable
    specification, artifact, policy, and permitted trust dependencies; record
    the consumer's verdict and its own trust base.

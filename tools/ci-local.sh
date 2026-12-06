@@ -212,6 +212,8 @@ run_step nim c -r $NC --hints:off $P "tools/check_refinement_artifact.nim" "exam
 run_step nim c -r $NC --hints:off $P "tools/emit_refinement_ep.nim" "examples/refinement-reversal.json" "/tmp/eponym-refinement-reversal.generated.ep"
 run_step nim c -r $NC --hints:off $P "tools/emit_refinement_ep.nim" "examples/refinement-trans.json" "/tmp/eponym-refinement-trans.generated.ep"
 run_step nim c -r $NC --hints:off $P "tests/test_refinement_emitter.nim"
+# Strict source-pinned reversal projection verification (#586)
+run_step nim c -r $NC --hints:off --path:tools $P "tests/test_refinement_verifier.nim"
 # Adversarial trust-attribution regression tests (#544, #546, #550)
 run_step nim c -r $NC --hints:off $P "tests/trust_adversarial.nim"
 # Default-path conversion-cache reuse (issue #595)

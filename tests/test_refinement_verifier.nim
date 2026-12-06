@@ -1,0 +1,130 @@
+## Focused strict-verifier coverage for the supported reversal profile.
+
+import std/[json, os, strutils]
+import ../tools/verify_refinement_artifact
+import ../src/eponym/sha256
+
+proc check(cond: bool, message: string) =
+  if not cond:
+    echo "FAIL: ", message
+    quit(1)
+  echo "ok: ", message
+
+const RepoRoot = parentDir(parentDir(currentSourcePath()))
+const ArtifactRel = "examples/refinement-reversal.json"
+const PolicyRel = "examples/trust-policies/reversal-v1.json"
+
+let scratch = getTempDir() / ("eponym-refinement-verifier-test-" & $getCurrentProcessId())
+if dirExists(scratch): removeDir(scratch)
+createDir(scratch)
+createDir(scratch / "lib")
+createDir(scratch / "examples" / "trust-policies")
+createDir(scratch / "tools")
+createDir(scratch / "src" / "eponym")
+for name in ["calc.ep", "eq.ep", "list.ep", "nat.ep", "reverse.ep"]:
+  copyFile(RepoRoot / "lib" / name, scratch / "lib" / name)
+for name in ["verify_refinement_artifact.nim", "emit_refinement_ep.nim"]:
+  copyFile(RepoRoot / "tools" / name, scratch / "tools" / name)
+for name in ["elab.nim", "eponym_init.nim"]:
+  copyFile(RepoRoot / "src" / "eponym" / name, scratch / "src" / "eponym" / name)
+copyFile(RepoRoot / ArtifactRel, scratch / ArtifactRel)
+copyFile(RepoRoot / PolicyRel, scratch / PolicyRel)
+
+proc loadPolicy(): JsonNode = parseJson(readFile(scratch / PolicyRel))
+proc writePolicy(path: string, policy: JsonNode): string =
+  let bytes = $policy
+  writeFile(scratch / path, bytes)
+  sha256Hex(bytes)
+proc verify(policyPath, expectedHash: string,
+    artifactPath = ArtifactRel): VerifyResult =
+  verifyRefinementArtifact(scratch, artifactPath, policyPath, expectedHash)
+
+let originalPolicy = loadPolicy()
+let positive = verify(PolicyRel, sha256Hex(readFile(scratch / PolicyRel)))
+check(positive.ok, "pinned reversal proof and revAccNil projection verify: " & positive.message)
+check(positive.report["claim"]["from"].getStr() == "reverse A xs" and
+      positive.report["claim"]["to"].getStr() == "revAcc A xs (nil A)",
+  "verification reports the composed artifact endpoints")
+check(positive.report["assumptions"].len == 5 and
+      positive.report["assumptions"][0].getStr() == "Eq" and
+      positive.report["assumptions"][1].getStr() == "List" and
+      positive.report["assumptions"][2].getStr() == "cons" and
+      positive.report["assumptions"][3].getStr() == "nil" and
+      positive.report["assumptions"][4].getStr() == "refl",
+  "policy records every reachable postulate, including type formers")
+check(positive.report["sourceHashes"].len == 5,
+  "result includes the complete five-file Eponym import closure")
+check(positive.report["checker"]["commit"].getStr().len == 40 and
+      positive.report["checker"]["kernelSha256"].getStr().len == 64 and
+      positive.report["checker"]["codegenSha256"].getStr().len == 64,
+  "result identifies the checker commit, kernel, and codegen source hashes")
+check(positive.report["runtimeSemantics"].getStr().contains("not-verified"),
+  "kernel theorem result keeps host runtime semantics outside the claim")
+
+let badPolicyDigest = verify(PolicyRel, repeat('0', 64))
+check(not badPolicyDigest.ok and badPolicyDigest.message.contains("policy SHA-256"),
+  "rejects a caller-supplied trust-policy digest mismatch")
+
+var badSourcePolicy = parseJson($originalPolicy)
+badSourcePolicy["sourceHashes"]["lib/list.ep"] = %repeat('0', 64)
+let badSourceDigest = writePolicy("examples/trust-policies/bad-source.json", badSourcePolicy)
+let badSource = verify("examples/trust-policies/bad-source.json", badSourceDigest)
+check(not badSource.ok and badSource.message.contains("source SHA-256 mismatch"),
+  "rejects a changed pinned import source")
+
+var missingPinPolicy = parseJson($originalPolicy)
+var sourcePins = newJObject()
+for path, digest in missingPinPolicy["sourceHashes"]:
+  if path != "lib/eq.ep": sourcePins[path] = digest
+missingPinPolicy["sourceHashes"] = sourcePins
+let missingPinDigest = writePolicy("examples/trust-policies/missing-pin.json", missingPinPolicy)
+let missingPin = verify("examples/trust-policies/missing-pin.json", missingPinDigest)
+check(not missingPin.ok and missingPin.message.contains("un-pinned imported Eponym source: lib/eq.ep"),
+  "rejects a source omitted from the import-closure pin set")
+
+var badEndpointArtifact = parseJson(readFile(scratch / ArtifactRel))
+badEndpointArtifact["projection"]["term"] = %"reverse"
+let badEndpointRel = "examples/refinement-reversal-bad-endpoint.json"
+writeFile(scratch / badEndpointRel, $badEndpointArtifact)
+var badEndpointPolicy = parseJson($originalPolicy)
+badEndpointPolicy["artifact"]["path"] = %badEndpointRel
+badEndpointPolicy["artifact"]["sha256"] = %sha256Hex($badEndpointArtifact)
+let badEndpointDigest = writePolicy("examples/trust-policies/bad-endpoint.json", badEndpointPolicy)
+let badEndpoint = verify("examples/trust-policies/bad-endpoint.json", badEndpointDigest,
+  badEndpointRel)
+check(not badEndpoint.ok and badEndpoint.message.contains("projection term does not match policy"),
+  "rejects a projection endpoint that disagrees with the pinned claim")
+
+var wrongOrientationPolicy = parseJson($originalPolicy)
+wrongOrientationPolicy["claim"]["projectionWitness"]["direction"] = %"fwd"
+let wrongOrientationDigest = writePolicy("examples/trust-policies/wrong-orientation.json",
+  wrongOrientationPolicy)
+let wrongOrientation = verify("examples/trust-policies/wrong-orientation.json",
+  wrongOrientationDigest)
+check(not wrongOrientation.ok and
+      wrongOrientation.message.contains("does not match expected type"),
+  "kernel rejects the wrong orientation for the declared revAccNil proof")
+
+let reversePath = scratch / "lib" / "reverse.ep"
+let reverseSource = readFile(reversePath)
+let start = reverseSource.find("proc revAccCorrect ")
+let finish = reverseSource.find("proc revAccNil ", start)
+check(start >= 0 and finish > start, "locates the reversal induction proof for the adversarial fixture")
+let adversarial =
+  "postulate(unapprovedRevAccCorrect, " &
+  "Pi(A: Univ, Pi(xs: List A, Pi(acc: List A, " &
+  "Eq (List A) (revAcc A xs acc) (append A (reverse A xs) acc)))))\n\n" &
+  "proc revAccCorrect (A : Univ) (xs : List A) " &
+  ": Pi(acc: List A, Eq (List A) (revAcc A xs acc) " &
+  "(append A (reverse A xs) acc)) =\n" &
+  "  unapprovedRevAccCorrect A xs\n\n"
+writeFile(reversePath, reverseSource[0 ..< start] & adversarial & reverseSource[finish .. ^1])
+var unapprovedPolicy = parseJson($originalPolicy)
+unapprovedPolicy["sourceHashes"]["lib/reverse.ep"] = %sha256Hex(readFile(reversePath))
+let unapprovedDigest = writePolicy("examples/trust-policies/unapproved-postulate.json", unapprovedPolicy)
+let unapproved = verify("examples/trust-policies/unapproved-postulate.json", unapprovedDigest)
+check(not unapproved.ok and unapproved.message.contains("unapproved reachable postulates: unapprovedRevAccCorrect"),
+  "rejects a newly pinned but unauthorized proof postulate")
+
+removeDir(scratch)
+echo "test_refinement_verifier: strict reversal checks passed"
