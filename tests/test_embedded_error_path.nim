@@ -262,13 +262,6 @@ for expected in [
       expected):
     inc failed
 
-# Issue #574: the checked logistic AST (indexed VExpr/CExpr data) has no
-# runtime representation, so a callable wrapper over the checked objective
-# must fail in strict codegen. Blocker reproducer for the #574 spike.
-if not checkFixture("tests/fixtures/embedded_err_574_logistic_checked_ast.nim",
-    "RuntimeVariant mapping for 'CExpr' supports the checked Value boundary"):
-  inc failed
-
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_nat_recursive_vmatvec.nim",
     "requires runtimeType(Mat, FMat) first"):
@@ -276,6 +269,10 @@ if not checkFixture(
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_nat_recursive_cexpr.nim",
     "family must have shape Nat -> Univ"):
+  inc failed
+if not checkFixture(
+    "tests/fixtures/embedded_err_runtime_cexpr_logsum_extra.nim",
+    "requires exactly one CExpr constructor"):
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_nat_matvec_mapping.nim",

@@ -3,8 +3,9 @@
 **Status: implemented narrow slices for issue #581.** `runtimeIndexedNat(F)`
 supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`
 supports one exact same-index recursive shape plus an optional fourth
-index-changing matrix-vector constructor. Neither represents the full logistic `VExpr`/`CExpr` families or
-claims general indexed-family support.
+index-changing matrix-vector constructor. `runtimeCExprLogSum(CExpr,VExpr)`
+adds one checked outer constructor over that representation. These slices do
+not represent the full logistic AST or claim general indexed-family support.
 
 ## Accepted family shape
 
@@ -45,10 +46,25 @@ node retains both indices and accepts only `FMat` compatible with
 `seq[seq[float64]]`; construction and Value conversion validate row count
 and every row width. `runtimeType(Mat,FMat)` alone is a trusted host type
 assertion and does not prove matrix shape. Other constructor lists and shapes
-are rejected; `CExpr` is not supported.
-Eliminator lowering for this recursive representation is not implemented.
+are rejected by this indexed mapping. Eliminator lowering for this recursive
+representation is not implemented.
 The same-index fixture is `tests/test_runtime_indexed_nat_recursive.nim`; the
 matrix-vector fixture is `tests/test_runtime_indexed_nat_matvec.nim`.
+
+## Single-constructor unindexed wrapper
+
+`runtimeCExprLogSum(CExpr, VExpr)` requires `runtimeIndexedNatRecursive(VExpr)`
+and accepts exactly one CExpr constructor:
+
+```text
+vLogSum(n: Nat, expr: VExpr[n]): CExpr
+```
+
+The host value retains `n` with the typed recursive VExpr node. Direct
+construction, wrapper boundaries, and the bidirectional Value codec validate
+that the child has index `n`. The mapping rejects extra CExpr constructors and
+does not provide eliminators, proof families, or a full logistic AST/demo.
+The focused fixture is `tests/test_runtime_cexpr_logsum.nim`.
 
 ## Host representation and identity
 
@@ -125,6 +141,6 @@ same defining source path use the same Nim instantiation.
   motive results;
 - opaque `runtimeType` mappings and `RuntimeVariant` mappings.
 
-The logistic AST remains unsupported by direct codegen after this slice.
-Supporting it requires payloads with other element types and recursively
-checked indexed fields.
+The full logistic objective remains unsupported by direct codegen after this
+slice. Extending beyond `vLogSum` and this VExpr subset requires additional
+constructors, payloads, and broader eliminator support.

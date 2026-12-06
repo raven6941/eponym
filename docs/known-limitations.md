@@ -247,12 +247,13 @@ children. Its typed node, wrappers, and Value codec retain
 and validate the Nat index and vector length. The optional `vMatVec(m,n,Mat[m,n],VExpr[n]):VExpr[m]` requires `runtimeType(Mat,FMat)`
 with FMat compatible with nested `seq[seq[float64]]`; construction and Value
 conversion verify rows=m and row lengths=n. The opaque mapping alone does not
-prove shape. Other constructors and unindexed recursive `CExpr` remain
-unsupported, as does eliminator lowering.
-Transparent indexed user data families such as the logistic `VExpr[n]`/`CExpr`
-AST still do not have a general typed direct representation. A mapped opaque postulate
-plus typed host adapters can build a Nim AST directly, but that trusted route
-does not give the checker transparent constructors or eliminators. The target
+prove shape. Other constructors remain unsupported, as does eliminator lowering.
+`runtimeCExprLogSum(CExpr,VExpr)` adds one narrow outer node,
+`vLogSum(n:Nat,VExpr[n]):CExpr`, using the recursive VExpr host type. Direct
+construction and checked Value conversion validate the VExpr index. Additional
+CExpr constructors, proof families, and the complete logistic AST still lack a
+general typed representation; this slice does not implement eliminators or the
+independent logistic consumer demo. The target
 contract and implementation sequence are in
 [codegen coverage](codegen-coverage.md).
 

@@ -1,51 +1,68 @@
-## Fixture for tests/test_embedded_error_path.nim (issue #574).
-## The checked logistic AST is not a runtime value: the shared fragment
-## from examples/embedded/logistic_lbfgs.nim (indexed VExpr/CExpr data)
-## has no runtime representation, so strict codegen must reject a callable
-## wrapper over it. This is the #574 spike's blocker reproducer: executing
-## the checked objective needs a runtime representation (or staged
-## compilation) for indexed data families. If this fixture ever compiles,
-## the route is open and #574 should be revisited.
+## Positive #574 regression for the bounded checked CExpr wrapper.
+import std/[os, tables]
 import eponym_mac
+import eponym_embed
+import eponym_init
 
-type FMat = seq[seq[float]]
-type FVec = seq[float]
+type FMat = seq[seq[float64]]
+type FVec = seq[float64]
 
 eponymBlock:
-  import "../../lib/nat.ep"
-  import "../../lib/vec.ep"
-  postulate(Int, Univ)
-  postulate(Float, Univ)
-  postulate(Mat, Nat -> Nat -> Univ)
-  postulate(VectorData, Nat -> Univ)
-
-  data(VExpr, Nat -> Univ):
-    proc vVar(n: Nat): VExpr[n]
-    proc vData(n: Nat, values: VectorData[n]): VExpr[n]
-    proc vMinus(n: Nat, e1: VExpr[n], e2: VExpr[n]): VExpr[n]
-    proc vMatVec(m: Nat, n: Nat, A: Mat[m, n], e: VExpr[n]): VExpr[m]
-  data(CExpr, Univ):
-    proc vLogSum(n: Nat, e: VExpr[n]): CExpr
-
-  proc lrTerm(m: Nat, n: Nat, A: Mat[m, n], b: VectorData[m]): CExpr =
-    vLogSum[m](vMinus[m](vMatVec[m, n](A, vVar[n]()), vData[m](b)))
+  import "runtime_cexpr_logsum.ep"
   runtimeType(Int, int)
   runtimeType(Nat, int)
-  runtimeType(Float, float)
+  runtimeType(Float, float64)
   runtimeType(Mat, FMat)
   runtimeType(VectorData, FVec)
-  runtimeVariant(VExpr)
-  runtimeVariant(CExpr)
   runtimeVector(Vec)
+  runtimeIndexedNatRecursive(VExpr)
+  runtimeCExprLogSum(CExpr, VExpr)
   requireCompiled()
 
-  # This is the concrete route under test: call the same checked definition
-  # from a runtime wrapper. Strict codegen must reject it because CExpr/VExpr
-  # are indexed data families. RuntimeVariant supplies their checked Value
-  # boundary codec, but not the direct family representation required here.
-  proc executeChecked(m, n: Nat, a: Mat[m, n], b: VectorData[m]): CExpr =
-    lrTerm(m, n, a, b)
+  proc lrTerm(m: Nat, n: Nat, a: Mat[m, n], b: VectorData[m]): CExpr =
+    vLogSum[m](vMinus[m](vMatVec[m, n](a, vVar[n]()), vData[m](b)))
+  proc executeChecked(m: Nat, n: Nat, a: Mat[m, n],
+      b: VectorData[m]): CExpr = lrTerm(m, n, a, b)
 
-when isMainModule:
-  # This line is unreachable: compiling the block is the reproducer.
-  echo "unreachable: checked AST has no strict runtime representation"
+static:
+  doAssert declared(eponymCompiledRepr_lrTerm)
+  doAssert declared(eponymCompiledRepr_executeChecked)
+
+let matrix: FMat = @[@[1.0, 2.0, 3.0], @[4.0, 5.0, 6.0]]
+let labels: FVec = @[1.0, 0.0]
+let checked = executeChecked(2, 3, matrix, labels)
+doAssert runtimeCExprLogSumIndex(checked) == 2
+let ast = runtimeCExprLogSumExpression(checked)
+doAssert runtimeIndexedNatConstructor(ast) == 2
+doAssert runtimeIndexedNatIndex(ast) == 2
+
+let globals = getGlobalsDir(parentDir(currentSourcePath()),
+  "import \"runtime_cexpr_logsum.ep\"")
+let encoded = runtimeCExprLogSumToValue(checked, globals, "CExpr", "vLogSum",
+  "VExpr")
+const familyKey = normalizedPath(parentDir(currentSourcePath()) /
+  "runtime_cexpr_logsum.ep") & "#VExpr"
+var rejected = false
+try:
+  discard initRuntimeCExprLogSum[familyKey](3, ast)
+except ValueError:
+  rejected = true
+doAssert rejected
+let decoded = valueToRuntimeCExprLogSum[familyKey](encoded, globals, "CExpr",
+  "vLogSum", "VExpr")
+doAssert runtimeCExprLogSumIndex(decoded) == 2
+doAssert runtimeIndexedNatConstructor(runtimeCExprLogSumExpression(decoded)) == 2
+
+let wrongChild = callRuntimeValue(eval(globals["vVar"].tm, @[]),
+  @[natToValue(3, globals)])
+let wrongIndexValue = callRuntimeValue(eval(globals["vLogSum"].tm, @[]), @[
+  natToValue(2, globals), wrongChild])
+rejected = false
+try:
+  discard valueToRuntimeCExprLogSum[familyKey](wrongIndexValue, globals,
+    "CExpr", "vLogSum", "VExpr")
+except ValueError:
+  rejected = true
+doAssert rejected
+
+echo "test_runtime_cexpr_logsum: direct wrapper path passed"
