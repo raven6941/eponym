@@ -7,7 +7,8 @@
   },
   "spec": {
     "file": "lib/reverse.ep",
-    "proc": "reverse"
+    "proc": "reverse",
+    "sha256": "c02298f6518c4029bbd00eb0056d20aaf89dcc03b9dfc436ea3fc0b934da0fe9"
   },
   "projection": {
     "file": "lib/reverse.ep",
