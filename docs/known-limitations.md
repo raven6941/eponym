@@ -247,7 +247,10 @@ children. Its typed node, wrappers, and Value codec retain
 and validate the Nat index and vector length. The optional `vMatVec(m,n,Mat[m,n],VExpr[n]):VExpr[m]` requires `runtimeType(Mat,FMat)`
 with FMat compatible with nested `seq[seq[float64]]`; construction and Value
 conversion verify rows=m and row lengths=n. The opaque mapping alone does not
-prove shape. Other constructors remain unsupported, as does eliminator lowering.
+prove shape. Direct representation-tier eliminator lowering supports the
+three-constructor same-index family only, for an index-independent mapped
+atomic result and matching syntactic methods; the optional `vMatVec` case
+remains unsupported by eliminators. Other constructors remain unsupported.
 `runtimeCExprLogSum(CExpr,VExpr)` adds one narrow outer node,
 `vLogSum(n:Nat,VExpr[n]):CExpr`, using the recursive VExpr host type. Direct
 construction and checked Value conversion validate the VExpr index. Additional

@@ -95,9 +95,10 @@ distinct cases:
   indices. Its saturated eliminator requires a two-binder motive with an
   atomic index-independent mapped result and a syntactic method lambda for the
   dynamic case. Other payloads, recursive fields, and indexed results remain
-  unsupported. The logistic
-  `VExpr[n]` still needs typed payload codecs and broader eliminator lowering.
-  `RuntimeVariant` continues to provide the checked Value boundary, but not
+  unsupported. The logistic `VExpr[n]` has typed payload codecs and a direct
+  same-index eliminator subset below; the complete logistic AST and
+  `vMatVec` eliminators remain outside this coverage. `RuntimeVariant`
+  continues to provide the checked Value boundary, but not
   direct repr codegen.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
   same-index constructors, optionally followed by an index-changing
@@ -106,7 +107,12 @@ distinct cases:
   Optional `vMatVec(m,n,Mat[m,n],F[n]):F[m]` requires a Mat mapping
   compatible with `seq[seq[float64]]`; codecs check rows=m and every row
   length=n. The opaque `runtimeType(Mat,FMat)` mapping alone does not establish
-  shape. Other constructors and eliminators remain unsupported.
+  shape. Direct representation-tier eliminator lowering supports only the
+  exact three-constructor same-index family, with a two-binder motive returning
+  an index-independent mapped atomic type and syntactic methods for `vVar`,
+  `vData`, and `vMinus`. Optional `vMatVec` remains supported for construction
+  and codecs, but its eliminators are not lowered. Other constructors,
+  computed/indexed results, and method shapes remain unsupported.
 - **Unindexed expression wrapper:** `runtimeCExprLogSum(CExpr,VExpr)` accepts
   exactly `vLogSum(n:Nat, VExpr[n]):CExpr`, requires the typed recursive VExpr
   mapping, and provides direct construction plus checked Value conversion for

@@ -2502,6 +2502,9 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
 proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
+proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
+    appArgs: seq[Term], env: seq[NimNode],
+    mapping: HostRuntimeType): NimNode  # forward
 proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                        env: seq[NimNode]): NimNode  # forward
 proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
@@ -3656,12 +3659,194 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       raise newException(CgUnsupported,
         "indexed-family eliminator has no constructor case")
     if familyMapping.isRuntimeIndexedNatRecursive:
-      raise newException(CgUnsupported,
-        "runtimeIndexedNatRecursive eliminator lowering is not implemented")
+      return cgReprIndexedNatRecursiveElim(ctx, r, appArgs, env,
+        familyMapping)
     if r.cases.len != 2:
       raise newException(CgUnsupported,
         "runtimeIndexedNat eliminator must have two constructor cases")
     cgReprIndexedNatElim(ctx, r, appArgs, env, familyMapping)
+
+proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
+    appArgs: seq[Term], env: seq[NimNode],
+    mapping: HostRuntimeType): NimNode =
+  ## Direct fold for the same-index vVar/vData/vMinus representation.
+  ## Method arguments follow genElimTy's interleaved convention: a field is
+  ## followed immediately by its induction hypothesis when it is recursive.
+  let ctorNames = mapping.runtimeConstructorNames
+  if r.nParams != 0 or r.nargs != 6 or appArgs.len != 6 or
+      r.cases.len != 3 or ctorNames.len != 3 or
+      mapping.runtimeIndexedNatRecursiveHasMatVec:
+    raise newException(CgUnsupported,
+      "recursive indexed Nat eliminator requires exactly vVar/vData/vMinus, " &
+      "three methods, index, and value (MatVec is outside this slice)")
+  let motive = appArgs[0]
+  if motive.isNil or motive.kind != tLam or motive.scope.bdy.isNil or
+      motive.scope.bdy.kind != tLam or motive.scope.bdy.scope.bdy.isNil or
+      motive.scope.bdy.scope.bdy.kind != tR:
+    raise newException(CgUnsupported,
+      "recursive indexed Nat motive must return an index-independent atomic type")
+  let resultRt = ctx.reprTypeOf(motive.scope.bdy.scope.bdy,
+    typeVars = ctx.reprTypeVars)
+  let ctorOrdinals = [
+    ctorNames.find(mapping.runtimeIndexedNatRecursiveVarName),
+    ctorNames.find(mapping.runtimeIndexedNatRecursiveDataName),
+    ctorNames.find(mapping.runtimeIndexedNatRecursiveMinusName)]
+  if ctorOrdinals.anyIt(it < 0) or
+      ctorOrdinals.toHashSet.len != 3:
+    raise newException(CgUnsupported,
+      "recursive indexed Nat constructor order is inconsistent")
+
+  # Confirm that each reduction rule selects the matching method and passes
+  # the constructor telescope in source order. Recursive-call shape is also
+  # checked below by the generated-family declaration and fixed arities.
+  var seen = [false, false, false]
+  let expectedNames = [mapping.runtimeIndexedNatRecursiveVarName,
+    mapping.runtimeIndexedNatRecursiveDataName,
+    mapping.runtimeIndexedNatRecursiveMinusName]
+  let expectedArities = [1, 2, 3]
+  for ctorId, branch in r.cases.pairs:
+    if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
+      raise newException(CgUnsupported,
+        "recursive indexed Nat eliminator has an unknown constructor")
+    let ordinal = expectedNames.find(ctx.refs[ctorId].name)
+    if ordinal < 0 or seen[ordinal] or
+        branch.ctorArity != expectedArities[ordinal]:
+      raise newException(CgUnsupported,
+        "recursive indexed Nat eliminator has an unsupported constructor shape")
+    let methodSlot = branch.ctorArity + 1 + (2 - ctorOrdinals[ordinal])
+    var head = branch.contractum
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if head.isNil or head.kind != tV or head.idx != methodSlot or
+        args.len != (if ordinal == 2: 5 else: expectedArities[ordinal]):
+      raise newException(CgUnsupported,
+        "recursive indexed Nat case must apply its method to fields and " &
+        "interleaved induction hypotheses")
+    for j in 0 ..< expectedArities[ordinal]:
+      let argPos = if ordinal == 2: [0, 1, 3][j] else: j
+      if args[argPos].isNil or args[argPos].kind != tV or
+          args[argPos].idx != branch.ctorArity - 1 - j:
+        raise newException(CgUnsupported,
+          "recursive indexed Nat method fields are not in constructor order")
+    if ordinal == 2:
+      for ih in [(2, 1), (4, 0)]:
+        let ihPos = ih[0]
+        let childIdx = ih[1]
+        var recHead = args[ihPos]
+        var recArgs: seq[Term] = @[]
+        while not recHead.isNil and recHead.kind == tApp:
+          recArgs.add(recHead.arg)
+          recHead = recHead.fn
+        recArgs.reverse()
+        if recHead.isNil or recHead.kind != tR or
+            recHead.refId notin ctx.refs or
+            ctx.refs[recHead.refId].kind != cgkElim or
+            ctx.refs[recHead.refId].name != r.name or
+            recArgs.len != r.nargs or
+            recArgs[^1].isNil or recArgs[^1].kind != tV or
+            recArgs[^1].idx != childIdx:
+          raise newException(CgUnsupported,
+            "recursive indexed Nat induction hypothesis must fold its child")
+        for argPos in 0 ..< recArgs.len - 1:
+          let expectedVar = if argPos == 4: 2 else: 7 - argPos
+          if recArgs[argPos].isNil or recArgs[argPos].kind != tV or
+              recArgs[argPos].idx != expectedVar:
+            raise newException(CgUnsupported,
+              "recursive indexed Nat induction hypothesis must reuse its " &
+              "motive, methods, and index")
+    seen[ordinal] = true
+  if not seen.allIt(it):
+    raise newException(CgUnsupported,
+      "recursive indexed Nat eliminator is missing a constructor case")
+
+  let methods = [appArgs[1 + ctorOrdinals[0]],
+    appArgs[1 + ctorOrdinals[1]], appArgs[1 + ctorOrdinals[2]]]
+  let methodArities = [1, 2, 5]
+  for ordinal, methodTerm in methods:
+    var lam = methodTerm
+    for _ in 0 ..< methodArities[ordinal]:
+      if lam.isNil or lam.kind != tLam or lam.qty == q0 or lam.dom.isNil:
+        raise newException(CgUnsupported,
+          "recursive indexed Nat methods must be computational lambdas " &
+          "with the expected field/IH arities")
+      discard ctx.reprTypeOf(lam.dom, typeVars = ctx.reprTypeVars)
+      lam = lam.scope.bdy
+
+  let expectedIndex = cgRepr(ctx, appArgs[4], env)
+  let scrutinee = cgRepr(ctx, appArgs[5], env)
+  let foldSym = genSym(nskProc, "indexedNatRecursiveFold")
+  let nodeSym = genSym(nskParam, "indexedNatRecursiveNode")
+  let expectedSym = genSym(nskParam, "indexedNatRecursiveExpected")
+  let nodeIndex = newCall(bindSym"runtimeIndexedNatIndex", nodeSym)
+  let validate = newCall(bindSym"validateRuntimeIndexedNatValue", nodeSym,
+    expectedSym)
+  let varMethod = methods[0]
+  let dataMethod = methods[1]
+  let minusMethod = methods[2]
+  let varIndexSym = genSym(nskLet, "indexedNatVarIndex")
+  let dataIndexSym = genSym(nskLet, "indexedNatDataIndex")
+  let payloadSym = genSym(nskLet, "indexedNatDataPayload")
+  let varBody = cgRepr(ctx, varMethod.scope.bdy, @[varIndexSym] & env)
+  let dataBody = cgRepr(ctx, dataMethod.scope.bdy.scope.bdy,
+    @[payloadSym, dataIndexSym] & env)
+  let minusIndexSym = genSym(nskLet, "indexedNatMinusIndex")
+  let leftSym = genSym(nskLet, "indexedNatMinusLeft")
+  let leftIhSym = genSym(nskLet, "indexedNatMinusLeftIh")
+  let rightSym = genSym(nskLet, "indexedNatMinusRight")
+  let rightIhSym = genSym(nskLet, "indexedNatMinusRightIh")
+  let minusBody = cgRepr(ctx, minusMethod.scope.bdy.scope.bdy.scope.bdy.
+    scope.bdy.scope.bdy,
+    @[rightIhSym, rightSym, leftIhSym, leftSym, minusIndexSym] & env)
+  let varBranch = newTree(nnkStmtList,
+    newLetStmt(varIndexSym, nodeIndex), varBody)
+  let dataBranch = newTree(nnkStmtList,
+    newLetStmt(dataIndexSym, nodeIndex),
+    newLetStmt(payloadSym,
+      newCall(bindSym"runtimeIndexedNatRecursivePayload", nodeSym)),
+    dataBody)
+  let minusBranch = newTree(nnkStmtList,
+    newLetStmt(minusIndexSym, nodeIndex),
+    newLetStmt(leftSym,
+      newCall(bindSym"runtimeIndexedNatRecursiveLeft", nodeSym)),
+    newLetStmt(leftIhSym, newCall(foldSym, leftSym, expectedSym)),
+    newLetStmt(rightSym,
+      newCall(bindSym"runtimeIndexedNatRecursiveRight", nodeSym)),
+    newLetStmt(rightIhSym, newCall(foldSym, rightSym, expectedSym)),
+    minusBody)
+  let dispatch = newTree(nnkCaseStmt,
+    newCall(bindSym"runtimeIndexedNatConstructor", nodeSym),
+    newTree(nnkOfBranch, newLit(ctorOrdinals[0]), varBranch),
+    newTree(nnkOfBranch, newLit(ctorOrdinals[1]), dataBranch),
+    newTree(nnkOfBranch, newLit(ctorOrdinals[2]), minusBranch),
+    newTree(nnkElse, newCall(bindSym"raiseInvalidRuntimeIndexedNat")))
+  var foldBody = newStmtList()
+  foldBody.add(validate)
+  foldBody.add(dispatch)
+  var foldProc = newNimNode(nnkProcDef)
+  foldProc.add(foldSym)
+  foldProc.add(newEmptyNode())
+  foldProc.add(newEmptyNode())
+  var foldFormal = newNimNode(nnkFormalParams)
+  foldFormal.add(nimReprType(resultRt))
+  foldFormal.add(newIdentDefs(nodeSym,
+    newTree(nnkBracketExpr, bindSym"RuntimeIndexedNatRecursiveVariant",
+      newLit(mapping.runtimeFamilyKey)), newEmptyNode()))
+  foldFormal.add(newIdentDefs(expectedSym, ident"int", newEmptyNode()))
+  foldProc.add(foldFormal)
+  foldProc.add(newEmptyNode())
+  foldProc.add(newEmptyNode())
+  foldProc.add(foldBody)
+
+  let expectedRootSym = genSym(nskLet, "indexedNatRecursiveExpected")
+  let rootSym = genSym(nskLet, "indexedNatRecursiveRoot")
+  result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
+    foldProc,
+    newLetStmt(expectedRootSym, expectedIndex),
+    newLetStmt(rootSym, scrutinee),
+    newCall(foldSym, rootSym, expectedRootSym)))
 
 proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
