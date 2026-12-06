@@ -2,7 +2,7 @@
 
 This roadmap records the ordering, dependencies, and decision gates for the
 verified-calculation issues (#583–#593). Status reflects the public issue
-states and merged work on 2026-12-06.
+states and merged work through 2026-12-06.
 
 ## Current status
 
@@ -10,49 +10,61 @@ states and merged work on 2026-12-06.
 | --- | --- | --- |
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifacts and v1.1 projection emitter landed in PRs #607 and #610. |
-| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, and source-only replay; this PR adds an in-memory accepted-root commit. |
-| #586 | Open | Strict source-pinned reversal verifier landed in #637; broader artifacts, logistic policy, and host-semantics evidence remain open. |
+| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, and an in-memory accepted-root commit (#644). Broader protocol integration remains open. |
+| #586 | Open | Strict reversal verification and an explicit spec hash matched to the source-closure pin landed in #637 and #645; broader artifact, adapter, and host-semantics policy remains open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Controlled comparison; gate before investing in #587 or #589. |
-| #589 | Open | Pure Nim subset investigation; coordinate with active codegen work in #581. |
+| #589 | Open | Short-circuit semantics for translated Nim `and`/`or` landed in #643; the broader verified pure Nim subset remains an investigation coordinated with #581. |
 | #590 | Closed | Specification authorship and validation guidance landed. |
 | #591 | Closed | Reversal per-step elaboration profile landed. |
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
-| #609 | In progress | v1.2 generalize transition is being implemented on `issue-609-generalize`; it keeps the v1.1 verifier profile unchanged. |
+| #609 | Closed | Checked v1.2 generalize transition landed in #641; the v1.1 verifier profile remains unchanged. |
+| #581 | In progress | Typed indexed AST construction and folds for same-index and `vMatVec` constructors landed in #640, #642, and #646; dependent-result evaluation and complete logistic runtime execution remain open. |
 
 The strict reversal verifier applies the existing checked-definition
 dependency graph and reports exact `.ep` import hashes, policy, checker,
 and reachable postulates. The LSP source replay from #636 remains explicitly
 source-only and unverified; the strict verifier does not change that response.
-The broader #586 policy still needs host-adapter and non-reversal coverage.
-The v1.2 generalize emitter checks its instance equality and specializes later
-steps through recorded instances; the strict verifier and #592 consumer profile
-remain pinned to v1.1 until a v1.2 policy explicitly supports those semantics.
+PR #645 also requires the artifact's specification hash to match the pinned
+source-closure hash and reports that identity in the verifier result. The
+broader #586 policy still needs host-adapter and non-reversal coverage. The
+v1.2 generalize emitter checks its instance equality and specializes later
+steps through recorded instances; the strict verifier and #592 consumer
+profile remain pinned to v1.1 until a v1.2 policy explicitly supports those
+semantics.
 
 ## Recommended order
 
-1. **Finish #585 and #609.** Complete the protocol's remaining `define`/`replay`
-   and stdio work, and make generalization an explicit checked transition.
-   Keep accepted-state and rejection-safety behavior in the agent protocol;
-   keep the schema/emitter as a consumer of Eponym's checked definitions.
-2. **Broaden #586.** Extend source and assumption pins beyond the reversal
-   profile, then add policy for host adapters and unresolved goals. Use #590's
-   evidence levels so a checked theorem is not presented as proof that its
-   specification or host implementation matches intent.
-3. **Run #588 as the investment gate.** Compare checked incremental
+1. **Continue #581 toward one complete runtime example.** The typed AST now
+   preserves and checks indices through construction and recursive folds,
+   including the index-changing `vMatVec` constructor. The next acceptance
+   step is a checked producer-to-Nim computation with an index-dependent
+   result, followed by a consumer that uses that result without a duplicate
+   host implementation.
+2. **Finish #585's protocol integration.** The server can now record a fully
+   checked, client-adopted root and leave the prior root intact on rejection.
+   Complete the remaining integration and use the accepted root as the entry
+   point for policy-enforced verification.
+3. **Broaden #586.** The strict v1.1 verifier now pins spec identity to the
+   source closure and allowed assumptions. Add host-adapter and non-reversal
+   policy coverage. Use #590's evidence levels so a checked theorem is not
+   presented as proof that its specification or host implementation matches
+   intent.
+4. **Run #588 as the investment gate.** Compare checked incremental
    calculation with conventional implementation-then-proof on the same
-   reversal task, tools, and budget. Use the result to decide whether more
-   calculation machinery earns investment.
-4. **Only then take up #587 and #589.** Keep #589 coordinated with #581 and
-   limit its Nim claim to the semantics and effects the experiment actually
-   models.
+   reversal task, tools, and budget. Include verifier success and human review
+   burden in the outcome measures.
+5. **Continue #589 within a stated semantic subset.** The short-circuit fix
+   removes one Nim/Eponym surprise; define which pure Nim forms, evaluation
+   order, and effects the bridge supports before claiming broader coverage.
+   Keep #587 behind the comparison result from #588.
 
-The v1.1 producer-to-consumer path is now complete: #637 checks a pinned
-reversal derivation, and #638 repeats acceptance in a fresh source tree. The
-next artifact milestone is #609's explicit generalization, followed by
-deliberate v1.2 support in the strict policy verifier rather than an implicit
-schema widening.
+The v1.1 producer-to-consumer path is complete: #637 checks a pinned reversal
+derivation, and #638 repeats acceptance in a fresh source tree. The v1.2
+generalization transition is merged, but the independent consumer still
+accepts only the v1.1 profile; deliberate v1.2 verifier support is the next
+artifact milestone.
 
 ## Companion evidence and gates
 
