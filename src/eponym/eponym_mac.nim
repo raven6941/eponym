@@ -4351,6 +4351,25 @@ proc runtimePiValueSlotsForDecl(globals: Globals, defName: string,
         names.add($name)
   runtimePiValueSlots(globals, defName, names)
 
+proc boolIntBoundaryMatch(eponymType, surfaceType: NimNode,
+    reprType: ReprType): bool =
+  ## The checker uses a Bool family; typed Nim wrappers expose it as bool,
+  ## while the direct repr backend deliberately encodes it as int (true=1,
+  ## false=0). Bridge only this exact scalar boundary.
+  if reprType.kind != repInt or eponymType.isNil or surfaceType.isNil:
+    return false
+  let eponymHead = runtimeTypeHead(eponymType)
+  eponymHead.kind in {nnkIdent, nnkSym} and $eponymHead == "Bool" and
+    surfaceType.kind in {nnkIdent, nnkSym} and $surfaceType == "bool"
+
+proc boolToIntRepr(value: NimNode): NimNode =
+  newTree(nnkIfExpr,
+    newTree(nnkElifBranch, value, newStmtList(newLit(1))),
+    newTree(nnkElse, newStmtList(newLit(0))))
+
+proc intReprToBool(value: NimNode): NimNode =
+  newTree(nnkInfix, ident"!=", value, newLit(0))
+
 proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          bindings: seq[HostPostulateBinding],
                          mappings: seq[HostRuntimeType],
@@ -4531,12 +4550,13 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   # keeps the Value path instead of mis-calling it.
   var returnedArgTypes: seq[NimNode] = @[]
   var returnedResultType: NimNode = nil
+  let directReprTypes = compiledReprTypes.getOrDefault(defName, @[])
   var useRepr = compiledReprName.len > 0 and
     (slotAlignmentMatches or partialFunctionResult)
   if useRepr:
     # Compare against the runtime slots only: the repr signature erases
     # q0 binders, while the surface formals still declare them.
-    let wantTypes = compiledReprTypes.getOrDefault(defName, @[])
+    let wantTypes = directReprTypes
     if partialFunctionResult:
       for argType in returnedPi.argTypes:
         let nimArgType = runtimeNimType(argType, codecMappings, records,
@@ -4560,7 +4580,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       for i in 0 ..< argNimTypes.len:
         let slot = generic.genericNames.len + i
         if slot >= piRuntimeSlots.len or not piRuntimeSlots[slot]: continue
-        if not nimTypeMatchesRepr(reprArgNimTypes[i], wantTypes[wantArg]):
+        if not nimTypeMatchesRepr(reprArgNimTypes[i], wantTypes[wantArg]) and
+            (partialFunctionResult or not boolIntBoundaryMatch(
+              argEponymTypes[i], reprArgNimTypes[i], wantTypes[wantArg])):
           useRepr = false
           break
         inc wantArg
@@ -4573,7 +4595,11 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       let reprResultType = if partialFunctionResult:
         returnedResultType else: reprFormal[0]
       if useRepr and not nimTypeMatchesRepr(reprResultType, wantTypes[^1]):
-        useRepr = false
+        let resultEponymType = if partialFunctionResult:
+          returnedPi.resultType else: params[0]
+        if partialFunctionResult or not boolIntBoundaryMatch(resultEponymType,
+            reprResultType, wantTypes[^1]):
+          useRepr = false
   if requireCompiled and not useRepr:
     # Issue #515: a `[n: Nat]`-style static binder used as a runtime value is
     # the classic `[n]`/`(n)` confusion. The wrapper declares the binder
@@ -4704,10 +4730,18 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       result.add(newStmtList(closure))
       return
     var reprCall = newCall(ident(compiledReprName))
+    var reprArgIndex = 0
     for i, argSym in argSyms:
       let slot = generic.genericNames.len + i
       if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
-        reprCall.add(argSym)
+        if not partialFunctionResult and
+            reprArgIndex < directReprTypes.len - 1 and
+            boolIntBoundaryMatch(argEponymTypes[i], reprArgNimTypes[i],
+              directReprTypes[reprArgIndex]):
+          reprCall.add(boolToIntRepr(argSym))
+        else:
+          reprCall.add(argSym)
+        inc reprArgIndex
     if useRepr:
       var reprStatements = newStmtList()
       for i, argSym in argSyms:
@@ -4727,6 +4761,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         if not matrixGuard.isNil: reprStatements.add(matrixGuard)
       let reprResult = genSym(nskLet, "checkedIndexedResult")
       reprStatements.add(newLetStmt(reprResult, reprCall))
+      let boolResultNeedsBridge = not partialFunctionResult and
+        directReprTypes.len > 0 and boolIntBoundaryMatch(params[0],
+          reprFormal[0], directReprTypes[^1])
       let resultGuard = runtimeIndexedNatGuardExpr(params[0], reprResult,
         codecMappings, wrapperIndexOverrides)
       if not resultGuard.isNil: reprStatements.add(resultGuard)
@@ -4742,7 +4779,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         reprResult, codecMappings, wrapperIndexOverrides)
       if not matrixResultGuard.isNil:
         reprStatements.add(matrixResultGuard)
-      reprStatements.add(reprResult)
+      reprStatements.add(if boolResultNeedsBridge:
+        intReprToBool(reprResult) else: reprResult)
       var guardedReprBody = newTree(nnkBlockExpr, newEmptyNode(),
         reprStatements)
       result = newNimNode(nnkProcDef)

@@ -30,6 +30,11 @@ before their types are mapped. This includes proof-type binders with no runtime
 representation. The checked binder remains in the Pi telescope; Value-backed
 calls use an inert unit witness, while direct representation calls omit it.
 
+For built-in `Bool`, typed wrappers expose Nim `bool`, while the representation
+backend uses `int` (`true = 1`, `false = 0`). With `runtimeType(Bool, int)`, the
+direct wrapper converts at the call and result boundary; it does not encode or
+decode an Eponym `Value`.
+
 ## Target contract
 
 For every checked definition reachable from a runtime entry point, either:
