@@ -1,0 +1,8 @@
+import "../../lib/nat.ep"
+
+postulate(Float, Univ)
+postulate(VectorData, Nat -> Univ)
+
+data(IndexVectorDataCell, Nat -> Univ) where
+| vectorDataAt (n : Nat) (values : VectorData n) : IndexVectorDataCell n
+| vectorDataBase : IndexVectorDataCell zero

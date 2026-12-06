@@ -79,11 +79,14 @@ distinct cases:
   example.
 - **Transparent Eponym `data` family:** `runtimeIndexedNat(F)` now supports
   one parameter-free `F : Nat -> Univ` family with exactly two constructors,
-  `at(n: Nat): F[n]` or `atVec(n: Nat, xs: Vec Float n): F[n]` and nullary
-  `base(): F[zero]`, preserving and checking constructor tag and index through
-  direct constructor/eliminator lowering, codecs, and typed wrapper boundaries.
-  The Vec payload form requires `runtimeVector(Vec)` and
-  `runtimeType(Float, float64)` and checks payload length and decoded Vec tail
+  `at(n: Nat): F[n]`, `atVec(n: Nat, xs: Vec Float n): F[n]`, or
+  `atData(n: Nat, xs: VectorData[n]): F[n]`, and nullary `base(): F[zero]`,
+  preserving and checking constructor tag and index through direct
+  constructor/eliminator lowering, codecs, and typed wrapper boundaries. The
+  Vec payload form requires `runtimeVector(Vec)` and
+  `runtimeType(Float, float64)`; VectorData requires
+  `runtimeType(VectorData, FVec)` with `FVec = seq[float64]` compatible. Both
+  check payload length against the index; Vec decoding also validates tail
   indices. Its saturated eliminator requires a two-binder motive with an
   atomic index-independent mapped result and a syntactic method lambda for the
   dynamic case. Other payloads, recursive fields, and indexed results remain

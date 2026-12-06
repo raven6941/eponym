@@ -52,6 +52,7 @@ type
     runtimeFixedConstructorName*: string
     runtimeConstructorNames*: seq[string]
     runtimeIndexedNatHasVecPayload*: bool
+    runtimeIndexedNatHasVectorDataPayload*: bool
     isRuntimeCodec*: bool
     hasRecordCodec*: bool  ## Issue #401: the Eponym type also has a
       ## `runtimeRecordTrusted` codec. The codec defines the boundary
@@ -1313,6 +1314,12 @@ proc validateRuntimeIndexedNatValue*[key: static[string]](
     raise newException(ValueError,
       "runtime indexed Nat value has an invalid constructor, index, or payload")
 
+proc validateRuntimeVectorDataLength*(payload: seq[float64],
+    expectedLength: int) =
+  if expectedLength < 0 or payload.len != expectedLength:
+    raise newException(ValueError,
+      "runtime VectorData payload length does not match its index")
+
 proc raiseInvalidRuntimeIndexedNat*() {.noReturn.} =
   raise newException(ValueError,
     "runtime indexed Nat value has an invalid constructor tag")
@@ -1322,6 +1329,7 @@ type RuntimeIndexedNatShape* = object
   dynamicConstructorName*: string # `at(n): F[n]`
   fixedConstructorName*: string # `base(): F[zero]`
   dynamicHasVecPayload*: bool
+  dynamicHasVectorDataPayload*: bool
 
 proc runtimeIndexedNatShape*(globals: Globals,
     familyName: string): RuntimeIndexedNatShape =
@@ -1383,18 +1391,27 @@ proc runtimeIndexedNatShape*(globals: Globals,
       if piCount == 2:
         let payloadBinder = entry.ty.scope.bdy
         let payloadArgs = termArgs(payloadBinder.dom)
-        if "Vec" notin globals or "Float" notin globals or
-            globals["Vec"].tm.isNil or globals["Float"].tm.isNil or
-            payloadBinder.kind != tPi or payloadBinder.qty == q0 or
-            payloadBinder.impl or payloadArgs.len != 2 or
-            payloadArgs[0].kind != tR or
-            payloadArgs[0].refId != globals["Float"].tm.refId or
-            payloadArgs[1].kind != tV or payloadArgs[1].idx != 0 or
-            opaqueTypeHeadId(payloadBinder.dom) != globals["Vec"].tm.refId:
+        if payloadBinder.kind != tPi or payloadBinder.qty == q0 or
+            payloadBinder.impl:
+          raise newException(ValueError,
+            "runtimeIndexedNat dynamic payload must be computational")
+        if "Vec" in globals and "Float" in globals and
+            not globals["Vec"].tm.isNil and not globals["Float"].tm.isNil and
+            payloadArgs.len == 2 and payloadArgs[0].kind == tR and
+            payloadArgs[0].refId == globals["Float"].tm.refId and
+            payloadArgs[1].kind == tV and payloadArgs[1].idx == 0 and
+            opaqueTypeHeadId(payloadBinder.dom) == globals["Vec"].tm.refId:
+          result.dynamicHasVecPayload = true
+        elif "VectorData" in globals and
+            not globals["VectorData"].tm.isNil and payloadArgs.len == 1 and
+            payloadArgs[0].kind == tV and payloadArgs[0].idx == 0 and
+            opaqueTypeHeadId(payloadBinder.dom) ==
+              globals["VectorData"].tm.refId:
+          result.dynamicHasVectorDataPayload = true
+        else:
           raise newException(ValueError,
             "runtimeIndexedNat dynamic payload supports only " &
-            "`xs: Vec[Float, n]`")
-        result.dynamicHasVecPayload = true
+            "`xs: Vec[Float, n]` or `xs: VectorData[n]`")
       result.dynamicConstructorName = name
     elif piCount == 0:
       if "zero" notin globals or globals["zero"].tm.isNil or
@@ -1427,7 +1444,7 @@ proc validateRuntimeIndexedNatShape*(globals: Globals,
 proc validateRuntimeIndexedNatVecShape(globals: Globals, familyName,
     dynamicConstructorName, fixedConstructorName: string) =
   let shape = runtimeIndexedNatShape(globals, familyName)
-  if not shape.dynamicHasVecPayload or
+  if not (shape.dynamicHasVecPayload or shape.dynamicHasVectorDataPayload) or
       shape.dynamicConstructorName != dynamicConstructorName or
       shape.fixedConstructorName != fixedConstructorName:
     raise newException(ValueError,
@@ -1492,11 +1509,17 @@ proc runtimeIndexedNatVecToValue*[key: static[string]](
     dynamicConstructorName, fixedConstructorName)
   validateRuntimeIndexedNatValue(value, expectedIndex)
   if runtimeIndexedNatConstructor(value) == 0:
-    let encodeFloat = proc(item: float64, globals: Globals): Value =
-      toHostValueWithType(item, eval(globals["Float"].tm, @[]))
-    let payload = seqToVecValue(runtimeIndexedNatVecPayload(value),
-      expectedIndex, globals, "Vec", encodeFloat,
-      eval(globals["Float"].tm, @[]))
+    let shape = runtimeIndexedNatShape(globals, familyName)
+    let payload = if shape.dynamicHasVectorDataPayload:
+      let dataType = callRuntimeValue(eval(globals["VectorData"].tm, @[]),
+        @[natToValue(expectedIndex, globals)])
+      toHostValueWithType(runtimeIndexedNatVecPayload(value), dataType)
+    else:
+      let encodeFloat = proc(item: float64, globals: Globals): Value =
+        toHostValueWithType(item, eval(globals["Float"].tm, @[]))
+      seqToVecValue(runtimeIndexedNatVecPayload(value),
+        expectedIndex, globals, "Vec", encodeFloat,
+        eval(globals["Float"].tm, @[]))
     result = callRuntimeValue(eval(globals[dynamicConstructorName].tm, @[]),
       @[natToValue(expectedIndex, globals), payload])
   else:
@@ -1525,8 +1548,16 @@ proc valueToRuntimeIndexedNatVec*[key: static[string]](
       raise newException(ValueError, "runtime value has the wrong Nat index")
     let decodeFloat = proc(item: Value, globals: Globals): float64 =
       valueToHost[float64](item)
-    let payload = vecValueToSeq(value.whnfSpineArg(1), expectedIndex,
-      globals, "Vec", decodeFloat)
+    let shape = runtimeIndexedNatShape(globals, familyName)
+    let payload = if shape.dynamicHasVectorDataPayload:
+      let decoded = valueToHost[seq[float64]](value.whnfSpineArg(1))
+      if decoded.len != expectedIndex:
+        raise newException(ValueError,
+          "runtime VectorData payload length does not match its index")
+      decoded
+    else:
+      vecValueToSeq(value.whnfSpineArg(1), expectedIndex,
+        globals, "Vec", decodeFloat)
     return initRuntimeIndexedNatVecVariant[key](0, index, payload)
   if value.whnfKind == wRef and
       value.whnfRefId == globals[fixedConstructorName].tm.refId and

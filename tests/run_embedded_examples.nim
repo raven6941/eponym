@@ -18,11 +18,16 @@ const pathFlags =
 
 let tmpDir = getTempDir() / "eponym-embedded-tests"
 createDir(tmpDir)
+let nimCacheRoot = getEnv("EPONYM_NIMCACHE")
 
 proc compileAndRun(path: string): bool =
   let name = path.splitFile().name
   let bin = tmpDir / name
-  let (cOut, cCode) = execCmdEx("nim c --hints:off " & pathFlags &
+  let cacheFlag = if nimCacheRoot.len > 0:
+    " --nimcache:" & quoteShell(nimCacheRoot / name)
+  else:
+    ""
+  let (cOut, cCode) = execCmdEx("nim c --hints:off" & cacheFlag & " " & pathFlags &
     " --out:" & quoteShell(bin) & " " & quoteShell(path))
   if cCode != 0:
     echo "FAIL (compile): ", path

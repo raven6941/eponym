@@ -227,10 +227,15 @@ Issue [#581](https://github.com/raven6941/eponym/issues/581) tracks the gap
 between the language accepted by the checker and the definitions strict
 codegen can execute. The current direct representation tier is a subset.
 `runtimeIndexedNat(F)` supports a transparent family `F : Nat -> Univ` with
-`at(n: Nat): F[n]` or `atVec(n: Nat, xs: Vec Float n): F[n]`, and
-`base(): F[zero]`. The Vec payload form requires `runtimeVector(Vec)` and
-`runtimeType(Float, float64)`; construction and codecs check payload length and
-decoded Vec tail indices. The generated host value retains its constructor tag
+`at(n: Nat): F[n]`, `atVec(n: Nat, xs: Vec Float n): F[n]`, or
+`atData(n: Nat, xs: VectorData[n]): F[n]`, and `base(): F[zero]`. The Vec
+payload form requires `runtimeVector(Vec)` and `runtimeType(Float, float64)`;
+the VectorData form requires `runtimeType(VectorData, FVec)` with
+`FVec = seq[float64]` (including `seq[float]`). Both check payload length
+against the index on construction, wrappers, eliminators, and codec paths;
+the Vec codec also checks decoded tail indices. The VectorData mapping remains
+a trusted opaque representation assertion, while the outer family boundary
+checks its length. The generated host value retains its constructor tag
 and index; constructor lowering, typed wrapper boundaries, codecs, and
 saturated eliminators check them. Eliminators require a syntactic method lambda
 for the dynamic case and a supported atomic, index-independent result. Other

@@ -12,8 +12,11 @@ if nim.len == 0:
   quit(0)
 let scratch = getTempDir() / "eponym_agent_protocol_stdio"
 createDir(scratch)
+let cacheRoot = getEnv("EPONYM_NIMCACHE")
+let lspCache = if cacheRoot.len > 0: " --nimcache:" & quoteShell(cacheRoot / "agent-lsp") else: ""
+let driverCache = if cacheRoot.len > 0: " --nimcache:" & quoteShell(cacheRoot / "agent-driver") else: ""
 let server = scratch / "lsp"
-let cmd = quoteShell(nim) & " c --hints:off --path:" & quoteShell(root / "src") &
+let cmd = quoteShell(nim) & " c --hints:off" & lspCache & " --path:" & quoteShell(root / "src") &
   " --path:" & quoteShell(root / "src" / "eponym") & " -o:" & quoteShell(server) &
   " " & quoteShell(root / "src" / "eponym" / "lsp.nim")
 let (buildOutput, buildCode) = execCmdEx(cmd)
@@ -21,7 +24,7 @@ if buildCode != 0:
   echo buildOutput
   quit(1)
 let driver = scratch / "eponym_agent"
-let driverCmd = quoteShell(nim) & " c --hints:off --path:" & quoteShell(root / "src") &
+let driverCmd = quoteShell(nim) & " c --hints:off" & driverCache & " --path:" & quoteShell(root / "src") &
   " --path:" & quoteShell(root / "src" / "eponym") & " -o:" & quoteShell(driver) &
   " " & quoteShell(root / "tools" / "eponym_agent.nim")
 let (driverBuild, driverCode) = execCmdEx(driverCmd)

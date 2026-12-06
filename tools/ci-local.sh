@@ -39,8 +39,9 @@ P="--path:src --path:src/eponym"
 # worktrees and runs): the ~50 test drivers import the same elaborator
 # closure, and per-driver caches recompile it from scratch every time.
 # Override with EPONYM_NIMCACHE; the default lives outside the checkout.
-NC_DIR="${EPONYM_NIMCACHE:-$HOME/.cache/eponym-ci-nimcache}"
+NC_DIR="${EPONYM_NIMCACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/eponym-ci-nimcache}"
 mkdir -p "$NC_DIR"
+export EPONYM_NIMCACHE="$NC_DIR"
 NC="--nimcache:$NC_DIR"
 XP="$P --path:src/experimental --path:src/experimental/relational --path:src/experimental/staging"
 
@@ -193,6 +194,7 @@ run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_emb
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_runtime_value_bridge.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_runtime_indexed_nat.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_runtime_indexed_vec_payload.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_runtime_indexed_vector_data.nim"
 # Per-block trust boundary report (#374)
 run_step sh tests/test_trust_report.sh
 # Docs consistency: "current limitation" claims citing an issue must point

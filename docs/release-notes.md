@@ -53,11 +53,14 @@ describe what is in the tree.
 ### Known limitations
 
 `runtimeIndexedNat(F)` now supports `F : Nat -> Univ` with
-`at(n): F[n]` or `atVec(n, xs: Vec Float n): F[n]`, plus nullary
-`base(): F[zero]`. The Vec payload form requires `runtimeVector(Vec)` and
-`runtimeType(Float, float64)`; generated construction and codecs validate its
-length and decoded tail indices. Other payload and recursive constructors,
-including the logistic AST, remain unsupported.
+`at(n): F[n]`, `atVec(n, xs: Vec Float n): F[n]`, or
+`atData(n, xs: VectorData[n]): F[n]`, plus nullary `base(): F[zero]`. The Vec
+payload requires `runtimeVector(Vec)` and `runtimeType(Float, float64)`;
+VectorData requires `runtimeType(VectorData, FVec)` with FVec compatible with
+`seq[float64]`. Both generated construction and codec paths validate payload
+length against the index; Vec decoding also validates tail indices. Other
+payload and recursive constructors, including the logistic AST, remain
+unsupported.
 
 See [known-limitations.md](known-limitations.md) for the current
 boundary: which definitions get wrappers, which shapes the representation

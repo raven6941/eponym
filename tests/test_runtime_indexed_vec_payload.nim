@@ -104,8 +104,7 @@ doAssert rejected
 let invalidGlobals = getGlobalsDir(parentDir(currentSourcePath()),
   "import \"fixtures/runtime_indexed_vec_payload_invalid.ep\"")
 for family in ["IndexVecTwoPayload", "IndexVecRecursivePayload",
-    "IndexVecComputedIndex", "IndexVecOpaquePayload",
-    "IndexVecExtraConstructor"]:
+    "IndexVecComputedIndex", "IndexVecExtraConstructor"]:
   rejected = false
   try:
     discard runtimeIndexedNatShape(invalidGlobals, family)
