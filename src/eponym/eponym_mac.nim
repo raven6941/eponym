@@ -856,11 +856,23 @@ proc nimExprToEponym(n: NimNode, strict = true): string =
   of nnkInfix:
     if $n[0] == "=>":
       return nimLambdaArrowToEponym(n[1], n[2])
+    if $n[0] in ["and", "or"]:
+      # Nim's Boolean operators short-circuit. Eponym application is strict,
+      # so lower the right operand as a thunk under the checked Bool case
+      # split instead of passing it to the strict `and`/`or` definitions.
+      let left = nimExprToEponym(n[1], strict)
+      let right = nimExprToEponym(n[2], strict)
+      if $n[0] == "and":
+        return "ifThenElse (" & left & ") " &
+          "(lam(_: unitTy) => " & right & ") " &
+          "(lam(_: unitTy) => false) unitv"
+      return "ifThenElse (" & left & ") " &
+        "(lam(_: unitTy) => true) " &
+        "(lam(_: unitTy) => " & right & ") unitv"
     let prim = case $n[0]
       of "+": "addInt"
       of "-": "subInt"
       of "*": "mulInt"
-      of "and", "or": $n[0]
       else: convFail("eponymBlock: unsupported pure operator '" & $n[0] & "'",
                   n[0], strict)
     prim & " (" & nimExprToEponym(n[1], strict) & ") (" &
