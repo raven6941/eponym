@@ -73,7 +73,6 @@ The host value retains `n` with the typed recursive VExpr node. Direct
 construction, wrapper boundaries, and the bidirectional Value codec validate
 that the child has index `n`. The mapping rejects extra CExpr constructors and
 supports a saturated eliminator with an index-independent mapped atomic
-result and a syntactic method for the `vLogSum` fields. This lets checked code
 consume the CExpr wrapper and call checked VExpr and Vec folds. The focused
 fixture `tests/test_runtime_cexpr_logsum.nim` evaluates the logistic residual
 AST and compares its loss against an independent host calculation. Its
@@ -81,11 +80,13 @@ residual fold returns `Vec Float n`, so generated code checks each
 intermediate vector's length against the corresponding index. Variable
 lookup, data conversion, vector subtraction, and matrix-vector multiply remain
 explicit `bindPostulate` kernels. The softplus traversal and accumulation are
-checked Eponym code; only the stable scalar softplus and floating addition are
-trusted Nim primitives. `runCheckedAstSmall` in the logistic example also
-uses this AST loss during LBFGS; its gradient and optimizer remain trusted
-host code. Other CExpr constructors, proof families, and the full logistic
-optimizer remain outside the mapping.
+checked Eponym code; scalar softplus, floating addition, and the zero seed are
+trusted Nim primitives. Issue #667 proposes checked same-index vector zip,
+but direct code generation currently rejects its length-dependent helper
+callback. `runCheckedAstSmall` in the logistic example also uses this AST loss
+during LBFGS; its gradient and optimizer remain trusted host code. Other CExpr
+constructors, proof families, and the full logistic optimizer remain outside
+the mapping.
 
 ## Host representation and identity
 

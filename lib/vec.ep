@@ -20,6 +20,41 @@ proc vmap {A : Univ} {B : Univ} {n : Nat} (f : A -> B) (xs : Vec A n) : Vec B n 
             (lam(i: Nat) => lam(x: A) => lam(xs2: Vec A i) => lam(ih: Vec B i) => cons B i (f x) ih)
             n xs
 
+# Zip vectors of arbitrary lengths, truncating the result to the shorter
+# input. Generalizing the left induction over the right vector's length keeps
+# each recursive call type-safe without assuming an equality between indices.
+proc vzipWithAny {A: Univ} {B: Univ} {C: Univ}
+    (f: A -> B -> C) {m: Nat} {n: Nat}
+    (xs: Vec A m) (ys: Vec B n): Vec C (natMin m n) =
+  vecElim A
+    (lam(i: Nat) => lam(xs: Vec A i) =>
+      Pi(n: Nat, Vec B n -> Vec C (natMin i n)))
+    (lam(n: Nat) => lam(ys: Vec B n) => nil C)
+    (lam(i: Nat) => lam(x: A) => lam(xs2: Vec A i) =>
+      lam(ih: Pi(n: Nat, Vec B n -> Vec C (natMin i n))) =>
+      lam(n: Nat) => lam(ys: Vec B n) =>
+        vecElim B
+          (lam(j: Nat) => lam(ys2: Vec B j) =>
+            Vec C (natMin (suc i) j))
+          (nil C)
+          (lam(j: Nat) => lam(y: B) => lam(ys2: Vec B j) =>
+            lam(ihY: Vec C (natMin (suc i) j)) =>
+              cons C (natMin i j) (f x y) (ih j ys2))
+          n ys)
+    m xs n ys
+
+proc vcast {A: Univ} {m: Nat} {n: Nat}
+    (p: Eq Nat m n) (xs: Vec A m): Vec A n =
+  eqElim Nat m (lam(i: Nat) => lam(_q: Eq Nat m i) => Vec A i) xs n p
+
+# Same-index zip. The generic worker truncates to the shorter length; the
+# checked equality proof specializes that result back to the shared index.
+proc vzipWith {A: Univ} {B: Univ} {C: Univ} {n: Nat}
+    (f: A -> B -> C) (xs: Vec A n) (ys: Vec B n): Vec C n =
+  eqElim Nat (natMin n n)
+    (lam(i: Nat) => lam(_q: Eq Nat (natMin n n) i) => Vec C i)
+    (vzipWithAny f xs ys) n (natMinSelf n)
+
 proc myid (A : Univ) (x : A) : A = x
 
 # `vmapId`: mapping the identity over a vector is the identity, by induction.

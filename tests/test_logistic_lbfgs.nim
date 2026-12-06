@@ -68,6 +68,23 @@ when isMainModule:
   # `vecElim` definition, and the entry check rejects a wrong length.
   let mapped = logistic.mapWeights(2, @[0.25, -0.75])
   doAssert mapped == @[0.25, -0.75]
+  doAssert logistic.checkedSubtractVectors(3, @[1.0, 2.0, 3.0],
+    @[0.5, 2.5, 1.0]) == @[0.5, -0.5, 2.0]
+  doAssert logistic.checkedSubtractVectors(0, @[], @[]) == @[]
+  var leftLengthRaised = false
+  try:
+    discard logistic.checkedSubtractVectors(3, @[1.0, 2.0],
+      @[0.5, 2.5, 1.0])
+  except ValueError:
+    leftLengthRaised = true
+  doAssert leftLengthRaised
+  var rightLengthRaised = false
+  try:
+    discard logistic.checkedSubtractVectors(3, @[1.0, 2.0, 3.0],
+      @[0.5, 2.5])
+  except ValueError:
+    rightLengthRaised = true
+  doAssert rightLengthRaised
   var raised = false
   try:
     discard logistic.mapWeights(3, @[0.25, -0.75])

@@ -20,7 +20,7 @@ the public issue states and merged work through 2026-12-06.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. Logistic variable lookup, data conversion, vector operations, and scalar softplus, addition, and the zero seed remain trusted host primitives; softplus traversal and accumulation are checked by a Vec fold in PR #664. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; scalar softplus, addition, zero seed, lookup, data conversion, vector subtraction, and matrix multiplication remain trusted host primitives. Issue #667 proposes checked same-index vector zip, but direct code generation is blocked by its length-dependent callback type. LBFGS remains host-driven. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
@@ -41,11 +41,11 @@ needs general artifact, host-adapter, and host-semantics coverage.
    through generated code, including the index-changing `vMatVec` fold. Its
    data conversion, vector subtraction, and matrix multiplication remain
    explicit trusted Nim bindings; scalar softplus, float addition, and the
-   zero seed are host primitives, while the vector traversal and accumulation
-   are checked. Dependent-result eliminators are unsupported, and LBFGS remains
-   host-driven. The next acceptance step
-   should move one remaining computation into the checked/generated path and
-   retain an independent result check.
+   zero seed are host primitives, while softplus traversal and accumulation
+   are checked. The checked same-index zip proposal (#667) exposes a codegen
+   gap for length-dependent callback results. Dependent-result eliminators
+   remain unsupported, and LBFGS remains host-driven. Continue shrinking the
+   remaining host kernels while retaining independent result checks.
 2. **Finish #585's protocol integration.** The server can now record a fully
    checked, client-adopted root and leave the prior root intact on rejection.
    Complete the remaining integration and use the accepted root as the entry

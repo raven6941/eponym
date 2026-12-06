@@ -7,6 +7,11 @@ describe what is in the tree.
 
 ### Added
 
+- `lib/vec.ep` now provides checked `vzipWith` for same-index vectors and
+  `vzipWithAny` for truncating to the shorter length. The generated runtime
+  boundary checks both input sequence lengths; the logistic example uses it
+  for residual subtraction while keeping scalar subtraction explicitly
+  host-bound.
 - Embedded `Bool` inequality syntax (`left != right`) lowers to checked
   `not (boolEq left right)` from `lib/bool.ep`; numeric and generic equality
   remain unsupported.

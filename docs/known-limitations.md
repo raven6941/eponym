@@ -265,10 +265,13 @@ returns `Vec Float n`, with each result checked against its index; variable
 lookup, data conversion, vector operations, and matrix-vector multiplication
 remain explicitly trusted Nim kernels. Softplus traversal and accumulation are
 checked, with stable scalar softplus and floating addition as trusted Nim
-primitives. Additional CExpr constructors,
-proof families, and the complete logistic optimizer/demo still lack a general
-typed representation. The runtime example does not verify the Nim kernels'
-implementations. The target
+primitives and a trusted zero seed. Issue #667 proposes a checked same-index
+`vzipWith`, but its direct runtime path is currently blocked because the
+generic helper requires a length-dependent callback result type outside the
+callable representation fragment. Additional CExpr constructors, proof
+families, and the complete logistic optimizer/demo still lack a general typed
+representation. The runtime example does not verify the remaining Nim
+kernels' implementations. The target
 contract and implementation sequence are in
 [codegen coverage](codegen-coverage.md).
 
