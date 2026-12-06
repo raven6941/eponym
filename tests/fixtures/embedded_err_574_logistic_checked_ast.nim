@@ -27,21 +27,19 @@ proc hostEvalMatVec(matrix: FMat, vector: FVec): FVec =
 proc hostSoftplusSum(values: FVec): float64 =
   for z in values:
     result += (if z > 0: z + ln(1.0 + exp(-z)) else: ln(1.0 + exp(z)))
-proc hostLookupVar(n: int, environment: EvalEnvironment): FVec =
-  if environment.len != n:
-    raise newException(ValueError, "checked variable vector length mismatch")
-  environment
+# The checked Vec result boundary enforces the requested length.
+proc hostLookupVar(environment: EvalEnvironment): FVec = environment
 
 eponymBlock:
   import "runtime_cexpr_logsum.ep"
   postulate(EvalEnv, Univ)
-  postulate(dataToVector, Pi(n: Nat, VectorData[n] -> Vec Float[n]))
+  postulate(dataToVector, Pi(n: Nat, VectorData[n] -> Vec[Float, n]))
   postulate(subVectors, Pi(n: Nat,
-    Vec Float[n] -> Vec Float[n] -> Vec Float[n]))
+    Vec[Float, n] -> Vec[Float, n] -> Vec[Float, n]))
   postulate(evalMatVec, Pi(m: Nat, n: Nat,
-    Mat[m, n] -> Vec Float[n] -> Vec Float[m]))
-  postulate(lookupVar, Pi(n: Nat, EvalEnv -> Vec Float[n]))
-  postulate(softplusSum, Pi(n: Nat, Vec Float[n] -> Float))
+    Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))
+  postulate(lookupVar, Pi(n: Nat, EvalEnv -> Vec[Float, n]))
+  postulate(softplusSum, Pi(n: Nat, Vec[Float, n] -> Float))
   runtimeType(Int, int)
   runtimeType(Nat, int)
   runtimeType(Float, float64)
@@ -51,14 +49,13 @@ eponymBlock:
   runtimeVector(Vec)
   runtimeIndexedNatRecursive(VExpr)
   runtimeCExprLogSum(CExpr, VExpr)
-  bindPostulate(dataToVector, hostDataToVector,
-    VectorData, Vec, Float)
-  bindPostulate(subVectors, hostSubtractVectors,
-    Vec, Float, Vec, Float, Vec, Float)
-  bindPostulate(evalMatVec, hostEvalMatVec,
-    Mat, Vec, Float, Vec, Float)
-  bindPostulate(lookupVar, hostLookupVar, EvalEnv, Vec, Float)
-  bindPostulate(softplusSum, hostSoftplusSum, Vec, Float, Float)
+  # These map each runtime value argument and result; Vec's Float element
+  # type is read from the checked postulate signature.
+  bindPostulate(dataToVector, hostDataToVector, VectorData, Vec)
+  bindPostulate(subVectors, hostSubtractVectors, Vec, Vec, Vec)
+  bindPostulate(evalMatVec, hostEvalMatVec, Mat, Vec, Vec)
+  bindPostulate(lookupVar, hostLookupVar, EvalEnv, Vec)
+  bindPostulate(softplusSum, hostSoftplusSum, Vec, Float)
   requireCompiled()
 
   proc lrTerm(m: Nat, n: Nat, a: Mat[m, n], b: VectorData[m]): CExpr =
@@ -66,7 +63,7 @@ eponymBlock:
   proc executeChecked(m: Nat, n: Nat, a: Mat[m, n],
       b: VectorData[m]): CExpr = lrTerm(m, n, a, b)
   proc evalResidual(n: Nat, environment: EvalEnv,
-      expression: VExpr[n]): Vec Float[n] = vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i]) (lam(i: Nat) => lookupVar(i, environment)) (lam(i: Nat) => lam(values: VectorData[i]) => dataToVector(i, values)) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) => lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) => subVectors(i, leftValue, rightValue)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) => evalMatVec(m, n, matrix, childValue)) n expression
+      expression: VExpr[n]): Vec[Float, n] = vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i]) (lam(i: Nat) => lookupVar(i, environment)) (lam(i: Nat) => lam(values: VectorData[i]) => dataToVector(i, values)) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) => lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) => subVectors(i, leftValue, rightValue)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) => evalMatVec(m, n, matrix, childValue)) n expression
   proc checkedLogisticLoss(environment: EvalEnv,
       expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(rows: Nat) => lam(ast: VExpr[rows]) => softplusSum(rows, evalResidual(rows, environment, ast))) expression
 
@@ -88,6 +85,12 @@ for i, row in matrix:
   for j, x in row: z += x * weights[j]
   hostLoss += (if z > 0: z + ln(1.0 + exp(-z)) else: ln(1.0 + exp(z)))
 doAssert abs(checkedLoss - hostLoss) < 1e-12
+var rejectedWrongEnvironmentLength = false
+try:
+  discard checkedLogisticLoss(@[0.25, -0.5], checked)
+except ValueError:
+  rejectedWrongEnvironmentLength = true
+doAssert rejectedWrongEnvironmentLength
 let ast = runtimeCExprLogSumExpression(checked)
 doAssert runtimeIndexedNatConstructor(ast) == 2
 doAssert runtimeIndexedNatIndex(ast) == 2
