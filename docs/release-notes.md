@@ -33,6 +33,12 @@ describe what is in the tree.
   branchable proof states.
 - Headless agents can rewrite an open goal with a named, checked equality
   proof and select a unique direction and occurrence through the state DAG.
+- A strict, source-pinned verifier checks the reversal v1.1 refinement
+  artifact by composing its checked steps and checking the `revAccNil`
+  projection witness against the same theorem type. It requires a
+  caller-supplied policy digest and reports its Eponym checker identity,
+  allowed assumptions, and complete `.ep` source hashes. This profile does
+  not verify Nim runtime semantics and does not accept general artifacts.
 - Definition hover in VS Code: standalone `.ep` files show the checked type
   and reachable postulates; saved Nim `eponymBlock` definitions show the
   actual generated signature, checks, host trust boundaries, reachable

@@ -1,8 +1,8 @@
 # Proof-preserving refinement as a first-class artifact
 
-Issue #584. Status: schema v1.1 and the strict `.ep` projection emitter are
-landed. The v1 reversal shape remains as a compatibility fixture, while the
-worked example uses the sound nil-specialized Eq chain.
+Issue #584. Status: schema v1.1 and the `.ep` projection emitter are landed.
+Issue #586 adds a strict, source-pinned verifier for the current reversal
+artifact profile. It does not yet accept arbitrary v1.1 artifacts.
 
 ## What a refinement is
 
@@ -84,23 +84,59 @@ format must grow to express, not something to smuggle into a note.
 ### Branching and replay
 
 Branching is free: two steps with the same `parent` are two
-derivations from one prefix. Replay is re-elaboration in order: check
-each node's justification under its cited file, following `parent`
-links from the root. The validator (v1) checks structure and
-references; full replay — re-elaborating each cited proc — is the
-checker's job via the CI matrix, and a replay command that walks the
-artifact and re-checks each cited proc in dependency order is a
-follow-up (it needs the per-proc checking entry point #585 will use).
+derivations from one prefix. The structural validator checks structure
+and references. The agent protocol's `eponym/replay` action re-elaborates
+cited source files, but deliberately reports `sources-checked-unverified`;
+it does not claim that a projection was checked. The strict CLI below is a
+separate reversal-only profile that checks a composed theorem.
 
 ### Projection
 
 `projection` names the final executable term and the proc proving it
 equal to the spec (`revAcc` / `revAccNil`). The v1.1 emitter generates
 one `<step-id>_term` definition and one `<step-id>_eq` certificate per
-step, then emits the final derived term. It imports every file cited by
-a step or justification, but does not import a file merely to re-define
-an emitted proc. Generated terms are elaborated by the normal `.ep`
-checker; the emitter never interprets or weakens proofs.
+step. Generated terms are elaborated by the normal `.ep` checker; the
+emitter never interprets or weakens proofs.
+
+## Strict verification profile: reversal
+
+`tools/verify_refinement_artifact.nim` currently accepts only
+`examples/refinement-reversal.json` under the pinned policy
+`examples/trust-policies/reversal-v1.json`. It composes the two generated
+step certificates into an `Eq` theorem from `reverse A xs` to
+`revAcc A xs (nil A)`. It also checks `revAccNil` in the reverse direction
+against that exact theorem type. Both generated declarations are checked
+by Eponym's ordinary elaboration/kernel path, using the same imported
+definitions the artifact cites.
+
+The policy pins the artifact SHA-256 and the complete five-file `.ep`
+import closure (`calc.ep`, `eq.ep`, `list.ep`, `nat.ep`, and `reverse.ep`).
+It allows the complete reachable postulate set: type formers `Eq` and `List`,
+plus the term-level constructors `cons`, `nil`, and `refl`. The verifier rejects
+an unpinned import or any other reachable postulate.
+The policy's digest must come from a caller-trusted configuration. Do not
+compute it from an untrusted policy file at the time of verification.
+
+```sh
+sha256sum examples/trust-policies/reversal-v1.json
+nim c -r --path:src --path:src/eponym --path:tools \
+  tools/verify_refinement_artifact.nim . \
+  examples/refinement-reversal.json \
+  examples/trust-policies/reversal-v1.json <caller-pinned-policy-sha256>
+```
+
+The JSON result includes artifact, policy, and source hashes; the actual
+reachable assumptions; and the verifier commit and source hashes. Consumers
+must trust the reported Eponym checker/kernel and the caller-pinned policy.
+The verifier establishes the checked `.ep` theorem relative to that trust
+base. It does not verify Nim wrappers, host adapters, or a connection from
+the mathematical specification to host runtime semantics; those remain
+separate trust evidence as described in `docs/spec-validation.md` and
+`docs/trust-model.md`.
+
+Other schemas, speculative or shed nodes, branches, and non-reversal
+artifacts fail closed. General v1.1 replay and policy coverage remain future
+work.
 
 v1 artifacts remain valid under the validator, but cannot be emitted
 because they lack the v1.1 telescope and result type.
@@ -167,7 +203,8 @@ nim c -r tools/emit_refinement_ep.nim examples/refinement-trans.json examples/re
   derivation needs one.
 - No `.ep` surface syntax for refinements; the JSON artifact is the
   artifact, and `.ep` procs are what it cites.
-- No replay command yet (see above).
+- No general DAG replay or universal trust-policy command yet; the strict
+  verifier described above is limited to the pinned reversal profile.
 
 ## Follow-ups
 
@@ -175,7 +212,8 @@ nim c -r tools/emit_refinement_ep.nim examples/refinement-trans.json examples/re
   specification matches intent from a checked derivation, with worked
   reversal and logistic/DCP examples.
 - #585 (agent protocol): what the agent asks for, step by step, when
-  it builds a refinement interactively — including the replay command.
+  it builds a refinement interactively; source-only replay remains explicitly
+  unverified outside the strict reversal profile.
 - Shed-DAG `RefinementStep` node kind; artifact root as a proof-state
   root.
 - Per-step elaboration cost: #591 measures whether interactive

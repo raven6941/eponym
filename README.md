@@ -53,6 +53,11 @@ show a few useful patterns:
 - **Interactive proof development** — explore goals and contexts in the
   editor, then refine, finish, or split a proof into cases. See the
   [shed walkthrough](examples/embedded/sheds_walkthrough.nim).
+- **Proof-preserving refinement** — record a checked derivation as an
+  artifact and verify the current reversal profile against a caller-pinned
+  trust policy. This checks the `.ep` theorem relative to the reported
+  Eponym checker and allowed assumptions; it does not certify the host
+  implementation. See [refinement artifacts](docs/refinement-artifact.md).
 
 Most examples show compile-time checking of Eponym models. The runtime bridge
 generates typed Nim wrappers for the representation fragment documented on

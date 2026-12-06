@@ -364,6 +364,26 @@ declarations *preceding* it in the same block, so moving a `runtimeDerive`
 above the leaf mappings it needs is a compile error naming the leaf, not a
 silent change of meaning.
 
+## Pinned refinement verification
+
+The strict reversal verifier consumes the existing v1.1 artifact and the same
+checked `.ep` definitions it cites. It composes the artifact's checked step
+proofs and kernel-checks the resulting equality alongside the named
+`revAccNil` witness at the identical endpoints. Its policy pins the artifact,
+the full source import closure, and the permitted reachable postulates. The
+caller must supply the policy's trusted SHA-256 digest; the verifier reports
+its commit and source hashes, but the policy digest does not itself authenticate
+the checker binary.
+
+For this profile, the accepted theorem is relative to Eponym's elaborator and
+kernel, the reported checker identity, and the policy's allowed assumptions.
+The profile pins `Eq` and `List` as its reachable type-forming postulates, and
+permits `cons`, `nil`, and `refl` as term-level postulates for the reversal proof. It checks
+no Nim wrapper or host adapter and establishes no correspondence between the
+specification and host runtime semantics. Those remain separate trust
+boundaries. General artifacts and the LSP's source-only replay do not receive
+the strict verifier's result.
+
 ## Summary of the trust boundary
 
 | Checked for you | Your responsibility |

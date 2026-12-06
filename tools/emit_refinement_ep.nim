@@ -5,8 +5,7 @@
 import std/[algorithm, json, os, sequtils, sets, strutils, tables]
 
 proc die(message: string) {.noreturn.} =
-  stderr.writeLine("emit_refinement_ep: " & message)
-  quit(1)
+  raise newException(ValueError, message)
 
 proc required(n: JsonNode, key, where: string): JsonNode =
   if not n.hasKey(key): die(where & ": missing " & key)
@@ -39,12 +38,9 @@ proc app(name: string, args: seq[string]): string =
 proc calcEndpoint(term: string): string =
   if term.contains({' ', '\t', '\n'}): "(" & term & ")" else: term
 
-proc main(): int =
-  if paramCount() != 2:
-    stderr.writeLine("usage: emit_refinement_ep <artifact.json> <out.ep>")
-    return 2
-  let artifactPath = absolutePath(paramStr(1))
-  let outPath = absolutePath(paramStr(2))
+proc emitRefinementEp*(artifactArg, outArg: string): string =
+  let artifactPath = absolutePath(artifactArg)
+  let outPath = absolutePath(outArg)
   var root: JsonNode
   try:
     root = parseJson(readFile(artifactPath))
@@ -59,6 +55,9 @@ proc main(): int =
   var emitted = initHashSet[string]()
   var steps: seq[JsonNode] = @[]
   var imports = initHashSet[string]()
+  for field in ["spec", "projection"]:
+    let source = root.getOrDefault(field).getOrDefault("file").getStr()
+    if source.len > 0: imports.incl(source)
   for node in nodes:
     let kind = stringField(node, "kind", "node")
     let id = stringField(node, "id", "node")
@@ -166,10 +165,26 @@ proc main(): int =
     output.add("")
 
   try:
-    writeFile(outPath, output.join("\n") & "\n")
+    result = output.join("\n") & "\n"
+    writeFile(outPath, result)
   except CatchableError as e:
     die("cannot write " & outPath & ": " & e.msg)
-  echo "OK: emitted " & outPath & " (" & $steps.len & " steps)"
-  return 0
 
-quit(main())
+proc main(): int =
+  if paramCount() != 2:
+    stderr.writeLine("usage: emit_refinement_ep <artifact.json> <out.ep>")
+    return 2
+  try:
+    discard emitRefinementEp(paramStr(1), paramStr(2))
+    let root = parseJson(readFile(paramStr(1)))
+    var count = 0
+    for node in root.getOrDefault("nodes"):
+      if node.getOrDefault("kind").getStr() == "step": inc count
+    echo "OK: emitted " & absolutePath(paramStr(2)) & " (" & $count & " steps)"
+    return 0
+  except CatchableError as e:
+    stderr.writeLine("emit_refinement_ep: " & e.msg)
+    return 1
+
+when isMainModule:
+  quit(main())

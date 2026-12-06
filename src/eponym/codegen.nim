@@ -1023,6 +1023,16 @@ proc reachablePostulateDependenciesWithGraph*(d: ElabDef, globals: Globals,
     result.add(name)
   result.sort()
 
+proc reachableAllPostulateDependenciesWithGraph*(d: ElabDef, globals: Globals,
+    graph: DefinitionDependencyGraph): seq[string] =
+  ## Names of every reachable postulate, including type formers. Trust-policy
+  ## verifiers use this stricter view; compiler boundary reports retain the
+  ## term-only projection above.
+  let via = reachableDependencyPaths(d, graph)
+  for name in via.keys:
+    if name in globals and globals[name].isPostulate: result.add(name)
+  result.sort()
+
 proc reachablePostulateDependencies*(d: ElabDef, globals: Globals,
                                     allDefs: seq[ElabDef]): seq[string] =
   ## Compatibility helper for a one-off query such as standalone `.ep` hover.

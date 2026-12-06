@@ -118,6 +118,22 @@ implementation of the general objective.
 
 ## Requirements for the #586 acceptance policy
 
+The first strict implementation is deliberately narrow: the reversal v1.1
+artifact can be verified with `tools/verify_refinement_artifact.nim` and
+`examples/trust-policies/reversal-v1.json`. The verifier checks the exact
+artifact and five-file `.ep` import-closure hashes, composes the checked step
+certificates into the declared equality, checks `revAccNil` at the same
+endpoints, and rejects reachable postulates outside the caller-pinned policy.
+Its result records the verifier commit/source identities and actual
+assumptions. It does not independently authenticate the verifier build; the
+consumer must trust the checker/kernel identity and the policy digest they
+supplied. This profile says nothing about the Nim host implementation.
+
+It does not yet support arbitrary refinements, branches, open steps, or the
+logistic/DCP example. `eponym/replay` continues to report source-only replay
+as unverified. General acceptance policy, host adapters, and
+semantics-connected evidence remain follow-up work.
+
 For both examples, an independent verifier should receive enough information
 to reproduce the verdict without producer-local state:
 
