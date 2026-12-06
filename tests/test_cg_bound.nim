@@ -1,7 +1,11 @@
 ## CG-as-Bayesian-inference proof smoke test for #569, Phase 3.
-## (A) is Corollary 2.4 at M = 1.  (B) is Lemma 3.2 at M = 2 only.
-## (B) takes two named hypotheses: conjugacy (c1^T y2 = 0, gramOffDiag)
-## and cross-symmetry (d1^T y2 = d2^T y1, crossSym); lemmaB is
+## References: Hennig, "Probabilistic Interpretation of Linear Solvers",
+## SIAM J. Optim. 25(1):234-260 (2015), DOI 10.1137/140955501.
+## (A) Corollary 2.4: one Dennis secant update equals the Gaussian
+## posterior mean (M = 1). (B) Lemma 3.2: repeated rank-2 updates equal
+## the exact posterior mean under conjugacy; this test checks M = 2 only.
+## The (B) proof assumes conjugacy (c1^T y2 = 0, gramOffDiag) and
+## cross-symmetry (d1^T y2 = d2^T y1, crossSym); lemmaB proves
 ## sequential2 = batch2, assembled from lemmaA31/lemmaA32, distribU1/U2,
 ## single/double scalar bridges, and the regroup procs.
 ## The 4.14 object checked below is a variance identity, not a bound.
@@ -477,6 +481,7 @@ eponymBlock:
       matVecH1Expand(n,H,W,s1,y1,s2,y2),
       matVecH1Clean(n,H,W,s1,y1,s2,y2,h))
 
+  # Orthogonality keeps the second residual's y2 component unchanged after step 1.
   proc lemmaA31(n: Nat, H: Mat[n,n], W: Mat[n,n], s1: Vec[Float,n], y1: Vec[Float,n],
       s2: Vec[Float,n], y2: Vec[Float,n],
       h: Eq[Float,dot(n,matVec(n,W,y1),y2),zeroF]):
@@ -861,6 +866,7 @@ eponymBlock:
       distribU2a(n,H,W,s1,y1,s2,y2),
       distribU2b(n,H,W,s1,y1,s2,y2))
 
+  # Express each single-step correction as symmetric rank-one terms.
   proc single1(n: Nat, H: Mat[n,n], W: Mat[n,n], s1: Vec[Float,n], y1: Vec[Float,n],
       s2: Vec[Float,n], y2: Vec[Float,n]):
       Eq[Mat[n,n], matAdd(n,term1(n,H,W,s1,y1),term2(n,H,W,s1,y1)),
@@ -1052,6 +1058,7 @@ eponymBlock:
         dot(n,matVec(n,W,y2),y2), dot(n,y2,matVec(n,W,y2)),
         dotSym(n,matVec(n,W,y2),y2)))
 
+  # Expand the sequential update before simplifying its second residual.
   proc expandSeq2(n: Nat, H: Mat[n,n], W: Mat[n,n], s1: Vec[Float,n], y1: Vec[Float,n],
       s2: Vec[Float,n], y2: Vec[Float,n]):
       Eq[Mat[n,n], sequential2(n,H,W,s1,y1,s2,y2),
@@ -1358,6 +1365,7 @@ eponymBlock:
         mulF(dot(n,matVec(n,W,y2),y2),dot(n,matVec(n,W,y2),y2))),
         outer(n,matVec(n,W,y2),matVec(n,W,y2))))))
 
+  # Regroup the expansion into the same rank-one products used by batch2.
   proc regroupUVa(n: Nat, H: Mat[n,n], W: Mat[n,n], s1: Vec[Float,n], y1: Vec[Float,n],
       s2: Vec[Float,n], y2: Vec[Float,n]):
       Eq[Mat[n,n],
@@ -2365,6 +2373,7 @@ eponymBlock:
       calc2[Mat[n,n]](matAdd(n,matSub(n,matAdd(n,H,scalMat(n,recipF(dot(n,y1,matVec(n,W,y1))),matAdd(n,outer(n,resid(n,H,s1,y1),matVec(n,W,y1)),outer(n,matVec(n,W,y1),resid(n,H,s1,y1))))),scalMat(n,divF(dot(n,resid(n,H,s1,y1),y1),mulF(dot(n,y1,matVec(n,W,y1)),dot(n,y1,matVec(n,W,y1)))),outer(n,matVec(n,W,y1),matVec(n,W,y1)))),matSub(n,scalMat(n,recipF(dot(n,y2,matVec(n,W,y2))),matAdd(n,outer(n,resid(n,H,s2,y2),matVec(n,W,y2)),outer(n,matVec(n,W,y2),resid(n,H,s2,y2)))),matAdd(n,scalMat(n,divF(dot(n,resid(n,H,s1,y1),y2),mulF(dot(n,y1,matVec(n,W,y1)),dot(n,y2,matVec(n,W,y2)))),outer(n,matVec(n,W,y1),matVec(n,W,y2))),matAdd(n,scalMat(n,divF(dot(n,resid(n,H,s2,y2),y1),mulF(dot(n,y2,matVec(n,W,y2)),dot(n,y1,matVec(n,W,y1)))),outer(n,matVec(n,W,y2),matVec(n,W,y1))),scalMat(n,divF(dot(n,resid(n,H,s2,y2),y2),mulF(dot(n,y2,matVec(n,W,y2)),dot(n,y2,matVec(n,W,y2)))),outer(n,matVec(n,W,y2),matVec(n,W,y2))))))), matSub(n,matAdd(n,matAdd(n,H,scalMat(n,recipF(dot(n,y1,matVec(n,W,y1))),matAdd(n,outer(n,resid(n,H,s1,y1),matVec(n,W,y1)),outer(n,matVec(n,W,y1),resid(n,H,s1,y1))))),scalMat(n,recipF(dot(n,y2,matVec(n,W,y2))),matAdd(n,outer(n,resid(n,H,s2,y2),matVec(n,W,y2)),outer(n,matVec(n,W,y2),resid(n,H,s2,y2))))),matAdd(n,scalMat(n,divF(dot(n,resid(n,H,s1,y1),y1),mulF(dot(n,y1,matVec(n,W,y1)),dot(n,y1,matVec(n,W,y1)))),outer(n,matVec(n,W,y1),matVec(n,W,y1))),matAdd(n,scalMat(n,divF(dot(n,resid(n,H,s1,y1),y2),mulF(dot(n,y1,matVec(n,W,y1)),dot(n,y2,matVec(n,W,y2)))),outer(n,matVec(n,W,y1),matVec(n,W,y2))),matAdd(n,scalMat(n,divF(dot(n,resid(n,H,s2,y2),y1),mulF(dot(n,y2,matVec(n,W,y2)),dot(n,y1,matVec(n,W,y1)))),outer(n,matVec(n,W,y2),matVec(n,W,y1))),scalMat(n,divF(dot(n,resid(n,H,s2,y2),y2),mulF(dot(n,y2,matVec(n,W,y2)),dot(n,y2,matVec(n,W,y2)))),outer(n,matVec(n,W,y2),matVec(n,W,y2))))))), matAdd(n,H,matSub(n,matAdd(n,scalMat(n,recipF(dot(n,y1,matVec(n,W,y1))),matAdd(n,outer(n,resid(n,H,s1,y1),matVec(n,W,y1)),outer(n,matVec(n,W,y1),resid(n,H,s1,y1)))),scalMat(n,recipF(dot(n,y2,matVec(n,W,y2))),matAdd(n,outer(n,resid(n,H,s2,y2),matVec(n,W,y2)),outer(n,matVec(n,W,y2),resid(n,H,s2,y2))))),matAdd(n,matAdd(n,scalMat(n,divF(dot(n,resid(n,H,s1,y1),y1),mulF(dot(n,y1,matVec(n,W,y1)),dot(n,y1,matVec(n,W,y1)))),outer(n,matVec(n,W,y1),matVec(n,W,y1))),scalMat(n,divF(dot(n,resid(n,H,s1,y1),y2),mulF(dot(n,y1,matVec(n,W,y1)),dot(n,y2,matVec(n,W,y2)))),outer(n,matVec(n,W,y1),matVec(n,W,y2)))),matAdd(n,scalMat(n,divF(dot(n,resid(n,H,s2,y2),y1),mulF(dot(n,y2,matVec(n,W,y2)),dot(n,y1,matVec(n,W,y1)))),outer(n,matVec(n,W,y2),matVec(n,W,y1))),scalMat(n,divF(dot(n,resid(n,H,s2,y2),y2),mulF(dot(n,y2,matVec(n,W,y2)),dot(n,y2,matVec(n,W,y2)))),outer(n,matVec(n,W,y2),matVec(n,W,y2))))))),
         regroupOuter2a(n,H,W,s1,y1,s2,y2), regroupOuter2b(n,H,W,s1,y1,s2,y2)))
 
+  # Reduce sequential2 to batch-shaped terms using orthogonality alone.
   proc lemmaBa(n: Nat, H: Mat[n,n], W: Mat[n,n], s1: Vec[Float,n], y1: Vec[Float,n],
       s2: Vec[Float,n], y2: Vec[Float,n],
       h: Eq[Float,dot(n,matVec(n,W,y1),y2),zeroF]):
@@ -2380,6 +2389,7 @@ eponymBlock:
       distribSeq2(n,H,W,s1,y1,s2,y2),
       expandH1(n,H,W,s1,y1,s2,y2))
 
+  # Cross-symmetry identifies the remaining mixed terms and closes sequential2 = batch2.
   proc lemmaB(n: Nat, H: Mat[n,n], W: Mat[n,n], s1: Vec[Float,n], y1: Vec[Float,n],
       s2: Vec[Float,n], y2: Vec[Float,n],
       h: Eq[Float,dot(n,matVec(n,W,y1),y2),zeroF],
