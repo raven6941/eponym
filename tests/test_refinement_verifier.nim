@@ -55,8 +55,9 @@ check(positive.report["assumptions"].len == 5 and
 check(positive.report["sourceHashes"].len == 5,
   "result includes the complete five-file Eponym import closure")
 check(positive.report["checker"]["commit"].getStr().len == 40 and
-      positive.report["checker"]["kernelSha256"].getStr().len == 64,
-  "result identifies the checker commit and kernel source hash")
+      positive.report["checker"]["kernelSha256"].getStr().len == 64 and
+      positive.report["checker"]["codegenSha256"].getStr().len == 64,
+  "result identifies the checker commit, kernel, and codegen source hashes")
 check(positive.report["runtimeSemantics"].getStr().contains("not-verified"),
   "kernel theorem result keeps host runtime semantics outside the claim")
 

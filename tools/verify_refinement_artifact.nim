@@ -61,6 +61,7 @@ proc checkerIdentity(): JsonNode =
     "verifierSha256": sha256Hex(readFile(checkerRoot / "tools/verify_refinement_artifact.nim")),
     "emitterSha256": sha256Hex(readFile(checkerRoot / "tools/emit_refinement_ep.nim")),
     "elabSha256": sha256Hex(readFile(checkerRoot / "src/eponym/elab.nim")),
+    "codegenSha256": sha256Hex(readFile(checkerRoot / "src/eponym/codegen.nim")),
     "kernelSha256": sha256Hex(readFile(checkerRoot / "src/eponym/eponym_init.nim")),
     "nimVersion": NimVersion
   }
