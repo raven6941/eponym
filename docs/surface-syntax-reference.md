@@ -56,7 +56,8 @@ Eponym source, then the Eponym parser and checker decide their meaning.
 | `cons[A, n](x, xs)`, `Vec[A, n]` | Square brackets supply explicit Eponym parameters; parentheses supply term arguments. Recognized call-style explicit applications are rejected with a migration diagnostic. |
 | `let x = term` in a definition body | Eponym local binding; one or more lets may precede the final term |
 | `left + right`, `left - right`, `left * right`, `-value` | Lowered to checked Eponym `Int` primitives; the Eponym checker enforces operand types |
-| `if condition: yes elif other: maybe else: no` | Pure conditional chain lowered to nested `ifThenElse` calls from `lib/bool.ep`; import that file, use `Bool` conditions, and provide one expression per branch |
+| `not flag`, `left and right`, `left or right` | Checked `Bool` operations; `and`/`or` lower through thunked conditionals so Nim's short-circuit branch selection is preserved |
+| `if condition: yes elif other: maybe else: no` | Pure conditional chain lowered to thunked `ifThenElse` calls from `lib/bool.ep`; import that file, use `Bool` conditions, and provide one expression per branch |
 | `addInt(x, y)`, `suc(n)`, `f x`, `lam(x: T) => body` | Eponym applications and lambda forms, translated by the macro |
 | `import "nat.ep"` | Eponym module import; relative to the source file first, then the installed package prelude. Absolute paths select an explicit file. |
 | `bindPostulate(operation, nimProc)` | Explicit runtime binding; supported shapes are listed in [known limitations](known-limitations.md) |
@@ -74,9 +75,10 @@ Eponym source, then the Eponym parser and checker decide their meaning.
 Put ordinary computation, IO, control flow, and Nim library calls outside
 the block. Call the generated wrappers from Nim, and pass values across the
 wrapper boundary using the supported runtime types. See the
-[tutorial](tutorial.md) for a complete example. This is the current
-boundary; a planned experiment may add a small *pure* expression subset
-whose forms translate to checked Eponym terms rather than running as Nim.
+[tutorial](tutorial.md) for a complete example. The accepted pure expression
+subset is intentionally small; its current scope and trusted overflow/host-
+effect boundaries are recorded in
+[`pure-nim-subset-experiment.md`](pure-nim-subset-experiment.md).
 
 When a checked definition returns a Pi-valued function, its Nim wrapper can
 return a `{.closure.}` that captures the definition's supplied arguments. This

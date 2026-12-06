@@ -1,13 +1,21 @@
-## Embedded Nim conditionals evaluate only the selected Eponym branch.
+## Embedded Nim conditionals and Boolean operators preserve branch selection.
 
 import falsify
 import eponym_mac
+import eponym_embed
 import std/options
 var branchCalls = 0
+var branchBoolResult = true
 
 proc countBranch(value: int): int =
   inc branchCalls
   value
+
+proc countBoolBranch(args: seq[RuntimeValue],
+                     globals: RuntimeGlobals): RuntimeValue =
+  discard args
+  inc branchCalls
+  boolToValue(branchBoolResult, globals)
 
 eponymRuntimeBridgeTestBlock:
   import "../lib/bool.ep"
@@ -18,6 +26,8 @@ eponymRuntimeBridgeTestBlock:
   runtimeList(List)
   postulate(countBranchPostulate, Int -> Int)
   bindPostulate(countBranchPostulate, countBranch)
+  postulate(countBoolBranchPostulate, unitTy -> Bool)
+  bindPostulateValue(countBoolBranchPostulate, countBoolBranch)
   proc chooseTrue(): Int =
     if true: countBranchPostulate(10) else: countBranchPostulate(20)
   proc chooseFalse(): Int =
@@ -41,6 +51,14 @@ eponymRuntimeBridgeTestBlock:
       lam(item: Int) => lam(tail: List[Int]) => lam(ih: Int) => ih,
       values)
   proc addOne(value: Int): Int = value + 1
+  proc shortCircuitAnd(): Int =
+    if false and countBoolBranchPostulate(unitv): addInt 0 1 else: addInt 0 0
+  proc shortCircuitOr(): Int =
+    if true or countBoolBranchPostulate(unitv): addInt 0 1 else: addInt 0 0
+  proc evaluatesAndRhs(): Int =
+    if true and countBoolBranchPostulate(unitv): addInt 0 1 else: addInt 0 0
+  proc evaluatesOrRhs(): Int =
+    if false or countBoolBranchPostulate(unitv): addInt 0 1 else: addInt 0 0
 
 var rng = initRng(0x1F1F)
 let cases = forAll(
@@ -60,6 +78,18 @@ let intCases = forAll(
   "embedded Int addition accepts literal one", rng, 200,
   proc(r: var Rng): int = r.genInt(-1_000_000, 1_000_000),
   proc(value: int): bool = addOne(value) == value + 1)
+branchCalls = 0
+let andResult = shortCircuitAnd()
+let andShortCircuits = andResult == 0 and branchCalls == 0
+branchCalls = 0
+let orResult = shortCircuitOr()
+let orShortCircuits = orResult == 1 and branchCalls == 0
+branchCalls = 0
+let andRhsResult = evaluatesAndRhs()
+let andEvaluatesRhs = andRhsResult == 1 and branchCalls == 1
+branchCalls = 0
+let orRhsResult = evaluatesOrRhs()
+let orEvaluatesRhs = orRhsResult == 1 and branchCalls == 1
 let linearBranchCases = forAll(
   "linear value used once in either conditional branch", rng, 200,
   proc(r: var Rng): tuple[flag: bool, value: int] =
@@ -97,8 +127,10 @@ let emptyChainWorks = chooseChainLinear(newSeq[int](0), 31) == 31 and
 branchCalls = 0
 let recursiveChainWorks = chooseChainLinear(@[2, 3, 5, 7], 37) == 37 and
   branchCalls == 1
-if not cases or not intCases or not linearBranchCases or not payloadBranchCases or
+if not cases or not intCases or not andShortCircuits or not orShortCircuits or
+    not andEvaluatesRhs or not orEvaluatesRhs or
+    not linearBranchCases or not payloadBranchCases or
     not strictNilCaseCases or not noneCaseWorks or not someCaseWorks or
     not emptyChainWorks or not recursiveChainWorks:
   quit(1)
-echo "test_embedded_if_effects: conditional and Int literal properties passed"
+echo "test_embedded_if_effects: conditional, Boolean short-circuit, and Int literal properties passed"

@@ -56,6 +56,12 @@ describe what is in the tree.
   and maps to Nim `bool`. Rename a custom Eponym type that used the
   name `Bool` to avoid the new interpretation.
 
+### Fixed
+
+- `and` and `or` inside `eponymBlock` now preserve Nim short-circuit behavior.
+  The unselected right operand is not evaluated, including when it contains a
+  bound host postulate.
+
 ### Known limitations
 
 `runtimeIndexedNat(F)` now supports `F : Nat -> Univ` with
