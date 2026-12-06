@@ -1770,6 +1770,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var recursiveVarName = ""
       var recursiveDataName = ""
       var recursiveMinusName = ""
+      var recursiveMatVecName = ""
+      var recursiveHasMatVec = false
       if isIndexedNatRecursive:
         if name notin checkedGlobals:
           error("runtimeIndexedNatRecursive family '" & name &
@@ -1780,6 +1782,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           recursiveVarName = shape.varConstructorName
           recursiveDataName = shape.dataConstructorName
           recursiveMinusName = shape.minusConstructorName
+          recursiveMatVecName = shape.matVecConstructorName
+          recursiveHasMatVec = recursiveMatVecName.len > 0
           indexedNatHasVectorDataPayload = true
           if "VectorData" notin checkedGlobals or
               checkedGlobals["VectorData"].tm.refId notin reps or
@@ -1797,6 +1801,23 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             when not (`mappedFVecType` is seq[float64]):
               {.error: "runtimeIndexedNatRecursive requires a " &
                 "seq[float64]-compatible FVec mapping".})
+          if recursiveHasMatVec:
+            if "Mat" notin checkedGlobals or
+                checkedGlobals["Mat"].tm.refId notin reps or
+                reps[checkedGlobals["Mat"].tm.refId].isRuntimeCodec or
+                reps[checkedGlobals["Mat"].tm.refId].isRuntimeVector or
+                reps[checkedGlobals["Mat"].tm.refId].isRuntimeList or
+                reps[checkedGlobals["Mat"].tm.refId].isRuntimeOption or
+                reps[checkedGlobals["Mat"].tm.refId].isRuntimeVariant or
+                reps[checkedGlobals["Mat"].tm.refId].isRuntimeIndexedNat:
+              error("runtimeIndexedNatRecursive Mat-vector constructor " &
+                "requires runtimeType(Mat, FMat) first", st)
+            let mappedMatType = copyNimTree(
+              reps[checkedGlobals["Mat"].tm.refId].nimType)
+            emitted.add(quote do:
+              when not (`mappedMatType` is seq[seq[float64]]):
+                {.error: "runtimeIndexedNatRecursive Mat-vector constructor " &
+                  "requires FMat compatible with seq[seq[float64]]".})
         except ValueError as e:
           error("runtimeIndexedNatRecursive(" & name & "): " & e.msg, st)
         let definingSource = if checkedGlobals[name].loc.source.len > 0:
@@ -1871,6 +1892,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         runtimeIndexedNatRecursiveVarName: recursiveVarName,
         runtimeIndexedNatRecursiveDataName: recursiveDataName,
         runtimeIndexedNatRecursiveMinusName: recursiveMinusName,
+        runtimeIndexedNatRecursiveMatVecName: recursiveMatVecName,
+        runtimeIndexedNatRecursiveHasMatVec: recursiveHasMatVec,
         isRuntimeCodec: isCodec,
         isGenericTypeWitnessable: genericTypeWitnessable,
         encoder: if isCodec: st[3] else: nil,
@@ -2513,6 +2536,42 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
     if expected.isNil: return nil
     return newCall(bindSym"validateRuntimeIndexedNatValue", value, expected)
   nil
+
+proc runtimeIndexedNatMatrixArgsAst(n: NimNode,
+    familyName: string): seq[NimNode] =
+  if n.kind == nnkBracketExpr and n.len >= 2 and
+      n[0].kind in {nnkIdent, nnkSym} and $n[0] == familyName:
+    for i in 1 ..< n.len: result.add(n[i])
+    return
+  if n.kind notin {nnkCall, nnkCommand, nnkObjConstr}:
+    return
+  var head = n
+  while head.kind in {nnkCall, nnkCommand, nnkObjConstr} and head.len >= 2:
+    result.add(head[^1])
+    head = head[0]
+  if head.kind notin {nnkIdent, nnkSym} or $head != familyName:
+    return @[]
+  result.reverse()
+
+proc runtimeIndexedNatMatrixGuardExpr(eponymType, value: NimNode,
+    mappings: seq[HostRuntimeType],
+    overrides: seq[tuple[name: string, value: NimNode]]): NimNode =
+  let head = runtimeTypeHead(eponymType)
+  if head.isNil or head.kind notin {nnkIdent, nnkSym} or $head != "Mat":
+    return nil
+  var mapped = false
+  for mapping in mappings:
+    if mapping.isRuntimeIndexedNatRecursive and
+        mapping.runtimeIndexedNatRecursiveHasMatVec:
+      mapped = true
+      break
+  if not mapped: return nil
+  let indices = runtimeIndexedNatMatrixArgsAst(eponymType, "Mat")
+  if indices.len != 2: return nil
+  let rows = runtimeNatIndexExpr(indices[0], overrides)
+  let cols = runtimeNatIndexExpr(indices[1], overrides)
+  if rows.isNil or cols.isNil: return nil
+  newCall(bindSym"validateRuntimeMatrixDimensions", value, rows, cols)
 
 proc runtimeVectorDataGuardExpr(eponymType, value: NimNode,
     mappings: seq[HostRuntimeType],
@@ -3306,6 +3365,47 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
   elif scalarCodec == "bool":
     if toValue: return newCall(bindSym"boolToValue", value, globals)
     return newCall(bindSym"valueToBool", value, globals)
+  # The opaque Mat mapping selects a host carrier only. The recursive codec
+  # separately validates both indices and nested sequence dimensions.
+  if not typeHead.isNil and typeHead.kind in {nnkIdent, nnkSym} and
+      $typeHead == "Mat":
+    var indexedMatPayload = false
+    for familyMapping in mappings:
+      if familyMapping.isRuntimeIndexedNatRecursive and
+          familyMapping.runtimeIndexedNatRecursiveHasMatVec:
+        indexedMatPayload = true
+        break
+    if indexedMatPayload:
+      for mapping in mappings:
+        if mapping.eponymName != "Mat" or mapping.isRuntimeCodec or
+            mapping.isRuntimeVector or mapping.isRuntimeList or
+            mapping.isRuntimeOption or mapping.isRuntimeVariant or
+            mapping.isRuntimeIndexedNat:
+          continue
+        let indices = runtimeIndexedNatMatrixArgsAst(eponymType, "Mat")
+        if indices.len != 2: return nil
+        let rows = runtimeNatIndexExpr(indices[0], indexOverrides)
+        let cols = runtimeNatIndexExpr(indices[1], indexOverrides)
+        if rows.isNil or cols.isNil: return nil
+        let representedType = runtimeTypeValueExpr(eponymType, globals,
+          indexOverrides)
+        if representedType.isNil: return nil
+        if toValue:
+          let checkDimensions = newCall(bindSym"validateRuntimeMatrixDimensions",
+            value, rows, cols)
+          let encoded = newCall(bindSym"toHostValueWithType", value,
+            representedType)
+          return newTree(nnkBlockExpr, newEmptyNode(),
+            newStmtList(checkDimensions, encoded))
+        let decoded = newCall(newTree(nnkBracketExpr, bindSym"valueToHost",
+          copyNimTree(mapping.nimType)), value)
+        let checked = newCall(bindSym"validateRuntimeValueAgainstType", value,
+          representedType, globals)
+        let decodedSym = genSym(nskLet, "runtimeMat")
+        let checkDimensions = newCall(bindSym"validateRuntimeMatrixDimensions",
+          decodedSym, rows, cols)
+        return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(checked,
+          newLetStmt(decodedSym, decoded), checkDimensions, decodedSym))
   # `VectorData[n]` is an opaque host-mapped family in the logistic example.
   # Its indexed-family codec supplies the full type witness and separately
   # checks that the FVec length equals n; this branch lets typed wrappers
@@ -4502,6 +4602,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           argSym, codecMappings, wrapperIndexOverrides)
         if not vectorDataGuard.isNil:
           reprStatements.add(vectorDataGuard)
+        let matrixGuard = runtimeIndexedNatMatrixGuardExpr(argEponymTypes[i],
+          argSym, codecMappings, wrapperIndexOverrides)
+        if not matrixGuard.isNil: reprStatements.add(matrixGuard)
       let reprResult = genSym(nskLet, "checkedIndexedResult")
       reprStatements.add(newLetStmt(reprResult, reprCall))
       let resultGuard = runtimeIndexedNatGuardExpr(params[0], reprResult,
@@ -4511,6 +4614,10 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         reprResult, codecMappings, wrapperIndexOverrides)
       if not vectorDataResultGuard.isNil:
         reprStatements.add(vectorDataResultGuard)
+      let matrixResultGuard = runtimeIndexedNatMatrixGuardExpr(params[0],
+        reprResult, codecMappings, wrapperIndexOverrides)
+      if not matrixResultGuard.isNil:
+        reprStatements.add(matrixResultGuard)
       reprStatements.add(reprResult)
       var guardedReprBody = newTree(nnkBlockExpr, newEmptyNode(),
         reprStatements)
@@ -5845,7 +5952,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           validateRuntimeIndexedNatRecursiveShape(checkedGlobals,
             mapping.eponymName, mapping.runtimeIndexedNatRecursiveVarName,
             mapping.runtimeIndexedNatRecursiveDataName,
-            mapping.runtimeIndexedNatRecursiveMinusName)
+            mapping.runtimeIndexedNatRecursiveMinusName,
+            mapping.runtimeIndexedNatRecursiveMatVecName)
         else:
           validateRuntimeIndexedNatShape(checkedGlobals, mapping.eponymName,
             mapping.runtimeConstructorName,

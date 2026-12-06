@@ -94,14 +94,15 @@ distinct cases:
   `VExpr[n]` still needs typed payload codecs and broader eliminator lowering.
   `RuntimeVariant` continues to provide the checked Value boundary, but not
   direct repr codegen.
-- **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts exactly
-  three same-index constructors, in declaration order: a nullary `F[n]`
-  constructor, `F[n]` with one `VectorData[n]` payload, and `F[n]` with two
-  recursive `F[n]` children. It generates a typed recursive host node and
-  direct constructor code plus wrapper and Value-codec index/length checks.
-  It intentionally rejects extra constructors and does not lower eliminators;
-  it therefore does not represent the full logistic AST, including its
-  index-changing `vMatVec` or unindexed `CExpr` family.
+- **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
+  same-index constructors, optionally followed by an index-changing
+  matrix-vector constructor: a nullary `F[n]`, `F[n]` with one
+  `VectorData[n]` payload, and `F[n]` with two recursive `F[n]` children.
+  Optional `vMatVec(m,n,Mat[m,n],F[n]):F[m]` requires a Mat mapping
+  compatible with `seq[seq[float64]]`; codecs check rows=m and every row
+  length=n. The opaque `runtimeType(Mat,FMat)` mapping alone does not establish
+  shape. Other constructors, eliminators, and unindexed `CExpr` remain
+  unsupported.
 
 ## Boundary costs and trust
 

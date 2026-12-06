@@ -3965,9 +3965,20 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         return newCall(initProc, newLit(2),
           newCall(bindSym"natIndexAdd", index, newLit(0)),
           emptyPayload, left, right)
+      if m.runtimeIndexedNatRecursiveHasMatVec and
+          r.name == m.runtimeIndexedNatRecursiveMatVecName and
+          appArgs.len == 4:
+        let outputIndex = cgRepr(ctx, appArgs[0], env)
+        let inputIndex = cgRepr(ctx, appArgs[1], env)
+        let matrix = cgRepr(ctx, appArgs[2], env)
+        let child = cgRepr(ctx, appArgs[3], env)
+        return newCall(initProc, newLit(3),
+          newCall(bindSym"natIndexAdd", outputIndex, newLit(0)),
+          newCall(bindSym"natIndexAdd", inputIndex, newLit(0)),
+          emptyPayload, matrix, child, nilNode)
       raise newException(CgUnsupported,
         "runtimeIndexedNatRecursive constructor '" & r.name &
-        "' is outside the supported vVar/vData/vMinus slice")
+        "' is outside the supported vVar/vData/vMinus/vMatVec slice")
     let initProcSym = if m.runtimeIndexedNatHasVecPayload:
       bindSym"initRuntimeIndexedNatVecVariant"
     else:

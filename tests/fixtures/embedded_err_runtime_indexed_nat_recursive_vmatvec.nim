@@ -1,9 +1,11 @@
 import eponym_mac
+type FVec = seq[float64]
 
 eponymBlock:
   import "../../lib/nat.ep"
   postulate(VectorData, Nat -> Univ)
   postulate(Mat, Nat -> Nat -> Univ)
+  runtimeType(VectorData, FVec)
   data(VExpr, Nat -> Univ):
     proc vVar(n: Nat): VExpr[n]
     proc vData(n: Nat, values: VectorData[n]): VExpr[n]

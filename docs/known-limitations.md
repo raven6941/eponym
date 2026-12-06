@@ -241,15 +241,14 @@ saturated eliminators check them. Eliminators require a syntactic method lambda
 for the dynamic case and a supported atomic, index-independent result. Other
 constructors, parameters, payload types, multiple or recursive fields,
 computed indices, and indexed results remain unsupported.
-`runtimeIndexedNatRecursive(F)` adds an opt-in exact three-constructor shape:
-a nullary `F[n]`, `F[n]` with one `VectorData[n]`, and `F[n]` with two
-recursive `F[n]` children. Its typed node, wrappers, and Value codec retain
-and validate the Nat index and vector length. It requires those three
-constructors in declaration order, supports construction and conversion but
-not eliminator lowering, and rejects extra constructors. Thus it does not map
-the full logistic `VExpr` family: `vMatVec` changes the result index from its
-input index and carries an opaque matrix, while `CExpr` is unindexed and
-recursive.
+`runtimeIndexedNatRecursive(F)` supports three constructors: a nullary `F[n]`,
+`F[n]` with one `VectorData[n]`, and `F[n]` with two recursive `F[n]`
+children. Its typed node, wrappers, and Value codec retain
+and validate the Nat index and vector length. The optional `vMatVec(m,n,Mat[m,n],VExpr[n]):VExpr[m]` requires `runtimeType(Mat,FMat)`
+with FMat compatible with nested `seq[seq[float64]]`; construction and Value
+conversion verify rows=m and row lengths=n. The opaque mapping alone does not
+prove shape. Other constructors and unindexed recursive `CExpr` remain
+unsupported, as does eliminator lowering.
 Transparent indexed user data families such as the logistic `VExpr[n]`/`CExpr`
 AST still do not have a general typed direct representation. A mapped opaque postulate
 plus typed host adapters can build a Nim AST directly, but that trusted route
