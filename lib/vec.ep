@@ -45,13 +45,15 @@ proc vzipWithAny {A: Univ} {B: Univ} {C: Univ}
 
 proc vcast {A: Univ} {m: Nat} {n: Nat}
     (p: Eq Nat m n) (xs: Vec A m): Vec A n =
-  eqElim Nat m (lam(i: Nat) => Vec A i) xs n p
+  eqElim Nat m (lam(i: Nat) => lam(_q: Eq Nat m i) => Vec A i) xs n p
 
 # Same-index zip. The generic worker truncates to the shorter length; the
 # checked equality proof specializes that result back to the shared index.
 proc vzipWith {A: Univ} {B: Univ} {C: Univ} {n: Nat}
     (f: A -> B -> C) (xs: Vec A n) (ys: Vec B n): Vec C n =
-  vcast C (natMinSelf n) (vzipWithAny f xs ys)
+  eqElim Nat (natMin n n)
+    (lam(i: Nat) => lam(_q: Eq Nat (natMin n n) i) => Vec C i)
+    (vzipWithAny f xs ys) n (natMinSelf n)
 
 proc myid (A : Univ) (x : A) : A = x
 

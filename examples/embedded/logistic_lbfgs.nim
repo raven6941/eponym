@@ -77,8 +77,7 @@ eponymBlock:
   postulate(EvalEnv, Univ)
   postulate(Int, Univ)
   postulate(Float, Univ)
-  postulate(floatSub, Pi(Float, Float -> Float))
-  postulate(floatSub, Pi(Float, Float -> Float))
+  postulate(floatSub, Float -> Float -> Float)
   postulate(Mat, Nat -> Nat -> Univ)
   postulate(VectorData, Nat -> Univ)
 
