@@ -11,7 +11,7 @@ states and merged work through 2026-12-06.
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifacts and v1.1 projection emitter landed in PRs #607 and #610. |
 | #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, and an in-memory accepted-root commit (#644). Broader protocol integration remains open. |
-| #586 | Open | Strict reversal verification and an explicit spec hash matched to the source-closure pin landed in #637 and #645; broader artifact, adapter, and host-semantics policy remains open. |
+| #586 | Open | The strict v1.1 verifier pins spec identity to the source closure (#645); #649 adds a fail-closed v1.2 profile for the exact reversal generalization. Broader artifact, adapter, and host-semantics policy remains open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Comparison protocol and machine-side rehearsal are in `docs/calculation-comparison.md`; paired model runs and human review remain pending. |
 | #589 | Open | Short-circuit semantics for translated Nim `and`/`or` landed in #643; the broader verified pure Nim subset remains an investigation coordinated with #581. |
@@ -20,7 +20,7 @@ states and merged work through 2026-12-06.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support is limited to the pinned reversal generalization profile. |
-| #581 | In progress | Typed indexed AST construction and folds for same-index and `vMatVec` constructors landed in #640, #642, and #646; dependent-result evaluation and complete logistic runtime execution remain open. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. VectorData conversion, subtraction, matrix multiplication, and softplus remain trusted host bindings, and LBFGS remains host-driven. |
 
 The strict reversal verifier applies the existing checked-definition
 dependency graph and reports exact `.ep` import hashes, policy, checker,
@@ -36,12 +36,13 @@ other v1.2 shapes and transitions.
 
 ## Recommended order
 
-1. **Continue #581 toward one complete runtime example.** The typed AST now
-   preserves and checks indices through construction and recursive folds,
-   including the index-changing `vMatVec` constructor. The next acceptance
-   step is a checked producer-to-Nim computation with an index-dependent
-   result, followed by a consumer that uses that result without a duplicate
-   host implementation.
+1. **Continue #581 by shrinking the trusted runtime boundary.** The logistic
+   example now constructs and evaluates a checked CExpr/VExpr computation
+   through generated code, including the index-changing `vMatVec` fold. Its
+   data conversion, vector subtraction, matrix multiplication, and softplus
+   are still explicit trusted Nim bindings, and LBFGS remains host-driven.
+   The next acceptance step should move one of those remaining computations
+   into the checked/generated path and retain an independent result check.
 2. **Finish #585's protocol integration.** The server can now record a fully
    checked, client-adopted root and leave the prior root intact on rejection.
    Complete the remaining integration and use the accepted root as the entry
