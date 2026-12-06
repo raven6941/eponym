@@ -171,6 +171,7 @@ type
       nargs*: int
       nParams*: int
       cases*: Table[int, CgElimCase]  # ctor refId -> case
+      elimQuantities*: seq[Quantity]
     of cgkDefn:
       compiledProc*: string  # "" = not compiled in this block
       piQuantities*: seq[Quantity]
@@ -432,7 +433,8 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
           arity = countPiBinders(globals[ctorName].ty) - rule.nParams
         cases[ctorId] = CgElimCase(contractum: tmpl, ctorArity: arity)
       result.refs[refId] = CgRef(name: name, kind: cgkElim,
-        nargs: rule.nargs, nParams: rule.nParams, cases: cases)
+        nargs: rule.nargs, nParams: rule.nParams, cases: cases,
+        elimQuantities: piQuantities(e.ty))
     elif e.isDataConstructor:
       var fam = -1
       if name in globals and globals[name].ty != nil:
@@ -3629,6 +3631,28 @@ proc cgReprBoolElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   blk.add(stmts)
   blk
 
+proc cgReprEqElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
+                  env: seq[NimNode]): NimNode =
+  ## Equality elimination is representation-preserving when the proof
+  ## argument is erased and the motive's codomain has one supported host
+  ## representation independent of its equality index. Under those guards,
+  ## every Eq proof computes to `refl`, so the eliminator is the base value.
+  ## Motives whose result shape is not representable fail closed here.
+  checkElimCases(r, "eqElim", [0], nParams = 2)
+  if appArgs.len != 6 or r.elimQuantities.len != 6 or
+      r.elimQuantities[^1] == q1:
+    raise newException(CgUnsupported,
+      "eqElim has a linear proof argument that cannot be erased")
+  let motive = appArgs[2]
+  if motive.kind != tLam or motive.scope.bdy.kind != tLam:
+    raise newException(CgUnsupported,
+      "eqElim motive is not a syntactic equality family")
+  let resultTy = motiveCodomain(motive)
+  if resultTy.isNil:
+    raise newException(CgUnsupported, "eqElim motive has no result type")
+  discard ctx.reprTypeOf(resultTy, typeVars = ctx.reprTypeVars)
+  cgRepr(ctx, appArgs[3], env)
+
 proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                 env: seq[NimNode]): NimNode =
   ## Match-compile an eliminator application in the repr tier. Only the
@@ -3639,6 +3663,7 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       "' applied to " & $appArgs.len & " args, needs " & $r.nargs &
       " (partial application falls back)")
   case r.name
+  of "eqElim": cgReprEqElim(ctx, r, appArgs, env)
   of "natElim": cgReprNatElim(ctx, r, appArgs, env)
   of "boolElim": cgReprBoolElim(ctx, r, appArgs, env)
   of "vecElim": cgReprVecElim(ctx, r, appArgs, env)

@@ -943,7 +943,11 @@ scalar fragment (`Int`/`Nat`/`Bool`) plus `Vec`/`List` over scalar int or opaque
 elements (as `seq[element]`) and `Option` (as `Option[element]`). Eliminators compile to
 sequence folds or `isSome` branches; each `Vec A n` parameter gets an entry
 length check that raises `ValueError` on mismatch, preserving the interpreter
-codec's loud failure. Imported generic definitions can be runtime callees when
+codec's loud failure. `eqElim` has a narrow repr-tier lowering when its proof
+binder is erased, its motive is a two-lambda equality family, and the motive's
+result type has a supported representation: codegen returns the base case,
+preserving the host representation. This does not make equality proofs
+runtime values. Imported generic definitions can be runtime callees when
 call-site specialization applies (#602: the generic-helper exemption covers
 imported defs, so `reverse`/`revAcc` from `lib/reverse.ep` execute as Nim);
 an eliminator result applied to further arguments (over-application) applies
