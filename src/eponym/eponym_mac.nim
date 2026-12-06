@@ -4384,7 +4384,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                            initTable[string, string](),
                          compiledReprTypes: Table[string, seq[ReprType]] =
                            initTable[string, seq[ReprType]](),
-                         requireCompiled = false): NimNode =
+                         requireCompiled = false,
+                         forceValueBackend = false): NimNode =
   ## Emit concrete Nim wrappers for first-order types, including generic type
   ## variables represented as opaque host boxes.
   if decl.kind != nnkProcDef:
@@ -4529,7 +4530,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   if not bindingSym.isNil: callArgs.add(bindingSym)
   let runtimeValue = genSym(nskLet, "runtimeValue")
   var compiledName = compiled.getOrDefault(defName, "")
-  let compiledReprName = compiledRepr.getOrDefault(defName, "")
+  let compiledReprName = if forceValueBackend: ""
+                         else: compiledRepr.getOrDefault(defName, "")
   if compiledName.len > 0 and not slotAlignmentMatches and
       not partialFunctionResult:
     # The legacy interpreter path re-elaborates omitted implicits. Keep it
@@ -6829,7 +6831,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         let tw = typedRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
           bindings, runtimeTypes, checkedGlobals, records,
           d.name in trustedRuntimePairs,
-          cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes, false)
+          cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes, false,
+          d.name in runtimeValueNames)
         if not tw.isNil:
           result.add(gateWrapperProc(tw, reason))
         else:
@@ -6984,7 +6987,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       let typedWrapper = typedRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
         bindings, runtimeTypes, checkedGlobals, records, allowDependentSigma,
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
-        requireCompiled)
+        requireCompiled, d.name in runtimeValueNames)
       if not typedWrapper.isNil:
         result.add(typedWrapper)
       else:

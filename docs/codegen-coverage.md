@@ -173,7 +173,9 @@ preserve the `array[n, T]` boundary; the static length is inferred from the
 array type, with no sequence/array conversion. Identity projections and
 generic callback application such as `f x` are also supported; callbacks
 cross as Nim closures when their argument and result types have direct
-representations. Other generic definitions keep call-site specialization
+representations. Definitions explicitly requested with `runtimeValue(name)`
+keep their typed wrapper on the existing Value-backed, sequence-based path.
+Other generic definitions keep call-site specialization
 when their body cannot be lowered parametrically. Complex indexed families
 remain outside the shipped slice; broader indexed-family and parity work
 remains required before claiming the full #581 contract.
