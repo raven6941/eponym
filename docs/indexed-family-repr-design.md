@@ -81,8 +81,10 @@ returns `Vec Float n`, so generated code checks each intermediate vector's
 length against the corresponding index. Variable lookup, data conversion,
 vector subtraction, matrix-vector multiply, and softplus sum are explicit
 `bindPostulate` kernels: the checker establishes where they are used, while
-their Nim implementations remain trusted. Other CExpr constructors, proof
-families, and a full logistic optimizer/demo remain outside the mapping.
+their Nim implementations remain trusted. `runCheckedAstSmall` in the
+logistic example also uses this AST loss during LBFGS; its gradient and
+optimizer remain trusted host code. Other CExpr constructors, proof families,
+and the full logistic optimizer remain outside the mapping.
 
 ## Host representation and identity
 

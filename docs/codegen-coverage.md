@@ -123,7 +123,8 @@ distinct cases:
   accepts an index-independent mapped atomic result and its method may call
   the VExpr eliminator. Other CExpr constructors and proof families remain
   unsupported; the numeric kernels used by the focused logistic evaluation
-  test are explicit trusted host bindings, not verified Nim implementations.
+  and its small LBFGS exercise are explicit trusted host bindings, not
+  verified Nim implementations. The gradient and optimizer stay in Nim.
 
 ## Boundary costs and trust
 
