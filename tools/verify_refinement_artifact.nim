@@ -477,8 +477,7 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     let profile = stringField(policy, "profile")
     if profile notin ["reversal-v1", "reversal-v1.2-generalize", "fold-fusion-v1"]:
       return fail("unsupported strict verifier profile")
-    if profile == "fold-fusion-v1":
-      checkPinnedCheckerIdentity(policy, profile)
+    checkPinnedCheckerIdentity(policy, profile)
     let pinnedArtifact = requiredObject(policy, "artifact", "policy")
     if stringField(pinnedArtifact, "path") != artifactRelPath:
       return fail("artifact path does not match policy pin")
