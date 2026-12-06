@@ -55,16 +55,34 @@ with Nim for bounded values; Boolean conditionals and the right operands of
 Continue with additional pure syntax only when the matching Eponym term and
 runtime behavior already exist or can be added with separate soundness review.
 
-## Questions to settle
+## Settled semantics and remaining gate
 
-- Should the accepted form be Nim's statement-shaped `if` or an expression
-  helper such as `ifThenElse`?
-- What is the smallest Boolean type / eliminator setup required?
-- Which integer operators are already present as checked primitives, and
-  how are overflow and division semantics specified?
-- Should pure expression syntax be identical in `eponymBlock` and standalone
-  `.ep` files, or remain a Nim embedding convenience?
-- How should the site and editor communicate which syntax is Eponym-checked?
+The first slice uses Nim's `if`/`elif`/`else` syntax in `eponymBlock` and
+lowers each branch through `ifThenElse` from `lib/bool.ep`. `and` and `or`
+are also accepted there, but the macro lowers them to thunked conditionals:
+the right operand is evaluated only when Nim's short-circuit semantics
+require it. The strict `and`/`or` functions in `lib/bool.ep` are ordinary
+Eponym functions and evaluate both arguments before application, so they are
+not interchangeable with the embedded operators when the right side has
+effects.
+
+The supported integer operators are unary `-` and binary `+`, `-`, and `*`.
+They lower to the existing checked `Int` primitives. Overflow follows those
+primitives' runtime behavior; the checker does not prove that an operation
+cannot overflow. Division and comparisons are outside this slice.
+
+These forms lower to Eponym terms and are checked by Eponym; they do not
+evaluate arbitrary Nim expressions. The `and`/`or` short-circuit operators
+are embedding conveniences rather than standalone `.ep` operators.
+Standalone `.ep` programs can express the same behavior with `ifThenElse`
+and unit thunks.
+
+The next gate is to add syntax only alongside an existing or separately
+reviewed Eponym operation, with evaluation order and host effects stated
+explicitly. Any larger subset should first have a recognizable end-to-end
+example; syntax that merely mirrors Nim without checked semantics is out of
+scope. Editor and site presentation belongs with the broader syntax and LSP
+work, rather than implying that every Nim expression is accepted here.
 
 ## Acceptance bar
 
