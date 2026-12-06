@@ -370,7 +370,8 @@ The strict reversal verifier consumes the existing v1.1 artifact and the same
 checked `.ep` definitions it cites. It composes the artifact's checked step
 proofs and kernel-checks the resulting equality alongside the named
 `revAccNil` witness at the identical endpoints. Its policy pins the artifact,
-the full source import closure, and the permitted reachable postulates. The
+the spec definition's source identity, the full source import closure, and the
+permitted reachable postulates. The
 caller must supply the policy's trusted SHA-256 digest; the verifier reports
 its commit and source hashes, but the policy digest does not itself authenticate
 the checker binary.

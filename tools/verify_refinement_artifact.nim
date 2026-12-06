@@ -212,6 +212,14 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     let sourcePins = policy.getOrDefault("sourceHashes")
     if sourcePins.kind != JObject or sourcePins.len == 0:
       return fail("policy needs sourceHashes for the complete .ep import closure")
+    let policySpec = requiredObject(policy, "spec", "policy")
+    let policySpecFile = stringField(policySpec, "file")
+    let specHash = stringField(policySpec, "sha256")
+    if specHash.len != 64 or specHash.toLowerAscii() != specHash:
+      return fail("policy spec needs a lowercase SHA-256 source identity")
+    if policySpecFile notin sourcePins or sourcePins[policySpecFile].kind != JString or
+        sourcePins[policySpecFile].getStr() != specHash:
+      return fail("policy spec SHA-256 must match its sourceHashes pin")
     for path, expected in sourcePins:
       if expected.kind != JString or expected.getStr().len != 64:
         return fail("invalid source hash for " & path)
@@ -318,6 +326,11 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
       "profile": "reversal-v1",
       "artifactSha256": sha256Hex(artifactBytes),
       "policySha256": sha256Hex(policyBytes),
+      "spec": {
+        "file": policySpecFile,
+        "proc": stringField(policySpec, "proc"),
+        "sha256": specHash
+      },
       "checker": checkerIdentity(),
       "claim": {
         "type": shape.valueType,

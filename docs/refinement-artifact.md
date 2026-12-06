@@ -115,6 +115,9 @@ definitions the artifact cites.
 
 The policy pins the artifact SHA-256 and the complete five-file `.ep`
 import closure (`calc.ep`, `eq.ep`, `list.ep`, `nat.ep`, and `reverse.ep`).
+Its `spec` entry pins both the selected `reverse` definition and the SHA-256
+of its source file; verification requires that identity to equal the
+`sourceHashes` entry for `lib/reverse.ep` and reports it in the result.
 It allows the complete reachable postulate set: type formers `Eq` and `List`,
 plus the term-level constructors `cons`, `nil`, and `refl`. The verifier rejects
 an unpinned import or any other reachable postulate.
@@ -129,7 +132,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   examples/trust-policies/reversal-v1.json <caller-pinned-policy-sha256>
 ```
 
-The JSON result includes artifact, policy, and source hashes; the actual
+The JSON result includes artifact, policy, spec, and source hashes; the actual
 reachable assumptions; and the verifier commit and source hashes. Consumers
 must trust the reported Eponym checker/kernel and the caller-pinned policy.
 The verifier establishes the checked `.ep` theorem relative to that trust
@@ -150,7 +153,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal.json \
   examples/trust-policies/reversal-v1.json \
-  9291129ebb6e137fc8696d0ce92427d3dddadee341fbf5cbe1d77609efeb8930
+  f21158d0ef5e77874602ee98912dbac19cc73d14f578e913fa5390e7ae52ab64
 ```
 
 The final argument is the consumer's pinned policy digest. Obtain it through

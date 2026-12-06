@@ -45,6 +45,11 @@ check(positive.ok, "pinned reversal proof and revAccNil projection verify: " & p
 check(positive.report["claim"]["from"].getStr() == "reverse A xs" and
       positive.report["claim"]["to"].getStr() == "revAcc A xs (nil A)",
   "verification reports the composed artifact endpoints")
+check(positive.report["spec"]["file"].getStr() == "lib/reverse.ep" and
+      positive.report["spec"]["proc"].getStr() == "reverse" and
+      positive.report["spec"]["sha256"].getStr() ==
+        originalPolicy["spec"]["sha256"].getStr(),
+  "verification reports the policy-pinned specification identity")
 check(positive.report["assumptions"].len == 5 and
       positive.report["assumptions"][0].getStr() == "Eq" and
       positive.report["assumptions"][1].getStr() == "List" and
@@ -64,6 +69,14 @@ check(positive.report["runtimeSemantics"].getStr().contains("not-verified"),
 let badPolicyDigest = verify(PolicyRel, repeat('0', 64))
 check(not badPolicyDigest.ok and badPolicyDigest.message.contains("policy SHA-256"),
   "rejects a caller-supplied trust-policy digest mismatch")
+
+var badSpecIdentityPolicy = parseJson($originalPolicy)
+badSpecIdentityPolicy["spec"]["sha256"] = %repeat('0', 64)
+let badSpecIdentityDigest = writePolicy("examples/trust-policies/bad-spec-identity.json", badSpecIdentityPolicy)
+let badSpecIdentity = verify("examples/trust-policies/bad-spec-identity.json", badSpecIdentityDigest)
+check(not badSpecIdentity.ok and badSpecIdentity.message.contains(
+    "spec SHA-256 must match its sourceHashes pin"),
+  "rejects a spec identity that differs from the checked source pin")
 
 var badSourcePolicy = parseJson($originalPolicy)
 badSourcePolicy["sourceHashes"]["lib/list.ep"] = %repeat('0', 64)
@@ -121,6 +134,7 @@ let adversarial =
 writeFile(reversePath, reverseSource[0 ..< start] & adversarial & reverseSource[finish .. ^1])
 var unapprovedPolicy = parseJson($originalPolicy)
 unapprovedPolicy["sourceHashes"]["lib/reverse.ep"] = %sha256Hex(readFile(reversePath))
+unapprovedPolicy["spec"]["sha256"] = %sha256Hex(readFile(reversePath))
 let unapprovedDigest = writePolicy("examples/trust-policies/unapproved-postulate.json", unapprovedPolicy)
 let unapproved = verify("examples/trust-policies/unapproved-postulate.json", unapprovedDigest)
 check(not unapproved.ok and unapproved.message.contains("unapproved reachable postulates: unapprovedRevAccCorrect"),
