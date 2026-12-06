@@ -333,11 +333,14 @@ definition with the same length; a length binder used as a runtime value
 stays a runtime parameter with the sequence representation and its entry
 length check.
 Standalone generic definitions whose bodies the direct representation backend
-can lower are emitted as Nim generic procs. This includes a higher-order
-helper that applies its callback (`f x`) when the callback's argument and
-result types have direct representations. For generic bodies outside that
-lowerable fragment, call-site specialization remains the fallback. Indexed
-families remain unsupported by this representation tier.
+can lower are emitted as Nim generic procs. This includes pure Vec length
+binders when the direct proc and typed wrapper share an `array[n, T]`
+signature, and a higher-order helper that applies its callback (`f x`) when
+the callback's argument and result types have direct representations. The
+static length is inferred from the array type; no sequence/array conversion
+is inserted. For generic bodies outside that lowerable fragment, call-site
+specialization remains the fallback. Indexed families remain unsupported by
+this representation tier.
 Vectors and lists of mapped opaque scalar values work when their element type
 has a codec. Nested vectors and other composite collection elements remain
 outside the direct representation tier. Dynamic generic value

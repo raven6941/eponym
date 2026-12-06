@@ -62,6 +62,7 @@ eponymBlock:
   proc genericVecId[n: Nat](xs: Vec[Float, n]): Vec[Float, n] = xs
   proc genericVecDouble[n: Nat](xs: Vec[Float, n]): Vec[Float, n] =
     genericVecId[n](xs)
+  proc genericTypedVecId[A: Univ, n: Nat](xs: Vec[A, n]): Vec[A, n] = xs
   proc mixedSum[n: Nat](m: Nat, xs: Vec[Float, m],
       ys: Vec[Float, n]): Float = sumVec(m, xs)
   postulate(Mat, Nat -> Nat -> Univ)
@@ -95,6 +96,21 @@ proc expect(ok: bool, message: string) =
   echo "ok: ", message
 
 when isMainModule:
+  doAssert declared(eponymCompiledRepr_genericVecId)
+  doAssert declared(eponymCompiledRepr_genericVecDouble)
+  doAssert declared(eponymCompiledRepr_genericTypedVecId)
+  expect(eponymCompiledRepr_genericVecId[2]([1.25, 2.75]) ==
+      [1.25, 2.75],
+    "direct generic repr accepts a static-length array")
+  expect(eponymCompiledRepr_genericVecId[3]([1.0, 2.0, 3.0]) ==
+      [1.0, 2.0, 3.0],
+    "one direct generic repr serves another static length")
+  expect(eponymCompiledRepr_genericTypedVecId[float, 2]([1.25, 2.75]) ==
+      [1.25, 2.75],
+    "direct type-and-length generic repr preserves its array ABI")
+  expect(genericTypedVecId[float, 3]([1.0, 2.0, 3.0]) ==
+      [1.0, 2.0, 3.0],
+    "typed generic wrapper reuses the direct array repr")
   for xs in [@[], @[5], @[1, 2, 3, 4]]:
     expect(wVMapDouble(xs.len, xs) == xs.mapIt(it * 2),
       "e2e wrapper wVMapDouble on " & $xs)

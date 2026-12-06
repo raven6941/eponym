@@ -5092,12 +5092,10 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
   try: info = ctx.compiledReprInfo(d)
   except CgUnsupported: return false
   if not info.genericTypePositions.anyIt(it): return false
-  # A generic definition with a pure length binder can currently map its
-  # direct representation boundary to `array[n, T]`, while the established
-  # callable wrapper uses `seq[T]`. Keep that shape on call-site
-  # specialization until the generic wrapper can preserve the public seq
-  # signature and still call the static-array proc efficiently.
-  if info.staticPositions.anyIt(it): return false
+  # Pure length binders are represented by static Nim parameters and
+  # `array[n, T]` in both the generated proc and the typed wrapper. The
+  # wrapper performs the same structural signature check as other direct
+  # generic procs before calling the emitted implementation.
   var reason = ""
   not compileDefProcRepr(d, probeCtx, "", 0, reason).isNil
 

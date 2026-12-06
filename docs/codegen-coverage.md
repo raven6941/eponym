@@ -167,13 +167,16 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    invariants not carried by the host type or already proven statically.
 
 Standalone Nim generic procs are emitted when the direct representation
-backend can lower the checked body under its declared type parameters and the
-boundary has no pure length binders. This includes identity projections and
-generic callback application such as `f x`; the callback crosses as a Nim
-closure. Other generic definitions keep call-site specialization when their
-body cannot be lowered parametrically. Complex indexed families remain
-outside the shipped slice; broader indexed-family and parity work remains
-required before claiming the full #581 contract.
+backend can lower the checked body under its declared type parameters. This
+includes pure Vec length binders when the direct proc and typed wrapper both
+preserve the `array[n, T]` boundary; the static length is inferred from the
+array type, with no sequence/array conversion. Identity projections and
+generic callback application such as `f x` are also supported; callbacks
+cross as Nim closures when their argument and result types have direct
+representations. Other generic definitions keep call-site specialization
+when their body cannot be lowered parametrically. Complex indexed families
+remain outside the shipped slice; broader indexed-family and parity work
+remains required before claiming the full #581 contract.
 
 The embedded regression `tests/test_codegen_generic_apply.nim` checks this
 capability separately from the public wrapper: it asserts the generated
