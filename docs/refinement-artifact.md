@@ -3,9 +3,9 @@
 Issue #584. Schema v1.1 and its `.ep` projection emitter are landed. The
 strict reversal verifier from #586 and fresh-consumer demonstration from
 #592 are also landed. Schema v1.2 adds an explicit, instance-checked
-generalization transition; the strict verifier supports both the unchanged
-v1.1 profile and one separately pinned v1.2 accumulator-generalization
-profile.
+generalization transition. The verifier currently accepts three fixed
+profiles: reversal v1.1, its accumulator generalization v1.2, and one
+non-reversal fold-fusion v1.1 artifact.
 
 ## What a refinement is
 
@@ -92,8 +92,9 @@ Branching is free: two steps with the same `parent` are two
 derivations from one prefix. The structural validator checks structure
 and references. The agent protocol's `eponym/replay` action re-elaborates
 cited source files, but deliberately reports `sources-checked-unverified`;
-it does not claim that a projection was checked. The strict CLI below is a
-separate reversal-only profile that checks a composed theorem.
+it does not claim that a projection was checked. The strict CLI below accepts
+only explicitly pinned artifact profiles and checks their proof chains and
+projection witnesses through the Eponym checker and kernel.
 
 ### Projection
 
@@ -103,9 +104,9 @@ one `<step-id>_term` definition and one `<step-id>_eq` certificate per
 step. Generated terms are elaborated by the normal `.ep` checker; the
 emitter never interprets or weakens proofs.
 
-## Strict verification profile: reversal
+## Strict verification profiles
 
-`tools/verify_refinement_artifact.nim` accepts two narrow profiles:
+`tools/verify_refinement_artifact.nim` accepts two narrow reversal profiles:
 `examples/refinement-reversal.json` with
 `examples/trust-policies/reversal-v1.json`, and the v1.2 generalized reversal
 with `examples/trust-policies/reversal-v1.2-generalize.json`. The v1.1
@@ -128,6 +129,34 @@ plus the term-level constructors `cons`, `nil`, and `refl`. The verifier rejects
 an unpinned import or any other reachable postulate.
 The policy's digest must come from a caller-trusted configuration. Do not
 compute it from an untrusted policy file at the time of verification.
+
+### Fold fusion v1.1 (#662)
+
+The third profile verifies the concrete `mapThenLength xs = lengthAfterMap
+xs` projection in `examples/refinement-fold-fusion.ep`, using the general
+`cataMapFusion` theorem from `lib/schemes.ep`. This is a second program
+profile, not general acceptance for arbitrary v1.1 artifacts. The profile
+requires exactly one checked step with the pinned `cataMapFusion`
+specialization, the telescope `(xs:List Nat)`, and the named
+`mapThenLengthProof` projection witness. It rejects changed endpoints,
+arguments, node order, or projection names.
+
+The caller policy `examples/trust-policies/fold-fusion-v1.json` pins the
+artifact, the source identity, the six-file Eponym import closure, the
+verifier/emitter/elaborator/kernel source hashes, the Nim version, and the
+reachable assumptions `Eq`, `List`, `Nat`, `cons`, `nil`, `refl`, `suc`, and
+`zero`. The fresh-consumer test verifies the policy-pinned artifact without
+producer state or `.git` metadata. The profile demonstrates independent
+checking of one non-reversal calculation; it does not make the verifier a
+general artifact checker.
+
+```sh
+nim c -r --path:src --path:src/eponym --path:tools \
+  tools/verify_refinement_artifact.nim . \
+  examples/refinement-fold-fusion.json \
+  examples/trust-policies/fold-fusion-v1.json \
+  8a19151243a438eb4f0ca36cfedfa387ba95c855f4da4219a8cb746f81d72989
+```
 
 ```sh
 sha256sum examples/trust-policies/reversal-v1.json
@@ -153,13 +182,14 @@ the mathematical specification to host runtime semantics; those remain
 separate trust evidence as described in `docs/spec-validation.md` and
 `docs/trust-model.md`.
 
-### Independent consumer run (#592)
+### Independent consumer run (#592, #662)
 
 A consumer needs a checkout containing the verifier and kernel sources, the
 five pinned `.ep` sources, the artifact, and the matching trust policy. It
 does not need the producer's worktree, process, cache, or generated proof
-state. `tests/test_refinement_consumer.sh` compiles and verifies both pinned
-profiles in a fresh source tree without `.git` metadata.
+state. `tests/test_refinement_consumer.sh` compiles and verifies the two
+reversal profiles and the fold-fusion profile in a fresh source tree without
+`.git` metadata.
 
 ```sh
 nim c -r --path:src --path:src/eponym --path:tools \
@@ -182,8 +212,8 @@ and contents. This check does not establish that generated Nim code or host
 adapters implement the checked definitions at runtime.
 
 Other schemas, speculative or shed nodes, branches, and non-reversal
-artifacts fail closed. General v1.1 replay and policy coverage remain future
-work.
+artifacts outside the pinned fold-fusion profile fail closed. General v1.1
+replay and policy coverage remain future work.
 
 v1 artifacts remain valid under the validator, but cannot be emitted
 because they lack the v1.1 telescope and result type.
@@ -248,8 +278,9 @@ accumulator-generalization profile; broader dependent instances and
 branching remain future work.
 
 The strict source-pinned verifier and independent-consumer harness accept the
-v1.1 reversal profile and the specific v1.2 reversal-generalize profile in
-`examples/trust-policies/reversal-v1.2-generalize.json`. This profile permits
+v1.1 reversal and fold-fusion profiles, plus the specific v1.2
+reversal-generalize profile in
+`examples/trust-policies/reversal-v1.2-generalize.json`. That profile permits
 only the recorded `acc = nil A` instance, the checked `appendNilR` step, and
 the generalized `revAccCorrect` step. The emitter generates the generalize
 equality at that instance, specializes the second step through it, and the

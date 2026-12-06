@@ -13,15 +13,20 @@ mkdir -p "$FRESH/src" "$FRESH/tools" "$FRESH/lib" \
 cp -R "$ROOT/src/eponym" "$FRESH/src/eponym"
 cp "$ROOT/tools/verify_refinement_artifact.nim" \
   "$ROOT/tools/emit_refinement_ep.nim" "$FRESH/tools/"
-for source in calc eq list nat reverse; do
+for source in bool calc eq list nat reverse schemes; do
   cp "$ROOT/lib/$source.ep" "$FRESH/lib/$source.ep"
 done
 cp "$ROOT/examples/refinement-reversal.json" "$FRESH/examples/"
 cp "$ROOT/examples/refinement-reversal-v1.2.json" "$FRESH/examples/"
+cp "$ROOT/examples/refinement-fold-fusion.json" "$FRESH/examples/"
+cp "$ROOT/examples/refinement-fold-fusion.ep" "$FRESH/examples/"
 cp "$ROOT/examples/trust-policies/reversal-v1.json" \
   "$FRESH/examples/trust-policies/"
 cp "$ROOT/examples/trust-policies/reversal-v1.2-generalize.json" \
   "$FRESH/examples/trust-policies/"
+cp "$ROOT/examples/trust-policies/fold-fusion-v1.json" \
+  "$FRESH/examples/trust-policies/"
+test ! -e "$FRESH/.git"
 
 # This CI consumer intentionally pins the expected policy digest separately
 # from the copied policy file, just as an external caller must.
@@ -48,4 +53,14 @@ report_v12=$(cd "$FRESH" && nim c -r --hints:off \
 printf '%s\n' "$report_v12" | grep -q '"status":"verified-kernel-checked-relative-to-policy"'
 printf '%s\n' "$report_v12" | grep -q '"profile":"reversal-v1.2-generalize"'
 printf '%s\n' "$report_v12" | grep -q '"assumptions":\["Eq","List","cons","nil","refl"\]'
-echo "test_refinement_consumer: fresh consumer accepted pinned v1.1 and v1.2 proofs"
+fold_policy_hash=ac7f89e73305fe70d0af3403cb2513bb5d67014be41373214b749acd7a55539b
+report_fold=$(cd "$FRESH" && nim c -r --hints:off \
+  --nimcache:"$FRESH/nimcache-fold" \
+  --path:src --path:src/eponym --path:tools \
+  tools/verify_refinement_artifact.nim . \
+  examples/refinement-fold-fusion.json \
+  examples/trust-policies/fold-fusion-v1.json "$fold_policy_hash")
+printf '%s\n' "$report_fold" | grep -q '"status":"verified-kernel-checked-relative-to-policy"'
+printf '%s\n' "$report_fold" | grep -q '"profile":"fold-fusion-v1"'
+printf '%s\n' "$report_fold" | grep -q '"assumptions":\["Eq","List","Nat","cons","nil","refl","suc","zero"\]'
+echo "test_refinement_consumer: fresh consumer accepted pinned reversal v1.1/v1.2 and fold-fusion proofs"

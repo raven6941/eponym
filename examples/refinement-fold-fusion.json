@@ -1,0 +1,48 @@
+{
+  "schema": "eponym.refinement/v1.1",
+  "program": "fold-fusion",
+  "spec": {
+    "file": "examples/refinement-fold-fusion.ep",
+    "proc": "mapThenLength"
+  },
+  "nodes": [
+    {
+      "id": "fold-fusion-spec",
+      "kind": "spec",
+      "status": "checked",
+      "term": "mapThenLength xs",
+      "file": "examples/refinement-fold-fusion.ep"
+    },
+    {
+      "id": "fold-fusion-step",
+      "kind": "step",
+      "parent": "fold-fusion-spec",
+      "status": "checked",
+      "from": "mapThenLength xs",
+      "to": "lengthAfterMap xs",
+      "toType": "Nat",
+      "telescope": [
+        {"name": "xs", "type": "List Nat"}
+      ],
+      "justification": {
+        "kind": "lemma",
+        "file": "lib/schemes.ep",
+        "proc": "cataMapFusion",
+        "args": [
+          "Nat",
+          "Nat",
+          "lam(u: List Nat) => Nat",
+          "zero",
+          "lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) => suc ih",
+          "suc",
+          "xs"
+        ]
+      }
+    }
+  ],
+  "projection": {
+    "file": "examples/refinement-fold-fusion.ep",
+    "term": "mapThenLength",
+    "proof": "mapThenLengthProof"
+  }
+}

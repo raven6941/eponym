@@ -1,4 +1,4 @@
-## Strict verification for the first supported refinement profile: reversal.
+## Strict verification for the checked reversal and fold-fusion profiles.
 ##
 ## Usage:
 ##   nim c -r --path:src --path:src/eponym --path:tools \
@@ -16,7 +16,7 @@ type
     ok*: bool
     message*: string
     report*: JsonNode
-  ReversalShape = tuple[rootTerm, middleTerm, finalTerm, valueType: string,
+  StrictArtifactShape = tuple[rootTerm, middleTerm, finalTerm, valueType: string,
     telescope: seq[tuple[name, ty: string]], stepIds: seq[string]]
 
 proc fail(message: string): VerifyResult =
@@ -66,7 +66,16 @@ proc checkerIdentity(profile: string): JsonNode =
     "nimVersion": NimVersion
   }
 
-proc checkReversalShape(artifact, policy: JsonNode): ReversalShape =
+proc checkPinnedCheckerIdentity(policy: JsonNode, profile: string) =
+  let expected = requiredObject(policy, "checker", "policy")
+  let actual = checkerIdentity(profile)
+  for field in ["implementation", "verifierSha256", "emitterSha256",
+      "elabSha256", "codegenSha256", "kernelSha256", "nimVersion"]:
+    if stringField(expected, field) != stringField(actual, field):
+      raise newException(ValueError,
+        "checker identity mismatch for " & field)
+
+proc checkReversalShape(artifact, policy: JsonNode): StrictArtifactShape =
   if stringField(artifact, "schema") != "eponym.refinement/v1.1":
     raise newException(ValueError, "strict reversal profile requires schema eponym.refinement/v1.1")
   if stringField(artifact, "program") != "reversal":
@@ -164,7 +173,7 @@ proc checkReversalShape(artifact, policy: JsonNode): ReversalShape =
   result.telescope = @[("A", "Univ"), ("xs", "List A")]
   result.stepIds = @[stringField(first, "id"), stringField(last, "id")]
 
-proc checkGeneralizedReversalShape(artifact, policy: JsonNode): ReversalShape =
+proc checkGeneralizedReversalShape(artifact, policy: JsonNode): StrictArtifactShape =
   ## Closed v1.2 profile for PR #641's instance-checked accumulator
   ## generalization. It accepts this exact linear proof shape only; v1.2
   ## schema support by itself does not authorize other transitions.
@@ -295,42 +304,157 @@ proc checkGeneralizedReversalShape(artifact, policy: JsonNode): ReversalShape =
     raise newException(ValueError, "unsupported revAccNil projection witness in policy")
   result.telescope = @[ ("A", "Univ"), ("xs", "List A") ]
 
-proc verificationDeclarations(shape: ReversalShape,
+proc checkFoldFusionShape(artifact, policy: JsonNode): StrictArtifactShape =
+  if stringField(artifact, "schema") != "eponym.refinement/v1.1" or
+      stringField(artifact, "program") != "fold-fusion":
+    raise newException(ValueError,
+      "fold-fusion profile requires schema eponym.refinement/v1.1 and program=fold-fusion")
+  let spec = requiredObject(artifact, "spec", "artifact")
+  let policySpec = requiredObject(policy, "spec", "policy")
+  let specFile = "examples/refinement-fold-fusion.ep"
+  if stringField(spec, "file") != specFile or
+      stringField(spec, "proc") != "mapThenLength" or
+      stringField(policySpec, "file") != specFile or
+      stringField(policySpec, "proc") != "mapThenLength":
+    raise newException(ValueError,
+      "fold-fusion profile requires examples/refinement-fold-fusion.ep:mapThenLength")
+
+  let nodes = artifact.getOrDefault("nodes")
+  if nodes.kind != JArray or nodes.len != 2:
+    raise newException(ValueError,
+      "fold-fusion profile requires one spec root and one checked step")
+  let root = nodes[0]
+  let step = nodes[1]
+  if stringField(root, "kind") != "spec" or
+      stringField(root, "id") != "fold-fusion-spec" or
+      stringField(step, "kind") != "step" or
+      stringField(step, "id") != "fold-fusion-step" or
+      stringField(step, "parent") != "fold-fusion-spec":
+    raise newException(ValueError,
+      "fold-fusion profile has unsupported node identities or order")
+  for node in nodes:
+    if stringField(node, "status") != "checked":
+      raise newException(ValueError,
+        "strict verifier rejects speculative or open nodes")
+
+  result.rootTerm = "mapThenLength xs"
+  result.middleTerm = "lengthAfterMap xs"
+  result.finalTerm = result.middleTerm
+  result.valueType = "Nat"
+  result.telescope = @[("xs", "List Nat")]
+  result.stepIds = @[stringField(step, "id")]
+  if stringField(root, "file") != specFile or
+      stringField(root, "term") != result.rootTerm or
+      stringField(step, "from") != result.rootTerm or
+      stringField(step, "to") != result.finalTerm or
+      stringField(step, "toType") != result.valueType:
+    raise newException(ValueError,
+      "fold-fusion step endpoints do not match the pinned mapThenLength claim")
+  let telescope = step.getOrDefault("telescope")
+  if telescope.kind != JArray or telescope.len != 1 or
+      stringField(telescope[0], "name") != "xs" or
+      stringField(telescope[0], "type") != "List Nat":
+    raise newException(ValueError,
+      "fold-fusion profile requires telescope (xs:List Nat)")
+
+  let justification = requiredObject(step, "justification", "fold-fusion step")
+  let args = justification.getOrDefault("args")
+  let expectedArgs = @[
+    "Nat", "Nat", "lam(u: List Nat) => Nat", "zero",
+    "lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) => suc ih", "suc", "xs"]
+  if stringField(justification, "kind") != "lemma" or
+      stringField(justification, "file") != "lib/schemes.ep" or
+      stringField(justification, "proc") != "cataMapFusion" or
+      args.kind != JArray or args.len != expectedArgs.len:
+    raise newException(ValueError,
+      "fold-fusion step must cite the pinned cataMapFusion specialization")
+  for i, expected in expectedArgs:
+    if args[i].kind != JString or args[i].getStr() != expected:
+      raise newException(ValueError,
+        "fold-fusion cataMapFusion argument " & $i & " does not match the pinned instance")
+
+  let projection = requiredObject(artifact, "projection", "artifact")
+  let policyProjection = requiredObject(policy, "projection", "policy")
+  for field in ["file", "term", "proof"]:
+    if stringField(projection, field) != stringField(policyProjection, field):
+      raise newException(ValueError,
+        "artifact projection " & field & " does not match policy")
+  if stringField(projection, "file") != specFile or
+      stringField(projection, "term") != "mapThenLength" or
+      stringField(projection, "proof") != "mapThenLengthProof":
+    raise newException(ValueError,
+      "fold-fusion profile requires the pinned mapThenLength projection")
+
+  let claim = requiredObject(policy, "claim", "policy")
+  if stringField(claim, "from") != result.rootTerm or
+      stringField(claim, "via") != result.finalTerm or
+      stringField(claim, "to") != result.finalTerm or
+      stringField(claim, "type") != result.valueType:
+    raise newException(ValueError,
+      "fold-fusion claim does not match the fixed mapThenLength endpoints")
+  let witness = requiredObject(claim, "projectionWitness", "policy claim")
+  let witnessArgs = witness.getOrDefault("args")
+  if stringField(witness, "file") != specFile or
+      stringField(witness, "proc") != "mapThenLengthProof" or
+      stringField(witness, "direction") != "fwd" or
+      witnessArgs.kind != JArray or witnessArgs.len != 1 or
+      witnessArgs[0].kind != JString or witnessArgs[0].getStr() != "xs":
+    raise newException(ValueError,
+      "fold-fusion policy must pin mapThenLengthProof xs in the forward direction")
+
+proc verificationDeclarations(shape: StrictArtifactShape,
     claim: JsonNode): string =
   let args = shape.telescope.mapIt("(" & it.name & " : " & it.ty & ")").join(" ")
-  let endpoints = "(" & shape.rootTerm & ") (" & shape.middleTerm & ") (" &
-    shape.finalTerm & ")"
-  let stepProofs = shape.stepIds.mapIt("(" & it.replace('-', '_') & "_eq A xs)")
+  let binderNames = shape.telescope.mapIt(it.name)
+  let stepProofs = shape.stepIds.mapIt("(" & it.replace('-', '_') & "_eq " &
+    binderNames.join(" ") & ")")
   let equalityTy = "Eq (" & shape.valueType & ") (" & shape.rootTerm & ") (" & shape.finalTerm & ")"
+  let chainProof = if shape.stepIds.len == 1:
+    stepProofs[0]
+  else:
+    "calc" & $shape.stepIds.len & " (" & shape.valueType & ") " &
+      ( @[shape.rootTerm, shape.middleTerm, shape.finalTerm]
+        .mapIt("(" & it & ")").join(" ") ) & " " & stepProofs.join(" ")
   result = "\nproc __eponym_artifact_chain " & args & " : " & equalityTy & " =\n" &
-    "  calc2 (" & shape.valueType & ") " & endpoints & " " & stepProofs.join(" ") & "\n\n"
+    "  " & chainProof & "\n\n"
   let witness = requiredObject(claim, "projectionWitness", "policy claim")
   let direction = stringField(witness, "direction")
-  let proofName = stringField(witness, "proc") & " A xs"
+  let proofArgs = witness.getOrDefault("args")
+  var proofCall = stringField(witness, "proc")
+  for proofArg in proofArgs:
+    if proofArg.kind != JString:
+      raise newException(ValueError, "projection witness args must be strings")
+    proofCall.add(" " & proofArg.getStr())
   let proof = if direction == "sym":
-    "sym (" & shape.valueType & ") (" & shape.finalTerm & ") (" & shape.rootTerm & ") (" & proofName & ")"
+    "sym (" & shape.valueType & ") (" & shape.finalTerm & ") (" & shape.rootTerm & ") (" & proofCall & ")"
   else:
-    proofName
+    proofCall
   result.add("proc __eponym_projection_witness " & args & " : " & equalityTy & " =\n  " & proof & "\n")
 
-proc projectionVerificationDeclaration(shape: ReversalShape,
+proc projectionVerificationDeclaration(shape: StrictArtifactShape,
     claim: JsonNode): string =
   let args = shape.telescope.mapIt("(" & it.name & " : " & it.ty & ")").join(" ")
   let equalityTy = "Eq (" & shape.valueType & ") (" & shape.rootTerm & ") (" & shape.finalTerm & ")"
   let witness = requiredObject(claim, "projectionWitness", "policy claim")
   let direction = stringField(witness, "direction")
-  let proofName = stringField(witness, "proc") & " A xs"
+  let proofArgs = witness.getOrDefault("args")
+  var proofCall = stringField(witness, "proc")
+  for proofArg in proofArgs:
+    if proofArg.kind != JString:
+      raise newException(ValueError, "projection witness args must be strings")
+    proofCall.add(" " & proofArg.getStr())
   let proof = if direction == "sym":
-    "sym (" & shape.valueType & ") (" & shape.finalTerm & ") (" & shape.rootTerm & ") (" & proofName & ")"
+    "sym (" & shape.valueType & ") (" & shape.finalTerm & ") (" & shape.rootTerm & ") (" & proofCall & ")"
   else:
-    proofName
+    proofCall
   "\nproc __eponym_projection_witness " & args & " : " & equalityTy & " =\n  " & proof & "\n"
 
-proc policyChainDeclaration(shape: ReversalShape): string =
+proc policyChainDeclaration(shape: StrictArtifactShape): string =
   let args = shape.telescope.mapIt("(" & it.name & " : " & it.ty & ")").join(" ")
+  let binderNames = shape.telescope.mapIt(it.name)
   let equalityTy = "Eq (" & shape.valueType & ") (" & shape.rootTerm & ") (" & shape.finalTerm & ")"
   "\nproc __eponym_artifact_policy_chain " & args & " : " & equalityTy &
-    " =\n  __eponym_artifact_chain A xs\n"
+    " =\n  __eponym_artifact_chain " & binderNames.join(" ") & "\n"
 
 proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     expectedPolicyHash: string): VerifyResult =
@@ -351,18 +475,20 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     if stringField(policy, "schema") != "eponym.trust-policy/v1":
       return fail("unsupported trust policy schema")
     let profile = stringField(policy, "profile")
-    if profile notin ["reversal-v1", "reversal-v1.2-generalize"]:
+    if profile notin ["reversal-v1", "reversal-v1.2-generalize", "fold-fusion-v1"]:
       return fail("unsupported strict verifier profile")
+    if profile == "fold-fusion-v1":
+      checkPinnedCheckerIdentity(policy, profile)
     let pinnedArtifact = requiredObject(policy, "artifact", "policy")
     if stringField(pinnedArtifact, "path") != artifactRelPath:
       return fail("artifact path does not match policy pin")
     if stringField(pinnedArtifact, "sha256") != sha256Hex(artifactBytes):
       return fail("refinement artifact SHA-256 does not match policy pin")
 
-    let shape = if profile == "reversal-v1":
-      checkReversalShape(artifact, policy)
-    else:
-      checkGeneralizedReversalShape(artifact, policy)
+    let shape = case profile
+      of "reversal-v1": checkReversalShape(artifact, policy)
+      of "reversal-v1.2-generalize": checkGeneralizedReversalShape(artifact, policy)
+      else: checkFoldFusionShape(artifact, policy)
     let sourcePins = policy.getOrDefault("sourceHashes")
     if sourcePins.kind != JObject or sourcePins.len == 0:
       return fail("policy needs sourceHashes for the complete .ep import closure")
@@ -409,12 +535,13 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     # projection witness against exactly the same Eq type.
     var generated = readFile(generatedPath)
     let claim = requiredObject(policy, "claim", "policy")
-    if profile == "reversal-v1":
-      let calcPath = resolveInside(root, "lib/calc.ep")
-      let firstProc = generated.find("\nproc ")
-      if firstProc < 0: return fail("emitter produced no step declarations")
-      let calcImport = "import \"" & relativePath(calcPath, tempDir).replace('\\', '/') & "\"\n"
-      generated = generated[0 .. firstProc] & calcImport & generated[firstProc + 1 .. ^1]
+    if profile in ["reversal-v1", "fold-fusion-v1"]:
+      if profile == "reversal-v1":
+        let calcPath = resolveInside(root, "lib/calc.ep")
+        let firstProc = generated.find("\nproc ")
+        if firstProc < 0: return fail("emitter produced no step declarations")
+        let calcImport = "import \"" & relativePath(calcPath, tempDir).replace('\\', '/') & "\"\n"
+        generated = generated[0 .. firstProc] & calcImport & generated[firstProc + 1 .. ^1]
       generated.add(verificationDeclarations(shape, claim))
     else:
       generated.add(policyChainDeclaration(shape))
@@ -487,6 +614,9 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     for name in actualAssumptions: names.add(name)
     names.sort()
     for name in names: assumptions.add(%name)
+    let projection = requiredObject(artifact, "projection", "artifact")
+    let projectionWitness = requiredObject(
+      requiredObject(policy, "claim", "policy"), "projectionWitness", "policy claim")
     let report = %*{
       "status": "verified-kernel-checked-relative-to-policy",
       "profile": profile,
@@ -502,9 +632,9 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
         "type": shape.valueType,
         "from": shape.rootTerm,
         "to": shape.finalTerm,
-        "projection": "revAcc",
-        "projectionProof": "revAccNil",
-        "projectionProofDirection": "sym"
+        "projection": stringField(projection, "term"),
+        "projectionProof": stringField(projection, "proof"),
+        "projectionProofDirection": stringField(projectionWitness, "direction")
       },
       "sourceHashes": hashes,
       "assumptions": assumptions,

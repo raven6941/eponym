@@ -366,26 +366,31 @@ silent change of meaning.
 
 ## Pinned refinement verification
 
-The strict reversal verifier consumes pinned v1.1 and v1.2 reversal profiles
-and the same checked `.ep` definitions they cite. The v1.1 profile composes
-its checked step proofs. The v1.2 profile accepts only the `acc = nil A`
-generalization and its recorded `appendNilR` / `revAccCorrect` steps; it
-kernel-checks the emitter's instance equality, specializes the later proof,
-and binds the resulting chain to the policy endpoints. Both profiles also
-kernel-check the named `revAccNil` witness at those endpoints. Their policies
-pin the artifact, spec source identity, full source import closure, and
-permitted reachable postulates. The caller must supply the policy's trusted
-SHA-256 digest; the verifier reports its commit and source hashes, but the
-policy digest does not itself authenticate the checker binary.
+The strict verifier now accepts three pinned profiles and the same checked
+`.ep` definitions they cite: reversal v1.1, reversal v1.2 generalization, and
+the concrete `mapThenLength` fold-fusion law. The v1.1 reversal profile
+composes its checked step proofs. The v1.2 profile accepts only the
+`acc = nil A` generalization and its recorded `appendNilR` / `revAccCorrect`
+steps; it kernel-checks the emitter's instance equality, specializes the
+later proof, and binds the resulting chain to the policy endpoints. Both
+reversal profiles also kernel-check the named `revAccNil` witness at those
+endpoints. The fold-fusion profile accepts one exact `cataMapFusion`
+specialization and its `mapThenLengthProof` projection witness; it does not
+generalize strict acceptance to arbitrary artifacts.
 
-For this profile, the accepted theorem is relative to Eponym's elaborator and
-kernel, the reported checker identity, and the policy's allowed assumptions.
-Both profiles pin `Eq` and `List` as their reachable type-forming postulates,
-and permit `cons`, `nil`, and `refl` as term-level postulates. They check no
-Nim wrapper or host adapter and establish no correspondence between the
-specification and host runtime semantics. Those remain separate trust
-boundaries. Other general artifacts and the LSP's source-only replay do not
-receive the strict verifier's result.
+Each policy pins the artifact, spec source identity, complete source import
+closure, and permitted reachable postulates. The fold-fusion policy also
+pins the verifier, emitter, elaborator, kernel, codegen source hashes, and
+Nim version. The caller must supply the policy's trusted SHA-256 digest; the
+verifier reports its commit and source hashes, but the policy digest does not
+itself authenticate the checker binary. Reversal profiles allow `Eq`,
+`List`, `cons`, `nil`, and `refl`; the fold-fusion profile additionally
+allows the `Nat`, `zero`, and `suc` postulates it reaches. Every accepted theorem is relative to Eponym's
+elaborator and kernel, the reported checker identity, and the policy's
+allowed assumptions. These profiles check no Nim wrapper or host adapter and
+establish no correspondence between the specification and host runtime
+semantics. Those remain separate trust boundaries. Other artifacts and the
+LSP's source-only replay do not receive the strict verifier's result.
 
 ## Summary of the trust boundary
 

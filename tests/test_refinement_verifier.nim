@@ -1,4 +1,4 @@
-## Focused strict-verifier coverage for the supported reversal profile.
+## Focused strict-verifier coverage for supported artifact profiles.
 
 import std/[json, os, strutils]
 import ../tools/verify_refinement_artifact
@@ -15,6 +15,8 @@ const ArtifactRel = "examples/refinement-reversal.json"
 const PolicyRel = "examples/trust-policies/reversal-v1.json"
 const ArtifactV12Rel = "examples/refinement-reversal-v1.2.json"
 const PolicyV12Rel = "examples/trust-policies/reversal-v1.2-generalize.json"
+const ArtifactFoldRel = "examples/refinement-fold-fusion.json"
+const PolicyFoldRel = "examples/trust-policies/fold-fusion-v1.json"
 
 let scratch = getTempDir() / ("eponym-refinement-verifier-test-" & $getCurrentProcessId())
 if dirExists(scratch): removeDir(scratch)
@@ -23,7 +25,7 @@ createDir(scratch / "lib")
 createDir(scratch / "examples" / "trust-policies")
 createDir(scratch / "tools")
 createDir(scratch / "src" / "eponym")
-for name in ["calc.ep", "eq.ep", "list.ep", "nat.ep", "reverse.ep"]:
+for name in ["bool.ep", "calc.ep", "eq.ep", "list.ep", "nat.ep", "reverse.ep", "schemes.ep"]:
   copyFile(RepoRoot / "lib" / name, scratch / "lib" / name)
 for name in ["verify_refinement_artifact.nim", "emit_refinement_ep.nim"]:
   copyFile(RepoRoot / "tools" / name, scratch / "tools" / name)
@@ -33,6 +35,10 @@ copyFile(RepoRoot / ArtifactRel, scratch / ArtifactRel)
 copyFile(RepoRoot / PolicyRel, scratch / PolicyRel)
 copyFile(RepoRoot / ArtifactV12Rel, scratch / ArtifactV12Rel)
 copyFile(RepoRoot / PolicyV12Rel, scratch / PolicyV12Rel)
+copyFile(RepoRoot / ArtifactFoldRel, scratch / ArtifactFoldRel)
+copyFile(RepoRoot / PolicyFoldRel, scratch / PolicyFoldRel)
+copyFile(RepoRoot / "examples/refinement-fold-fusion.ep",
+  scratch / "examples/refinement-fold-fusion.ep")
 
 proc loadPolicy(): JsonNode = parseJson(readFile(scratch / PolicyRel))
 proc writePolicy(path: string, policy: JsonNode): string =
@@ -81,6 +87,40 @@ check(v12Positive.ok and
 check(v12Positive.report["assumptions"].len == 5 and
       v12Positive.report["spec"]["sha256"].getStr() == v12Policy["spec"]["sha256"].getStr(),
   "v1.2 result preserves source identity and the pinned assumptions")
+
+let foldPolicy = parseJson(readFile(scratch / PolicyFoldRel))
+let foldPositive = verify(PolicyFoldRel,
+  sha256Hex(readFile(scratch / PolicyFoldRel)), ArtifactFoldRel)
+check(foldPositive.ok and foldPositive.report["profile"].getStr() == "fold-fusion-v1" and
+      foldPositive.report["claim"]["from"].getStr() == "mapThenLength xs" and
+      foldPositive.report["claim"]["to"].getStr() == "lengthAfterMap xs",
+  "strict fold-fusion profile verifies the independent projection: " & foldPositive.message)
+check(foldPositive.report["assumptions"].len == 8 and
+      foldPositive.report["spec"]["sha256"].getStr() == foldPolicy["spec"]["sha256"].getStr() and
+      foldPositive.report["sourceHashes"].len == 6,
+  "fold-fusion result pins its source closure and reports every reachable assumption")
+
+var badFoldCheckerPolicy = parseJson($foldPolicy)
+badFoldCheckerPolicy["checker"]["verifierSha256"] = %repeat('0', 64)
+let badFoldCheckerRel = "examples/trust-policies/fold-fusion-bad-checker.json"
+let badFoldCheckerHash = writePolicy(badFoldCheckerRel, badFoldCheckerPolicy)
+let badFoldChecker = verify(badFoldCheckerRel, badFoldCheckerHash, ArtifactFoldRel)
+check(not badFoldChecker.ok and badFoldChecker.message.contains(
+    "checker identity mismatch for verifierSha256"),
+  "fold-fusion policy rejects a changed verifier identity")
+
+var badFoldArtifact = parseJson(readFile(scratch / ArtifactFoldRel))
+badFoldArtifact["nodes"][1]["to"] = %"mapThenLength xs"
+let badFoldArtifactRel = "examples/refinement-fold-fusion-bad-endpoint.json"
+writeFile(scratch / badFoldArtifactRel, $badFoldArtifact)
+var badFoldPolicy = parseJson($foldPolicy)
+badFoldPolicy["artifact"]["path"] = %badFoldArtifactRel
+badFoldPolicy["artifact"]["sha256"] = %sha256Hex($badFoldArtifact)
+let badFoldPolicyRel = "examples/trust-policies/fold-fusion-bad-endpoint.json"
+let badFoldPolicyHash = writePolicy(badFoldPolicyRel, badFoldPolicy)
+let badFold = verify(badFoldPolicyRel, badFoldPolicyHash, badFoldArtifactRel)
+check(not badFold.ok and badFold.message.contains("fold-fusion step endpoints"),
+  "fold-fusion profile rejects changed endpoints even when artifact and policy pins are refreshed")
 
 var badV12InstanceArtifact = parseJson(readFile(scratch / ArtifactV12Rel))
 badV12InstanceArtifact["nodes"][1]["instance"]["acc"] = %"reverse A xs"
@@ -187,4 +227,4 @@ check(not unapproved.ok and unapproved.message.contains("unapproved reachable po
   "rejects a newly pinned but unauthorized proof postulate")
 
 removeDir(scratch)
-echo "test_refinement_verifier: strict reversal checks passed"
+echo "test_refinement_verifier: strict profile checks passed"
