@@ -75,14 +75,16 @@ when isMainModule:
     raised = true
   doAssert raised
   let checked = logistic.runCheckedSmall()
+  let checkedAst = logistic.runCheckedAstSmall()
   let plain = logistic.runPlainSmall()
   let arr = logistic.runArraySmall()
   # Both paths converge to the analytic optimum w* = (0.5, 0.5).
-  for r in [checked, plain]:
+  for r in [checked, checkedAst, plain]:
     doAssert r.gradNorm < 1e-8
     doAssert abs(r.weights[0] - 0.5) < 1e-6
     doAssert abs(r.weights[1] - 0.5) < 1e-6
   doAssert abs(checked.loss - plain.loss) < 1e-9
+  doAssert abs(checkedAst.loss - checked.loss) < 1e-9
   # The sized-array LBFGS agrees with the seq[float] path.
   doAssert abs(arr.weights[0] - checked.weights[0]) < 1e-9
   doAssert abs(arr.weights[1] - checked.weights[1]) < 1e-9

@@ -3,15 +3,13 @@
 ## Checked: the logistic objective is accepted only after the DCP Convex
 ## certificate is elaborated at compile time; dimensions occur in the
 ## certified term (`Mat[m, n]`, `VectorData[m]`, `Vec[Float, n]` indices)
-## and in the checked wrapper types at generic m, n.  Trusted: the host
-## objective and gradient implement that same `lrTerm`, LBFGS and
-## line-search numerics, and the dataset shape check at the boundary.  The
-## certified problem and host objective agree only by that trusted
-## construction: `lrTerm` and `lrProb` can now cross the boundary as checked
-## AST values, while `lrCert` remains compile-time-only and is erased when
-## passed to `minimize`. This does not evaluate the AST or prove that the host
-## loss/gradient compute its semantics. The weights, by contrast, cross the
-## boundary as `Vec[Float, n]` (see below).
+## and in the checked wrapper types at generic m, n. The `runCheckedAstSmall`
+## exercise evaluates the runtime `lrTerm` AST through a compiled Eponym
+## eliminator. Its scalar, vector, and matrix kernels are trusted Nim
+## bindings; the gradient, LBFGS and line search are also host code. The
+## existing benchmark path still uses the trusted host objective directly.
+## `lrCert` remains compile-time-only and is erased when passed to `minimize`.
+## The weights cross the boundary as `Vec[Float, n]` (see below).
 ##
 ## The weight vector crosses as `Vec[Float, n]` (repr tier `seq[float]`,
 ## issue #556): the data vector `b` stays `VectorData[m]` because it is
@@ -54,9 +52,29 @@ proc hostLogisticGrad*(a: FMat, b, w: FVec): FVec =
     let s = (if z >= 0: 1.0 / (1.0 + exp(-z)) else: exp(z) / (1.0 + exp(z)))
     for j, x in row: result[j] += x * s
 
+proc hostDataToVector(values: FVec): FVec = values
+proc hostSubtractVectors(left, right: FVec): FVec =
+  if left.len != right.len:
+    raise newException(ValueError, "checked residual vector length mismatch")
+  result = newSeq[float](left.len)
+  for i in 0 ..< left.len: result[i] = left[i] - right[i]
+proc hostEvalMatVec(matrix: FMat, vector: FVec): FVec =
+  if matrix.len == 0:
+    raise newException(ValueError, "checked matrix must have at least one row")
+  result = newSeq[float](matrix.len)
+  for i, row in matrix:
+    if row.len != vector.len:
+      raise newException(ValueError, "checked matrix/vector shape mismatch")
+    for j, x in row: result[i] += x * vector[j]
+proc hostLookupVar(environment: FVec): FVec = environment
+proc hostSoftplusSum(values: FVec): float =
+  for z in values:
+    result += (if z > 0: z + ln(1.0 + exp(-z)) else: ln(1.0 + exp(z)))
+
 eponymBlock:
   import "../../lib/nat.ep"
   import "../../lib/vec.ep"
+  postulate(EvalEnv, Univ)
   postulate(Int, Univ)
   postulate(Float, Univ)
   postulate(Mat, Nat -> Nat -> Univ)
@@ -101,6 +119,20 @@ eponymBlock:
   runtimeIndexedNatRecursive(VExpr)
   runtimeCExprLogSum(CExpr, VExpr)
 
+  postulate(dataToVector, Pi(n: Nat, VectorData[n] -> Vec[Float, n]))
+  postulate(subVectors, Pi(n: Nat,
+    Vec[Float, n] -> Vec[Float, n] -> Vec[Float, n]))
+  postulate(evalMatVec, Pi(m: Nat, n: Nat,
+    Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))
+  postulate(lookupVar, Pi(n: Nat, EvalEnv -> Vec[Float, n]))
+  postulate(softplusSum, Pi(n: Nat, Vec[Float, n] -> Float))
+  runtimeType(EvalEnv, FVec)
+  bindPostulate(dataToVector, hostDataToVector, VectorData, Vec)
+  bindPostulate(subVectors, hostSubtractVectors, Vec, Vec, Vec)
+  bindPostulate(evalMatVec, hostEvalMatVec, Mat, Vec, Vec)
+  bindPostulate(lookupVar, hostLookupVar, EvalEnv, Vec)
+  bindPostulate(softplusSum, hostSoftplusSum, Vec, Float)
+
   postulate(logisticLoss, Pi(m: Nat, n: Nat, Mat[m, n] -> VectorData[m] ->
     Vec[Float, n] -> Float))
   postulate(logisticGrad, Pi(m: Nat, n: Nat, Mat[m, n] -> VectorData[m] ->
@@ -112,6 +144,12 @@ eponymBlock:
       w: Vec[Float, n]): Float = logisticLoss(m, n, a, b, w)
   proc logisticGradAt(m, n: Nat, a: Mat[m, n], b: VectorData[m],
       w: Vec[Float, n]): Vec[Float, n] = logisticGrad(m, n, a, b, w)
+
+  proc evalResidual(n: Nat, environment: EvalEnv,
+      expression: VExpr[n]): Vec[Float, n] = vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i]) (lam(i: Nat) => lookupVar(i, environment)) (lam(i: Nat) => lam(values: VectorData[i]) => dataToVector(i, values)) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) => lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) => subVectors(i, leftValue, rightValue)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) => evalMatVec(m, n, matrix, childValue)) n expression
+
+  proc checkedLogisticLoss(environment: EvalEnv,
+      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(rows: Nat) => lam(ast: VExpr[rows]) => softplusSum(rows, evalResidual(rows, environment, ast))) expression
 
   # Mapping the identity over a vector is the identity — but only a real
   # Vec admits the eliminator: this would not typecheck for VectorData.
@@ -223,6 +261,11 @@ let smallB*: FVec = @[1.0, 0.0, 0.5, -0.5]
 proc runCheckedSmall*(): LbfgsResult[FVec] =
   let z = @[0.0, 0.0]
   lbfgs(z, proc(x: FVec): float = logisticLossAt(4, 2, smallA, smallB, x),
+    proc(x: FVec): FVec = logisticGradAt(4, 2, smallA, smallB, x))
+proc runCheckedAstSmall*(): LbfgsResult[FVec] =
+  let z = @[0.0, 0.0]
+  let term = lrTerm(4, 2, smallA, smallB)
+  lbfgs(z, proc(x: FVec): float = checkedLogisticLoss(x, term),
     proc(x: FVec): FVec = logisticGradAt(4, 2, smallA, smallB, x))
 proc runPlainSmall*(): LbfgsResult[FVec] =
   let z = @[0.0, 0.0]
