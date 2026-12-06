@@ -135,6 +135,12 @@ re-elaborating each distinct cited `.ep` file in first-use order. It checks
 that cited procedures exist in their file. Relative paths resolve against
 `baseDir` (default: current working directory). A per-procedure checking
 entry point does not yet exist, so whole-file re-elaboration is the fallback.
+This is source validation only: replay does not verify that the artifact's
+projection proof proves its term or that the proof follows from the spec and
+steps. A successful result reports `status: "sources-checked-unverified"`,
+`sourceFilesChecked: true`, and `projectionVerified: false`; each file entry
+uses `sourceFileChecked: true`. It intentionally does not return an ambiguous
+`checked: true`. Consumers must not treat this response as proof acceptance.
 Replay currently accepts the artifact form; replay from a state ID and
 transition list remains future work.
 

@@ -192,7 +192,8 @@ proc agentDefine(file, name, typ, term, kind: string): tuple[ok: bool, why: stri
 
 proc agentReplay(artifact: JsonNode, baseDir: string): tuple[ok: bool, why: string, result: JsonNode] =
   ## Walk artifact dependencies first, then re-elaborate each cited file in
-  ## first-use order. Whole-file checking is the current per-procedure fallback.
+  ## first-use order. This checks source files and cited names only; it does
+  ## not verify that the artifact's projection proof proves its term.
   proc field(node: JsonNode, key: string): string =
     if not node.isNil and node.kind == JObject and key in node and
         node[key].kind == JString: node[key].getStr()
@@ -294,12 +295,15 @@ proc agentReplay(artifact: JsonNode, baseDir: string): tuple[ok: bool, why: stri
       for procName in procedures[file]:
         if procName notin names:
           return (false, "replay cited procedure " & procName & " is not declared in " & file, nil)
-      results.add(%*{"file": file, "checked": true, "procedures": procedures[file]})
+      results.add(%*{"file": file, "sourceFileChecked": true,
+        "procedures": procedures[file]})
     except CatchableError as e:
       return (false, "replay failed for " & file & ": " & e.msg, nil)
   var replayedNodes = newJArray()
   for id in ordered: replayedNodes.add(%id)
-  (true, "", %*{"checked": true, "files": results, "nodeOrder": replayedNodes})
+  (true, "", %*{"status": "sources-checked-unverified",
+    "sourceFilesChecked": true, "projectionVerified": false,
+    "files": results, "nodeOrder": replayedNodes})
 
 proc makeDiagnostic(uri: string, line, col: int, msg: string): JsonNode =
   %*{

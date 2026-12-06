@@ -38,8 +38,20 @@ let replayed = handleMessage(server, %*{"jsonrpc": "2.0", "id": 2,
   "method": "eponym/replay", "params": {"artifact": artifact,
   "baseDir": scratch}})
 check("result" in replayed, "replay re-elaborates cited files: " & $replayed)
+check(replayed["result"]["status"].getStr() == "sources-checked-unverified",
+  "replay marks source-only checking as unverified")
+check(replayed["result"]["sourceFilesChecked"].getBool(),
+  "replay reports source files checked")
+check(not replayed["result"]["projectionVerified"].getBool(),
+  "replay does not claim the projection was verified")
+check("checked" notin replayed["result"],
+  "replay omits ambiguous top-level checked status")
 check(replayed["result"]["files"].len == 1,
   "replay checks each distinct cited file once")
+check(replayed["result"]["files"][0]["sourceFileChecked"].getBool(),
+  "replay marks each file as source-checked")
+check("checked" notin replayed["result"]["files"][0],
+  "replay omits ambiguous per-file checked status")
 check(replayed["result"]["nodeOrder"][0].getStr() == "root",
   "replay puts the root before its dependent step")
 check(replayed["result"]["nodeOrder"][1].getStr() == "step1",
