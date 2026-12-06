@@ -38,6 +38,11 @@ describe what is in the tree.
 - Generic definitions whose bodies are supported by the direct representation
   backend, including callback application, can emit standalone Nim generic
   procedures; unsupported generic bodies retain call-site specialization.
+- Standalone generic Vec definitions with pure length binders can use the
+  direct representation tier when both the generated proc and typed wrapper
+  preserve the same `array[n, T]` boundary. Definitions explicitly requested
+  with `runtimeValue(name)` keep their typed wrapper on the Value-backed,
+  sequence-based path.
 - Interactive sheds in VS Code: seven actions (Intro, Construct,
   Apply, Rewrite, Refine, Give, Case-split) over client-selected,
   branchable proof states.
