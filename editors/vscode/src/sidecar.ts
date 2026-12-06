@@ -48,10 +48,17 @@ export function defaultLspServerPath(workspaceDir: string): string {
 }
 
 export function sidecarCompileArgs(repoRoot: string, nimFile: string): string[] {
-  const args = ["c", "--hints:off"];
+  const args = ["c", "--hints:off", ...sidecarNimCacheArgs(nimFile)];
   for (const p of NIM_PATH_FLAGS) args.push("--path:" + path.join(repoRoot, p));
   args.push(nimFile);
   return args;
+}
+
+function sidecarNimCacheArgs(nimFile: string): string[] {
+  const cacheRoot = process.env.EPONYM_NIMCACHE;
+  if (!cacheRoot) return [];
+  const name = path.basename(nimFile, path.extname(nimFile)).replace(/[^A-Za-z0-9_.-]/g, "_");
+  return [`--nimcache:${path.join(cacheRoot, `sidecar-${name}`)}`];
 }
 
 /** Build args using either checkout paths or a flat Nimble package root. */
@@ -59,7 +66,7 @@ export function sidecarCompileArgsForSource(source: EponymSource, nimFile: strin
   if (source.kind === "repo" && source.repoRoot) {
     return sidecarCompileArgs(source.repoRoot, nimFile);
   }
-  return ["c", "--hints:off", `--path:${source.dir}`, nimFile];
+  return ["c", "--hints:off", ...sidecarNimCacheArgs(nimFile), `--path:${source.dir}`, nimFile];
 }
 
 export interface GenerateResult {

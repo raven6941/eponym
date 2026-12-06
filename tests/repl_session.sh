@@ -6,7 +6,8 @@
 set -e
 cd "$(dirname "$0")/.."
 P="--path:src --path:src/eponym --path:src/relational --path:src/staging"
-nim c --hints:off $P -o:/tmp/eponym-repl-test src/repl.nim
+NC="${EPONYM_NIMCACHE:+--nimcache:$EPONYM_NIMCACHE}"
+nim c --hints:off $NC $P -o:/tmp/eponym-repl-test src/repl.nim
 /tmp/eponym-repl-test > /tmp/repl-session.out <<'EOF'
 :load lib/nat.ep
 proc two : Nat = suc (suc zero)

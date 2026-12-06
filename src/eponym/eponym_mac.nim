@@ -1757,6 +1757,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedNatFixedCtorName = ""
       var indexedNatCtorNames: seq[string] = @[]
       var indexedNatHasVecPayload = false
+      var indexedNatHasVectorDataPayload = false
       if isIndexedNat:
         if name notin checkedGlobals:
           error("runtimeIndexedNat family '" & name & "' is not declared", st)
@@ -1765,8 +1766,11 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedNatCtorName = indexedShape.dynamicConstructorName
           indexedNatFixedCtorName = indexedShape.fixedConstructorName
           indexedNatCtorNames = indexedShape.constructorNames
-          indexedNatHasVecPayload = indexedShape.dynamicHasVecPayload
-          if indexedNatHasVecPayload:
+          indexedNatHasVecPayload = indexedShape.dynamicHasVecPayload or
+            indexedShape.dynamicHasVectorDataPayload
+          indexedNatHasVectorDataPayload =
+            indexedShape.dynamicHasVectorDataPayload
+          if indexedShape.dynamicHasVecPayload:
             if "Vec" notin checkedGlobals or "Float" notin checkedGlobals or
                 checkedGlobals["Vec"].tm.refId notin reps or
                 not reps[checkedGlobals["Vec"].tm.refId].isRuntimeVector or
@@ -1775,6 +1779,23 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                 $reps[checkedGlobals["Float"].tm.refId].nimType != "float64":
               error("runtimeIndexedNat Vec payload requires " &
                 "runtimeVector(Vec) and runtimeType(Float, float64)", st)
+          if indexedShape.dynamicHasVectorDataPayload:
+            if "VectorData" notin checkedGlobals or
+                checkedGlobals["VectorData"].tm.refId notin reps or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeCodec or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeVector or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeList or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeOption or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeVariant or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeIndexedNat:
+              error("runtimeIndexedNat VectorData payload requires " &
+                "runtimeType(VectorData, FVec) before runtimeIndexedNat", st)
+            let mappedFVecType = copyNimTree(
+              reps[checkedGlobals["VectorData"].tm.refId].nimType)
+            emitted.add(quote do:
+              when not (`mappedFVecType` is seq[float64]):
+                {.error: "runtimeIndexedNat VectorData payload requires a " &
+                  "seq[float64]-compatible FVec mapping".})
         except ValueError as e:
           error("runtimeIndexedNat(" & name & "): " & e.msg, st)
         let definingSource = if checkedGlobals[name].loc.source.len > 0:
@@ -1798,6 +1819,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         runtimeFixedConstructorName: indexedNatFixedCtorName,
         runtimeConstructorNames: indexedNatCtorNames,
         runtimeIndexedNatHasVecPayload: indexedNatHasVecPayload,
+        runtimeIndexedNatHasVectorDataPayload:
+          indexedNatHasVectorDataPayload,
         isRuntimeCodec: isCodec,
         isGenericTypeWitnessable: genericTypeWitnessable,
         encoder: if isCodec: st[3] else: nil,
@@ -2440,6 +2463,26 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
     if expected.isNil: return nil
     return newCall(bindSym"validateRuntimeIndexedNatValue", value, expected)
   nil
+
+proc runtimeVectorDataGuardExpr(eponymType, value: NimNode,
+    mappings: seq[HostRuntimeType],
+    overrides: seq[tuple[name: string, value: NimNode]]): NimNode =
+  let head = runtimeTypeHead(eponymType)
+  if head.isNil or head.kind notin {nnkIdent, nnkSym} or
+      $head != "VectorData":
+    return nil
+  var mappedAsIndexedPayload = false
+  for mapping in mappings:
+    if mapping.isRuntimeIndexedNat and
+        mapping.runtimeIndexedNatHasVectorDataPayload:
+      mappedAsIndexedPayload = true
+      break
+  if not mappedAsIndexedPayload: return nil
+  let indexAst = runtimeIndexedNatIndexAst(eponymType, "VectorData")
+  if indexAst.isNil: return nil
+  let expectedLength = runtimeNatIndexExpr(indexAst, overrides)
+  if expectedLength.isNil: return nil
+  newCall(bindSym"validateRuntimeVectorDataLength", value, expectedLength)
 
 proc runtimeIndexDependencyCodecSupports(n: NimNode, binder: string,
     mappings: seq[HostRuntimeType]): bool =
@@ -3203,6 +3246,50 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
   elif scalarCodec == "bool":
     if toValue: return newCall(bindSym"boolToValue", value, globals)
     return newCall(bindSym"valueToBool", value, globals)
+  # `VectorData[n]` is an opaque host-mapped family in the logistic example.
+  # Its indexed-family codec supplies the full type witness and separately
+  # checks that the FVec length equals n; this branch lets typed wrappers
+  # carry that mapped value through the Value fallback as well.
+  if not typeHead.isNil and typeHead.kind in {nnkIdent, nnkSym} and
+      $typeHead == "VectorData":
+    var indexedPayloadMapping = false
+    for familyMapping in mappings:
+      if familyMapping.isRuntimeIndexedNat and
+          familyMapping.runtimeIndexedNatHasVectorDataPayload:
+        indexedPayloadMapping = true
+        break
+    if indexedPayloadMapping:
+      for mapping in mappings:
+        if mapping.eponymName != "VectorData" or mapping.isRuntimeCodec or
+            mapping.isRuntimeVector or mapping.isRuntimeList or
+            mapping.isRuntimeOption or mapping.isRuntimeVariant or
+            mapping.isRuntimeIndexedNat:
+          continue
+        let indexAst = runtimeIndexedNatIndexAst(eponymType, "VectorData")
+        if indexAst.isNil: return nil
+        let expectedLength = runtimeNatIndexExpr(indexAst, indexOverrides)
+        if expectedLength.isNil: return nil
+        let representedType = newCall(bindSym"callRuntimeValue",
+          newCall(bindSym"runtimeGlobalValue", globals,
+            newLit("VectorData")),
+          newTree(nnkBracket, newCall(bindSym"natToValue", expectedLength,
+            globals)))
+        if toValue:
+          let checkLength = newCall(bindSym"validateRuntimeVectorDataLength",
+            value, expectedLength)
+          let encoded = newCall(bindSym"toHostValueWithType", value,
+            representedType)
+          return newTree(nnkBlockExpr, newEmptyNode(),
+            newStmtList(checkLength, encoded))
+        let decoded = newCall(newTree(nnkBracketExpr, bindSym"valueToHost",
+          copyNimTree(mapping.nimType)), value)
+        let checked = newCall(bindSym"validateRuntimeValueAgainstType", value,
+          representedType, globals)
+        let decodedSym = genSym(nskLet, "runtimeVectorData")
+        let checkLength = newCall(bindSym"validateRuntimeVectorDataLength",
+          decodedSym, expectedLength)
+        return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(checked,
+          newLetStmt(decodedSym, decoded), checkLength, decodedSym))
   if toValue and eponymType.kind in {nnkIdent, nnkSym}:
     for mapping in mappings:
       if mapping.eponymName == $typeHead and
@@ -4351,11 +4438,19 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         let guard = runtimeIndexedNatGuardExpr(argEponymTypes[i], argSym,
           codecMappings, wrapperIndexOverrides)
         if not guard.isNil: reprStatements.add(guard)
+        let vectorDataGuard = runtimeVectorDataGuardExpr(argEponymTypes[i],
+          argSym, codecMappings, wrapperIndexOverrides)
+        if not vectorDataGuard.isNil:
+          reprStatements.add(vectorDataGuard)
       let reprResult = genSym(nskLet, "checkedIndexedResult")
       reprStatements.add(newLetStmt(reprResult, reprCall))
       let resultGuard = runtimeIndexedNatGuardExpr(params[0], reprResult,
         codecMappings, wrapperIndexOverrides)
       if not resultGuard.isNil: reprStatements.add(resultGuard)
+      let vectorDataResultGuard = runtimeVectorDataGuardExpr(params[0],
+        reprResult, codecMappings, wrapperIndexOverrides)
+      if not vectorDataResultGuard.isNil:
+        reprStatements.add(vectorDataResultGuard)
       reprStatements.add(reprResult)
       var guardedReprBody = newTree(nnkBlockExpr, newEmptyNode(),
         reprStatements)

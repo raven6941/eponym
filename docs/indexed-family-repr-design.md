@@ -8,9 +8,13 @@ the two-constructor family below; it does not represent the logistic
 
 `runtimeIndexedNat(F)` is opt-in and accepts a parameter-free family
 `F : Nat -> Univ` with a dynamic constructor and a nullary
-`base(): F[zero]`. The dynamic constructor is either `at(n: Nat): F[n]` or
-`atVec(n: Nat, xs: Vec Float n): F[n]`. The Vec payload form requires
+`base(): F[zero]`. The dynamic constructor is `at(n: Nat): F[n]`,
+`atVec(n: Nat, xs: Vec Float n): F[n]`, or
+`atData(n: Nat, xs: VectorData[n]): F[n]`. The Vec payload form requires
 `runtimeVector(Vec)` and `runtimeType(Float, float64)` earlier in the block.
+The VectorData payload form requires `runtimeType(VectorData, FVec)` first,
+where `FVec` is `seq[float64]` (including Nim's `seq[float]` alias). Both
+payload forms check `xs.len == n` at generated boundaries and in their codecs.
 Its constructor index must be the Nat binder exactly; computed indices,
 additional indices, further constructors, other payload types, multiple
 payloads, recursive fields, family parameters, and quantity-zero binders are
@@ -48,8 +52,13 @@ the source tree changes the key.
 ## Index preservation
 
 Constructor lowering emits tag 0 for `at(n)` with the runtime Nat argument,
-or tag 1 for nullary `base` at index zero. The Vec payload form stores the
-payload as a typed `seq[float64]` and checks that its length equals the index.
+or tag 1 for nullary `base` at index zero. The Vec and VectorData payload
+forms store a typed `seq[float64]` and check that its length equals the index.
+The Vec codec reconstructs canonical Vec constructors and validates tail
+indices. The VectorData codec boxes the sequence as an opaque value carrying a
+`VectorData[n]` type witness, then checks its length on encoding and decoding.
+That route relies on the trusted mapping that `VectorData[n]` denotes an FVec
+of length `n`.
 Tags are semantic and do not depend
 on declaration order; eliminator method arguments do follow declaration
 order. The Value fallback is bidirectional: encoding checks the family, tag,
@@ -80,8 +89,8 @@ same defining source path use the same Nim instantiation.
 - constructors other than this dynamic-at-plus-fixed-base pair, including
   larger or logistic AST families;
 - family parameters, multiple indices, and computed result indices;
-- constructor payloads other than the sole Nat index and the accepted
-  `Vec Float n` dynamic payload;
+- constructor payloads other than the sole Nat index and one accepted
+  `Vec Float n` or `VectorData[n]` dynamic payload;
 - indexed eliminator results, partial eliminator application, and unsupported
   motive results;
 - opaque `runtimeType` mappings and `RuntimeVariant` mappings.

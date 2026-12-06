@@ -301,11 +301,16 @@ as Eponym's trusted assertion that the representation is index-independent.
 
 **The `runtimeIndexedNat` representation retains and checks one index.**
 This opt-in accepts a parameter-free family `F : Nat -> Univ` with
-`at(n: Nat): F[n]` or `atVec(n: Nat, xs: Vec Float n): F[n]`, plus nullary
-`base(): F[zero]`. The Vec form requires `runtimeVector(Vec)` and
-`runtimeType(Float, float64)` and stores its payload as `seq[float64]`.
-Generated construction and the Value codec check that its length matches the
-index; decoding also validates every Vec tail index. Its shared generic Nim
+`at(n: Nat): F[n]`, `atVec(n: Nat, xs: Vec Float n): F[n]`, or
+`atData(n: Nat, xs: VectorData[n]): F[n]`, plus nullary `base(): F[zero]`.
+The Vec form requires `runtimeVector(Vec)` and `runtimeType(Float, float64)`;
+the VectorData form requires `runtimeType(VectorData, FVec)` where FVec is
+`seq[float64]` compatible. Both store a typed `seq[float64]` payload.
+Generated construction, wrapper conversions, eliminators, and Value codecs
+check that its length matches the index; Vec decoding also validates every
+tail index. VectorData itself is opaque: its mapped host representation and
+the claim that the sequence models `VectorData[n]` are trusted, while the
+generated boundaries enforce the repeated length index. Its shared generic Nim
 object stores a semantic constructor tag and Nat index; tag values stay stable
 when constructor declaration order changes. Generated constructor code,
 wrapper entry and exit, and saturated eliminators validate the tag and

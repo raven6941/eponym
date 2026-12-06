@@ -16,6 +16,7 @@ cd "$(dirname "$0")/.."
 P="--path:src --path:src/eponym"
 NC_DIR="${EPONYM_NIMCACHE:-$HOME/.cache/eponym-ci-nimcache}"
 mkdir -p "$NC_DIR"
+export EPONYM_NIMCACHE="$NC_DIR"
 NC="--nimcache:$NC_DIR"
 NIMBLE_TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/eponym-vscode-nimble.XXXXXX")
 trap 'rm -rf "$NIMBLE_TEST_DIR"' EXIT
