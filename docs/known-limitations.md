@@ -244,9 +244,12 @@ for the dynamic case and a supported atomic, index-independent result. Other
 constructors, parameters, payload types, multiple or recursive fields,
 computed indices, and indexed results remain unsupported.
 `runtimeIndexedNatRecursive(F)` supports three constructors: a nullary `F[n]`,
-`F[n]` with one `VectorData[n]`, and `F[n]` with two recursive `F[n]`
-children. Its typed node, wrappers, and Value codec retain
-and validate the Nat index and vector length. The optional `vMatVec(m,n,Mat[m,n],VExpr[n]):VExpr[m]` requires `runtimeType(Mat,FMat)`
+`F[n]` with one `Vec Float n` or `VectorData[n]` payload, and `F[n]` with two
+recursive `F[n]` children. The Vec payload requires `runtimeVector(Vec)` and
+`runtimeType(Float, float64)`; the opaque VectorData form requires its own
+`runtimeType(VectorData, FVec)` mapping. Its typed node, wrappers, and Value
+codec retain and validate the Nat index and payload length. The optional
+`vMatVec(m,n,Mat[m,n],VExpr[n]):VExpr[m]` requires `runtimeType(Mat,FMat)`
 with FMat compatible with nested `seq[seq[float64]]`; construction and Value
 conversion verify rows=m and row lengths=n. The opaque mapping alone does not
 prove shape. Direct representation-tier eliminator lowering supports the
@@ -262,10 +265,12 @@ remain unsupported.
 construction, checked Value conversion, and its saturated index-independent
 atomic-result eliminator validate the VExpr index. The logistic residual fold
 returns `Vec Float n`, with each result checked against its index. Variable
-lookup, data conversion, scalar Float subtraction, matrix-vector multiplication,
+lookup, scalar Float subtraction, matrix-vector multiplication,
 and optimizer behavior remain explicitly trusted Nim operations. Checked
 same-index `vzipWith` now handles the paired vector traversal in generated
 code, checking both sequence lengths before applying its element callback.
+The logistic AST stores data as `Vec Float n`, using the same checked indexed
+sequence representation directly without a host identity conversion.
 Its length-dependent callback lowering is an internal codegen path; it does
 not broaden the public runtime representation mapping for dependent callback
 types. Softplus traversal and accumulation are checked, with stable scalar

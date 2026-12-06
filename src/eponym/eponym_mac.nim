@@ -1828,23 +1828,38 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           recursiveMinusName = shape.minusConstructorName
           recursiveMatVecName = shape.matVecConstructorName
           recursiveHasMatVec = recursiveMatVecName.len > 0
-          indexedNatHasVectorDataPayload = true
-          if "VectorData" notin checkedGlobals or
-              checkedGlobals["VectorData"].tm.refId notin reps or
-              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeCodec or
-              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeVector or
-              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeList or
-              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeOption or
-              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeVariant or
-              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeIndexedNat:
-            error("runtimeIndexedNatRecursive requires " &
-              "runtimeType(VectorData, FVec) first", st)
-          let mappedFVecType = copyNimTree(
-            reps[checkedGlobals["VectorData"].tm.refId].nimType)
-          emitted.add(quote do:
-            when not (`mappedFVecType` is seq[float64]):
-              {.error: "runtimeIndexedNatRecursive requires a " &
-                "seq[float64]-compatible FVec mapping".})
+          indexedNatHasVectorDataPayload = not shape.dataHasVecPayload
+          if shape.dataHasVecPayload:
+            if "Vec" notin checkedGlobals or "Float" notin checkedGlobals or
+                checkedGlobals["Vec"].tm.refId notin reps or
+                not reps[checkedGlobals["Vec"].tm.refId].isRuntimeVector or
+                checkedGlobals["Float"].tm.refId notin reps or
+                reps[checkedGlobals["Float"].tm.refId].isRuntimeCodec:
+              error("runtimeIndexedNatRecursive Vec payload requires " &
+                "runtimeVector(Vec) and runtimeType(Float, float64) first", st)
+            let mappedFloatType = copyNimTree(
+              reps[checkedGlobals["Float"].tm.refId].nimType)
+            emitted.add(quote do:
+              when not (`mappedFloatType` is float64):
+                {.error: "runtimeIndexedNatRecursive Vec payload requires " &
+                  "Float mapped to float64".})
+          else:
+            if "VectorData" notin checkedGlobals or
+                checkedGlobals["VectorData"].tm.refId notin reps or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeCodec or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeVector or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeList or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeOption or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeVariant or
+                reps[checkedGlobals["VectorData"].tm.refId].isRuntimeIndexedNat:
+              error("runtimeIndexedNatRecursive requires " &
+                "runtimeType(VectorData, FVec) or a Vec payload first", st)
+            let mappedFVecType = copyNimTree(
+              reps[checkedGlobals["VectorData"].tm.refId].nimType)
+            emitted.add(quote do:
+              when not (`mappedFVecType` is seq[float64]):
+                {.error: "runtimeIndexedNatRecursive requires a " &
+                  "seq[float64]-compatible FVec mapping".})
           if recursiveHasMatVec:
             if "Mat" notin checkedGlobals or
                 checkedGlobals["Mat"].tm.refId notin reps or

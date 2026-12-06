@@ -71,6 +71,12 @@ when isMainModule:
   doAssert logistic.checkedSubtractVectors(3, @[1.0, 2.0, 3.0],
     @[0.5, 2.5, 1.0]) == @[0.5, -0.5, 2.0]
   doAssert logistic.checkedSubtractVectors(0, @[], @[]) == @[]
+  var malformedDataRejected = false
+  try:
+    discard logistic.lrTerm(4, 2, logistic.smallA, @[0.1, 0.2, 0.3])
+  except ValueError:
+    malformedDataRejected = true
+  doAssert malformedDataRejected
   var leftLengthRaised = false
   try:
     discard logistic.checkedSubtractVectors(3, @[1.0, 2.0],
