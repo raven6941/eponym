@@ -59,12 +59,14 @@ For both arms, run the same final source checker/kernel and the same executable
 tests on the resulting implementation. Runtime results are a primary measure
 for reversal. For fold fusion, measure runtime only for a preregistered
 concrete specialization with identical inputs; record “not applicable” for
-the polymorphic theorem itself. The v1.1 strict verifier is a useful
-additional acceptance check for its pinned reversal artifact, but must not be
-used as a pairwise score: it accepts only the canonical v1.1 artifact, while
-the checked generalization path is v1.2 and the strict consumer does not yet
-support v1.2. Compare the common source-check result; report strict-consumer
-acceptance separately when the output meets its exact profile.
+the polymorphic theorem itself. The verifier at the baseline commit below
+accepts the pinned v1.1 reversal artifact. PR #649 adds a separate
+fail-closed v1.2 profile for the exact `acc = nil A` generalization. If #649
+is included in the study baseline, preregister one common artifact profile
+for both arms; if testing the v1.2 profile, require both arms to produce that
+profile. Do not score a v1.1 artifact in one arm and v1.2 in the other as if
+the verifier policy were identical. Record strict-consumer status separately
+from the common source-check result.
 
 ## Measurements
 
@@ -87,8 +89,8 @@ Use provider usage records rather than estimates in a chat transcript. Save
 the exact prompt, model ID, task-bundle hashes, repository commit, Nim version,
 tool commands, machine/OS, raw checker logs, runtime samples, and anonymized
 review forms with the result. Report failures and budget exhaustion, not only
-completed pairs. Treat this six-pair run as a pilot; it can expose workflow
-problems but does not establish transfer or a general advantage.
+completed pairs. Treat the six-pair-per-task run as a pilot; it can expose
+workflow problems but does not establish transfer or a general advantage.
 
 ## Machine-side rehearsal
 
@@ -102,8 +104,8 @@ The following were run on Nim 2.4.0 at repository commit
   allowed assumptions `Eq`, `List`, `cons`, `nil`, and `refl`.
 - `tests/test_refinement_generalize.nim` passed. It checked the v1.2
   generalization instance and specialized proof through the normal kernel
-  path; this is not independent-consumer acceptance because the strict
-  verifier remains v1.1-only.
+  path. At this baseline it was not independent-consumer acceptance; PR #649
+  adds a separate strict profile for this pinned v1.2 generalization.
 - `tools/profile_reversal_steps.sh` ran three fresh profiling processes.
   Median incremental check times were:
 
@@ -135,7 +137,6 @@ PATH="/workspace/.eponym-home/.choosenim/toolchains/nim-2.4.0/bin:$PATH" \
   examples/trust-policies/reversal-v1.json \
   f21158d0ef5e77874602ee98912dbac19cc73d14f578e913fa5390e7ae52ab64
 
-HOME=/workspace/.eponym-home \
 PATH="/workspace/.eponym-home/.choosenim/toolchains/nim-2.4.0/bin:$PATH" \
   bash tools/profile_reversal_steps.sh
 
