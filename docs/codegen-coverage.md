@@ -149,14 +149,22 @@ logic, but it does not turn an arbitrary host implementation into a proof.
 
 ## Implementation sequence
 
-1. **Generic procedures:** emit a Nim generic proc for parametric
-   `Univ`-polymorphic definitions. Start with identity and simple
-   representation-preserving bodies; retain specialization fallback for
-   unsupported bodies. This is the first outward-boundary slice.
-2. **Indexed data:** extend the shipped two-constructor Nat-indexed slice to
-   typed payloads and recursive fields, retaining checks for every index the
-   host representation cannot state. Use the checked logistic
-   `VExpr`/`CExpr` AST from #574 as the end-to-end goal.
+1. **Generic procedures — initial slice complete:** the repr backend emits
+   reusable Nim generic procs for supported `Univ`-polymorphic bodies,
+   generic callback application, and selected pure-length `Vec` binders.
+   The typed wrapper and generated proc must agree on their host
+   representation; pure-length vectors use the array boundary when the
+   reusable proc preserves it. Call-site specialization remains the fallback
+   for bodies outside this fragment. This does not establish parity for every
+   checked generic definition.
+2. **Indexed data — useful end-to-end slice present:** the typed recursive
+   `VExpr` representation and the single-constructor `CExpr` wrapper can
+   construct, cross checked boundaries, and evaluate the logistic AST used by
+   the runtime example. The example still relies on trusted Nim numeric and
+   vector kernels, and `CExpr` supports only `vLogSum`; it is not yet direct
+   codegen for the complete checked logistic language or optimizer. The next
+   codegen increment is to support additional `CExpr` constructors and their
+   recursive fields while retaining index and shape validation.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked
    definition, strict compilation must either emit the direct backend or
