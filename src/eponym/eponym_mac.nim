@@ -873,6 +873,7 @@ proc nimExprToEponym(n: NimNode, strict = true): string =
       of "+": "addInt"
       of "-": "subInt"
       of "*": "mulInt"
+      of "==": "boolEq"
       else: convFail("eponymBlock: unsupported pure operator '" & $n[0] & "'",
                   n[0], strict)
     prim & " (" & nimExprToEponym(n[1], strict) & ") (" &

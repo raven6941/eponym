@@ -56,6 +56,7 @@ Eponym source, then the Eponym parser and checker decide their meaning.
 | `cons[A, n](x, xs)`, `Vec[A, n]` | Square brackets supply explicit Eponym parameters; parentheses supply term arguments. Recognized call-style explicit applications are rejected with a migration diagnostic. |
 | `let x = term` in a definition body | Eponym local binding; one or more lets may precede the final term |
 | `left + right`, `left - right`, `left * right`, `-value` | Lowered to checked Eponym `Int` primitives; the Eponym checker enforces operand types |
+| `left == right` | Lowered to checked `boolEq` from `lib/bool.ep`; accepted only for `Bool` operands, not numeric or generic Nim equality |
 | `not flag`, `left and right`, `left or right` | Checked `Bool` operations; `and`/`or` lower through thunked conditionals so Nim's short-circuit branch selection is preserved |
 | `if condition: yes elif other: maybe else: no` | Pure conditional chain lowered to thunked `ifThenElse` calls from `lib/bool.ep`; import that file, use `Bool` conditions, and provide one expression per branch |
 | `addInt(x, y)`, `suc(n)`, `f x`, `lam(x: T) => body` | Eponym applications and lambda forms, translated by the macro |
@@ -78,6 +79,9 @@ ordinary `and` and `or` definitions in `lib/bool.ep` are strict Eponym
 functions; they evaluate both arguments. Standalone `.ep` source can express
 short-circuiting with `ifThenElse` and unit thunks. In either form, the
 checked expression is Eponym code, not an arbitrary Nim expression.
+The embedded `==` operator is separate: it is defined only for Bool operands
+by `boolEq` in `lib/bool.ep`, and checks equality of the two Bool constructors.
+It does not provide numeric or generic equality, and it does not short-circuit.
 
 Put ordinary computation, IO, control flow, and Nim library calls outside
 the block. Call the generated wrappers from Nim, and pass values across the

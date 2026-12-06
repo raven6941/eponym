@@ -132,6 +132,10 @@ if not checkFixture("tests/fixtures/embedded_err_nat_literal_index.nim",
     "does not match expected type"):
   inc failed
 
+if not checkFixture("tests/fixtures/embedded_err_int_equality.nim",
+    "expected type Bool"):
+  inc failed
+
 for (path, expected) in [
     ("tests/fixtures/embedded_err_indexed_vector_data_unmapped.nim",
      "requires runtimeType(VectorData, FVec) before runtimeIndexedNat"),
