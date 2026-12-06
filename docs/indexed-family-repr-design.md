@@ -76,7 +76,9 @@ supports a saturated eliminator with an index-independent mapped atomic
 result and a syntactic method for the `vLogSum` fields. This lets checked code
 consume the CExpr wrapper and call a checked VExpr fold. The focused fixture
 `tests/test_runtime_cexpr_logsum.nim` evaluates the logistic residual AST and
-compares its loss against an independent host calculation. Its data conversion,
+compares its loss against an independent host calculation. Its residual fold
+returns `Vec Float n`, so generated code checks each intermediate vector's
+length against the corresponding index. Variable lookup, data conversion,
 vector subtraction, matrix-vector multiply, and softplus sum are explicit
 `bindPostulate` kernels: the checker establishes where they are used, while
 their Nim implementations remain trusted. Other CExpr constructors, proof

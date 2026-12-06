@@ -258,10 +258,12 @@ remain unsupported.
 `runtimeCExprLogSum(CExpr,VExpr)` adds one narrow outer node,
 `vLogSum(n:Nat,VExpr[n]):CExpr`, using the recursive VExpr host type. Direct
 construction, checked Value conversion, and its saturated index-independent
-atomic-result eliminator validate the VExpr index. Additional CExpr
-constructors, proof families, and the complete logistic optimizer/demo still
-lack a general typed representation. The focused runtime test uses explicitly
-trusted host vector and softplus kernels; it does not verify their Nim
+atomic-result eliminator validate the VExpr index. The logistic residual fold
+returns `Vec Float n`, with each result checked against its index; variable
+lookup, data conversion, vector operations, matrix-vector multiplication, and
+softplus remain explicitly trusted Nim kernels. Additional CExpr constructors,
+proof families, and the complete logistic optimizer/demo still lack a general
+typed representation. The runtime example does not verify the Nim kernels'
 implementations. The target
 contract and implementation sequence are in
 [codegen coverage](codegen-coverage.md).
