@@ -13,7 +13,7 @@ states and merged work through 2026-12-06.
 | #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, and an in-memory accepted-root commit (#644). Broader protocol integration remains open. |
 | #586 | Open | Strict reversal verification and an explicit spec hash matched to the source-closure pin landed in #637 and #645; broader artifact, adapter, and host-semantics policy remains open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
-| #588 | Open | Controlled comparison; gate before investing in #587 or #589. |
+| #588 | Open | Comparison protocol and machine-side rehearsal are in `docs/calculation-comparison.md`; paired model runs and human review remain pending. |
 | #589 | Open | Short-circuit semantics for translated Nim `and`/`or` landed in #643; the broader verified pure Nim subset remains an investigation coordinated with #581. |
 | #590 | Closed | Specification authorship and validation guidance landed. |
 | #591 | Closed | Reversal per-step elaboration profile landed. |
@@ -51,10 +51,11 @@ semantics.
    policy coverage. Use #590's evidence levels so a checked theorem is not
    presented as proof that its specification or host implementation matches
    intent.
-4. **Run #588 as the investment gate.** Compare checked incremental
-   calculation with conventional implementation-then-proof on the same
-   reversal task, tools, and budget. Include verifier success and human review
-   burden in the outcome measures.
+4. **Run #588 as the investment gate.** Follow `docs/calculation-comparison.md`
+   to compare checked incremental calculation with conventional
+   implementation-then-proof on matched reversal and fold-fusion tasks. Use
+   the paired results to decide whether more calculation machinery earns
+   investment.
 5. **Continue #589 within a stated semantic subset.** The short-circuit fix
    removes one Nim/Eponym surprise; define which pure Nim forms, evaluation
    order, and effects the bridge supports before claiming broader coverage.

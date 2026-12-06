@@ -1,0 +1,160 @@
+# Controlled comparison: calculation vs. generate then verify
+
+Issue #588 asks whether checked incremental calculation helps compared with
+writing an implementation first and proving it afterward. The existing
+reversal work is enough for a machine-side rehearsal, but it does not contain
+paired model runs, token telemetry, or human-effort records. The measurements
+below are therefore a pilot of the checker and runtime only, not a verdict
+about either workflow.
+
+## Study design
+
+Use two tasks with the same prompt and acceptance harness in both arms:
+
+1. **Reversal:** implement linear `revAcc` with the pointwise claim
+   `revAcc A xs (nil A) = reverse A xs`.
+2. **Fold fusion:** establish that folding a mapped list equals folding the
+   source list with the composed algebra, as stated by `cataMapFusion`.
+
+Use this common reversal request in both arms: “Given the `reverse` definition
+and the provided list library, implement a linear-time `revAcc` with the
+same `List A` result and prove for every `A` and `xs` that
+`revAcc A xs (nil A) = reverse A xs`. Introduce no new postulates. Return the checked
+source, the proof artifact, and executable tests.” For fold fusion, use:
+“Given `map` and `cataList`, derive a one-pass fold equivalent to folding
+after mapping. Prove the general `cataMapFusion` law for arbitrary source and
+target types, result family, algebra, mapping function, and input list. Introduce
+no new postulates. Return the checked source, proof artifact, and executable tests.”
+Append only the arm-specific process instruction below to these task requests.
+
+The current sources and proofs for both tasks must be hidden from the solver.
+Prepare immutable starter bundles containing each specification and its
+declared dependencies, but omit `revAcc`, `revAccCorrect`, `revAccNil`, and
+`cataMapFusion` bodies. Record each bundle's SHA-256. Make two clean copies
+from the same starter commit for each paired run. The checked-in reversal
+artifact and `lib/schemes.ep` are reference outputs for evaluators, not model
+inputs; otherwise the task leaks its answer.
+
+Run both arms with the same pinned model snapshot, system prompt, context
+limit, sampling settings, repository/tool snapshot, and budget. Start each
+arm in a fresh context, never show it the other arm's work, and randomize
+which arm runs first; use each order equally often. For a small pilot, run six
+pairs per task, with three pairs in each order. Suggested per-arm caps are
+30 minutes, 80,000 provider-reported total tokens, and 50 tool calls. Fix the
+exact model ID and sampling settings before the first pair. Stop an arm at its
+first exceeded cap and record it as budget-exhausted.
+
+**Arm A — implement, then prove.** First produce and test the implementation.
+Freeze and hash it before beginning the proof phase. Then prove the required
+equivalence. Checker feedback during the proof phase is allowed, but record
+all checks and source revisions.
+
+**Arm B — checked calculation.** Start from the same specification. Propose
+and check each justified intermediate step before proceeding. Auxiliary
+lemmas and conjectured endpoints are allowed. Generalization is allowed only
+with its recorded instance checked, as in
+`examples/refinement-reversal-v1.2.json`.
+
+For both arms, run the same final source checker/kernel and the same executable
+tests on the resulting implementation. Runtime results are a primary measure
+for reversal. For fold fusion, measure runtime only for a preregistered
+concrete specialization with identical inputs; record “not applicable” for
+the polymorphic theorem itself. The v1.1 strict verifier is a useful
+additional acceptance check for its pinned reversal artifact, but must not be
+used as a pairwise score: it accepts only the canonical v1.1 artifact, while
+the checked generalization path is v1.2 and the strict consumer does not yet
+support v1.2. Compare the common source-check result; report strict-consumer
+acceptance separately when the output meets its exact profile.
+
+## Measurements
+
+Record one row per arm and task:
+
+- final proof/source accepted by the common elaborator and kernel;
+- time to first passing proof and total wall time;
+- provider input, output, and total tokens, billed cost, and tool-call count;
+- number of proof checks, failed checks, edits after a failed check, and
+  auxiliary lemmas; distinguish checked intermediate steps from final checks;
+- runtime at list sizes 100, 200, 400, 800, and 1,600, using the same Nim
+  version, compiler flags, machine, repetitions, and input values;
+- two reviewers' blind 1–5 scores for proof readability, maintainability, and
+  fidelity to the stated behavior, plus review time and concrete defects;
+- reusable laws only when a new lemma is later applied successfully to the
+  other task without changing its statement. Do not count existing library
+  lemmas or task-specific equalities as reusable laws.
+
+Use provider usage records rather than estimates in a chat transcript. Save
+the exact prompt, model ID, task-bundle hashes, repository commit, Nim version,
+tool commands, machine/OS, raw checker logs, runtime samples, and anonymized
+review forms with the result. Report failures and budget exhaustion, not only
+completed pairs. Treat this six-pair run as a pilot; it can expose workflow
+problems but does not establish transfer or a general advantage.
+
+## Machine-side rehearsal
+
+The following were run on Nim 2.4.0 at repository commit
+`0c031955b8edf25cc6e004a762945e489e2d1817`:
+
+- The pinned v1.1 artifact passed `tools/verify_refinement_artifact.nim`
+  against the repository policy digest
+  `f21158d0ef5e77874602ee98912dbac19cc73d14f578e913fa5390e7ae52ab64`.
+  The report was `verified-kernel-checked-relative-to-policy`, with the
+  allowed assumptions `Eq`, `List`, `cons`, `nil`, and `refl`.
+- `tests/test_refinement_generalize.nim` passed. It checked the v1.2
+  generalization instance and specialized proof through the normal kernel
+  path; this is not independent-consumer acceptance because the strict
+  verifier remains v1.1-only.
+- `tools/profile_reversal_steps.sh` ran three fresh profiling processes.
+  Median incremental check times were:
+
+  | Item | Median wall time |
+  |---|---:|
+  | Shared dependency setup | 192.3 ms |
+  | `reverse` definition | 2.5 ms |
+  | `revAcc` definition | 3.4 ms |
+  | Generalized proof `revAccCorrect` | 36.6 ms |
+  | Generalization instance step | 11.5 ms |
+  | Induction step | 11.4 ms |
+  | `revAccNil` projection proof | 10.5 ms |
+
+- `tests/test_reversal.nim` passed and reported one native run's median-of-3
+  runtime samples. At 1,600 elements, `reverse` took 16.141 ms and `revAcc`
+  took 0.020 ms; at 200 elements, they took 0.315 ms and 0.003 ms. The
+  measured 1,600/200 scaling ratios were 51.25x and 6.29x respectively.
+  This is evidence about these implementations, not about how they were
+  produced; the harness uses default Nim compiler settings and its wall times
+  are machine-specific.
+
+Reproduce from the repository root:
+
+```sh
+PATH="/workspace/.eponym-home/.choosenim/toolchains/nim-2.4.0/bin:$PATH" \
+  nim c -r --hints:off --path:src --path:src/eponym --path:tools \
+  tools/verify_refinement_artifact.nim . \
+  examples/refinement-reversal.json \
+  examples/trust-policies/reversal-v1.json \
+  f21158d0ef5e77874602ee98912dbac19cc73d14f578e913fa5390e7ae52ab64
+
+HOME=/workspace/.eponym-home \
+PATH="/workspace/.eponym-home/.choosenim/toolchains/nim-2.4.0/bin:$PATH" \
+  bash tools/profile_reversal_steps.sh
+
+PATH="/workspace/.eponym-home/.choosenim/toolchains/nim-2.4.0/bin:$PATH" \
+  nim c -r --hints:off --path:src --path:src/eponym \
+  tests/test_refinement_generalize.nim
+
+PATH="/workspace/.eponym-home/.choosenim/toolchains/nim-2.4.0/bin:$PATH" \
+  nim c -r --hints:off --path:src --path:src/eponym tests/test_reversal.nim
+```
+
+## What this environment cannot measure
+
+This task environment exposes no provider/model snapshot metadata or per-run
+input/output/reasoning-token billing records. It also has no paired fresh
+model sessions or blinded human reviewers. Therefore it cannot measure
+inference cost, proof-authoring effort, review effort, or whether a law
+transfers between solvers. The two existing solutions were produced in
+different prior work, so comparing their historical effort would be
+confounded. The machine-side results above are the reproducible baseline; the
+controlled comparison requires the paired runs and trial records described
+here.
