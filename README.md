@@ -55,9 +55,10 @@ show a few useful patterns:
   [shed walkthrough](examples/embedded/sheds_walkthrough.nim).
 - **Proof-preserving refinement** — record a checked derivation as an
   artifact and verify the current reversal profile against a caller-pinned
-  trust policy. This checks the `.ep` theorem relative to the reported
-  Eponym checker and allowed assumptions; it does not certify the host
-  implementation. See [refinement artifacts](docs/refinement-artifact.md).
+  trust policy. The consumer check runs in a fresh source tree without the
+  producer's worktree state. It checks the `.ep` theorem relative to the
+  reported Eponym checker and allowed assumptions; it does not certify the
+  host implementation. See [refinement artifacts](docs/refinement-artifact.md).
 
 Most examples show compile-time checking of Eponym models. The runtime bridge
 generates typed Nim wrappers for the representation fragment documented on

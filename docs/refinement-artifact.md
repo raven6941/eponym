@@ -134,6 +134,33 @@ the mathematical specification to host runtime semantics; those remain
 separate trust evidence as described in `docs/spec-validation.md` and
 `docs/trust-model.md`.
 
+### Independent consumer run (#592)
+
+A consumer needs a checkout containing the verifier and kernel sources, the
+five pinned `.ep` sources, the artifact, and the trust policy. It does not
+need the producer's worktree, process, cache, or generated proof state. The
+following invocation compiles and runs the verifier in a fresh process:
+
+```sh
+nim c -r --path:src --path:src/eponym --path:tools \
+  tools/verify_refinement_artifact.nim . \
+  examples/refinement-reversal.json \
+  examples/trust-policies/reversal-v1.json \
+  9291129ebb6e137fc8696d0ce92427d3dddadee341fbf5cbe1d77609efeb8930
+```
+
+The final argument is the consumer's pinned policy digest. Obtain it through
+a channel the consumer trusts; calculating a digest from an untrusted policy
+file at verification time would not pin that policy. CI exercises the same
+command from a temporary source tree with no `.git` directory and only the
+files listed above. It accepts only when the source chain composes to the
+policy claim and the named projection witness checks against the same `Eq`
+type. The report identifies the checker and source hashes and lists the
+reachable postulates. A consumer still trusts the verifier/kernel
+implementation, the specification's fidelity to intent, and the policy hash
+and contents. This check does not establish that generated Nim code or host
+adapters implement the checked definitions at runtime.
+
 Other schemas, speculative or shed nodes, branches, and non-reversal
 artifacts fail closed. General v1.1 replay and policy coverage remain future
 work.
