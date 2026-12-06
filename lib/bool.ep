@@ -13,6 +13,11 @@ proc ifThenElse {A : Univ} (condition : Bool) (yes : A) (no : A) : A =
 proc not (b : Bool) : Bool =
   boolElim (lam(u: Bool) => Bool) false true b
 
+# Checked Boolean equality for the embedded Nim `==` operator. This operation
+# is intentionally Bool-specific; it is not generic host-language equality.
+proc boolEq (left : Bool) (right : Bool) : Bool =
+  boolElim (lam(u: Bool) => Bool) right (not right) left
+
 proc and (a : Bool) (b : Bool) : Bool =
   boolElim (lam(u: Bool) => Bool) b false a
 
