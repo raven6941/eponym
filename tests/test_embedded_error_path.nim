@@ -275,6 +275,10 @@ if not checkFixture(
     "requires exactly one CExpr constructor"):
   inc failed
 if not checkFixture(
+    "tests/fixtures/embedded_err_q0_unmapped_proof_live.nim",
+    "Phase 2 unavailable: non-atomic binder domain"):
+  inc failed
+if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_nat_matvec_mapping.nim",
     "requires FMat compatible with seq[seq[float64]]"):
   inc failed

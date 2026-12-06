@@ -1,6 +1,34 @@
 ## Tests for the checked logistic regression program (issue #555).
 import std/math
 import ../examples/embedded/logistic_lbfgs as logistic
+import ../src/eponym/eponym_embed
+
+proc sameVExpr[key: static[string]](a, b:
+    RuntimeIndexedNatRecursiveVariant[key]): bool =
+  let constructor = runtimeIndexedNatConstructor(a)
+  if constructor != runtimeIndexedNatConstructor(b) or
+      runtimeIndexedNatIndex(a) != runtimeIndexedNatIndex(b):
+    return false
+  case constructor
+  of 0:
+    true
+  of 1:
+    runtimeIndexedNatRecursivePayload(a) ==
+      runtimeIndexedNatRecursivePayload(b)
+  of 2:
+    sameVExpr(runtimeIndexedNatRecursiveLeft(a),
+      runtimeIndexedNatRecursiveLeft(b)) and
+      sameVExpr(runtimeIndexedNatRecursiveRight(a),
+        runtimeIndexedNatRecursiveRight(b))
+  of 3:
+    runtimeIndexedNatRecursiveInputIndex(a) ==
+      runtimeIndexedNatRecursiveInputIndex(b) and
+      runtimeIndexedNatRecursiveMatrix(a) ==
+        runtimeIndexedNatRecursiveMatrix(b) and
+      sameVExpr(runtimeIndexedNatRecursiveLeft(a),
+        runtimeIndexedNatRecursiveLeft(b))
+  else:
+    false
 
 static:
   # Positive control for the negative below: the same call with a
@@ -26,6 +54,16 @@ static:
         [g[0], g[1]]))
 
 when isMainModule:
+  # The runtime path constructs the checked logistic AST. It does not evaluate
+  # that AST or remove trust in the host loss and gradient implementations.
+  let checkedTerm = logistic.lrTerm(4, 2, logistic.smallA, logistic.smallB)
+  let checkedProblem = logistic.lrProb(4, 2, logistic.smallA, logistic.smallB)
+  doAssert logistic.minimize(checkedTerm) == checkedTerm
+  doAssert runtimeCExprLogSumIndex(checkedTerm) == 4
+  doAssert runtimeCExprLogSumIndex(checkedProblem) == 4
+  doAssert sameVExpr(runtimeCExprLogSumExpression(checkedTerm),
+    runtimeCExprLogSumExpression(checkedProblem))
+
   # The weights are real Vecs: the identity map runs through the checked
   # `vecElim` definition, and the entry check rejects a wrong length.
   let mapped = logistic.mapWeights(2, @[0.25, -0.75])

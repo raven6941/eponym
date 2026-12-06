@@ -7,11 +7,11 @@
 ## objective and gradient implement that same `lrTerm`, LBFGS and
 ## line-search numerics, and the dataset shape check at the boundary.  The
 ## certified problem and host objective agree only by that trusted
-## construction, not by passing a term at runtime: the certified term
-## itself (`lrTerm`/`lrCert`/`lrProb`, all `compileTimeOnly`) has no
-## runtime representation, so the DCP certificate does not prove the host
-## loss/gradient compute it. The weights, by contrast, do cross the
-## boundary — as `Vec[Float, n]` (see below).
+## construction: `lrTerm` and `lrProb` can now cross the boundary as checked
+## AST values, while `lrCert` remains compile-time-only and is erased when
+## passed to `minimize`. This does not evaluate the AST or prove that the host
+## loss/gradient compute its semantics. The weights, by contrast, cross the
+## boundary as `Vec[Float, n]` (see below).
 ##
 ## The weight vector crosses as `Vec[Float, n]` (repr tier `seq[float]`,
 ## issue #556): the data vector `b` stays `VectorData[m]` because it is
@@ -88,10 +88,9 @@ eponymBlock:
   proc minimize(e: CExpr, h: Convex[e]): CExpr = e
   proc lrProb(m: Nat, n: Nat, A: Mat[m, n], b: VectorData[m]): CExpr =
     minimize(lrTerm(m, n, A, b), lrCert(m, n, A, b))
-  compileTimeOnly(lrTerm)
+  # The certificate is checked at compile time; `minimize` does not inspect
+  # it, so its inferred q0 binder erases this argument in the runtime `lrProb`.
   compileTimeOnly(lrCert)
-  compileTimeOnly(lrProb)
-  compileTimeOnly(minimize)
 
   runtimeType(Int, int)
   runtimeType(Nat, int)
@@ -99,6 +98,8 @@ eponymBlock:
   runtimeType(Mat, FMat)
   runtimeType(VectorData, FVec)
   runtimeVector(Vec)
+  runtimeIndexedNatRecursive(VExpr)
+  runtimeCExprLogSum(CExpr, VExpr)
 
   postulate(logisticLoss, Pi(m: Nat, n: Nat, Mat[m, n] -> VectorData[m] ->
     Vec[Float, n] -> Float))

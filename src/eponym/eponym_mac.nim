@@ -4318,6 +4318,26 @@ proc runtimePiValueSlots(globals: Globals, defName: string,
   if i != wrapperNames.len:
     result.aligned = false
 
+proc runtimePiValueSlotsForDecl(globals: Globals, defName: string,
+    genericNames: seq[NimNode], params: NimNode):
+    tuple[slots: seq[bool], aligned: bool, prefixAligned: bool] =
+  ## Keep the checked Pi quantities aligned to the source declaration even
+  ## when an erased binder has no Nim runtime type and therefore no wrapper
+  ## formal. The quantity list is the authority for which declared binders
+  ## may be omitted before looking up a host representation.
+  var names = genericNames.mapIt($it)
+  if params.len > 1:
+    for i in 1 ..< params.len:
+      let p = params[i]
+      if p.kind != nnkIdentDefs:
+        result.aligned = false
+        result.prefixAligned = false
+        return
+      for j in 0 ..< p.len - 2:
+        let name = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
+        names.add($name)
+  runtimePiValueSlots(globals, defName, names)
+
 proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          bindings: seq[HostPostulateBinding],
                          mappings: seq[HostRuntimeType],
@@ -4364,16 +4384,39 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   var argEponymTypes: seq[NimNode] = @[]
   var argNimTypes: seq[NimNode] = @[]
   var reprArgNimTypes: seq[NimNode] = @[]
+  let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, defName,
+    generic.genericNames, params)
+  var sourceArgCount = 0
+  if params.len > 1:
+    for i in 1 ..< params.len:
+      if params[i].kind == nnkIdentDefs:
+        sourceArgCount += params[i].len - 2
+  let piSlotsAlignedToSource = piValueSlots.aligned and
+    piValueSlots.slots.len == generic.genericNames.len + sourceArgCount
+  var sourceArgIndex = 0
   for i in 1 ..< params.len:
     let p = params[i]
     if p.kind != nnkIdentDefs: return nil
-    let reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings, records,
-                                                 pureLengthNames)
-    let valueArgType = runtimeNimType(p[^2], codecMappings, records,
-                                      allowDependentSigma, allowArray = false)
-    if reprArgType.isNil or valueArgType.isNil: return nil
     for j in 0 ..< p.len - 2:
       let argName = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
+      let slot = generic.genericNames.len + sourceArgIndex
+      let erased = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
+        not piValueSlots.slots[slot]
+      inc sourceArgIndex
+      if erased:
+        # A q0 binder has no Nim value. Use the same unit witness as compiled
+        # Value calls, but never inspect its Eponym type for a host mapping.
+        argSyms.add(nil)
+        argNames.add($argName)
+        argEponymTypes.add(p[^2])
+        argNimTypes.add(nil)
+        reprArgNimTypes.add(nil)
+        continue
+      let reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
+        records, pureLengthNames)
+      let valueArgType = runtimeNimType(p[^2], codecMappings, records,
+        allowDependentSigma, allowArray = false)
+      if reprArgType.isNil or valueArgType.isNil: return nil
       let argSym = genSym(nskParam, $argName)
       let valueFormalType = if callbackCanDeferGenericInference(params, i,
           generic.typeNames): ident"auto"
@@ -4415,16 +4458,17 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     values.add(genericArg)
   var wrapperIndexOverrides: seq[tuple[name: string, value: NimNode]] = @[]
   for i, argSym in argSyms:
-    values.add(runtimeValueConversionExpr(argEponymTypes[i], argNimTypes[i],
-      argSym, true, codecMappings, records, globalsSym,
-      allowDependentSigma, wrapperIndexOverrides))
-    if values[^1].isNil: return nil
-    wrapperIndexOverrides.add((argNames[i], argSym))
+    if argSym.isNil:
+      values.add(newCall(bindSym"unitValue"))
+    else:
+      values.add(runtimeValueConversionExpr(argEponymTypes[i], argNimTypes[i],
+        argSym, true, codecMappings, records, globalsSym,
+        allowDependentSigma, wrapperIndexOverrides))
+      if values[^1].isNil: return nil
+      wrapperIndexOverrides.add((argNames[i], argSym))
   let valuesSeq = newTree(nnkPrefix, ident("@"), values)
   var wrapperValueNames = generic.genericNames.mapIt($it)
   wrapperValueNames.add(argNames)
-  let piValueSlots = runtimePiValueSlots(checkedGlobals, defName,
-    wrapperValueNames)
   let piRuntimeSlots = piValueSlots.slots
   let runtimeValues = newNimNode(nnkBracket)
   let q0Values = newNimNode(nnkBracket)
@@ -4653,6 +4697,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     if useRepr:
       var reprStatements = newStmtList()
       for i, argSym in argSyms:
+        if argSym.isNil: continue
         let guard = runtimeIndexedNatGuardExpr(argEponymTypes[i], argSym,
           codecMappings, wrapperIndexOverrides)
         if not guard.isNil: reprStatements.add(guard)
@@ -5072,14 +5117,33 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
   var argNames: seq[string] = @[]
   var eponymTypes: seq[NimNode] = @[]
   var nimTypes: seq[NimNode] = @[]
+  let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, defName,
+    generic.genericNames, params)
+  var sourceArgCount = 0
+  for i in 1 ..< params.len:
+    if params[i].kind == nnkIdentDefs:
+      sourceArgCount += params[i].len - 2
+  let piSlotsAlignedToSource = piValueSlots.aligned and
+    piValueSlots.slots.len == generic.genericNames.len + sourceArgCount
+  var sourceArgIndex = 0
   for i in 1 ..< params.len:
     let p = params[i]
     if p.kind != nnkIdentDefs: return nil
-    let nimType = runtimeNimType(p[^2], codecMappings, records,
-                                 allowDependentSigma)
-    if nimType.isNil: return nil
     for j in 0 ..< p.len - 2:
       let argName = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
+      let slot = generic.genericNames.len + sourceArgIndex
+      let erased = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
+        not piValueSlots.slots[slot]
+      inc sourceArgIndex
+      if erased:
+        argSyms.add(nil)
+        argNames.add($argName)
+        eponymTypes.add(p[^2])
+        nimTypes.add(nil)
+        continue
+      let nimType = runtimeNimType(p[^2], codecMappings, records,
+        allowDependentSigma)
+      if nimType.isNil: return nil
       let argSym = genSym(nskParam, $argName)
       let formalType = if callbackCanDeferGenericInference(params, i,
           generic.typeNames): ident"auto"
@@ -5099,12 +5163,15 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
     values.add(genericArg)
   var runtimeValueIndexOverrides: seq[tuple[name: string, value: NimNode]] = @[]
   for i, argSym in argSyms:
-    let converted = runtimeValueConversionExpr(eponymTypes[i], nimTypes[i],
-      argSym, true, codecMappings, records, globalsSym,
-      allowDependentSigma, runtimeValueIndexOverrides)
-    if converted.isNil: return nil
-    values.add(converted)
-    runtimeValueIndexOverrides.add((argNames[i], argSym))
+    if argSym.isNil:
+      values.add(newCall(bindSym"unitValue"))
+    else:
+      let converted = runtimeValueConversionExpr(eponymTypes[i], nimTypes[i],
+        argSym, true, codecMappings, records, globalsSym,
+        allowDependentSigma, runtimeValueIndexOverrides)
+      if converted.isNil: return nil
+      values.add(converted)
+      runtimeValueIndexOverrides.add((argNames[i], argSym))
   let valuesSeq = newTree(nnkPrefix, ident("@"), values)
   let dirLit = newLit(baseDir)
   let srcLit = newLit(src)
@@ -5123,10 +5190,6 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
     for binding in bindings:
       body.add(bindingCall(binding, bindingSym, globalsSym, codecMappings,
                            records, checkedGlobals))
-  var wrapperValueNames = generic.genericNames.mapIt($it)
-  wrapperValueNames.add(argNames)
-  let piValueSlots = runtimePiValueSlots(checkedGlobals, defName,
-    wrapperValueNames)
   let piRuntimeSlots = piValueSlots.slots
   let compiledArgs = newNimNode(nnkBracket)
   let q0Args = newNimNode(nnkBracket)
