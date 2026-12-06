@@ -1383,6 +1383,15 @@ proc runtimeCExprLogSumExpression*[key: static[string]](
   validateRuntimeIndexedNatValue(value.expression, value.index)
   value.expression
 
+proc runtimeCExprLogSumFields*[key: static[string]](
+    value: RuntimeCExprLogSum[key]): tuple[index: int,
+      expression: RuntimeIndexedNatRecursiveVariant[key]] =
+  ## Read both fields under one recursive validation for generated eliminators.
+  if value.isNil or value.expression.isNil:
+    raise newException(ValueError, "invalid runtime CExpr log-sum value")
+  validateRuntimeIndexedNatValue(value.expression, value.index)
+  (value.index, value.expression)
+
 proc validateRuntimeCExprLogSum*[key: static[string]](
     value: RuntimeCExprLogSum[key]) =
   discard runtimeCExprLogSumIndex(value)

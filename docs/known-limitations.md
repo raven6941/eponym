@@ -255,10 +255,12 @@ the output/input indices and matrix dimensions first. Other constructors
 remain unsupported.
 `runtimeCExprLogSum(CExpr,VExpr)` adds one narrow outer node,
 `vLogSum(n:Nat,VExpr[n]):CExpr`, using the recursive VExpr host type. Direct
-construction and checked Value conversion validate the VExpr index. Additional
-CExpr constructors, proof families, and the complete logistic AST still lack a
-general typed representation; this slice does not implement eliminators or the
-independent logistic consumer demo. The target
+construction, checked Value conversion, and its saturated index-independent
+atomic-result eliminator validate the VExpr index. Additional CExpr
+constructors, proof families, and the complete logistic optimizer/demo still
+lack a general typed representation. The focused runtime test uses explicitly
+trusted host vector and softplus kernels; it does not verify their Nim
+implementations. The target
 contract and implementation sequence are in
 [codegen coverage](codegen-coverage.md).
 
