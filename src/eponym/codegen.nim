@@ -2505,6 +2505,9 @@ proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
 proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
+proc cgReprCExprLogSumElim(ctx: var CodegenCtx, r: CgRef,
+    appArgs: seq[Term], env: seq[NimNode],
+    mapping: HostRuntimeType): NimNode  # forward
 proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                        env: seq[NimNode]): NimNode  # forward
 proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
@@ -3649,8 +3652,7 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         raise newException(CgUnsupported,
           "indexed-family eliminator has an unknown constructor")
       let familyId = ctx.refs[ctorId].famRefId
-      if familyId notin ctx.reps or
-          not ctx.reps[familyId].isRuntimeIndexedNat:
+      if familyId notin ctx.reps:
         raise newException(CgUnsupported, "eliminator '" & r.name &
           "' outside the representation fragment")
       familyMapping = ctx.reps[familyId]
@@ -3658,6 +3660,11 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     if not found:
       raise newException(CgUnsupported,
         "indexed-family eliminator has no constructor case")
+    if familyMapping.isRuntimeCExprLogSum:
+      return cgReprCExprLogSumElim(ctx, r, appArgs, env, familyMapping)
+    if not familyMapping.isRuntimeIndexedNat:
+      raise newException(CgUnsupported, "eliminator '" & r.name &
+        "' outside the representation fragment")
     if familyMapping.isRuntimeIndexedNatRecursive:
       return cgReprIndexedNatRecursiveElim(ctx, r, appArgs, env,
         familyMapping)
@@ -3665,6 +3672,72 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       raise newException(CgUnsupported,
         "runtimeIndexedNat eliminator must have two constructor cases")
     cgReprIndexedNatElim(ctx, r, appArgs, env, familyMapping)
+
+proc cgReprCExprLogSumElim(ctx: var CodegenCtx, r: CgRef,
+    appArgs: seq[Term], env: seq[NimNode],
+    mapping: HostRuntimeType): NimNode =
+  ## Directly consume the one mapped `vLogSum` constructor. This lets a
+  ## checked CExpr method evaluate its VExpr child without exposing the
+  ## wrapper to a second host-side AST interpreter.
+  if r.nParams != 0 or r.nargs != 3 or appArgs.len != 3 or
+      r.cases.len != 1:
+    raise newException(CgUnsupported,
+      "runtimeCExprLogSum eliminator requires one method and a scrutinee")
+  let motive = appArgs[0]
+  if motive.isNil or motive.kind != tLam or motive.scope.bdy.isNil or
+      motive.scope.bdy.kind != tR:
+    raise newException(CgUnsupported,
+      "runtimeCExprLogSum motive must return an index-independent atomic type")
+  discard ctx.reprTypeOf(motive.scope.bdy, typeVars = ctx.reprTypeVars)
+  var caseRefId = -1
+  var branch: CgElimCase
+  for ctorId, candidate in r.cases.pairs:
+    if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor or
+        ctx.refs[ctorId].name != mapping.runtimeCExprLogSumConstructorName:
+      raise newException(CgUnsupported,
+        "runtimeCExprLogSum eliminator has an unmapped constructor case")
+    caseRefId = ctorId
+    branch = candidate
+  if caseRefId < 0 or branch.ctorArity != 2:
+    raise newException(CgUnsupported,
+      "runtimeCExprLogSum vLogSum constructor must have index and expression fields")
+  let methodSlot = branch.ctorArity
+  var head = branch.contractum
+  var branchArgs: seq[Term] = @[]
+  while not head.isNil and head.kind == tApp:
+    branchArgs.add(head.arg)
+    head = head.fn
+  branchArgs.reverse()
+  if head.isNil or head.kind != tV or head.idx != methodSlot or
+      branchArgs.len != 2 or branchArgs[0].isNil or
+      branchArgs[0].kind != tV or branchArgs[0].idx != 1 or
+      branchArgs[1].isNil or branchArgs[1].kind != tV or
+      branchArgs[1].idx != 0:
+    raise newException(CgUnsupported,
+      "runtimeCExprLogSum case must apply its method to index and expression")
+  let methodTerm = appArgs[1]
+  if methodTerm.isNil or methodTerm.kind != tLam or methodTerm.qty == q0 or
+      methodTerm.scope.bdy.isNil or methodTerm.scope.bdy.kind != tLam or
+      methodTerm.scope.bdy.qty == q0:
+    raise newException(CgUnsupported,
+      "runtimeCExprLogSum method must be a computational index/expression lambda")
+  discard ctx.reprTypeOf(methodTerm.dom, typeVars = ctx.reprTypeVars)
+  discard ctx.reprTypeOf(methodTerm.scope.bdy.dom,
+    typeVars = ctx.reprTypeVars)
+  let indexSym = genSym(nskLet, "runtimeCExprLogSumIndex")
+  let exprSym = genSym(nskLet, "runtimeCExprLogSumExpr")
+  let methodCode = cgRepr(ctx, methodTerm.scope.bdy.scope.bdy,
+    @[exprSym, indexSym] & env)
+  let valueSym = genSym(nskLet, "runtimeCExprLogSumValue")
+  let fieldsSym = genSym(nskLet, "runtimeCExprLogSumFields")
+  let valueCode = cgRepr(ctx, appArgs[2], env)
+  result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
+    newLetStmt(valueSym, valueCode),
+    newLetStmt(fieldsSym,
+      newCall(bindSym"runtimeCExprLogSumFields", valueSym)),
+    newLetStmt(indexSym, newDotExpr(fieldsSym, ident"index")),
+    newLetStmt(exprSym, newDotExpr(fieldsSym, ident"expression")),
+    methodCode))
 
 proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],

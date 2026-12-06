@@ -116,9 +116,12 @@ distinct cases:
   results, and method shapes remain unsupported.
 - **Unindexed expression wrapper:** `runtimeCExprLogSum(CExpr,VExpr)` accepts
   exactly `vLogSum(n:Nat, VExpr[n]):CExpr`, requires the typed recursive VExpr
-  mapping, and provides direct construction plus checked Value conversion for
-  this single constructor. Other CExpr constructors and proof families remain
-  unsupported; this is not the full logistic AST/demo.
+  mapping, and provides direct construction, checked Value conversion, and a
+  saturated direct eliminator for this single constructor. The eliminator
+  accepts an index-independent mapped atomic result and its method may call
+  the VExpr eliminator. Other CExpr constructors and proof families remain
+  unsupported; the numeric kernels used by the focused logistic evaluation
+  test are explicit trusted host bindings, not verified Nim implementations.
 
 ## Boundary costs and trust
 

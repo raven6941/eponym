@@ -94,13 +94,17 @@ implementation is mathematically certified”:
   for `CExpr` or prove that its constructors denote the advertised real
   functions. In particular, the example explicitly postulates
   `vafMatVec`, the dimension-changing affine rule.
-- The certified objective is `compileTimeOnly`; strict codegen rejects a
-  callable wrapper because the indexed expression families have no runtime
-  representation. The host `hostLogisticLoss` and `hostLogisticGrad` are
-  separate implementations; the optimizer tests compare their checked,
-  plain, and fixed-array execution paths on a small instance, but there is
-  no checked theorem connecting the Eponym expression to those host
-  functions.
+- `tests/test_runtime_cexpr_logsum.nim` builds the checked logistic residual
+  AST, runs generated CExpr and VExpr eliminators over it, and compares the
+  resulting loss with an independent host calculation. The checked structure
+  selects variable, data, subtraction, matrix-vector, and softplus operations.
+  `VectorData` conversion and those numeric kernels are explicit trusted Nim
+  `bindPostulate` assumptions; the test does not prove their implementations
+  or establish a general denotational semantics for the AST.
+- The full `logistic_lbfgs.nim` optimizer still uses separate host loss and
+  gradient callbacks. There is no checked theorem connecting the DCP
+  certificate or generated AST execution to those callbacks, and the Nim
+  host kernels are not verified by Eponym.
 
 To claim that the mathematical objective is convex, the trust record must
 therefore include the soundness assumptions for the DCP rules (including

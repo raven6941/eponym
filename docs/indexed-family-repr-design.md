@@ -69,8 +69,15 @@ vLogSum(n: Nat, expr: VExpr[n]): CExpr
 The host value retains `n` with the typed recursive VExpr node. Direct
 construction, wrapper boundaries, and the bidirectional Value codec validate
 that the child has index `n`. The mapping rejects extra CExpr constructors and
-does not provide eliminators, proof families, or a full logistic AST/demo.
-The focused fixture is `tests/test_runtime_cexpr_logsum.nim`.
+supports a saturated eliminator with an index-independent mapped atomic
+result and a syntactic method for the `vLogSum` fields. This lets checked code
+consume the CExpr wrapper and call a checked VExpr fold. The focused fixture
+`tests/test_runtime_cexpr_logsum.nim` evaluates the logistic residual AST and
+compares its loss against an independent host calculation. Its data conversion,
+vector subtraction, matrix-vector multiply, and softplus sum are explicit
+`bindPostulate` kernels: the checker establishes where they are used, while
+their Nim implementations remain trusted. Other CExpr constructors, proof
+families, and a full logistic optimizer/demo remain outside the mapping.
 
 ## Host representation and identity
 
