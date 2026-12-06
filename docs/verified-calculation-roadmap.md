@@ -10,7 +10,7 @@ states and merged work on 2026-12-06.
 | --- | --- | --- |
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifacts and v1.1 projection emitter landed in PRs #607 and #610. |
-| #585 | In progress | Round 1 merged in #611; round 2 part 1 is on `585-agent-protocol-round2`, and round 3 has been dispatched. |
+| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, and source-only replay; this PR adds an in-memory accepted-root commit. |
 | #586 | Open | Strict source-pinned reversal verifier landed in #637; broader artifacts, logistic policy, and host-semantics evidence remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Controlled comparison; gate before investing in #587 or #589. |
