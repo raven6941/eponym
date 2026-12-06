@@ -366,24 +366,26 @@ silent change of meaning.
 
 ## Pinned refinement verification
 
-The strict reversal verifier consumes the existing v1.1 artifact and the same
-checked `.ep` definitions it cites. It composes the artifact's checked step
-proofs and kernel-checks the resulting equality alongside the named
-`revAccNil` witness at the identical endpoints. Its policy pins the artifact,
-the spec definition's source identity, the full source import closure, and the
-permitted reachable postulates. The
-caller must supply the policy's trusted SHA-256 digest; the verifier reports
-its commit and source hashes, but the policy digest does not itself authenticate
-the checker binary.
+The strict reversal verifier consumes pinned v1.1 and v1.2 reversal profiles
+and the same checked `.ep` definitions they cite. The v1.1 profile composes
+its checked step proofs. The v1.2 profile accepts only the `acc = nil A`
+generalization and its recorded `appendNilR` / `revAccCorrect` steps; it
+kernel-checks the emitter's instance equality, specializes the later proof,
+and binds the resulting chain to the policy endpoints. Both profiles also
+kernel-check the named `revAccNil` witness at those endpoints. Their policies
+pin the artifact, spec source identity, full source import closure, and
+permitted reachable postulates. The caller must supply the policy's trusted
+SHA-256 digest; the verifier reports its commit and source hashes, but the
+policy digest does not itself authenticate the checker binary.
 
 For this profile, the accepted theorem is relative to Eponym's elaborator and
 kernel, the reported checker identity, and the policy's allowed assumptions.
-The profile pins `Eq` and `List` as its reachable type-forming postulates, and
-permits `cons`, `nil`, and `refl` as term-level postulates for the reversal proof. It checks
-no Nim wrapper or host adapter and establishes no correspondence between the
+Both profiles pin `Eq` and `List` as their reachable type-forming postulates,
+and permit `cons`, `nil`, and `refl` as term-level postulates. They check no
+Nim wrapper or host adapter and establish no correspondence between the
 specification and host runtime semantics. Those remain separate trust
-boundaries. General artifacts and the LSP's source-only replay do not receive
-the strict verifier's result.
+boundaries. Other general artifacts and the LSP's source-only replay do not
+receive the strict verifier's result.
 
 ## Summary of the trust boundary
 

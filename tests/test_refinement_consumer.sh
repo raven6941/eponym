@@ -17,7 +17,10 @@ for source in calc eq list nat reverse; do
   cp "$ROOT/lib/$source.ep" "$FRESH/lib/$source.ep"
 done
 cp "$ROOT/examples/refinement-reversal.json" "$FRESH/examples/"
+cp "$ROOT/examples/refinement-reversal-v1.2.json" "$FRESH/examples/"
 cp "$ROOT/examples/trust-policies/reversal-v1.json" \
+  "$FRESH/examples/trust-policies/"
+cp "$ROOT/examples/trust-policies/reversal-v1.2-generalize.json" \
   "$FRESH/examples/trust-policies/"
 
 # This CI consumer intentionally pins the expected policy digest separately
@@ -34,4 +37,15 @@ printf '%s\n' "$report" | grep -q '"status":"verified-kernel-checked-relative-to
 printf '%s\n' "$report" | grep -q '"runtimeSemantics":"not-verified; host adapters remain a separate trust boundary"'
 printf '%s\n' "$report" | grep -q '"assumptions":\["Eq","List","cons","nil","refl"\]'
 printf '%s\n' "$report" | grep -q '"spec":{"file":"lib/reverse.ep","proc":"reverse","sha256":"c02298f6518c4029bbd00eb0056d20aaf89dcc03b9dfc436ea3fc0b934da0fe9"}'
-echo "test_refinement_consumer: fresh consumer accepted the pinned reversal proof"
+policy_hash_v12=759aa6b55702838b4f3b713efc7363ee260d801ed3ba7d175203c0bee0fe804f
+report_v12=$(cd "$FRESH" && nim c -r --hints:off \
+  --nimcache:"$FRESH/nimcache-v12" \
+  --path:src --path:src/eponym --path:tools \
+  tools/verify_refinement_artifact.nim . \
+  examples/refinement-reversal-v1.2.json \
+  examples/trust-policies/reversal-v1.2-generalize.json "$policy_hash_v12")
+
+printf '%s\n' "$report_v12" | grep -q '"status":"verified-kernel-checked-relative-to-policy"'
+printf '%s\n' "$report_v12" | grep -q '"profile":"reversal-v1.2-generalize"'
+printf '%s\n' "$report_v12" | grep -q '"assumptions":\["Eq","List","cons","nil","refl"\]'
+echo "test_refinement_consumer: fresh consumer accepted pinned v1.1 and v1.2 proofs"

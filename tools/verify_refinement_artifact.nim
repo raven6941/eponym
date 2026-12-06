@@ -50,12 +50,12 @@ proc resolveInside(root, path: string): string =
 proc relativeToRoot(root, path: string): string =
   relativePath(path, root).replace('\\', '/')
 
-proc checkerIdentity(): JsonNode =
+proc checkerIdentity(profile: string): JsonNode =
   let checkerRoot = parentDir(parentDir(currentSourcePath()))
   let (commitOutput, commitStatus) = execCmdEx("git -C " & quoteShell(checkerRoot) & " rev-parse HEAD")
   let commit = if commitStatus == 0: commitOutput.strip() else: "unavailable"
   %*{
-    "profile": "reversal-v1",
+    "profile": profile,
     "commit": commit,
     "implementation": "elab.ModuleDriver -> eponym_init.check",
     "verifierSha256": sha256Hex(readFile(checkerRoot / "tools/verify_refinement_artifact.nim")),
@@ -164,6 +164,137 @@ proc checkReversalShape(artifact, policy: JsonNode): ReversalShape =
   result.telescope = @[("A", "Univ"), ("xs", "List A")]
   result.stepIds = @[stringField(first, "id"), stringField(last, "id")]
 
+proc checkGeneralizedReversalShape(artifact, policy: JsonNode): ReversalShape =
+  ## Closed v1.2 profile for PR #641's instance-checked accumulator
+  ## generalization. It accepts this exact linear proof shape only; v1.2
+  ## schema support by itself does not authorize other transitions.
+  if stringField(artifact, "schema") != "eponym.refinement/v1.2" or
+      stringField(artifact, "program") != "reversal-generalized":
+    raise newException(ValueError,
+      "generalized reversal profile requires v1.2 reversal-generalized")
+  let spec = requiredObject(artifact, "spec", "artifact")
+  let policySpec = requiredObject(policy, "spec", "policy")
+  if stringField(spec, "file") != "lib/reverse.ep" or
+      stringField(spec, "proc") != "reverse" or
+      stringField(policySpec, "file") != "lib/reverse.ep" or
+      stringField(policySpec, "proc") != "reverse":
+    raise newException(ValueError,
+      "generalized reversal profile requires lib/reverse.ep:reverse")
+  if stringField(spec, "term") != "reverse A xs" or
+      stringField(spec, "type") != "List A":
+    raise newException(ValueError, "unsupported generalized reversal spec")
+
+  let rootTel = spec.getOrDefault("telescope")
+  if rootTel.isNil or rootTel.kind != JArray or rootTel.len != 2 or
+      stringField(rootTel[0], "name") != "A" or
+      stringField(rootTel[0], "type") != "Univ" or
+      stringField(rootTel[1], "name") != "xs" or
+      stringField(rootTel[1], "type") != "List A":
+    raise newException(ValueError, "generalized reversal requires telescope (A:Univ, xs:List A)")
+
+  let nodes = artifact.getOrDefault("nodes")
+  if nodes.isNil or nodes.kind != JArray or nodes.len != 3:
+    raise newException(ValueError,
+      "generalized reversal profile requires one spec root and two steps")
+  let root = nodes[0]
+  let generalize = nodes[1]
+  let rewrite = nodes[2]
+  if stringField(root, "id") != "rev-generalize-acc" or
+      stringField(root, "kind") != "spec" or
+      stringField(root, "file") != "lib/reverse.ep" or
+      stringField(root, "term") != "reverse A xs" or
+      stringField(generalize, "id") != "rev-generalize" or
+      stringField(generalize, "kind") != "step" or
+      stringField(rewrite, "id") != "rev-acc-correct" or
+      stringField(rewrite, "kind") != "step":
+    raise newException(ValueError, "generalized reversal has unsupported node identities or order")
+  for node in nodes:
+    if stringField(node, "status") != "checked":
+      raise newException(ValueError, "strict verifier rejects speculative or open nodes")
+  if stringField(generalize, "parent") != stringField(root, "id") or
+      stringField(rewrite, "parent") != stringField(generalize, "id"):
+    raise newException(ValueError, "generalized reversal steps must form one checked chain")
+
+  let generalizeTel = generalize.getOrDefault("telescope")
+  let rewriteTel = rewrite.getOrDefault("telescope")
+  if generalizeTel.isNil or generalizeTel.kind != JArray or generalizeTel.len != 3 or
+      generalizeTel[0] != rootTel[0] or generalizeTel[1] != rootTel[1] or
+      stringField(generalizeTel[2], "name") != "acc" or
+      stringField(generalizeTel[2], "type") != "List A" or
+      rewriteTel != generalizeTel:
+    raise newException(ValueError,
+      "generalize must add only trailing acc:List A and rewrite must preserve that telescope")
+  if stringField(generalize, "stepKind") != "generalize" or
+      stringField(rewrite, "stepKind") != "rewrite" or
+      stringField(generalize, "from") != "reverse A xs" or
+      stringField(generalize, "to") != "append A (reverse A xs) acc" or
+      stringField(generalize, "toType") != "List A" or
+      stringField(rewrite, "from") != stringField(generalize, "to") or
+      stringField(rewrite, "to") != "revAcc A xs acc" or
+      stringField(rewrite, "toType") != "List A":
+    raise newException(ValueError, "generalized reversal transition endpoints are unsupported")
+  let instance = generalize.getOrDefault("instance")
+  if instance.isNil or instance.kind != JObject or instance.len != 1 or
+      stringField(instance, "acc") != "nil A":
+    raise newException(ValueError,
+      "generalize instance must specialize acc to nil A in this profile")
+
+  let genJustification = requiredObject(generalize, "justification", "generalize step")
+  let genArgs = genJustification.getOrDefault("args")
+  if stringField(genJustification, "kind") != "lemma" or
+      stringField(genJustification, "file") != "lib/list.ep" or
+      stringField(genJustification, "proc") != "appendNilR" or
+      stringField(genJustification, "direction") != "sym" or
+      genArgs.isNil or genArgs.kind != JArray or
+      genArgs.len != 2 or
+      genArgs[0].getStr() != "A" or
+      genArgs[1].getStr() != "reverse A xs":
+    raise newException(ValueError, "unsupported justification for accumulator generalization")
+  let rewriteJustification = requiredObject(rewrite, "justification", "rewrite step")
+  let rewriteArgs = rewriteJustification.getOrDefault("args")
+  if stringField(rewriteJustification, "kind") != "induction" or
+      stringField(rewriteJustification, "file") != "lib/reverse.ep" or
+      stringField(rewriteJustification, "proc") != "revAccCorrect" or
+      stringField(rewriteJustification, "eliminator") != "listElim" or
+      stringField(rewriteJustification, "direction") != "sym" or
+      stringField(rewriteJustification, "motive") !=
+        "Pi(acc: List A, Eq (List A) (revAcc A u acc) (append A (reverse A u) acc))" or
+      rewriteArgs.isNil or rewriteArgs.kind != JArray or
+      rewriteArgs.len != 3 or
+      rewriteArgs[0].getStr() != "A" or
+      rewriteArgs[1].getStr() != "xs" or
+      rewriteArgs[2].getStr() != "acc":
+    raise newException(ValueError, "unsupported justification for generalized accumulator step")
+
+  let projection = requiredObject(artifact, "projection", "artifact")
+  let policyProjection = requiredObject(policy, "projection", "policy")
+  for field in ["file", "term", "proof"]:
+    if stringField(projection, field) != stringField(policyProjection, field):
+      raise newException(ValueError, "artifact projection " & field & " does not match policy")
+  if stringField(projection, "file") != "lib/reverse.ep" or
+      stringField(projection, "term") != "revAcc" or
+      stringField(projection, "proof") != "revAccNil":
+    raise newException(ValueError, "generalized reversal requires projection revAcc/revAccNil")
+  let claim = requiredObject(policy, "claim", "policy")
+  result.rootTerm = "reverse A xs"
+  result.middleTerm = "append A (reverse A xs) (nil A)"
+  result.finalTerm = "revAcc A xs (nil A)"
+  result.valueType = "List A"
+  if stringField(claim, "from") != result.rootTerm or
+      stringField(claim, "via") != result.middleTerm or
+      stringField(claim, "to") != result.finalTerm or
+      stringField(claim, "type") != result.valueType:
+    raise newException(ValueError, "generalized reversal claim does not match the fixed instance endpoints")
+  let witness = requiredObject(claim, "projectionWitness", "policy claim")
+  let witnessArgs = witness.getOrDefault("args")
+  if stringField(witness, "file") != "lib/reverse.ep" or
+      stringField(witness, "proc") != "revAccNil" or
+      stringField(witness, "direction") != "sym" or
+      witnessArgs.kind != JArray or witnessArgs.len != 2 or
+      witnessArgs[0].getStr() != "A" or witnessArgs[1].getStr() != "xs":
+    raise newException(ValueError, "unsupported revAccNil projection witness in policy")
+  result.telescope = @[ ("A", "Univ"), ("xs", "List A") ]
+
 proc verificationDeclarations(shape: ReversalShape,
     claim: JsonNode): string =
   let args = shape.telescope.mapIt("(" & it.name & " : " & it.ty & ")").join(" ")
@@ -181,6 +312,25 @@ proc verificationDeclarations(shape: ReversalShape,
   else:
     proofName
   result.add("proc __eponym_projection_witness " & args & " : " & equalityTy & " =\n  " & proof & "\n")
+
+proc projectionVerificationDeclaration(shape: ReversalShape,
+    claim: JsonNode): string =
+  let args = shape.telescope.mapIt("(" & it.name & " : " & it.ty & ")").join(" ")
+  let equalityTy = "Eq (" & shape.valueType & ") (" & shape.rootTerm & ") (" & shape.finalTerm & ")"
+  let witness = requiredObject(claim, "projectionWitness", "policy claim")
+  let direction = stringField(witness, "direction")
+  let proofName = stringField(witness, "proc") & " A xs"
+  let proof = if direction == "sym":
+    "sym (" & shape.valueType & ") (" & shape.finalTerm & ") (" & shape.rootTerm & ") (" & proofName & ")"
+  else:
+    proofName
+  "\nproc __eponym_projection_witness " & args & " : " & equalityTy & " =\n  " & proof & "\n"
+
+proc policyChainDeclaration(shape: ReversalShape): string =
+  let args = shape.telescope.mapIt("(" & it.name & " : " & it.ty & ")").join(" ")
+  let equalityTy = "Eq (" & shape.valueType & ") (" & shape.rootTerm & ") (" & shape.finalTerm & ")"
+  "\nproc __eponym_artifact_policy_chain " & args & " : " & equalityTy &
+    " =\n  __eponym_artifact_chain A xs\n"
 
 proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     expectedPolicyHash: string): VerifyResult =
@@ -200,7 +350,8 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     let policy = parseJson(policyBytes)
     if stringField(policy, "schema") != "eponym.trust-policy/v1":
       return fail("unsupported trust policy schema")
-    if stringField(policy, "profile") != "reversal-v1":
+    let profile = stringField(policy, "profile")
+    if profile notin ["reversal-v1", "reversal-v1.2-generalize"]:
       return fail("unsupported strict verifier profile")
     let pinnedArtifact = requiredObject(policy, "artifact", "policy")
     if stringField(pinnedArtifact, "path") != artifactRelPath:
@@ -208,7 +359,10 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     if stringField(pinnedArtifact, "sha256") != sha256Hex(artifactBytes):
       return fail("refinement artifact SHA-256 does not match policy pin")
 
-    let shape = checkReversalShape(artifact, policy)
+    let shape = if profile == "reversal-v1":
+      checkReversalShape(artifact, policy)
+    else:
+      checkGeneralizedReversalShape(artifact, policy)
     let sourcePins = policy.getOrDefault("sourceHashes")
     if sourcePins.kind != JObject or sourcePins.len == 0:
       return fail("policy needs sourceHashes for the complete .ep import closure")
@@ -253,13 +407,18 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     # The generated step lemmas are the artifact's proof. Add one final
     # theorem composing them and a second declaration that checks the named
     # projection witness against exactly the same Eq type.
-    let calcPath = resolveInside(root, "lib/calc.ep")
     var generated = readFile(generatedPath)
-    let firstProc = generated.find("\nproc ")
-    if firstProc < 0: return fail("emitter produced no step declarations")
-    let calcImport = "import \"" & relativePath(calcPath, tempDir).replace('\\', '/') & "\"\n"
-    generated = generated[0 .. firstProc] & calcImport & generated[firstProc + 1 .. ^1]
-    generated.add(verificationDeclarations(shape, requiredObject(policy, "claim", "policy")))
+    let claim = requiredObject(policy, "claim", "policy")
+    if profile == "reversal-v1":
+      let calcPath = resolveInside(root, "lib/calc.ep")
+      let firstProc = generated.find("\nproc ")
+      if firstProc < 0: return fail("emitter produced no step declarations")
+      let calcImport = "import \"" & relativePath(calcPath, tempDir).replace('\\', '/') & "\"\n"
+      generated = generated[0 .. firstProc] & calcImport & generated[firstProc + 1 .. ^1]
+      generated.add(verificationDeclarations(shape, claim))
+    else:
+      generated.add(policyChainDeclaration(shape))
+      generated.add(projectionVerificationDeclaration(shape, claim))
     writeFile(generatedPath, generated)
 
     var driver = initModuleDriver()
@@ -267,13 +426,20 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     if "__eponym_artifact_chain" notin driver.allDefs or
         "__eponym_projection_witness" notin driver.allDefs:
       return fail("kernel checker did not register both verification declarations")
+    if profile == "reversal-v1.2-generalize" and
+        "__eponym_artifact_policy_chain" notin driver.allDefs:
+      return fail("kernel checker did not register the policy-bound v1.2 artifact chain")
 
     var allDefs: seq[ElabDef] = @[]
     for _, definition in driver.allDefs: allDefs.add(definition)
     let graph = buildDefinitionDependencyGraph(driver.globals, allDefs)
     var actualAssumptions = initHashSet[string]()
+    let checkedChainName = if profile == "reversal-v1.2-generalize":
+      "__eponym_artifact_policy_chain"
+    else:
+      "__eponym_artifact_chain"
     for name in reachableAllPostulateDependenciesWithGraph(
-        driver.allDefs["__eponym_artifact_chain"], driver.globals, graph):
+        driver.allDefs[checkedChainName], driver.globals, graph):
       actualAssumptions.incl(name)
     for name in reachableAllPostulateDependenciesWithGraph(
         driver.allDefs["__eponym_projection_witness"], driver.globals, graph):
@@ -323,7 +489,7 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     for name in names: assumptions.add(%name)
     let report = %*{
       "status": "verified-kernel-checked-relative-to-policy",
-      "profile": "reversal-v1",
+      "profile": profile,
       "artifactSha256": sha256Hex(artifactBytes),
       "policySha256": sha256Hex(policyBytes),
       "spec": {
@@ -331,7 +497,7 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
         "proc": stringField(policySpec, "proc"),
         "sha256": specHash
       },
-      "checker": checkerIdentity(),
+      "checker": checkerIdentity(profile),
       "claim": {
         "type": shape.valueType,
         "from": shape.rootTerm,
