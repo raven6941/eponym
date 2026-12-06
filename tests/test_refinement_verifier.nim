@@ -13,6 +13,8 @@ proc check(cond: bool, message: string) =
 const RepoRoot = parentDir(parentDir(currentSourcePath()))
 const ArtifactRel = "examples/refinement-reversal.json"
 const PolicyRel = "examples/trust-policies/reversal-v1.json"
+const ArtifactV12Rel = "examples/refinement-reversal-v1.2.json"
+const PolicyV12Rel = "examples/trust-policies/reversal-v1.2-generalize.json"
 
 let scratch = getTempDir() / ("eponym-refinement-verifier-test-" & $getCurrentProcessId())
 if dirExists(scratch): removeDir(scratch)
@@ -29,6 +31,8 @@ for name in ["elab.nim", "eponym_init.nim"]:
   copyFile(RepoRoot / "src" / "eponym" / name, scratch / "src" / "eponym" / name)
 copyFile(RepoRoot / ArtifactRel, scratch / ArtifactRel)
 copyFile(RepoRoot / PolicyRel, scratch / PolicyRel)
+copyFile(RepoRoot / ArtifactV12Rel, scratch / ArtifactV12Rel)
+copyFile(RepoRoot / PolicyV12Rel, scratch / PolicyV12Rel)
 
 proc loadPolicy(): JsonNode = parseJson(readFile(scratch / PolicyRel))
 proc writePolicy(path: string, policy: JsonNode): string =
@@ -65,6 +69,48 @@ check(positive.report["checker"]["commit"].getStr().len == 40 and
   "result identifies the checker commit, kernel, and codegen source hashes")
 check(positive.report["runtimeSemantics"].getStr().contains("not-verified"),
   "kernel theorem result keeps host runtime semantics outside the claim")
+
+let v12Policy = parseJson(readFile(scratch / PolicyV12Rel))
+let v12Positive = verify(PolicyV12Rel, sha256Hex(readFile(scratch / PolicyV12Rel)),
+  ArtifactV12Rel)
+check(v12Positive.ok and
+      v12Positive.report["profile"].getStr() == "reversal-v1.2-generalize" and
+      v12Positive.report["checker"]["profile"].getStr() == "reversal-v1.2-generalize" and
+      v12Positive.report["claim"]["to"].getStr() == "revAcc A xs (nil A)",
+  "strict v1.2 profile kernel-checks the instance-specialized generalization")
+check(v12Positive.report["assumptions"].len == 5 and
+      v12Positive.report["spec"]["sha256"].getStr() == v12Policy["spec"]["sha256"].getStr(),
+  "v1.2 result preserves source identity and the pinned assumptions")
+
+var badV12InstanceArtifact = parseJson(readFile(scratch / ArtifactV12Rel))
+badV12InstanceArtifact["nodes"][1]["instance"]["acc"] = %"reverse A xs"
+let badV12InstanceRel = "examples/refinement-reversal-v1.2-bad-instance.json"
+writeFile(scratch / badV12InstanceRel, $badV12InstanceArtifact)
+var badV12InstancePolicy = parseJson($v12Policy)
+badV12InstancePolicy["artifact"]["path"] = %badV12InstanceRel
+badV12InstancePolicy["artifact"]["sha256"] = %sha256Hex($badV12InstanceArtifact)
+let badV12InstancePolicyRel = "examples/trust-policies/v1.2-bad-instance.json"
+let badV12InstancePolicyHash = writePolicy(badV12InstancePolicyRel, badV12InstancePolicy)
+let badV12Instance = verify(badV12InstancePolicyRel, badV12InstancePolicyHash,
+  badV12InstanceRel)
+check(not badV12Instance.ok and badV12Instance.message.contains(
+    "generalize instance must specialize acc to nil A"),
+  "v1.2 rejects a changed instance even when its artifact and policy pins are refreshed")
+
+var missingV12InstanceArtifact = parseJson(readFile(scratch / ArtifactV12Rel))
+missingV12InstanceArtifact["nodes"][1].delete("instance")
+let missingV12InstanceRel = "examples/refinement-reversal-v1.2-missing-instance.json"
+writeFile(scratch / missingV12InstanceRel, $missingV12InstanceArtifact)
+var missingV12InstancePolicy = parseJson($v12Policy)
+missingV12InstancePolicy["artifact"]["path"] = %missingV12InstanceRel
+missingV12InstancePolicy["artifact"]["sha256"] = %sha256Hex($missingV12InstanceArtifact)
+let missingV12InstancePolicyRel = "examples/trust-policies/v1.2-missing-instance.json"
+let missingV12InstanceHash = writePolicy(missingV12InstancePolicyRel, missingV12InstancePolicy)
+let missingV12Instance = verify(missingV12InstancePolicyRel, missingV12InstanceHash,
+  missingV12InstanceRel)
+check(not missingV12Instance.ok and missingV12Instance.message.contains(
+    "generalize instance must specialize acc to nil A"),
+  "v1.2 rejects missing required instance data")
 
 let badPolicyDigest = verify(PolicyRel, repeat('0', 64))
 check(not badPolicyDigest.ok and badPolicyDigest.message.contains("policy SHA-256"),

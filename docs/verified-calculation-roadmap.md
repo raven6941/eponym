@@ -19,7 +19,7 @@ states and merged work through 2026-12-06.
 | #591 | Closed | Reversal per-step elaboration profile landed. |
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
-| #609 | Closed | Checked v1.2 generalize transition landed in #641; the v1.1 verifier profile remains unchanged. |
+| #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support is limited to the pinned reversal generalization profile. |
 | #581 | In progress | Typed indexed AST construction and folds for same-index and `vMatVec` constructors landed in #640, #642, and #646; dependent-result evaluation and complete logistic runtime execution remain open. |
 
 The strict reversal verifier applies the existing checked-definition
@@ -30,9 +30,9 @@ PR #645 also requires the artifact's specification hash to match the pinned
 source-closure hash and reports that identity in the verifier result. The
 broader #586 policy still needs host-adapter and non-reversal coverage. The
 v1.2 generalize emitter checks its instance equality and specializes later
-steps through recorded instances; the strict verifier and #592 consumer
-profile remain pinned to v1.1 until a v1.2 policy explicitly supports those
-semantics.
+steps through recorded instances. Strict consumer verification now supports
+the specific reversal profile with `acc = nil A`; it remains fail-closed for
+other v1.2 shapes and transitions.
 
 ## Recommended order
 
@@ -62,9 +62,9 @@ semantics.
 
 The v1.1 producer-to-consumer path is complete: #637 checks a pinned reversal
 derivation, and #638 repeats acceptance in a fresh source tree. The v1.2
-generalization transition is merged, but the independent consumer still
-accepts only the v1.1 profile; deliberate v1.2 verifier support is the next
-artifact milestone.
+generalization transition is merged. The independent consumer accepts the
+pinned v1.1 and reversal-generalization v1.2 profiles; broader v1.2 verifier
+coverage remains a separate artifact milestone.
 
 ## Companion evidence and gates
 
