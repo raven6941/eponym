@@ -30,8 +30,12 @@ the client adopts the successor root and applies the returned document text;
 the server does not accept it as a linear history. Saving recompiles the file
 and refreshes its sidecar. `eponym/commit` records a fully checked, adopted
 successor root as the document's current accepted root. The full agent loop —
-inspect, discover, apply a lemma, adopt, commit — is demonstrated end-to-end in
-`tests/test_agent_protocol_demo.nim`.
+inspect, discover, apply a lemma, adopt, commit — is demonstrated in
+`tests/test_agent_protocol_demo.nim`. The separate-process stdio flow in
+`tests/test_agent_protocol_stdio.nim` also asks `eponym/define` to propose a
+checked lemma, lets the client persist the returned text, imports it into a
+Nim `eponymBlock`, applies it to the open goal, recompiles the adopted source,
+and commits that checked root.
 
 The existing adapters `eponym/shedStateLayout`, `eponym/refineShed`,
 `eponym/introShed`, `eponym/availableShedActions`, and related shed methods
