@@ -96,11 +96,13 @@ implementation is mathematically certified”:
   `vafMatVec`, the dimension-changing affine rule.
 - `tests/test_runtime_cexpr_logsum.nim` builds the checked logistic residual
   AST, runs generated CExpr and VExpr eliminators over it, and compares the
-  resulting loss with an independent host calculation. The checked structure
-  selects variable, data, subtraction, matrix-vector, and softplus operations.
-  `VectorData` conversion and those numeric kernels are explicit trusted Nim
-  `bindPostulate` assumptions; the test does not prove their implementations
-  or establish a general denotational semantics for the AST.
+  resulting loss with an independent host calculation. The residual evaluator
+  returns `Vec Float n`, and generated folds check each intermediate vector's
+  length against its index. The checked structure selects variable lookup,
+  data conversion, subtraction, matrix-vector, and softplus operations.
+  These operations are explicit trusted Nim `bindPostulate` assumptions; the
+  test does not prove their implementations or establish a general
+  denotational semantics for the AST.
 - The full `logistic_lbfgs.nim` optimizer still uses separate host loss and
   gradient callbacks. There is no checked theorem connecting the DCP
   certificate or generated AST execution to those callbacks, and the Nim

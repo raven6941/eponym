@@ -20,7 +20,7 @@ states and merged work through 2026-12-06.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support is limited to the pinned reversal generalization profile. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. Dependent-result eliminators remain unsupported; VectorData conversion, subtraction, matrix multiplication, and softplus remain trusted host bindings, and LBFGS remains host-driven. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652 adds `VectorData[index]` fold results; #653 adds `Vec A index` results and is under CI. The logistic residual evaluator now returns `Vec Float n`, retaining dimensions through the generated fold. Variable lookup, data conversion, vector operations, and softplus remain trusted host bindings; LBFGS remains host-driven. |
 
 The strict reversal verifier applies the existing checked-definition
 dependency graph and reports exact `.ep` import hashes, policy, checker,
