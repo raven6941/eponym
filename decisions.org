@@ -1,5 +1,16 @@
 #+TITLE: Decision log — eponym
 
+* Project goals
+
+  Eponym aims to:
+  - make dependent types useful and predictable for Nim programmers, with a
+    principle of least surprise and support for verifying application-relevant
+    properties;
+  - provide a modern, applied testbed for ideas from Epigram; and
+  - support agent-assisted or agent-driven development where dependent types,
+    proofs, and interactive proving tools help agents construct correct code
+    and establish important properties of completed code.
+
 * Format
 
   Each entry: date, context, options considered, decision, consequences.
@@ -4154,3 +4165,33 @@
   is not independently accepted until a strict verifier profile pins and
   checks its new transition semantics. The initial emitter profile is
   linear and bounded, with wider dependent instances and branching deferred.
+
+* 2026-12-06 — Measure progress by end-to-end guarantees across both layers
+
+  Context: the current review reports three substantial advances: a fresh
+  consumer can strictly verify the supported reversal artifacts; the
+  agent protocol has an end-to-end stdio fixture; and the checked logistic
+  expression AST now drives generated evaluation. Each advance still has a
+  deliberately narrow boundary: reversal-specific artifact profiles,
+  a predetermined protocol fixture, and trusted Nim numerical primitives
+  around the generated expression structure. The review is useful evidence,
+  not a binding priority list.
+  Options considered: prioritize A and B as competing roadmaps; expand
+  isolated checker, tactic, or representation features independently; or
+  advance both through vertical examples that exercise their shared
+  checker, runtime, and consumer boundaries.
+  Decision: pursue A and B together as recorded above, and judge the next
+  milestones by end-to-end guarantees. For B, prioritize extending strict
+  consumer acceptance beyond the hardcoded reversal profile and measuring
+  the full producer-to-consumer workflow, including human review. For A,
+  prioritize complete checked programs whose generated runtime path is
+  explicit about trusted host primitives. Keep these as layers over
+  Eponym's checker and runtime boundary; share abstractions where the
+  examples demonstrate a real seam, rather than prematurely splitting a
+  package or treating capability counts as progress.
+  Consequences: the reversal verifier, protocol fixture, and logistic AST
+  are concrete foundations, but none alone establishes general artifact
+  acceptance, lower review effort, or verified host numerical semantics.
+  The comparison experiment (#588) and runtime coverage work (#581) remain
+  complementary milestones. Future reviews should state which parts are
+  checked, generated, host-trusted, and independently accepted.

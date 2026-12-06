@@ -57,3 +57,7 @@ description: Use when claiming an issue, opening or reviewing a pull request, or
   without merging, post a comment with the reasoning.
 - Record consequential design decisions in `decisions.org` and update
   `PLAN.md` in the same merge when a branch changes the architecture.
+- After completing a coherent project made up of multiple related tasks or
+  PRs, request a separate, read-only, whole-repository review using the
+  `project-review` skill. This is a periodic project milestone, not a review
+  requirement for every PR.
