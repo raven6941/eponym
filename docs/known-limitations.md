@@ -227,11 +227,13 @@ Issue [#581](https://github.com/raven6941/eponym/issues/581) tracks the gap
 between the language accepted by the checker and the definitions strict
 codegen can execute. The current direct representation tier is a subset.
 `runtimeIndexedNat(F)` supports one transparent family shape:
-`F : Nat -> Univ` with one constructor `at(n: Nat): F[n]`. The generated host
-value retains its index; constructor lowering, typed wrapper boundaries, and
-saturated eliminators check it. Eliminators require a syntactic method lambda
-and a supported atomic, index-independent result. Additional constructors,
-parameters, payloads, recursive fields, and indexed results remain unsupported.
+`F : Nat -> Univ` with exactly `at(n: Nat): F[n]` and `base(): F[zero]`.
+The generated host value retains both its constructor tag and index;
+constructor lowering, typed wrapper boundaries, codecs, and saturated
+eliminators check them. Eliminators require a syntactic method lambda for the
+dynamic case and a supported atomic, index-independent result. Other
+constructors, parameters, payloads, recursive fields, and indexed results
+remain unsupported.
 Transparent indexed user data families such as the logistic `VExpr[n]`/`CExpr`
 AST still do not have a typed direct representation. A mapped opaque postulate
 plus typed host adapters can build a Nim AST directly, but that trusted route

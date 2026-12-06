@@ -2,3 +2,9 @@ import "../../lib/nat.ep"
 
 data(IndexCell, Nat -> Univ) where
 | cellAt (n : Nat) : IndexCell n
+| cellBase : IndexCell zero
+
+# Same representation contract with declaration/method order reversed.
+data(IndexCellBaseFirst, Nat -> Univ) where
+| cellBaseFirst : IndexCellBaseFirst zero
+| cellAtFirst (n : Nat) : IndexCellBaseFirst n

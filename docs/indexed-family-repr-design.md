@@ -1,17 +1,17 @@
 # First representation for transparent indexed data
 
-**Status: implemented narrow first slice for issue #581.** It supports only
-the one-constructor family below; it does not represent the logistic
+**Status: implemented narrow slice for issue #581.** It supports only
+the two-constructor family below; it does not represent the logistic
 `VExpr`/`CExpr` families or claim general indexed-family support.
 
 ## Accepted family shape
 
 `runtimeIndexedNat(F)` is opt-in and accepts only a parameter-free family
-`F : Nat -> Univ` with exactly one constructor, `at(n: Nat): F[n]`. The
-constructor has one computational Nat binder, and the output index must be
-that binder exactly. Reject quantity-zero binders, additional constructors,
-payloads, computed indices, additional indices, family parameters, and
-recursive or dependent fields explicitly.
+`F : Nat -> Univ` with exactly these constructors: `at(n: Nat): F[n]` and
+`base(): F[zero]`. `at` has one computational Nat binder and its output index
+must be that binder exactly; `base` is nullary and inhabits index zero. Reject
+quantity-zero binders, further constructors, payloads, computed indices,
+additional indices, family parameters, and recursive or dependent fields.
 
 ## Host representation and identity
 
@@ -19,7 +19,7 @@ Use a generic host type with a static family key:
 
 ```nim
 type RuntimeIndexedNatVariant*[familyKey: static[string]] = object
-  constructor: int # always zero in this single-constructor slice
+  constructor: int # at = 0, base = 1
   index: int
 
 proc initRuntimeIndexedNatVariant*[familyKey: static[string]](
@@ -39,19 +39,21 @@ the source tree changes the key.
 
 ## Index preservation
 
-Constructor lowering emits the `at` tag and the runtime Nat argument, after
-checking that the index is nonnegative. The Value fallback is bidirectional:
-encoding checks the family, sole constructor, Nat argument, and expected
-`F[n]`; decoding checks the expected family/index before constructing the
-host object. Neither path erases the index.
+Constructor lowering emits tag 0 for `at(n)` with the runtime Nat argument,
+or tag 1 for nullary `base` at index zero. Tags are semantic and do not depend
+on declaration order; eliminator method arguments do follow declaration
+order. The Value fallback is bidirectional: encoding checks the family, tag,
+constructor, and expected `F[n]`; decoding checks the expected family/index
+before reconstructing the same tag. Neither path erases the index.
 
-The generated eliminator telescope for this parameter-free, one-constructor
-family is motive, method, Nat index, and scrutinee. Lowering checks the
-scrutinee's stored index against the expected index argument, then applies the
-sole method to that stored index. The method is compiled as `Nat -> R`, where
-`R` is an atomic mapped result type and the motive is a two-binder lambda with
-an index-independent result. Composite, indexed, and otherwise unsupported
-result types, plus partially applied eliminators, are rejected from repr codegen.
+The generated eliminator telescope is motive, one method per constructor in
+declaration order, Nat index, and scrutinee. Lowering finds each method slot
+from the corresponding reduction contractum, checks the scrutinee's stored
+index against the expected index, then applies the dynamic method to that
+stored index or returns the fixed method value. The motive is a two-binder
+lambda with an atomic mapped, index-independent result. Composite, indexed,
+and otherwise unsupported result types, plus partially applied eliminators,
+are rejected from repr codegen.
 
 At each typed wrapper boundary, verify that a host argument or result has a
 nonnegative stored index equal to the expected `F[n]` index. Internal
@@ -65,7 +67,8 @@ same defining source path use the same Nim instantiation.
 
 ## Explicit exclusions
 
-- zero or multiple constructors, including the logistic AST families;
+- constructors other than this dynamic-at-plus-fixed-base pair, including
+  larger or logistic AST families;
 - family parameters, multiple indices, and computed result indices;
 - constructor payloads other than the sole Nat index;
 - indexed eliminator results, partial eliminator application, and unsupported

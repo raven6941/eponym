@@ -116,8 +116,9 @@ eponymBlock:
   (`Int`/`Nat`/`Bool` as `int`, runtime-length `Vec` and `List` as
   sequences, fixed-length `Vec` at supported first-order boundaries as Nim
   arrays, and `Option` as `Option[int]`, with destination-passing folds for
-  sequence eliminators). `runtimeIndexedNat(F)` also supports a one-constructor
-  `F : Nat -> Univ` family while retaining and checking its index. A typed Nim wrapper for a definition needs a runtime
+  sequence eliminators). `runtimeIndexedNat(F)` also supports a narrow
+  `F : Nat -> Univ` family with `at(n): F[n]` and `base(): F[zero]`, retaining
+  and checking its constructor tag and index. A typed Nim wrapper for a definition needs a runtime
   representation mapping or codec for its type: without one, strict
   codegen rejects the wrapper instead of silently falling back to the
   interpreter (the checked logistic AST is the standing example — see

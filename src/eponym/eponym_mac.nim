@@ -1468,7 +1468,7 @@ proc blockToEponymInternal(body: NimNode, sourceDir: string,
         if st.len != 2 or st[1].kind != nnkIdent:
           error("runtimeVariant expects (DataFamily)", st)
       elif head == "runtimeIndexedNat":
-        # Direct host representation for a one-constructor Nat-indexed family.
+        # Direct host representation for the supported Nat-indexed family.
         if st.len != 2 or st[1].kind != nnkIdent:
           error("runtimeIndexedNat expects (IndexedFamily)", st)
       elif head == "runtimeDerive":
@@ -1754,14 +1754,16 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           checkedType.kind == tType and checkedType.lvl == 0
       var indexedNatFamilyKey = ""
       var indexedNatCtorName = ""
+      var indexedNatFixedCtorName = ""
+      var indexedNatCtorNames: seq[string] = @[]
       if isIndexedNat:
         if name notin checkedGlobals:
           error("runtimeIndexedNat family '" & name & "' is not declared", st)
         try:
-          indexedNatCtorName = runtimeIndexedNatConstructorName(
-            checkedGlobals, name)
-          validateRuntimeIndexedNatShape(checkedGlobals, name,
-            indexedNatCtorName)
+          let indexedShape = runtimeIndexedNatShape(checkedGlobals, name)
+          indexedNatCtorName = indexedShape.dynamicConstructorName
+          indexedNatFixedCtorName = indexedShape.fixedConstructorName
+          indexedNatCtorNames = indexedShape.constructorNames
         except ValueError as e:
           error("runtimeIndexedNat(" & name & "): " & e.msg, st)
         let definingSource = if checkedGlobals[name].loc.source.len > 0:
@@ -1779,6 +1781,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         isRuntimeIndexedNat: isIndexedNat,
         runtimeFamilyKey: indexedNatFamilyKey,
         runtimeConstructorName: indexedNatCtorName,
+        runtimeFixedConstructorName: indexedNatFixedCtorName,
+        runtimeConstructorNames: indexedNatCtorNames,
         isRuntimeCodec: isCodec,
         isGenericTypeWitnessable: genericTypeWitnessable,
         encoder: if isCodec: st[3] else: nil,
@@ -3122,19 +3126,22 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
         let expectedIndex = runtimeNatIndexExpr(indexAst, indexOverrides)
         if expectedIndex.isNil: return nil
         let familyName = newLit(mapping.eponymName)
-        let constructorName = newLit(mapping.runtimeConstructorName)
+        let dynamicConstructorName = newLit(mapping.runtimeConstructorName)
+        let fixedConstructorName = newLit(mapping.runtimeFixedConstructorName)
         if toValue:
           let codec = newTree(nnkBracketExpr,
             bindSym"runtimeIndexedNatToValue", newLit(mapping.runtimeFamilyKey))
           return newCall(codec, value, globals,
-            familyName, constructorName, expectedIndex)
+            familyName, dynamicConstructorName, fixedConstructorName,
+            expectedIndex)
         let codec = newTree(nnkBracketExpr,
           bindSym"valueToRuntimeIndexedNat", newLit(mapping.runtimeFamilyKey))
         let prototype = newCall(newTree(nnkBracketExpr,
           bindSym"initRuntimeIndexedNatVariant", newLit(mapping.runtimeFamilyKey)),
           newLit(0), newLit(0))
         return newCall(codec, value, prototype, globals,
-          familyName, constructorName, expectedIndex)
+          familyName, dynamicConstructorName, fixedConstructorName,
+          expectedIndex)
       if mapping.isRuntimeVariant and mapping.eponymName == $typeHead:
         let familyName = newLit(mapping.eponymName)
         let constructors = newCall(bindSym"runtimeVariantConstructorNames",
@@ -5644,7 +5651,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           mapping.eponymName, constructors)
       elif mapping.isRuntimeIndexedNat:
         validateRuntimeIndexedNatShape(checkedGlobals, mapping.eponymName,
-          mapping.runtimeConstructorName)
+          mapping.runtimeConstructorName, mapping.runtimeFixedConstructorName)
       elif mapping.isRuntimeCodec:
         validateHostRuntimeCodecType(checkedGlobals, mapping.eponymName)
       else:

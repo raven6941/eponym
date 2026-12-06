@@ -2,4 +2,18 @@ import "../../lib/nat.ep"
 
 data(IndexCellExtra, Nat -> Univ) where
 | cellAtExtra (n : Nat) : IndexCellExtra n
-| cellAtExtra2 (n : Nat) : IndexCellExtra n
+| cellBaseExtra : IndexCellExtra zero
+| cellOtherExtra : IndexCellExtra zero
+
+data(IndexCellSecondDynamic, Nat -> Univ) where
+| cellAtSecond (n : Nat) : IndexCellSecondDynamic n
+| cellAtSecond2 (n : Nat) : IndexCellSecondDynamic n
+| cellBaseSecond : IndexCellSecondDynamic zero
+
+data(IndexCellNonzeroFixed, Nat -> Univ) where
+| cellAtNonzero (n : Nat) : IndexCellNonzeroFixed n
+| cellBaseNonzero : IndexCellNonzeroFixed (suc zero)
+
+data(IndexCellPayloadFixed, Nat -> Univ) where
+| cellAtPayload (n : Nat) : IndexCellPayloadFixed n
+| cellBasePayload (payload : Nat) : IndexCellPayloadFixed zero
