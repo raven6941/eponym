@@ -4400,9 +4400,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     for j in 0 ..< p.len - 2:
       let argName = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
       let slot = generic.genericNames.len + sourceArgIndex
-      let erased = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
+      let q0Slot = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
         not piValueSlots.slots[slot]
       inc sourceArgIndex
+      let reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
+        records, pureLengthNames)
+      let valueArgType = runtimeNimType(p[^2], codecMappings, records,
+        allowDependentSigma, allowArray = false)
+      let erased = q0Slot and (reprArgType.isNil or valueArgType.isNil)
       if erased:
         # A q0 binder has no Nim value. Use the same unit witness as compiled
         # Value calls, but never inspect its Eponym type for a host mapping.
@@ -4412,10 +4417,6 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         argNimTypes.add(nil)
         reprArgNimTypes.add(nil)
         continue
-      let reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
-        records, pureLengthNames)
-      let valueArgType = runtimeNimType(p[^2], codecMappings, records,
-        allowDependentSigma, allowArray = false)
       if reprArgType.isNil or valueArgType.isNil: return nil
       let argSym = genSym(nskParam, $argName)
       let valueFormalType = if callbackCanDeferGenericInference(params, i,
@@ -5132,17 +5133,18 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
     for j in 0 ..< p.len - 2:
       let argName = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
       let slot = generic.genericNames.len + sourceArgIndex
-      let erased = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
+      let q0Slot = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
         not piValueSlots.slots[slot]
       inc sourceArgIndex
+      let nimType = runtimeNimType(p[^2], codecMappings, records,
+        allowDependentSigma)
+      let erased = q0Slot and nimType.isNil
       if erased:
         argSyms.add(nil)
         argNames.add($argName)
         eponymTypes.add(p[^2])
         nimTypes.add(nil)
         continue
-      let nimType = runtimeNimType(p[^2], codecMappings, records,
-        allowDependentSigma)
       if nimType.isNil: return nil
       let argSym = genSym(nskParam, $argName)
       let formalType = if callbackCanDeferGenericInference(params, i,
