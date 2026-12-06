@@ -106,8 +106,10 @@ distinct cases:
   direct repr codegen.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
   same-index constructors, optionally followed by an index-changing
-  matrix-vector constructor: a nullary `F[n]`, `F[n]` with one
-  `VectorData[n]` payload, and `F[n]` with two recursive `F[n]` children.
+  matrix-vector constructor: a nullary `F[n]`, `F[n]` with one `Vec Float n`
+  or `VectorData[n]` payload, and `F[n]` with two recursive `F[n]` children.
+  The Vec form uses `runtimeVector(Vec)` and `runtimeType(Float,float64)`;
+  the opaque VectorData form uses `runtimeType(VectorData,FVec)`.
   Optional `vMatVec(m,n,Mat[m,n],F[n]):F[m]` requires a Mat mapping
   compatible with `seq[seq[float64]]`; codecs check rows=m and every row
   length=n. The opaque `runtimeType(Mat,FMat)` mapping alone does not establish

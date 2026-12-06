@@ -12,6 +12,10 @@ describe what is in the tree.
   boundary checks both input sequence lengths; the logistic example uses it
   for residual subtraction while keeping scalar subtraction explicitly
   host-bound.
+- `runtimeIndexedNatRecursive(F)` now accepts a checked `Vec Float n` data
+  payload as well as opaque `VectorData[n]`. The logistic AST stores data as a
+  Vec directly, removing its host identity conversion; generated boundaries
+  validate the vector length.
 - Embedded `Bool` inequality syntax (`left != right`) lowers to checked
   `not (boolEq left right)` from `lib/bool.ep`; numeric and generic equality
   remain unsupported.
@@ -99,9 +103,13 @@ VectorData requires `runtimeType(VectorData, FVec)` with FVec compatible with
 length against the index; Vec decoding also validates tail indices. Other
 payload and recursive constructors remain unsupported by this mapping.
 
-`runtimeIndexedNatRecursive(F)` now accepts an optional fourth constructor,
-`vMatVec(m,n,Mat[m,n],F[n]):F[m]`, after the existing three same-index
-constructors. It requires nested `seq[seq[float64]]` storage and validates
+`runtimeIndexedNatRecursive(F)` accepts a `Vec Float n` or opaque
+`VectorData[n]` payload in its data constructor, and an optional fourth
+constructor `vMatVec(m,n,Mat[m,n],F[n]):F[m]` after the existing three
+same-index constructors. The Vec payload requires `runtimeVector(Vec)` and
+`runtimeType(Float, float64)`; the opaque form retains its `VectorData`
+mapping requirement. The matrix constructor requires nested `seq[seq[float64]]`
+storage and validates
 both matrix dimensions through constructors, wrappers, and Value conversions.
 The opaque Mat mapping alone does not prove matrix shape. Eliminator lowering
 and additional CExpr constructors remain unsupported.

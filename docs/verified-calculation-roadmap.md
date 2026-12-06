@@ -20,7 +20,7 @@ the public issue states and merged work through 2026-12-06.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. Scalar Float subtraction, softplus, addition, zero seed, lookup, data conversion, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. The logistic data constructor now uses `Vec Float n` directly, removing a host identity conversion. Scalar Float subtraction, softplus, addition, zero seed, lookup, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
@@ -39,11 +39,13 @@ needs general artifact, host-adapter, and host-semantics coverage.
 1. **Continue #581 by shrinking the trusted runtime boundary.** The logistic
    example now constructs and evaluates a checked CExpr/VExpr computation
    through generated code, including the index-changing `vMatVec` fold. Its
-   data conversion, vector subtraction, and matrix multiplication remain
-   explicit trusted Nim bindings; scalar softplus, float addition, scalar
+   scalar vector subtraction and matrix multiplication remain explicit
+   trusted Nim bindings; scalar softplus, float addition, scalar
    subtraction, and the zero seed are host primitives, while vector traversal,
    softplus traversal, and accumulation are checked. PR #668 adds generated
-   same-index zip with runtime checks for both input lengths. Its narrow
+   same-index zip with runtime checks for both input lengths. The data AST
+   constructor directly stores `Vec Float n`, removing the host identity
+   conversion. Its narrow
    internal indexed-callback lowering does not add general support for
    dependent callbacks crossing a Nim boundary. Other dependent-result
    eliminators remain unsupported, and LBFGS remains host-driven. Continue

@@ -1499,6 +1499,7 @@ type RuntimeIndexedNatRecursiveShape* = object
   constructorNames*: seq[string]
   varConstructorName*: string
   dataConstructorName*: string
+  dataHasVecPayload*: bool
   minusConstructorName*: string
   matVecConstructorName*: string
 
@@ -1512,20 +1513,20 @@ type RuntimeIndexedNatShape* = object
 proc runtimeIndexedNatRecursiveShape*(globals: Globals,
     familyName: string): RuntimeIndexedNatRecursiveShape =
   ## The transparent recursive slices have three or four constructors:
-  ## nullary-at-index `var(n)`, `data(n, VectorData[n])`, and binary
+  ## nullary-at-index `var(n)`, `data(n, Vec Float n)` or
+  ## `data(n, VectorData[n])`, and binary
   ## same-index `minus(n, F[n], F[n])`, optionally followed by
   ## `matVec(m,n,Mat[m,n],F[n]):F[m]`. Keep the order explicit because it is
   ## also the host tag ABI. Broader constructor shapes are rejected here.
-  if familyName notin globals or "Nat" notin globals or
-      "VectorData" notin globals:
+  if familyName notin globals or "Nat" notin globals:
     raise newException(ValueError,
-      "runtimeIndexedNatRecursive requires family, Nat, and VectorData")
+      "runtimeIndexedNatRecursive requires family and Nat")
   let family = globals[familyName]
   let natId = globals["Nat"].tm.refId
-  let dataId = globals["VectorData"].tm.refId
+  let dataId = if "VectorData" in globals:
+    globals["VectorData"].tm.refId else: -1
   if family.tm.isNil or family.tm.kind != tR or family.tm.refIsDefn or
       globals["Nat"].tm.isNil or globals["Nat"].tm.kind != tR or
-      globals["VectorData"].tm.isNil or globals["VectorData"].tm.kind != tR or
       family.ty.isNil or family.ty.kind != tPi or
       family.ty.dom.isNil or family.ty.dom.kind != tR or
       family.ty.dom.refId != natId or
@@ -1568,6 +1569,15 @@ proc runtimeIndexedNatRecursiveShape*(globals: Globals,
       parts[1].idx == secondIndex
   proc isNat(term: Term): bool =
     not term.isNil and term.kind == tR and term.refId == natId
+  proc isFloatVecIndex(term: Term, index: int): bool =
+    if "Vec" notin globals or "Float" notin globals or
+        globals["Vec"].tm.isNil or globals["Float"].tm.isNil or
+        term.isNil or opaqueTypeHeadId(term) != globals["Vec"].tm.refId:
+      return false
+    let parts = args(term)
+    parts.len == 2 and parts[0].kind == tR and
+      parts[0].refId == globals["Float"].tm.refId and
+      parts[1].kind == tV and parts[1].idx == index
   proc isNatIndexedResult(term: Term, index: int): bool =
     let parts = args(term)
     parts.len == 1 and parts[0].kind == tV and parts[0].idx == index
@@ -1598,10 +1608,18 @@ proc runtimeIndexedNatRecursiveShape*(globals: Globals,
           "runtimeIndexedNatRecursive first constructor must be nullary after n")
       result.varConstructorName = name
     of 1:
-      if binders.len != 2 or
-          not familyIndex(binders[1].dom, dataId, 0):
+      if binders.len != 2:
         raise newException(ValueError,
-          "runtimeIndexedNatRecursive second constructor must carry VectorData[n]")
+          "runtimeIndexedNatRecursive second constructor must carry " &
+          "VectorData[n] or Vec Float n")
+      if dataId >= 0 and familyIndex(binders[1].dom, dataId, 0):
+        result.dataHasVecPayload = false
+      elif isFloatVecIndex(binders[1].dom, 0):
+        result.dataHasVecPayload = true
+      else:
+        raise newException(ValueError,
+          "runtimeIndexedNatRecursive second constructor must carry " &
+          "VectorData[n] or Vec Float n")
       result.dataConstructorName = name
     of 2:
       if binders.len != 3 or

@@ -322,6 +322,14 @@ remain necessary. This does not authorize other constructors, other payload
 types, multiple payloads, recursive fields, computed indices, or
 index-dependent eliminator results. The host Vec remains mutable, so its
 length is rechecked when passed to generated code.
+
+The separate `runtimeIndexedNatRecursive` slice also accepts a same-index
+`Vec Float n` data payload. In that form, the built-in Vec mapping supplies
+the `seq[float64]` representation and the generated constructor and wrapper
+checks enforce the index; no opaque `VectorData` representation assertion or
+host identity conversion is needed. The logistic example uses this form.
+Families that keep `VectorData[n]` as a separate opaque type still rely on
+their explicit `runtimeType(VectorData, FVec)` mapping.
 The static family key uses the normalized defining Eponym source path and
 family name; it is a same-source compilation identity, not a portable
 serialization format.

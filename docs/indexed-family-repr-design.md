@@ -32,16 +32,18 @@ followed by one matrix-vector constructor, in declaration order:
 
 ```text
 var(n: Nat): F[n]
-data(n: Nat, values: VectorData[n]): F[n]
+data(n: Nat, values: Vec Float n): F[n]
 minus(n: Nat, left: F[n], right: F[n]): F[n]
 ```
 
-Use `runtimeType(VectorData, FVec)` before the mapping, where `FVec` is
+The `Vec Float n` payload form requires `runtimeVector(Vec)` and
+`runtimeType(Float, float64)`. The legacy `VectorData[n]` payload form remains
+available with `runtimeType(VectorData, FVec)`, where `FVec` is
 `seq[float64]` compatible. The generated host node retains a constructor tag
 and Nat index, stores a typed sequence for `data`, and stores typed recursive
 children for `minus`. Construction, typed wrapper boundaries, and recursive
-Value conversion validate node indices and VectorData length. Constructor
-tags follow declaration order. The optional `vMatVec(m,n,Mat[m,n],F[n]):F[m]`
+Value conversion validate node indices and payload length. Constructor tags
+follow declaration order. The optional `vMatVec(m,n,Mat[m,n],F[n]):F[m]`
 node retains both indices and accepts only `FMat` compatible with
 `seq[seq[float64]]`; construction and Value conversion validate row count
 and every row width. `runtimeType(Mat,FMat)` alone is a trusted host type
@@ -78,12 +80,14 @@ fixture `tests/test_runtime_cexpr_logsum.nim` evaluates the logistic residual
 AST and compares its loss against an independent host calculation. Its
 residual fold returns `Vec Float n`, so generated code checks each
 intermediate vector's length against the corresponding index. Variable
-lookup, data conversion, vector subtraction, and matrix-vector multiply remain
-explicit `bindPostulate` kernels. The softplus traversal and accumulation are
+lookup, scalar subtraction, and matrix-vector multiply remain explicit
+`bindPostulate` kernels. The logistic AST's data payload uses `Vec Float n`
+directly, and its softplus traversal and accumulation are
 checked Eponym code; scalar softplus, floating addition, and the zero seed are
-trusted Nim primitives. Issue #667 proposes checked same-index vector zip,
-but direct code generation currently rejects its length-dependent helper
-callback. `runCheckedAstSmall` in the logistic example also uses this AST loss
+trusted Nim primitives. PR #668 adds generated same-index vector zip with
+checks for both input lengths; its internal indexed callback lowering does
+not enable dependent callbacks to cross a Nim boundary. `runCheckedAstSmall`
+in the logistic example also uses this AST loss
 during LBFGS; its gradient and optimizer remain trusted host code. Other CExpr
 constructors, proof families, and the full logistic optimizer remain outside
 the mapping.

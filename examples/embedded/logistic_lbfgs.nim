@@ -2,28 +2,28 @@
 ##
 ## Checked: the logistic objective is accepted only after the DCP Convex
 ## certificate is elaborated at compile time; dimensions occur in the
-## certified term (`Mat[m, n]`, `VectorData[m]`, `Vec[Float, n]` indices)
+## certified term (`Mat[m, n]`, `Vec[Float, m]`, `Vec[Float, n]` indices)
 ## and in the checked wrapper types at generic m, n. The `runCheckedAstSmall`
 ## exercise evaluates the runtime `lrTerm` AST through a compiled Eponym
 ## eliminator. Same-index vector subtraction uses the checked `vzipWith`
-## traversal; scalar Float subtraction, variable lookup, data conversion,
-## matrix-vector multiplication, and softplus are trusted Nim bindings. The
+## traversal; scalar Float subtraction, variable lookup, matrix-vector
+## multiplication, and softplus remain trusted Nim operations. Data payloads
+## use `Vec[Float, n]` directly, so no host conversion is needed and the
+## generated vector boundary validates their length. The
 ## gradient, LBFGS, and line search are also host code. The existing benchmark
 ## path still uses the trusted host objective directly.
 ## `lrCert` remains compile-time-only and is erased when passed to `minimize`.
 ## The weights cross the boundary as `Vec[Float, n]` (see below).
 ##
 ## The weight vector crosses as `Vec[Float, n]` (repr tier `seq[float]`,
-## issue #556): the data vector `b` stays `VectorData[m]` because it is
-## data in the certified term (`vData` takes `VectorData[m]`), while the
-## weights are the variable being optimized. Lengths are validated at the
-## boundary by `checkShapes` and by the repr tier's per-parameter entry
-## check on `Vec` arguments.
+## issue #556): the data vector `b` is a `Vec[Float, m]` input to the
+## certified term, while the weights are the variable being optimized.
+## Lengths are validated by generated Vec entry checks and `checkShapes`.
 ##
 ## The DCP rules below are the trimmed vector fragment from convex_opt_vec.nim
 ## (Issue #110). The weights cross as `Vec[Float, n]` (repr tier `seq[float]`,
-## #556) at generic dimensions through adapter #560. The data vector `b`
-## stays `VectorData[m]` because it is data in the certified term.
+## #556) at generic dimensions through adapter #560. The data vector `b` is
+## a Vec because it is data in the certified term.
 
 import std/[math, times, random, algorithm]
 import eponym_mac
@@ -54,7 +54,6 @@ proc hostLogisticGrad*(a: FMat, b, w: FVec): FVec =
     let s = (if z >= 0: 1.0 / (1.0 + exp(-z)) else: exp(z) / (1.0 + exp(z)))
     for j, x in row: result[j] += x * s
 
-proc hostDataToVector(values: FVec): FVec = values
 proc hostSubtractScalars(left, right: float): float = left - right
 proc hostEvalMatVec(matrix: FMat, vector: FVec): FVec =
   if matrix.len == 0:
@@ -79,33 +78,32 @@ eponymBlock:
   postulate(Float, Univ)
   postulate(floatSub, Float -> Float -> Float)
   postulate(Mat, Nat -> Nat -> Univ)
-  postulate(VectorData, Nat -> Univ)
 
   data(VExpr, Nat -> Univ):
     proc vVar(n: Nat): VExpr[n]
-    proc vData(n: Nat, values: VectorData[n]): VExpr[n]
+    proc vData(n: Nat, values: Vec[Float, n]): VExpr[n]
     proc vMinus(n: Nat, e1: VExpr[n], e2: VExpr[n]): VExpr[n]
     proc vMatVec(m: Nat, n: Nat, A: Mat[m, n], e: VExpr[n]): VExpr[m]
   data(CExpr, Univ):
     proc vLogSum(n: Nat, e: VExpr[n]): CExpr
   data(VAffine, [n: Nat], VExpr[n] -> Univ):
     proc vafVar(): VAffine[n, vVar[n]()]
-    proc vafData(values: VectorData[n]): VAffine[n, vData[n](values)]
+    proc vafData(values: Vec[Float, n]): VAffine[n, vData[n](values)]
     proc vafMinus(e1: VExpr[n], e2: VExpr[n], h1: VAffine[n, e1], h2: VAffine[n, e2]):
       VAffine[n, vMinus[n](e1, e2)]
   postulate(vafMatVec, Pi(m: Nat, n: Nat, A: Mat[m, n], e: VExpr[n],
     VAffine[n, e] -> VAffine[m, vMatVec[m, n](A, e)]))
   data(Convex, CExpr -> Univ):
     proc cvLogSum(n: Nat, e: VExpr[n], h: VAffine[n, e]): Convex[vLogSum[n](e)]
-  proc lrTerm(m: Nat, n: Nat, A: Mat[m, n], b: VectorData[m]): CExpr =
+  proc lrTerm(m: Nat, n: Nat, A: Mat[m, n], b: Vec[Float, m]): CExpr =
     vLogSum[m](vMinus[m](vMatVec[m, n](A, vVar[n]()), vData[m](b)))
-  proc lrCert(m: Nat, n: Nat, A: Mat[m, n], b: VectorData[m]):
+  proc lrCert(m: Nat, n: Nat, A: Mat[m, n], b: Vec[Float, m]):
       Convex[lrTerm(m, n, A, b)] =
     cvLogSum[m](vMinus[m](vMatVec[m, n](A, vVar[n]()), vData[m](b)),
       vafMinus[m](vMatVec[m, n](A, vVar[n]()), vData[m](b),
         vafMatVec[m, n](A, vVar[n](), vafVar[n]()), vafData[m](b)))
   proc minimize(e: CExpr, h: Convex[e]): CExpr = e
-  proc lrProb(m: Nat, n: Nat, A: Mat[m, n], b: VectorData[m]): CExpr =
+  proc lrProb(m: Nat, n: Nat, A: Mat[m, n], b: Vec[Float, m]): CExpr =
     minimize(lrTerm(m, n, A, b), lrCert(m, n, A, b))
   # The certificate is checked at compile time; `minimize` does not inspect
   # it, so its inferred q0 binder erases this argument in the runtime `lrProb`.
@@ -115,12 +113,10 @@ eponymBlock:
   runtimeType(Nat, int)
   runtimeType(Float, float)
   runtimeType(Mat, FMat)
-  runtimeType(VectorData, FVec)
   runtimeVector(Vec)
   runtimeIndexedNatRecursive(VExpr)
   runtimeCExprLogSum(CExpr, VExpr)
 
-  postulate(dataToVector, Pi(n: Nat, VectorData[n] -> Vec[Float, n]))
   postulate(evalMatVec, Pi(m: Nat, n: Nat,
     Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))
   postulate(lookupVar, Pi(n: Nat, EvalEnv -> Vec[Float, n]))
@@ -128,7 +124,6 @@ eponymBlock:
   postulate(addFloat, Float -> Float -> Float)
   postulate(floatZero, Nat -> Float)
   runtimeType(EvalEnv, FVec)
-  bindPostulate(dataToVector, hostDataToVector, VectorData, Vec)
   bindPostulate(floatSub, hostSubtractScalars, Float, Float, Float)
   bindPostulate(evalMatVec, hostEvalMatVec, Mat, Vec, Vec)
   bindPostulate(lookupVar, hostLookupVar, EvalEnv, Vec)
@@ -142,20 +137,20 @@ eponymBlock:
     vzipWith[Float, Float, Float, n](lam(x: Float) => lam(y: Float) =>
       floatSub(x, y), left, right)
 
-  postulate(logisticLoss, Pi(m: Nat, n: Nat, Mat[m, n] -> VectorData[m] ->
+  postulate(logisticLoss, Pi(m: Nat, n: Nat, Mat[m, n] -> Vec[Float, m] ->
     Vec[Float, n] -> Float))
-  postulate(logisticGrad, Pi(m: Nat, n: Nat, Mat[m, n] -> VectorData[m] ->
+  postulate(logisticGrad, Pi(m: Nat, n: Nat, Mat[m, n] -> Vec[Float, m] ->
     Vec[Float, n] -> Vec[Float, n]))
-  bindPostulate(logisticLoss, hostLogisticLoss, Mat, VectorData, Vec, Float)
-  bindPostulate(logisticGrad, hostLogisticGrad, Mat, VectorData, Vec, Vec)
+  bindPostulate(logisticLoss, hostLogisticLoss, Mat, Vec, Vec, Float)
+  bindPostulate(logisticGrad, hostLogisticGrad, Mat, Vec, Vec, Vec)
 
-  proc logisticLossAt(m, n: Nat, a: Mat[m, n], b: VectorData[m],
+  proc logisticLossAt(m, n: Nat, a: Mat[m, n], b: Vec[Float, m],
       w: Vec[Float, n]): Float = logisticLoss(m, n, a, b, w)
-  proc logisticGradAt(m, n: Nat, a: Mat[m, n], b: VectorData[m],
+  proc logisticGradAt(m, n: Nat, a: Mat[m, n], b: Vec[Float, m],
       w: Vec[Float, n]): Vec[Float, n] = logisticGrad(m, n, a, b, w)
 
   proc evalResidual(n: Nat, environment: EvalEnv,
-      expression: VExpr[n]): Vec[Float, n] = vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i]) (lam(i: Nat) => lookupVar(i, environment)) (lam(i: Nat) => lam(values: VectorData[i]) => dataToVector(i, values)) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) => lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) => subVectors(i, leftValue, rightValue)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) => evalMatVec(m, n, matrix, childValue)) n expression
+      expression: VExpr[n]): Vec[Float, n] = vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i]) (lam(i: Nat) => lookupVar(i, environment)) (lam(i: Nat) => lam(values: Vec Float[i]) => values) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) => lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) => subVectors(i, leftValue, rightValue)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) => evalMatVec(m, n, matrix, childValue)) n expression
 
   proc checkedSoftplusSum(n: Nat, values: Vec[Float, n]): Float =
     vecElim[Float](lam(i: Nat) => lam(v: Vec[Float, i]) => Float,
@@ -166,8 +161,8 @@ eponymBlock:
   proc checkedLogisticLoss(environment: EvalEnv,
       expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(rows: Nat) => lam(ast: VExpr[rows]) => checkedSoftplusSum(rows, evalResidual(rows, environment, ast))) expression
 
-  # Mapping the identity over a vector is the identity — but only a real
-  # Vec admits the eliminator: this would not typecheck for VectorData.
+  # Mapping the identity over a vector is the identity; the checked AST uses
+  # this same Vec representation for its data constructor.
   # Written inline (not via the lib's `vmap`), whose higher-order body
   # has no runtime representation; the inline `vecElim` form does, as in
   # tests/test_codegen_phase2_vec_e2e.nim's `wVMapDouble`.

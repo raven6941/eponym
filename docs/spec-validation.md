@@ -100,8 +100,9 @@ implementation is mathematically certified”:
   returns `Vec Float n`, and generated folds check each intermediate vector's
   length against its index. Same-index vector subtraction uses checked
   `vzipWith`; its generated boundary validates both sequence lengths. The
-  checked structure selects variable lookup, data conversion, scalar Float
-  subtraction, matrix-vector, and softplus operations. These host operations
+  checked structure selects variable lookup, scalar Float subtraction,
+  matrix-vector, and softplus operations. The data constructor stores a
+  checked `Vec Float n` directly. These host operations
   remain explicit trusted Nim `bindPostulate` assumptions; the test does not
   prove their implementations or establish a general denotational semantics
   for the AST.
