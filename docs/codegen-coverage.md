@@ -109,11 +109,13 @@ distinct cases:
   shape. Direct representation-tier eliminator lowering supports only the
   exact three-constructor same-index family, or that family with its optional
   final `vMatVec` constructor. The two-binder motive must return an
-  index-independent mapped atomic type; every constructor needs its matching
-  syntactic method. For `vMatVec`, the recursive child is folded at the stored
-  input index, while node validation checks the output index, input index, and
-  matrix dimensions before dispatch. Other constructors, computed/indexed
-  results, and method shapes remain unsupported.
+  index-independent mapped atomic type or `VectorData[index]`; every
+  constructor needs its matching syntactic method. Dependent `VectorData`
+  results are checked against the expected length at each fold node. For
+  `vMatVec`, the recursive child is folded at the stored input index, while
+  node validation checks the output index, input index, and matrix dimensions
+  before dispatch. Other constructors, indexed results, and method shapes
+  remain unsupported.
 - **Unindexed expression wrapper:** `runtimeCExprLogSum(CExpr,VExpr)` accepts
   exactly `vLogSum(n:Nat, VExpr[n]):CExpr`, requires the typed recursive VExpr
   mapping, and provides direct construction, checked Value conversion, and a

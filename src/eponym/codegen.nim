@@ -3758,11 +3758,23 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
       "their methods, index, and value")
   let motive = appArgs[0]
   if motive.isNil or motive.kind != tLam or motive.scope.bdy.isNil or
-      motive.scope.bdy.kind != tLam or motive.scope.bdy.scope.bdy.isNil or
-      motive.scope.bdy.scope.bdy.kind != tR:
+      motive.scope.bdy.kind != tLam or motive.scope.bdy.scope.bdy.isNil:
     raise newException(CgUnsupported,
-      "recursive indexed Nat motive must return an index-independent atomic type")
-  let resultRt = ctx.reprTypeOf(motive.scope.bdy.scope.bdy,
+      "recursive indexed Nat motive must have two binders and a mapped result")
+  let motiveResult = motive.scope.bdy.scope.bdy
+  var dependentVectorDataResult = false
+  if motiveResult.kind == tApp and motiveResult.arg.kind == tV and
+      motiveResult.arg.idx == 1 and motiveResult.fn.kind == tR and
+      motiveResult.fn.refId in ctx.refs and
+      ctx.refs[motiveResult.fn.refId].name == "VectorData" and
+      motiveResult.fn.refId in ctx.reps and
+      ctx.reps[motiveResult.fn.refId].isOpaqueIdentityMapping:
+    dependentVectorDataResult = true
+  elif motiveResult.kind != tR:
+    raise newException(CgUnsupported,
+      "recursive indexed Nat motive must return an index-independent mapped " &
+      "atomic type or VectorData[index]")
+  let resultRt = ctx.reprTypeOf(motiveResult,
     typeVars = ctx.reprTypeVars)
   var ctorOrdinals = @[
     ctorNames.find(mapping.runtimeIndexedNatRecursiveVarName),
@@ -3939,7 +3951,14 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
     newCall(bindSym"raiseInvalidRuntimeIndexedNat")))
   var foldBody = newStmtList()
   foldBody.add(validate)
-  foldBody.add(dispatch)
+  if dependentVectorDataResult:
+    let foldedResult = genSym(nskLet, "indexedNatRecursiveResult")
+    foldBody.add(newLetStmt(foldedResult, dispatch))
+    foldBody.add(newCall(bindSym"validateRuntimeVectorDataLength",
+      foldedResult, expectedSym))
+    foldBody.add(foldedResult)
+  else:
+    foldBody.add(dispatch)
   var foldProc = newNimNode(nnkProcDef)
   foldProc.add(foldSym)
   foldProc.add(newEmptyNode())
