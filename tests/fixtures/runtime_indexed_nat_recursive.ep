@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+
+postulate(VectorData, Nat -> Univ)
+
+data(VExpr, Nat -> Univ) where
+| vVar (n : Nat) : VExpr n
+| vData (n : Nat) (values : VectorData n) : VExpr n
+| vMinus (n : Nat) (left : VExpr n) (right : VExpr n) : VExpr n
+

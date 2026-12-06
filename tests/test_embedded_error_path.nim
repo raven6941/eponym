@@ -269,6 +269,15 @@ if not checkFixture("tests/fixtures/embedded_err_574_logistic_checked_ast.nim",
     "RuntimeVariant mapping for 'CExpr' supports the checked Value boundary"):
   inc failed
 
+if not checkFixture(
+    "tests/fixtures/embedded_err_runtime_indexed_nat_recursive_vmatvec.nim",
+    "requires exactly three constructors"):
+  inc failed
+if not checkFixture(
+    "tests/fixtures/embedded_err_runtime_indexed_nat_recursive_cexpr.nim",
+    "family must have shape Nat -> Univ"):
+  inc failed
+
 if failed > 0:
   echo failed, " error-path fixture(s) misbehaved"
   quit(1)

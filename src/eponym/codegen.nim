@@ -3625,9 +3625,6 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   of "listElim": cgReprListElim(ctx, r, appArgs, env)
   of "optionElim": cgReprOptionElim(ctx, r, appArgs, env)
   else:
-    if r.cases.len != 2:
-      raise newException(CgUnsupported,
-        "runtimeIndexedNat eliminator must have two constructor cases")
     var familyMapping: HostRuntimeType
     var found = false
     for ctorId, _ in r.cases.pairs:
@@ -3644,6 +3641,12 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     if not found:
       raise newException(CgUnsupported,
         "indexed-family eliminator has no constructor case")
+    if familyMapping.isRuntimeIndexedNatRecursive:
+      raise newException(CgUnsupported,
+        "runtimeIndexedNatRecursive eliminator lowering is not implemented")
+    if r.cases.len != 2:
+      raise newException(CgUnsupported,
+        "runtimeIndexedNat eliminator must have two constructor cases")
     cgReprIndexedNatElim(ctx, r, appArgs, env, familyMapping)
 
 proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
@@ -3934,6 +3937,37 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       "' of a type without a runtime representation mapping")
   let m = ctx.reps[r.famRefId]
   if m.isRuntimeIndexedNat:
+    if m.isRuntimeIndexedNatRecursive:
+      let initProc = newTree(nnkBracketExpr,
+        bindSym"initRuntimeIndexedNatRecursiveVariant",
+        newLit(m.runtimeFamilyKey))
+      let emptyPayload = newCall(newTree(nnkBracketExpr,
+        bindSym"newSeq", ident"float64"), newLit(0))
+      let nilNode = newNilLit()
+      if r.name == m.runtimeIndexedNatRecursiveVarName and
+          appArgs.len == 1:
+        let index = cgRepr(ctx, appArgs[0], env)
+        return newCall(initProc, newLit(0),
+          newCall(bindSym"natIndexAdd", index, newLit(0)),
+          emptyPayload, nilNode, nilNode)
+      if r.name == m.runtimeIndexedNatRecursiveDataName and
+          appArgs.len == 2:
+        let index = cgRepr(ctx, appArgs[0], env)
+        let payload = cgRepr(ctx, appArgs[1], env)
+        return newCall(initProc, newLit(1),
+          newCall(bindSym"natIndexAdd", index, newLit(0)),
+          payload, nilNode, nilNode)
+      if r.name == m.runtimeIndexedNatRecursiveMinusName and
+          appArgs.len == 3:
+        let index = cgRepr(ctx, appArgs[0], env)
+        let left = cgRepr(ctx, appArgs[1], env)
+        let right = cgRepr(ctx, appArgs[2], env)
+        return newCall(initProc, newLit(2),
+          newCall(bindSym"natIndexAdd", index, newLit(0)),
+          emptyPayload, left, right)
+      raise newException(CgUnsupported,
+        "runtimeIndexedNatRecursive constructor '" & r.name &
+        "' is outside the supported vVar/vData/vMinus slice")
     let initProcSym = if m.runtimeIndexedNatHasVecPayload:
       bindSym"initRuntimeIndexedNatVecVariant"
     else:

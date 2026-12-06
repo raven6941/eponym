@@ -59,8 +59,14 @@ payload requires `runtimeVector(Vec)` and `runtimeType(Float, float64)`;
 VectorData requires `runtimeType(VectorData, FVec)` with FVec compatible with
 `seq[float64]`. Both generated construction and codec paths validate payload
 length against the index; Vec decoding also validates tail indices. Other
-payload and recursive constructors, including the logistic AST, remain
-unsupported.
+payload and recursive constructors remain unsupported by this mapping.
+
+`runtimeIndexedNatRecursive(F)` adds a separate typed recursive node for an
+exact three-constructor, same-index shape: one nullary constructor, one with
+`VectorData[n]`, and one with two `F[n]` children. It validates indices and
+payload length through constructors, typed wrappers, and Value conversions.
+It rejects extra constructors and does not yet support eliminators, the
+index-changing `vMatVec`, or unindexed `CExpr`.
 
 See [known-limitations.md](known-limitations.md) for the current
 boundary: which definitions get wrappers, which shapes the representation

@@ -193,6 +193,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_embedded_chained_if.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_embedded_if_effects.nim"
 run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_runtime_value_bridge.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_runtime_indexed_nat.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_runtime_indexed_nat_recursive.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_runtime_indexed_vec_payload.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_runtime_indexed_vector_data.nim"
 # Per-block trust boundary report (#374)

@@ -1471,6 +1471,10 @@ proc blockToEponymInternal(body: NimNode, sourceDir: string,
         # Direct host representation for the supported Nat-indexed family.
         if st.len != 2 or st[1].kind != nnkIdent:
           error("runtimeIndexedNat expects (IndexedFamily)", st)
+      elif head == "runtimeIndexedNatRecursive":
+        # Opt-in typed representation for a same-index recursive family.
+        if st.len != 2 or st[1].kind != nnkIdent:
+          error("runtimeIndexedNatRecursive expects (IndexedFamily)", st)
       elif head == "runtimeDerive":
         # Representation mapping derived from the checked type structure
         # (issue #402); consumed by the wrapper generator, never
@@ -1617,7 +1621,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
   for st in body:
     if st.kind == nnkCall and st.len > 0 and st[0].kind == nnkIdent and
         $st[0] in ["runtimeType", "runtimeVector", "runtimeList",
-                   "runtimeOption", "runtimeVariant", "runtimeIndexedNat", "runtimeCodec",
+                   "runtimeOption", "runtimeVariant", "runtimeIndexedNat",
+                   "runtimeIndexedNatRecursive", "runtimeCodec",
                    "runtimeDerive"]:
       let head = $st[0]
       let isVector = head == "runtimeVector"
@@ -1625,6 +1630,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       let isOption = head == "runtimeOption"
       let isVariant = head == "runtimeVariant"
       let isIndexedNat = head == "runtimeIndexedNat"
+      let isIndexedNatRecursive = head == "runtimeIndexedNatRecursive"
       let isCodec = head == "runtimeCodec"
       let isDerive = head == "runtimeDerive"
       if isDerive:
@@ -1632,19 +1638,22 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             (st.len == 3 and st[2].kind != nnkIdent):
           error("runtimeDerive expects (EponymType) or " &
             "(EponymType, HostType)", st)
-      elif ((isVector or isList or isOption or isVariant or isIndexedNat) and
+      elif ((isVector or isList or isOption or isVariant or isIndexedNat or
+          isIndexedNatRecursive) and
           (st.len != 2 or st[1].kind != nnkIdent)) or
           (isCodec and (st.len != 5 or st[1].kind != nnkIdent or
             st[3].kind notin {nnkIdent, nnkSym} or
             st[4].kind notin {nnkIdent, nnkSym})) or
           (not isVector and not isList and not isOption and not isVariant and
-            not isIndexedNat and not isCodec and
+            not isIndexedNat and not isIndexedNatRecursive and not isCodec and
             (st.len != 3 or st[1].kind != nnkIdent)):
         error(if isVector: "runtimeVector expects (VecFamily)"
           elif isList: "runtimeList expects (ListFamily)"
           elif isOption: "runtimeOption expects (OptionFamily)"
           elif isVariant: "runtimeVariant expects (DataFamily)"
           elif isIndexedNat: "runtimeIndexedNat expects (IndexedFamily)"
+          elif isIndexedNatRecursive:
+            "runtimeIndexedNatRecursive expects (IndexedFamily)"
           elif isCodec: "runtimeCodec expects (EponymType, NimType, encoder, decoder)"
           else: "runtimeType expects (EponymType, NimType)", st)
       let name = $st[1]
@@ -1656,7 +1665,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       # trust boundary visible at the declaration, but keep structural
       # mappings (and non-indexed opaque types) quiet.
       if (not isVector and not isList and not isOption and not isVariant and
-          not isIndexedNat and
+          not isIndexedNat and not isIndexedNatRecursive and
           not isCodec and name in checkedGlobals and
           not checkedGlobals[name].ty.isNil and
           checkedGlobals[name].ty.kind == tPi and
@@ -1758,7 +1767,42 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedNatCtorNames: seq[string] = @[]
       var indexedNatHasVecPayload = false
       var indexedNatHasVectorDataPayload = false
-      if isIndexedNat:
+      var recursiveVarName = ""
+      var recursiveDataName = ""
+      var recursiveMinusName = ""
+      if isIndexedNatRecursive:
+        if name notin checkedGlobals:
+          error("runtimeIndexedNatRecursive family '" & name &
+            "' is not declared", st)
+        try:
+          let shape = runtimeIndexedNatRecursiveShape(checkedGlobals, name)
+          indexedNatCtorNames = shape.constructorNames
+          recursiveVarName = shape.varConstructorName
+          recursiveDataName = shape.dataConstructorName
+          recursiveMinusName = shape.minusConstructorName
+          indexedNatHasVectorDataPayload = true
+          if "VectorData" notin checkedGlobals or
+              checkedGlobals["VectorData"].tm.refId notin reps or
+              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeCodec or
+              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeVector or
+              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeList or
+              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeOption or
+              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeVariant or
+              reps[checkedGlobals["VectorData"].tm.refId].isRuntimeIndexedNat:
+            error("runtimeIndexedNatRecursive requires " &
+              "runtimeType(VectorData, FVec) first", st)
+          let mappedFVecType = copyNimTree(
+            reps[checkedGlobals["VectorData"].tm.refId].nimType)
+          emitted.add(quote do:
+            when not (`mappedFVecType` is seq[float64]):
+              {.error: "runtimeIndexedNatRecursive requires a " &
+                "seq[float64]-compatible FVec mapping".})
+        except ValueError as e:
+          error("runtimeIndexedNatRecursive(" & name & "): " & e.msg, st)
+        let definingSource = if checkedGlobals[name].loc.source.len > 0:
+          checkedGlobals[name].loc.source else: sourcePath
+        indexedNatFamilyKey = normalizedPath(definingSource) & "#" & name
+      elif isIndexedNat:
         if name notin checkedGlobals:
           error("runtimeIndexedNat family '" & name & "' is not declared", st)
         try:
@@ -1801,19 +1845,22 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         let definingSource = if checkedGlobals[name].loc.source.len > 0:
           checkedGlobals[name].loc.source else: sourcePath
         indexedNatFamilyKey = normalizedPath(definingSource) & "#" & name
-      let indexedNatTypeSym = if indexedNatHasVecPayload:
+      let indexedNatTypeSym = if isIndexedNatRecursive:
+        bindSym"RuntimeIndexedNatRecursiveVariant"
+      elif indexedNatHasVecPayload:
         bindSym"RuntimeIndexedNatVecVariant"
       else:
         bindSym"RuntimeIndexedNatVariant"
       let manual = HostRuntimeType(eponymName: name,
         nimType: if isVector or isList: ident"seq"
           elif isVariant: bindSym"RuntimeVariant"
-          elif isIndexedNat: newTree(nnkBracketExpr,
+          elif isIndexedNat or isIndexedNatRecursive: newTree(nnkBracketExpr,
             indexedNatTypeSym, newLit(indexedNatFamilyKey))
           elif isOption: ident"Option" else: st[2],
         isRuntimeVector: isVector, isRuntimeList: isList,
         isRuntimeOption: isOption, isRuntimeVariant: isVariant,
-        isRuntimeIndexedNat: isIndexedNat,
+        isRuntimeIndexedNat: isIndexedNat or isIndexedNatRecursive,
+        isRuntimeIndexedNatRecursive: isIndexedNatRecursive,
         runtimeFamilyKey: indexedNatFamilyKey,
         runtimeConstructorName: indexedNatCtorName,
         runtimeFixedConstructorName: indexedNatFixedCtorName,
@@ -1821,6 +1868,9 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         runtimeIndexedNatHasVecPayload: indexedNatHasVecPayload,
         runtimeIndexedNatHasVectorDataPayload:
           indexedNatHasVectorDataPayload,
+        runtimeIndexedNatRecursiveVarName: recursiveVarName,
+        runtimeIndexedNatRecursiveDataName: recursiveDataName,
+        runtimeIndexedNatRecursiveMinusName: recursiveMinusName,
         isRuntimeCodec: isCodec,
         isGenericTypeWitnessable: genericTypeWitnessable,
         encoder: if isCodec: st[3] else: nil,
@@ -3191,6 +3241,16 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
         let expectedIndex = runtimeNatIndexExpr(indexAst, indexOverrides)
         if expectedIndex.isNil: return nil
         let familyName = newLit(mapping.eponymName)
+        if mapping.isRuntimeIndexedNatRecursive:
+          let codec = newTree(nnkBracketExpr,
+            bindSym"runtimeIndexedNatRecursiveToValue",
+            newLit(mapping.runtimeFamilyKey))
+          if toValue:
+            return newCall(codec, value, globals, familyName, expectedIndex)
+          let decode = newTree(nnkBracketExpr,
+            bindSym"valueToRuntimeIndexedNatRecursive",
+            newLit(mapping.runtimeFamilyKey))
+          return newCall(decode, value, globals, familyName, expectedIndex)
         let dynamicConstructorName = newLit(mapping.runtimeConstructorName)
         let fixedConstructorName = newLit(mapping.runtimeFixedConstructorName)
         let codecSym = if mapping.runtimeIndexedNatHasVecPayload:
@@ -5781,8 +5841,15 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         validateRuntimeVariantConstructors(checkedGlobals,
           mapping.eponymName, constructors)
       elif mapping.isRuntimeIndexedNat:
-        validateRuntimeIndexedNatShape(checkedGlobals, mapping.eponymName,
-          mapping.runtimeConstructorName, mapping.runtimeFixedConstructorName)
+        if mapping.isRuntimeIndexedNatRecursive:
+          validateRuntimeIndexedNatRecursiveShape(checkedGlobals,
+            mapping.eponymName, mapping.runtimeIndexedNatRecursiveVarName,
+            mapping.runtimeIndexedNatRecursiveDataName,
+            mapping.runtimeIndexedNatRecursiveMinusName)
+        else:
+          validateRuntimeIndexedNatShape(checkedGlobals, mapping.eponymName,
+            mapping.runtimeConstructorName,
+            mapping.runtimeFixedConstructorName)
       elif mapping.isRuntimeCodec:
         validateHostRuntimeCodecType(checkedGlobals, mapping.eponymName)
       else:
