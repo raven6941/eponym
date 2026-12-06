@@ -60,7 +60,9 @@ proc read(s: Socket): string = s.recv  # Nim library call; not supported here
 Put IO, loops, mutation, and calls to Nim libraries in ordinary Nim code
 outside the block. Pure `if`/`elif`/`else` expressions are supported when
 `lib/bool.ep` is imported; only the selected branch runs. Supported operators
-and expression forms are listed in the syntax reference.
+and expression forms are listed in the syntax reference. Embedded `==` and
+`!=` currently work only for checked `Bool`; numeric and generic equality are
+not part of the accepted subset.
 
 The Nim AST translator supports selected expression shapes rather than all
 Nim expressions. A direct `nil` result or a typed local such as

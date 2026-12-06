@@ -205,6 +205,8 @@ for (path, expected) in [
      "eponymBlock stagedType staging error"),
     ("tests/fixtures/embedded_err_unsupported_operator.nim",
      "unsupported pure operator 'div'"),
+    ("tests/fixtures/embedded_err_bool_inequality_int.nim",
+     "eponymBlock elaboration error"),
     ("tests/fixtures/embedded_err_unsupported_string_literal.nim",
      "is not an Eponym `String` value"),
     ("tests/fixtures/embedded_err_var_mutation.nim",
