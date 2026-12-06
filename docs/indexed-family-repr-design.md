@@ -48,9 +48,10 @@ and every row width. `runtimeType(Mat,FMat)` alone is a trusted host type
 assertion and does not prove matrix shape. Direct representation-tier
 eliminator lowering supports the exact three-constructor family and its
 optional final `vMatVec` constructor. It requires a two-binder motive with an
-index-independent mapped atomic result or `VectorData[index]`, and a syntactic
-method for each constructor. A dependent `VectorData` result is checked
-against its expected length at every fold node. Same-index recursive
+index-independent mapped atomic result, `VectorData[index]`, or `Vec A index`,
+and a syntactic method for each constructor. A
+dependent vector result is checked against its expected length at every fold
+node. Same-index recursive
 hypotheses are folded at the node index;
 the `vMatVec` hypothesis is folded at its stored input index. Before dispatch,
 node validation checks the expected output index, the input index, and matrix

@@ -1329,6 +1329,12 @@ proc validateRuntimeVectorDataLength*(payload: seq[float64],
     raise newException(ValueError,
       "runtime VectorData payload length does not match its index")
 
+proc validateRuntimeVectorLength*[T](payload: seq[T],
+    expectedLength: int) =
+  if expectedLength < 0 or payload.len != expectedLength:
+    raise newException(ValueError,
+      "runtime Vec result length does not match its index")
+
 proc raiseInvalidRuntimeIndexedNat*() {.noReturn.} =
   raise newException(ValueError,
     "runtime indexed Nat value has an invalid constructor tag")
