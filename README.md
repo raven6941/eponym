@@ -117,8 +117,10 @@ eponymBlock:
   sequences, fixed-length `Vec` at supported first-order boundaries as Nim
   arrays, and `Option` as `Option[int]`, with destination-passing folds for
   sequence eliminators). `runtimeIndexedNat(F)` also supports a narrow
-  `F : Nat -> Univ` family with `at(n): F[n]` and `base(): F[zero]`, retaining
-  and checking its constructor tag and index. A typed Nim wrapper for a definition needs a runtime
+  `F : Nat -> Univ` family with `at(n): F[n]` or
+  `atVec(n, xs: Vec Float n): F[n]`, plus `base(): F[zero]`, retaining and
+  checking its constructor tag and index. The Vec payload form requires
+  `runtimeVector(Vec)` and `runtimeType(Float, float64)`. A typed Nim wrapper for a definition needs a runtime
   representation mapping or codec for its type: without one, strict
   codegen rejects the wrapper instead of silently falling back to the
   interpreter (the checked logistic AST is the standing example — see

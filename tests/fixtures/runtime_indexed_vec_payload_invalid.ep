@@ -1,0 +1,25 @@
+import "../../lib/vec.ep"
+
+postulate(Float, Univ)
+postulate(VectorData, Nat -> Univ)
+
+data(IndexVecTwoPayload, Nat -> Univ) where
+| twoPayloadAt (n : Nat) (xs : Vec Float n) (ys : Vec Float n) : IndexVecTwoPayload n
+| twoPayloadBase : IndexVecTwoPayload zero
+
+data(IndexVecRecursivePayload, Nat -> Univ) where
+| recursiveAt (n : Nat) (child : IndexVecRecursivePayload n) : IndexVecRecursivePayload n
+| recursiveBase : IndexVecRecursivePayload zero
+
+data(IndexVecComputedIndex, Nat -> Univ) where
+| computedAt (n : Nat) (xs : Vec Float n) : IndexVecComputedIndex (suc n)
+| computedBase : IndexVecComputedIndex zero
+
+data(IndexVecOpaquePayload, Nat -> Univ) where
+| opaqueAt (n : Nat) (xs : VectorData n) : IndexVecOpaquePayload n
+| opaqueBase : IndexVecOpaquePayload zero
+
+data(IndexVecExtraConstructor, Nat -> Univ) where
+| extraAt (n : Nat) (xs : Vec Float n) : IndexVecExtraConstructor n
+| extraBase : IndexVecExtraConstructor zero
+| extraOther : IndexVecExtraConstructor zero

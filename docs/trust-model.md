@@ -300,8 +300,12 @@ inspected to recover its index or dispatch on it at runtime. Treat the mapping
 as Eponym's trusted assertion that the representation is index-independent.
 
 **The `runtimeIndexedNat` representation retains and checks one index.**
-This opt-in accepts only a parameter-free family `F : Nat -> Univ` with
-`at(n: Nat): F[n]` and nullary `base(): F[zero]`. Its shared generic Nim
+This opt-in accepts a parameter-free family `F : Nat -> Univ` with
+`at(n: Nat): F[n]` or `atVec(n: Nat, xs: Vec Float n): F[n]`, plus nullary
+`base(): F[zero]`. The Vec form requires `runtimeVector(Vec)` and
+`runtimeType(Float, float64)` and stores its payload as `seq[float64]`.
+Generated construction and the Value codec check that its length matches the
+index; decoding also validates every Vec tail index. Its shared generic Nim
 object stores a semantic constructor tag and Nat index; tag values stay stable
 when constructor declaration order changes. Generated constructor code,
 wrapper entry and exit, and saturated eliminators validate the tag and
@@ -309,8 +313,10 @@ expected index; the Value fallback codec checks the same family/index
 correspondence and preserves constructor identity when both constructors
 inhabit index zero. The object fields are private, but the exported
 initializer permits host code to create values, so the generated checks
-remain necessary. This does not authorize other constructors, payloads,
-recursive fields, computed indices, or index-dependent eliminator results.
+remain necessary. This does not authorize other constructors, other payload
+types, multiple payloads, recursive fields, computed indices, or
+index-dependent eliminator results. The host Vec remains mutable, so its
+length is rechecked when passed to generated code.
 The static family key uses the normalized defining Eponym source path and
 family name; it is a same-source compilation identity, not a portable
 serialization format.
