@@ -20,7 +20,7 @@ states and merged work through 2026-12-06.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support is limited to the pinned reversal generalization profile. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. VectorData conversion, subtraction, matrix multiplication, and softplus remain trusted host bindings, and LBFGS remains host-driven. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. Dependent-result eliminators remain unsupported; VectorData conversion, subtraction, matrix multiplication, and softplus remain trusted host bindings, and LBFGS remains host-driven. |
 
 The strict reversal verifier applies the existing checked-definition
 dependency graph and reports exact `.ep` import hashes, policy, checker,
@@ -40,9 +40,10 @@ other v1.2 shapes and transitions.
    example now constructs and evaluates a checked CExpr/VExpr computation
    through generated code, including the index-changing `vMatVec` fold. Its
    data conversion, vector subtraction, matrix multiplication, and softplus
-   are still explicit trusted Nim bindings, and LBFGS remains host-driven.
-   The next acceptance step should move one of those remaining computations
-   into the checked/generated path and retain an independent result check.
+   are still explicit trusted Nim bindings, dependent-result eliminators are
+   unsupported, and LBFGS remains host-driven. The next acceptance step
+   should move one remaining computation into the checked/generated path and
+   retain an independent result check.
 2. **Finish #585's protocol integration.** The server can now record a fully
    checked, client-adopted root and leave the prior root intact on rejection.
    Complete the remaining integration and use the accepted root as the entry
