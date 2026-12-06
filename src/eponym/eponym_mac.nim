@@ -869,6 +869,9 @@ proc nimExprToEponym(n: NimNode, strict = true): string =
       return "ifThenElse (" & left & ") " &
         "(lam(_: unitTy) => true) " &
         "(lam(_: unitTy) => " & right & ") unitv"
+    if $n[0] == "!=":
+      return "not (boolEq (" & nimExprToEponym(n[1], strict) & ") (" &
+        nimExprToEponym(n[2], strict) & "))"
     let prim = case $n[0]
       of "+": "addInt"
       of "-": "subInt"

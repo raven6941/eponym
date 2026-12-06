@@ -1,9 +1,10 @@
 # Experiment: a pure Nim subset inside `eponymBlock`
 
 **Status:** `let`, unary minus, `+`, `-`, and `*` for Eponym `Int`; `not`,
-`==`, short-circuit `and`/`or`, and chained `if`/`elif`/`else` for imported
-`Bool` lower to checked Eponym terms. Equality is Bool-only; other equality
-and comparison operators remain unsupported.
+`==`, `!=`, short-circuit `and`/`or`, and chained `if`/`elif`/`else` for
+imported `Bool` lower to checked Eponym terms. Equality and inequality are
+Bool-only; numeric/generic equality and ordering comparisons remain
+unsupported.
 
 ## Motivation
 
@@ -31,6 +32,9 @@ represented directly in the current core:
 - `not`, `and`, and `or` over imported `Bool`;
 - `left == right` over imported `Bool`, lowered to checked `boolEq`; this is
   not generic Nim equality or numeric equality;
+- `left != right` over imported `Bool`, lowered to checked `not (boolEq left
+  right)`; both operands are evaluated eagerly and other operand types are
+  rejected by the checker;
 - `if`/`elif`/`else` over imported `Bool`, lowered to the polymorphic
   `ifThenElse` definition from `lib/bool.ep`. Branches are unit thunks so only
   the selected branch runs. `and` and `or` use the same checked conditional
@@ -50,11 +54,11 @@ evaluation for an unrecognized expression.
 
 ## First vertical slice
 
-The boundary, integer operators, Boolean equality and operators, and chained
-conditionals are implemented and documented. Compile-time equality cases
-check all four Bool pairs. Property tests compare arithmetic wrappers with
-Nim for bounded values; Boolean conditionals and the right operands of
-`and`/`or` are checked for selected-branch evaluation.
+The boundary, integer operators, Boolean equality and inequality, Boolean
+operators, and chained conditionals are implemented and documented.
+Compile-time equality cases check all four Bool pairs. Property tests compare
+arithmetic wrappers with Nim for bounded values; Boolean conditionals and the
+right operands of `and`/`or` are checked for selected-branch evaluation.
 
 Continue with additional pure syntax only when the matching Eponym term and
 runtime behavior already exist or can be added with separate soundness review.
@@ -73,10 +77,11 @@ effects.
 The supported integer operators are unary `-` and binary `+`, `-`, and `*`.
 They lower to the existing checked `Int` primitives. Overflow follows those
 primitives' runtime behavior; the checker does not prove that an operation
-cannot overflow. Bool `==` lowers to `boolEq` from `lib/bool.ep` and is checked
-only for Bool operands. It evaluates both operand expressions as ordinary
-function arguments; it does not short-circuit. Numeric and generic equality,
-division, and ordering comparisons are outside this slice. No guarantee is
+cannot overflow. Bool `==` and `!=` lower to `boolEq` and `not (boolEq ...)`
+from `lib/bool.ep` and are checked only for Bool operands. Both evaluate their
+operand expressions eagerly as ordinary function arguments; they do not
+short-circuit. Numeric and generic equality, division, and ordering
+comparisons are outside this slice. No guarantee is
 added for the order or effects of calls to explicitly bound host postulates in
 an operand, so effectful operands are outside this pure-expression subset.
 

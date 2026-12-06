@@ -7,6 +7,9 @@ describe what is in the tree.
 
 ### Added
 
+- Embedded `Bool` inequality syntax (`left != right`) lowers to checked
+  `not (boolEq left right)` from `lib/bool.ep`; numeric and generic equality
+  remain unsupported.
 - Recursive folds for `runtimeIndexedNatRecursive(F)` can return
   `VectorData[index]` or `Vec A index`. Generated folds check the returned
   sequence length at each node, including intermediate recursive results.
