@@ -66,7 +66,7 @@ type
     repSeq  # `Vec`/`List` family mapped to Nim `seq[element]`
     repArray  # fixed/symbolic-length `Vec` family mapped to Nim `array[n, element]`
     repOption  # `Option` family mapped to Nim `Option[element]`
-    repIndexedNat # transparent single-constructor family; retains its index
+    repIndexedNat # transparent indexed family; retains tag and index
     repOpaque  # Issue #401: any other concrete `runtimeType` mapping is an
       # identity representation over its declared host type. Covers atomic
       # postulated types (`Promise` -> `PaxosPromise`) and applied families
@@ -1674,7 +1674,14 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
       let elem = ctx.collectionElemRepr(appArgs[0], "Option", typeVars)
       return ReprType(kind: repOption, elem: boxRepr(elem))
     if m.isRuntimeIndexedNat:
-      if appArgs.len != 1 or appArgs[0].kind notin {tV, tNatLit}:
+      let isZeroNat = appArgs.len == 1 and appArgs[0].kind == tR and
+        appArgs[0].refId in ctx.refs and
+        ctx.refs[appArgs[0].refId].kind == cgkCtor and
+        ctx.refs[appArgs[0].refId].name == "zero" and
+        ctx.refs[appArgs[0].refId].famRefId in ctx.reps and
+        ctx.reps[ctx.refs[appArgs[0].refId].famRefId].eponymName == "Nat"
+      if appArgs.len != 1 or
+          (appArgs[0].kind notin {tV, tNatLit} and not isZeroNat):
         raise newException(CgUnsupported,
           "runtimeIndexedNat requires one variable or literal Nat index")
       return ReprType(kind: repIndexedNat, index: appArgs[0],
@@ -3618,9 +3625,9 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   of "listElim": cgReprListElim(ctx, r, appArgs, env)
   of "optionElim": cgReprOptionElim(ctx, r, appArgs, env)
   else:
-    if r.cases.len != 1:
+    if r.cases.len != 2:
       raise newException(CgUnsupported,
-        "indexed-family eliminator must have one constructor case")
+        "runtimeIndexedNat eliminator must have two constructor cases")
     var familyMapping: HostRuntimeType
     var found = false
     for ctorId, _ in r.cases.pairs:
@@ -3642,31 +3649,13 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
 proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode =
-  ## The restricted eliminator ABI is [motive, method, index, value].
-  ## Its one reduction contractum must be exactly the method applied to the
-  ## constructor's sole field. Inline a syntactic method lambda with that
-  ## field as the innermost repr environment entry.
-  if r.nParams != 0 or r.nargs != 4 or appArgs.len != 4 or r.cases.len != 1:
+  ## The restricted ABI is [motive, methods..., index, value]. Method slots
+  ## follow constructor declaration order; derive each slot from the
+  ## reduction contractum's De Bruijn index, not from Table iteration order.
+  if r.nParams != 0 or r.nargs != 5 or appArgs.len != 5 or
+      r.cases.len != 2 or mapping.runtimeConstructorNames.len != 2:
     raise newException(CgUnsupported,
-      "runtimeIndexedNat eliminator requires [motive, method, index, value]")
-  var ctorId = -1
-  var branch: CgElimCase
-  for id, candidate in r.cases.pairs:
-    ctorId = id
-    branch = candidate
-  if branch.ctorArity != 1:
-    raise newException(CgUnsupported,
-      "runtimeIndexedNat eliminator constructor must have one Nat field")
-  let methodTerm = appArgs[1]
-  if methodTerm.isNil or methodTerm.kind != tLam or methodTerm.qty == q0:
-    raise newException(CgUnsupported,
-      "runtimeIndexedNat eliminator method must be a computational lambda")
-  let contractum = branch.contractum
-  if contractum.isNil or contractum.kind != tApp or
-      contractum.fn.kind != tV or contractum.fn.idx != 2 or
-      contractum.arg.kind != tV or contractum.arg.idx != 0:
-    raise newException(CgUnsupported,
-      "runtimeIndexedNat eliminator contractum must apply its method to n")
+      "runtimeIndexedNat eliminator requires two methods, index, and value")
   let motive = appArgs[0]
   if motive.isNil or motive.kind != tLam or motive.scope.bdy.isNil or
       motive.scope.bdy.kind != tLam:
@@ -3677,28 +3666,78 @@ proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
     raise newException(CgUnsupported,
       "runtimeIndexedNat motive result must be an index-independent atomic type")
   discard ctx.reprTypeOf(motiveResult, typeVars = ctx.reprTypeVars)
-  if methodTerm.dom.isNil or methodTerm.dom.kind != tR or
-      methodTerm.dom.refId notin ctx.reps or
-      not ctx.reps[methodTerm.dom.refId].isPlainIntMapping:
+  let dynamicOrdinal = mapping.runtimeConstructorNames.find(
+    mapping.runtimeConstructorName)
+  let fixedOrdinal = mapping.runtimeConstructorNames.find(
+    mapping.runtimeFixedConstructorName)
+  if dynamicOrdinal < 0 or fixedOrdinal < 0 or dynamicOrdinal == fixedOrdinal:
     raise newException(CgUnsupported,
-      "runtimeIndexedNat eliminator method must take Nat")
-  if ctorId notin ctx.refs or ctx.refs[ctorId].name !=
-      mapping.runtimeConstructorName:
+      "runtimeIndexedNat constructor order is inconsistent")
+  var sawDynamic = false
+  var sawFixed = false
+  for ctorId, branch in r.cases.pairs:
+    if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
+      raise newException(CgUnsupported,
+        "runtimeIndexedNat eliminator has an unknown constructor")
+    let ctorName = ctx.refs[ctorId].name
+    if ctorName == mapping.runtimeConstructorName:
+      if sawDynamic or branch.ctorArity != 1:
+        raise newException(CgUnsupported,
+          "runtimeIndexedNat dynamic constructor must have one Nat field")
+      let methodSlot = branch.ctorArity + 1 +
+        (mapping.runtimeConstructorNames.len - 1 - dynamicOrdinal)
+      let contractum = branch.contractum
+      if contractum.isNil or contractum.kind != tApp or
+          contractum.fn.kind != tV or contractum.fn.idx != methodSlot or
+          contractum.arg.kind != tV or contractum.arg.idx != 0:
+        raise newException(CgUnsupported,
+          "runtimeIndexedNat dynamic case must apply its method to n")
+      sawDynamic = true
+    elif ctorName == mapping.runtimeFixedConstructorName:
+      if sawFixed or branch.ctorArity != 0:
+        raise newException(CgUnsupported,
+          "runtimeIndexedNat fixed constructor must be nullary")
+      let methodSlot = branch.ctorArity + 1 +
+        (mapping.runtimeConstructorNames.len - 1 - fixedOrdinal)
+      let contractum = branch.contractum
+      if contractum.isNil or contractum.kind != tV or
+          contractum.idx != methodSlot:
+        raise newException(CgUnsupported,
+          "runtimeIndexedNat fixed case must be its method value")
+      sawFixed = true
+    else:
+      raise newException(CgUnsupported,
+        "runtimeIndexedNat eliminator constructor does not match its mapping")
+  if not sawDynamic or not sawFixed:
     raise newException(CgUnsupported,
-      "runtimeIndexedNat eliminator constructor does not match its mapping")
-  let expectedIndex = cgRepr(ctx, appArgs[2], env)
-  let scrutinee = cgRepr(ctx, appArgs[3], env)
+      "runtimeIndexedNat eliminator is missing a mapped constructor case")
+  let dynamicMethod = appArgs[1 + dynamicOrdinal]
+  if dynamicMethod.isNil or dynamicMethod.kind != tLam or
+      dynamicMethod.qty == q0 or dynamicMethod.dom.isNil or
+      dynamicMethod.dom.kind != tR or dynamicMethod.dom.refId notin ctx.reps or
+      not ctx.reps[dynamicMethod.dom.refId].isPlainIntMapping:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat dynamic method must be a computational Nat lambda")
+  let fixedMethod = appArgs[1 + fixedOrdinal]
+  let expectedIndex = cgRepr(ctx, appArgs[3], env)
+  let scrutinee = cgRepr(ctx, appArgs[4], env)
   let valueSym = genSym(nskLet, "indexedNatScrutinee")
   let indexSym = genSym(nskLet, "indexedNatIndex")
   let expectedSym = genSym(nskLet, "indexedNatExpected")
   let storedIndex = newCall(bindSym"runtimeIndexedNatIndex", valueSym)
-  let branchCode = cgRepr(ctx, methodTerm.scope.bdy, @[indexSym] & env)
+  let dynamicCode = cgRepr(ctx, dynamicMethod.scope.bdy, @[indexSym] & env)
+  let fixedCode = cgRepr(ctx, fixedMethod, env)
+  let dispatch = newTree(nnkCaseStmt,
+    newCall(bindSym"runtimeIndexedNatConstructor", valueSym),
+    newTree(nnkOfBranch, newLit(0), dynamicCode),
+    newTree(nnkOfBranch, newLit(1), fixedCode),
+    newTree(nnkElse, newCall(bindSym"raiseInvalidRuntimeIndexedNat")))
   result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
     newLetStmt(expectedSym, expectedIndex),
     newLetStmt(valueSym, scrutinee),
     newCall(bindSym"validateRuntimeIndexedNatValue", valueSym, expectedSym),
     newLetStmt(indexSym, storedIndex),
-    branchCode))
+    dispatch))
 
 proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                        env: seq[NimNode]): NimNode =
@@ -3871,14 +3910,16 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       "' of a type without a runtime representation mapping")
   let m = ctx.reps[r.famRefId]
   if m.isRuntimeIndexedNat:
-    if r.name != m.runtimeConstructorName or appArgs.len != 1:
-      raise newException(CgUnsupported,
-        "runtimeIndexedNat constructor must be its sole Nat field")
-    let index = cgRepr(ctx, appArgs[0], env)
-    let checkedIndex = newCall(bindSym"natIndexAdd", index, newLit(0))
     let initProc = newTree(nnkBracketExpr,
       bindSym"initRuntimeIndexedNatVariant", newLit(m.runtimeFamilyKey))
-    return newCall(initProc, newLit(0), checkedIndex)
+    if r.name == m.runtimeConstructorName and appArgs.len == 1:
+      let index = cgRepr(ctx, appArgs[0], env)
+      let checkedIndex = newCall(bindSym"natIndexAdd", index, newLit(0))
+      return newCall(initProc, newLit(0), checkedIndex)
+    if r.name == m.runtimeFixedConstructorName and appArgs.len == 0:
+      return newCall(initProc, newLit(1), newLit(0))
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat constructors must be the mapped dynamic or fixed case")
   if m.isPlainIntMapping:
     let famName = m.eponymName
     case famName

@@ -78,15 +78,16 @@ distinct cases:
   family eliminators. See `tests/test_indexed_host_ast.nim` for an end-to-end
   example.
 - **Transparent Eponym `data` family:** `runtimeIndexedNat(F)` now supports
-  one parameter-free `F : Nat -> Univ` family with one constructor
-  `at(n: Nat): F[n]`, preserving and checking the index through direct
-  constructor/eliminator lowering and typed wrapper boundaries. Its saturated
-  eliminator requires a two-binder motive with an atomic index-independent
-  mapped result and a syntactic one-argument method lambda. Additional
-  constructors, payloads, recursive fields, and indexed results remain
-  unsupported. The logistic `VExpr[n]` still needs typed payload codecs and
-  broader eliminator lowering. `RuntimeVariant` continues to provide the
-  checked Value boundary, but not direct repr codegen.
+  one parameter-free `F : Nat -> Univ` family with exactly two constructors,
+  `at(n: Nat): F[n]` and nullary `base(): F[zero]`, preserving and checking
+  constructor tag and index through direct constructor/eliminator lowering,
+  codecs, and typed wrapper boundaries. Its saturated eliminator requires a
+  two-binder motive with an atomic index-independent mapped result and a
+  syntactic method lambda for the dynamic case. Other constructors, payloads,
+  recursive fields, and indexed results remain unsupported. The logistic
+  `VExpr[n]` still needs typed payload codecs and broader eliminator lowering.
+  `RuntimeVariant` continues to provide the checked Value boundary, but not
+  direct repr codegen.
 
 ## Boundary costs and trust
 
@@ -110,9 +111,9 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    `Univ`-polymorphic definitions. Start with identity and simple
    representation-preserving bodies; retain specialization fallback for
    unsupported bodies. This is the first outward-boundary slice.
-2. **Indexed data:** extend the shipped one-constructor Nat-indexed slice to
-   multiple constructors and typed payloads, retaining checks for every
-   index the host representation cannot state. Use the checked logistic
+2. **Indexed data:** extend the shipped two-constructor Nat-indexed slice to
+   typed payloads and recursive fields, retaining checks for every index the
+   host representation cannot state. Use the checked logistic
    `VExpr`/`CExpr` AST from #574 as the end-to-end goal.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked

@@ -52,10 +52,11 @@ describe what is in the tree.
 
 ### Known limitations
 
-`runtimeIndexedNat(F)` now provides a narrow direct representation for a
-parameter-free Nat-indexed family with one constructor `at(n): F[n]`. The host
-object keeps its index and generated wrappers/eliminators check it. More
-complex indexed families, including the logistic AST, remain unsupported.
+`runtimeIndexedNat(F)` now supports the narrow family `F : Nat -> Univ` with
+`at(n): F[n]` and nullary `base(): F[zero]`. The host object keeps the index
+and constructor tag, and generated wrappers, codecs, and eliminators check
+them. Payload and recursive constructors, including the logistic AST, remain
+unsupported.
 
 See [known-limitations.md](known-limitations.md) for the current
 boundary: which definitions get wrappers, which shapes the representation
