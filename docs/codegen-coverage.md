@@ -109,8 +109,8 @@ distinct cases:
   shape. Direct representation-tier eliminator lowering supports only the
   exact three-constructor same-index family, or that family with its optional
   final `vMatVec` constructor. The two-binder motive must return an
-  index-independent mapped atomic type or `VectorData[index]`; every
-  constructor needs its matching syntactic method. Dependent `VectorData`
+  index-independent mapped atomic type, `VectorData[index]`, or `Vec A index`;
+  every constructor needs its matching syntactic method. Dependent vector
   results are checked against the expected length at each fold node. For
   `vMatVec`, the recursive child is folded at the stored input index, while
   node validation checks the output index, input index, and matrix dimensions

@@ -249,9 +249,9 @@ with FMat compatible with nested `seq[seq[float64]]`; construction and Value
 conversion verify rows=m and row lengths=n. The opaque mapping alone does not
 prove shape. Direct representation-tier eliminator lowering supports the
 three-constructor same-index family, optionally followed by `vMatVec`, for an
-index-independent mapped atomic result or `VectorData[index]`, with matching
-syntactic methods. Dependent `VectorData` results are checked at each fold
-node. Other indexed results remain unsupported. The
+index-independent mapped atomic result, `VectorData[index]`, or `Vec A index`,
+with matching syntactic methods. Dependent vector results are checked at each
+fold node. Other indexed results remain unsupported. The
 `vMatVec` child is folded at its stored input index; node validation checks
 the output/input indices and matrix dimensions first. Other constructors
 remain unsupported.

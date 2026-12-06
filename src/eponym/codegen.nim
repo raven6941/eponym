@@ -3763,17 +3763,31 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
       "recursive indexed Nat motive must have two binders and a mapped result")
   let motiveResult = motive.scope.bdy.scope.bdy
   var dependentVectorDataResult = false
-  if motiveResult.kind == tApp and motiveResult.arg.kind == tV and
-      motiveResult.arg.idx == 1 and motiveResult.fn.kind == tR and
-      motiveResult.fn.refId in ctx.refs and
-      ctx.refs[motiveResult.fn.refId].name == "VectorData" and
-      motiveResult.fn.refId in ctx.reps and
-      ctx.reps[motiveResult.fn.refId].isOpaqueIdentityMapping:
-    dependentVectorDataResult = true
-  elif motiveResult.kind != tR:
+  var dependentVecResult = false
+  var resultHead = motiveResult
+  var resultArgs: seq[Term] = @[]
+  while not resultHead.isNil and resultHead.kind == tApp:
+    resultArgs.add(resultHead.arg)
+    resultHead = resultHead.fn
+  resultArgs.reverse()
+  if not resultHead.isNil and resultHead.kind == tR and
+      resultHead.refId in ctx.refs and resultHead.refId in ctx.reps:
+    if ctx.refs[resultHead.refId].name == "VectorData" and
+        resultArgs.len == 1 and not resultArgs[0].isNil and
+        resultArgs[0].kind == tV and
+        resultArgs[0].idx == 1 and
+        ctx.reps[resultHead.refId].isOpaqueIdentityMapping:
+      dependentVectorDataResult = true
+    elif ctx.reps[resultHead.refId].isRuntimeVector and
+        resultArgs.len == 2 and not resultArgs[1].isNil and
+        resultArgs[1].kind == tV and
+        resultArgs[1].idx == 1:
+      dependentVecResult = true
+  if not (dependentVectorDataResult or dependentVecResult) and
+      motiveResult.kind != tR:
     raise newException(CgUnsupported,
       "recursive indexed Nat motive must return an index-independent mapped " &
-      "atomic type or VectorData[index]")
+      "atomic type, VectorData[index], or Vec A index")
   let resultRt = ctx.reprTypeOf(motiveResult,
     typeVars = ctx.reprTypeVars)
   var ctorOrdinals = @[
@@ -3951,11 +3965,16 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
     newCall(bindSym"raiseInvalidRuntimeIndexedNat")))
   var foldBody = newStmtList()
   foldBody.add(validate)
-  if dependentVectorDataResult:
+  if dependentVectorDataResult or dependentVecResult:
     let foldedResult = genSym(nskLet, "indexedNatRecursiveResult")
     foldBody.add(newLetStmt(foldedResult, dispatch))
-    foldBody.add(newCall(bindSym"validateRuntimeVectorDataLength",
-      foldedResult, expectedSym))
+    let checkLength = if dependentVectorDataResult:
+      newCall(bindSym"validateRuntimeVectorDataLength", foldedResult,
+        expectedSym)
+    else:
+      newCall(bindSym"validateRuntimeVectorLength", foldedResult,
+        expectedSym)
+    foldBody.add(checkLength)
     foldBody.add(foldedResult)
   else:
     foldBody.add(dispatch)

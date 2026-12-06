@@ -8,8 +8,8 @@ describe what is in the tree.
 ### Added
 
 - Recursive folds for `runtimeIndexedNatRecursive(F)` can return
-  `VectorData[index]`. Generated folds check the returned sequence length at
-  each node, including intermediate recursive results.
+  `VectorData[index]` or `Vec A index`. Generated folds check the returned
+  sequence length at each node, including intermediate recursive results.
 - Representation-tier recursive folds for the typed indexed `VExpr` family
   now include the optional index-changing `vMatVec` constructor. The fold
   evaluates its child at the stored input dimension, after checking the
