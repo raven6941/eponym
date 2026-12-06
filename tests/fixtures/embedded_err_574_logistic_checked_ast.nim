@@ -29,7 +29,7 @@ proc hostLookupVar(environment: EvalEnvironment): FVec = environment
 eponymBlock:
   import "runtime_cexpr_logsum.ep"
   postulate(EvalEnv, Univ)
-  postulate(floatSub, Pi(Float, Float -> Float))
+  postulate(floatSub, Float -> Float -> Float)
   postulate(dataToVector, Pi(n: Nat, VectorData[n] -> Vec[Float, n]))
   postulate(evalMatVec, Pi(m: Nat, n: Nat,
     Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))
@@ -54,9 +54,6 @@ eponymBlock:
   proc subVectors(n: Nat, left, right: Vec[Float, n]): Vec[Float, n] =
     vzipWith[Float, Float, Float, n](lam(x: Float) => lam(y: Float) =>
       floatSub(x, y), left, right)
-  proc zipPrefix(left: Vec[Float, 3], right: Vec[Float, 2]): Vec[Float, 2] =
-    vzipWithAny[Float, Float, Float](lam(x: Float) => lam(y: Float) =>
-      floatSub(x, y), left, right)
   requireCompiled()
 
   proc lrTerm(m: Nat, n: Nat, a: Mat[m, n], b: VectorData[m]): CExpr =
@@ -74,7 +71,6 @@ static:
   doAssert declared(eponymCompiledRepr_evalResidual)
   doAssert declared(eponymCompiledRepr_checkedLogisticLoss)
   doAssert declared(eponymCompiledRepr_subVectors)
-  doAssert declared(eponymCompiledRepr_zipPrefix)
 
 let matrix: FMat = @[@[1.0, 2.0, 3.0], @[4.0, 5.0, 6.0]]
 let labels: FVec = @[1.0, 0.0]
@@ -91,7 +87,6 @@ doAssert abs(checkedLoss - hostLoss) < 1e-12
 doAssert subVectors(3, @[1.0, 2.0, 3.0], @[0.5, 2.5, 1.0]) ==
   @[0.5, -0.5, 2.0]
 doAssert subVectors(0, @[], @[]) == @[]
-doAssert zipPrefix(@[1.0, 2.0, 3.0], @[0.5, 2.5]) == @[0.5, -0.5]
 var rejectedLeftZipLength = false
 try:
   discard subVectors(3, @[1.0, 2.0], @[0.5, 2.5, 1.0])

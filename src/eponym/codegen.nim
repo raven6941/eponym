@@ -108,6 +108,14 @@ type
     funcDom*: ref ReprType  # for repFunc: the domain representation
     funcCod*: ref ReprType  # for repFunc: the codomain representation
 
+  InternalIndexedVecCallbackSpec = object
+    ## Narrow internal-only shape used by a Vec eliminator fold. This is
+    ## deliberately not part of `reprTypeOf`: callbacks with these dependent
+    ## types must not cross a Nim boundary without a validating adapter.
+    reprType: ReprType
+    inputElem: ReprType
+    outputElem: ReprType
+
 proc boxRepr*(rt: ReprType): ref ReprType =
   ## Box a representation type for a `repFunc` field.
   new(result)
@@ -230,6 +238,7 @@ type
     isTypeBinder*: seq[bool]
 
   CodegenCtx* = object
+    generatedSymCount: int
     refs*: Table[int, CgRef]
     inlineGenericDefs*: Table[int, ElabDef]
     reprTypeVars*: seq[NimNode]
@@ -277,6 +286,11 @@ type
 proc cgName*(defName: string): string =
   ## The emitted proc name for a compiled definition.
   "eponymCompiled_" & defName
+
+proc nextCodegenSym(ctx: var CodegenCtx, kind: NimSymKind,
+    base: string): NimNode =
+  inc ctx.generatedSymCount
+  genSym(kind, base & $ctx.generatedSymCount)
 
 proc collectRefIds(t: Term, acc: var Table[int, bool])
 
@@ -2535,6 +2549,65 @@ proc sameReprType(a, b: ReprType): bool =
     sameReprType(a.funcDom[], b.funcDom[]) and
       sameReprType(a.funcCod[], b.funcCod[])
 
+proc termAppSpine(t: Term): tuple[head: Term, args: seq[Term]] =
+  result.head = t
+  while not result.head.isNil and result.head.kind == tApp:
+    result.args.add(result.head.arg)
+    result.head = result.head.fn
+  result.args.reverse()
+
+proc indexedVecCallbackSpec(ctx: CodegenCtx, ty: Term,
+    spec: var InternalIndexedVecCallbackSpec): bool =
+  ## Recognize only the callback needed by checked zip:
+  ## `Pi(n: Nat, Vec B n -> Vec C (natMin i n))`. The free `i` is the
+  ## surrounding Vec fold index; the caller supplies its runtime value when
+  ## it constructs the closure. This parser is intentionally separate from
+  ## `reprTypeOf`, which continues rejecting this type at user boundaries.
+  if ty.isNil or ty.kind != tPi or ty.qty == q0 or ty.dom.isNil or
+      ty.dom.kind != tR or ty.dom.refId notin ctx.refs or
+      ctx.refs[ty.dom.refId].name != "Nat":
+    return false
+  let vectorPi = ty.scope.bdy
+  if vectorPi.isNil or vectorPi.kind != tPi or vectorPi.qty == q0:
+    return false
+  let (_, inputArgs) = termAppSpine(vectorPi.dom)
+  let (inputHead, _) = termAppSpine(vectorPi.dom)
+  if inputHead.isNil or inputHead.kind != tR or
+      inputHead.refId notin ctx.reps or
+      not ctx.reps[inputHead.refId].isRuntimeVector or
+      inputArgs.len != 2 or inputArgs[1].isNil or
+      inputArgs[1].kind != tV or inputArgs[1].idx != 0:
+    return false
+  let (resultHead, resultArgs) = termAppSpine(vectorPi.scope.bdy)
+  if resultHead.isNil or resultHead.kind != tR or
+      resultHead.refId notin ctx.reps or
+      not ctx.reps[resultHead.refId].isRuntimeVector or
+      resultArgs.len != 2:
+    return false
+  let (minHead, minArgs) = termAppSpine(resultArgs[1])
+  if minHead.isNil or minHead.kind != tR or minHead.refId notin ctx.refs or
+      ctx.refs[minHead.refId].name != "natMin" or minArgs.len != 2 or
+      minArgs[0].isNil or minArgs[0].kind != tV or minArgs[0].idx != 3 or
+      minArgs[1].isNil or minArgs[1].kind != tV or minArgs[1].idx != 1:
+    return false
+  try:
+    let inputVecRt = ctx.reprTypeOf(vectorPi.dom,
+      typeVars = ctx.reprTypeVars)
+    let outputVecRt = ctx.reprTypeOf(vectorPi.scope.bdy,
+      typeVars = ctx.reprTypeVars)
+    if inputVecRt.kind != repSeq or not inputVecRt.isVector or
+        outputVecRt.kind != repSeq or not outputVecRt.isVector:
+      return false
+    let intRt = ReprType(kind: repInt)
+    let inputRt = ReprType(kind: repFunc, funcDom: boxRepr(intRt),
+      funcCod: boxRepr(ReprType(kind: repFunc,
+        funcDom: boxRepr(inputVecRt), funcCod: boxRepr(outputVecRt))))
+    spec = InternalIndexedVecCallbackSpec(reprType: inputRt,
+      inputElem: inputVecRt.elem[], outputElem: outputVecRt.elem[])
+    true
+  except CgUnsupported:
+    false
+
 proc flattenFuncType(rt: ReprType): tuple[doms: seq[ReprType], cod: ReprType] =
   ## The flattened reading of a (possibly curried) function representation:
   ## `repFunc(d1, repFunc(d2, R))` is `proc (d1, d2): R {.closure.}`.
@@ -2597,7 +2670,7 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
       if cur.dom.isNil:
         raise newException(CgUnsupported, "nil closure lambda domain")
       let rt = ctx.reprTypeOf(cur.dom, typeVars = ctx.reprTypeVars)
-      let psym = genSym(nskParam, "cgClosureArg")
+      let psym = nextCodegenSym(ctx, nskParam, "cgClosureArg")
       formal.add(newIdentDefs(psym, nimReprType(rt), newEmptyNode()))
       innerEnv = @[psym] & innerEnv
     inc localDepth
@@ -2610,6 +2683,56 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
               else: newEmptyNode(),
     body = newStmtList(newTree(nnkReturnStmt, cgRepr(ctx, cur, innerEnv))))
 
+proc cgReprInternalIndexedVecCallback(ctx: var CodegenCtx, t: Term,
+    env: seq[NimNode], spec: InternalIndexedVecCallbackSpec,
+    outerIndex: NimNode): NimNode =
+  ## Build the narrow internal zip callback. The index and Vec argument are
+  ## checked on entry; the returned Vec is checked against `min(i, n)` on
+  ## exit. This helper is called only by `cgReprVecElim`; normal function
+  ## signatures still go through `reprTypeOf` and reject dependent Vec
+  ## callbacks.
+  if t.isNil or t.kind != tLam or t.qty == q0 or t.dom.isNil or
+      t.scope.bdy.isNil or t.scope.bdy.kind != tLam or
+      t.scope.bdy.qty == q0 or t.scope.bdy.dom.isNil:
+    raise newException(CgUnsupported,
+      "internal indexed Vec callback must be a two-lambda n/Vec function")
+  let nLam = t
+  let vecLam = t.scope.bdy
+  let nRt = ctx.reprTypeOf(nLam.dom, typeVars = ctx.reprTypeVars)
+  let vecRt = ctx.reprTypeOf(vecLam.dom, typeVars = ctx.reprTypeVars)
+  if nRt.kind != repInt or vecRt.kind != repSeq or not vecRt.isVector or
+      not sameReprType(vecRt.elem[], spec.inputElem):
+    raise newException(CgUnsupported,
+      "internal indexed Vec callback arguments do not match its checked type")
+  if not sameReprType(spec.outputElem,
+      spec.reprType.funcCod[].funcCod[].elem[]):
+    raise newException(CgUnsupported,
+      "internal indexed Vec callback result does not match its checked type")
+
+  let nSym = genSym(nskParam, "cgVecCallbackN")
+  let ysSym = genSym(nskParam, "cgVecCallbackYs")
+  let resultSym = genSym(nskLet, "cgVecCallbackResult")
+  let bodyCode = cgRepr(ctx, vecLam.scope.bdy, @[ysSym, nSym] & env)
+  var body = newStmtList()
+  body.add(newCall(bindSym"validateRuntimeVectorLength", ysSym, nSym))
+  body.add(newLetStmt(resultSym, bodyCode))
+  body.add(newCall(bindSym"validateRuntimeVectorLength", resultSym,
+    newCall(bindSym"min", outerIndex, nSym)))
+  body.add(newTree(nnkReturnStmt, resultSym))
+  var formal: seq[NimNode] = @[nimReprType(spec.reprType.funcCod[].funcCod[])]
+  formal.add(newIdentDefs(nSym, ident"int", newEmptyNode()))
+  formal.add(newIdentDefs(ysSym,
+    newTree(nnkBracketExpr, ident"seq", nimReprType(spec.inputElem)),
+    newEmptyNode()))
+  let capturesIndex = outerIndex.kind notin {nnkIntLit, nnkInt8Lit,
+    nnkInt16Lit, nnkInt32Lit, nnkInt64Lit}
+  let capturesOuter = capturesIndex or
+    termMentionsClosureOuter(vecLam.scope.bdy, 2)
+  newProc(params = formal,
+    pragmas = if capturesOuter: newTree(nnkPragma, ident"closure")
+              else: newEmptyNode(),
+    body = body)
+
 proc cgReprArg(ctx: var CodegenCtx, t: Term,
                env: seq[NimNode]): NimNode =
   if not t.isNil and t.kind == tLam:
@@ -2617,6 +2740,8 @@ proc cgReprArg(ctx: var CodegenCtx, t: Term,
       "lambda argument needs an expected representation closure type")
   else:
     cgRepr(ctx, t, env)
+
+proc motiveCodomain(motive: Term): Term
 
 proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
   ## Compile a `tApp` chain in the repr tier. Primitive Int ops become direct
@@ -2654,6 +2779,17 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         return cgReprElimClosure(ctx, rh, appArgs, env)
       if appArgs.len > rh.nargs:
         let elimCode = cgReprElim(ctx, rh, appArgs[0 ..< rh.nargs], env)
+        var callbackSpec: InternalIndexedVecCallbackSpec
+        if rh.name == "vecElim" and appArgs.len > 1 and
+            indexedVecCallbackSpec(ctx, motiveCodomain(appArgs[1]),
+              callbackSpec):
+          # The internal indexed callback is a curried Eponym function but
+          # uses Nim's flattened closure ABI. Apply the extra spine arguments
+          # together so `VecElim ... n xs n ys` becomes `callback(n, ys)`.
+          var call = newCall(elimCode)
+          for i in rh.nargs ..< appArgs.len:
+            call.add(cgReprArg(ctx, appArgs[i], env))
+          return call
         var acc = elimCode
         for i in rh.nargs ..< appArgs.len:
           acc = newCall(acc, cgReprArg(ctx, appArgs[i], env))
@@ -3379,8 +3515,7 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         stepProc.add(newEmptyNode())
         stepProc.add(newStmtList(newTree(nnkReturnStmt, stepClosure)))
         stmts.add(stepProc)
-        stmts.add(newTree(nnkVarSection,
-          newIdentDefs(accSym, nimReprType(resultRt), nilCode)))
+        stmts.add(newVarStmt(accSym, nilCode))
         loopBody.add(newTree(nnkAsgn, accSym,
           newCall(stepSym, accSym, xSym, tlSym)))
       else:
@@ -3430,7 +3565,16 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   checkElimCases(r, "vecElim", [0, 3], nParams = 1)
   let elemRt = ctx.checkSeqElemArg(appArgs, "vecElim")
   let elemType = nimReprType(elemRt)
-  ctx.checkMotiveKind(r, appArgs, 1)
+  var callbackSpec: InternalIndexedVecCallbackSpec
+  let hasIndexedVecCallback = indexedVecCallbackSpec(ctx,
+    motiveCodomain(appArgs[1]), callbackSpec)
+  if not hasIndexedVecCallback:
+    ctx.checkMotiveKind(r, appArgs, 1)
+  let resultRt = if hasIndexedVecCallback:
+    callbackSpec.reprType
+  else:
+    ctx.reprTypeOf(motiveCodomain(appArgs[1]),
+      typeVars = ctx.reprTypeVars)
   let consLam = appArgs[3]
   if consLam.kind != tLam or consLam.scope.bdy.kind != tLam or
       consLam.scope.bdy.scope.bdy.kind != tLam or
@@ -3448,7 +3592,11 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           ctx.reprKindOf(lam.dom.refId) != repInt)):
       raise newException(CgUnsupported,
         "vecElim " & what & " domain outside the scalar representation fragment")
-  let nilCode = cgRepr(ctx, appArgs[2], env)
+  let nilCode = if hasIndexedVecCallback:
+    cgReprInternalIndexedVecCallback(ctx, appArgs[2], env, callbackSpec,
+      newLit(0))
+  else:
+    cgRepr(ctx, appArgs[2], env)
   let xsCode = cgRepr(ctx, appArgs[5], env)
   let xsSym = genSym(nskLet, "cgVecXs")
   let accSym = genSym(nskVar, "cgVecAcc")
@@ -3476,11 +3624,8 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       cgDpsFilterBlock(xsCode, nilCode, condCode, headCode, elemType, kSym, xSym, iSym)
     else:
       # de Bruijn: V0 = ih, V1 = xs2, V2 = x, V3 = i; env innermost-first.
-      let bodyCode = cgRepr(ctx, ihLam.scope.bdy,
-        @[accSym, tlSym, xSym, iSym] & env)
       var stmts = newStmtList()
       stmts.add(newLetStmt(xsSym, xsCode))
-      stmts.add(newVarStmt(accSym, nilCode))
       var loopBody = newStmtList()
       loopBody.add(newLetStmt(iSym,
         newTree(nnkInfix, ident"-",
@@ -3492,7 +3637,48 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         newTree(nnkBracketExpr, xsSym,
           newTree(nnkInfix, ident"..^", newTree(nnkInfix, ident"+", kSym,
             newLit(1)), newLit(1)))))
-      loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
+      if hasIndexedVecCallback:
+        # The fold accumulator is a checked callback. Each step gets a fresh
+        # helper frame so its returned closure captures that step's index,
+        # element, tail, and previous callback rather than Nim's reused loop
+        # cells. The branch result index is suc(i), where `iSym` is the
+        # runtime length of the tail being folded.
+        let stepSym = genSym(nskProc, "cgVecCallbackStep")
+        let stepPrevSym = genSym(nskParam, "cgVecCallbackPrev")
+        let stepISym = genSym(nskParam, "cgVecCallbackTailIndex")
+        let stepXSym = genSym(nskParam, "cgVecCallbackX")
+        let stepTlSym = genSym(nskParam, "cgVecCallbackTl")
+        let stepClosure = cgReprInternalIndexedVecCallback(ctx,
+          ihLam.scope.bdy,
+          @[stepPrevSym, stepTlSym, stepXSym, stepISym] & env,
+          callbackSpec,
+          newTree(nnkInfix, ident"+", stepISym, newLit(1)))
+        var stepFormal = newNimNode(nnkFormalParams)
+        stepFormal.add(nimReprType(resultRt))
+        stepFormal.add(newIdentDefs(stepPrevSym, nimReprType(resultRt),
+          newEmptyNode()))
+        stepFormal.add(newIdentDefs(stepISym, ident"int", newEmptyNode()))
+        stepFormal.add(newIdentDefs(stepXSym, elemType, newEmptyNode()))
+        stepFormal.add(newIdentDefs(stepTlSym,
+          newTree(nnkBracketExpr, ident"seq", elemType), newEmptyNode()))
+        var stepProc = newNimNode(nnkProcDef)
+        stepProc.add(stepSym)
+        stepProc.add(newEmptyNode())
+        stepProc.add(newEmptyNode())
+        stepProc.add(stepFormal)
+        stepProc.add(newTree(nnkPragma, ident"closure"))
+        stepProc.add(newEmptyNode())
+        stepProc.add(newStmtList(newTree(nnkReturnStmt, stepClosure)))
+        stmts.add(stepProc)
+        stmts.add(newTree(nnkVarSection,
+          newIdentDefs(accSym, nimReprType(resultRt), nilCode)))
+        loopBody.add(newTree(nnkAsgn, accSym,
+          newCall(stepSym, accSym, iSym, xSym, tlSym)))
+      else:
+        let bodyCode = cgRepr(ctx, ihLam.scope.bdy,
+          @[accSym, tlSym, xSym, iSym] & env)
+        stmts.add(newVarStmt(accSym, nilCode))
+        loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
       stmts.add(newTree(nnkForStmt, kSym,
         newCall(ident"countdown",
           newTree(nnkInfix, ident"-", newCall(bindSym"len", xsSym), newLit(1)),
