@@ -14,6 +14,7 @@ agent working in this repo makes the same decisions the same way.
 | `capability-completeness` | "Done" = described + documented + demonstrated; same-change sync across user docs, limitations, trust, architecture, and release notes. |
 | `verifier-assurance` | When changing verification tooling, keep claims scoped and prove the checker/harness detects representative defects. |
 | `mistake-retrospectives` | When work (yours or another agent's) turns out to have been a mistake — mis-scoped, a hidden limiting decision, a false claim — deciding whether it is a repeatable pattern and turning it into a skill change via PR. |
+| `project-review` | Delegating a periodic whole-repository review that compares current capabilities and gaps with Eponym's goals, then ranks high-ROI opportunities. |
 
 To use them, point your agent harness at this directory (or copy /
 symlink the skill folders into wherever your harness discovers skills,

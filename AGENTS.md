@@ -4,6 +4,16 @@ Before changing behavior, identify the user-visible capability and read
 `.agents/skills/capability-completeness/SKILL.md`. Keep implementation,
 examples, and claims in sync in the same change.
 
+## Periodic project-level review
+
+When a coherent project has completed multiple related tasks or PRs that add
+a substantial set of related changes, delegate a read-only whole-repository
+review to a separate subagent using
+`.agents/skills/project-review/SKILL.md`. Run it against the current
+repository state, not just the recent diff. Use its findings to update the
+issue priorities and record consequential strategic decisions; the review is
+not a merge gate for unrelated work.
+
 Update the relevant project documents whenever behavior, syntax, trust
 boundaries, runtime support, module boundaries, or roadmap status changes:
 
