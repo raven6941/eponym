@@ -19,18 +19,28 @@ eponymBlock:
   proc makeVar(n: Nat): VExpr[n] = vVar(n)
   proc makeMatVec(m: Nat, n: Nat, matrix: Mat[m, n],
       expr: VExpr[n]): VExpr[m] = vMatVec(m, n, matrix, expr)
+  proc nodeCount(n: Nat, expr: VExpr[n]): Nat = vExprElim (lam(i: Nat) => lam(v: VExpr[i]) => Nat) (lam(i: Nat) => suc zero) (lam(i: Nat) => lam(values: VectorData[i]) => suc zero) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftCount: Nat) => lam(right: VExpr[i]) => lam(rightCount: Nat) => suc(add leftCount rightCount)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(expr: VExpr[n]) => lam(ih: Nat) => suc ih) n expr
 
 static:
   doAssert declared(eponymCompiledRepr_makeMatVec)
+  doAssert declared(eponymCompiledRepr_nodeCount)
 
 let child = makeVar(3)
 let matrix: FMat = @[@[1.0, 2.0, 3.0], @[4.0, 5.0, 6.0]]
 let resultExpr = makeMatVec(2, 3, matrix, child)
+doAssert nodeCount(2, resultExpr) == 2
 doAssert runtimeIndexedNatConstructor(resultExpr) == 3
 doAssert runtimeIndexedNatIndex(resultExpr) == 2
 doAssert runtimeIndexedNatRecursiveInputIndex(resultExpr) == 3
 doAssert runtimeIndexedNatRecursiveMatrix(resultExpr) == matrix
 doAssert runtimeIndexedNatIndex(runtimeIndexedNatRecursiveLeft(resultExpr)) == 3
+
+var rejected = false
+try:
+  discard nodeCount(3, resultExpr)
+except ValueError:
+  rejected = true
+doAssert rejected
 
 let globals = getGlobalsDir(parentDir(currentSourcePath()),
   "import \"fixtures/runtime_indexed_nat_matvec.ep\"")
@@ -42,7 +52,7 @@ doAssert runtimeIndexedNatConstructor(decoded) == 3
 doAssert runtimeIndexedNatRecursiveInputIndex(decoded) == 3
 doAssert runtimeIndexedNatRecursiveMatrix(decoded) == matrix
 
-var rejected = false
+rejected = false
 try:
   discard makeMatVec(2, 3, @[@[1.0, 2.0], @[3.0, 4.0]], child)
 except ValueError:

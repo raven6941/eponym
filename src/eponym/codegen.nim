@@ -3669,16 +3669,20 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
 proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode =
-  ## Direct fold for the same-index vVar/vData/vMinus representation.
+  ## Direct fold for the same-index vVar/vData/vMinus representation,
+  ## optionally extended with the index-changing vMatVec constructor.
   ## Method arguments follow genElimTy's interleaved convention: a field is
   ## followed immediately by its induction hypothesis when it is recursive.
   let ctorNames = mapping.runtimeConstructorNames
-  if r.nParams != 0 or r.nargs != 6 or appArgs.len != 6 or
-      r.cases.len != 3 or ctorNames.len != 3 or
-      mapping.runtimeIndexedNatRecursiveHasMatVec:
+  let hasMatVec = mapping.runtimeIndexedNatRecursiveHasMatVec
+  let constructorCount = if hasMatVec: 4 else: 3
+  let expectedNargs = if hasMatVec: 7 else: 6
+  if r.nParams != 0 or r.nargs != expectedNargs or
+      appArgs.len != expectedNargs or
+      r.cases.len != constructorCount or ctorNames.len != constructorCount:
     raise newException(CgUnsupported,
-      "recursive indexed Nat eliminator requires exactly vVar/vData/vMinus, " &
-      "three methods, index, and value (MatVec is outside this slice)")
+      "recursive indexed Nat eliminator requires the mapped constructors, " &
+      "their methods, index, and value")
   let motive = appArgs[0]
   if motive.isNil or motive.kind != tLam or motive.scope.bdy.isNil or
       motive.scope.bdy.kind != tLam or motive.scope.bdy.scope.bdy.isNil or
@@ -3687,33 +3691,39 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
       "recursive indexed Nat motive must return an index-independent atomic type")
   let resultRt = ctx.reprTypeOf(motive.scope.bdy.scope.bdy,
     typeVars = ctx.reprTypeVars)
-  let ctorOrdinals = [
+  var ctorOrdinals = @[
     ctorNames.find(mapping.runtimeIndexedNatRecursiveVarName),
     ctorNames.find(mapping.runtimeIndexedNatRecursiveDataName),
     ctorNames.find(mapping.runtimeIndexedNatRecursiveMinusName)]
+  if hasMatVec:
+    ctorOrdinals.add(ctorNames.find(mapping.runtimeIndexedNatRecursiveMatVecName))
   if ctorOrdinals.anyIt(it < 0) or
-      ctorOrdinals.toHashSet.len != 3:
+      ctorOrdinals.toHashSet.len != constructorCount:
     raise newException(CgUnsupported,
       "recursive indexed Nat constructor order is inconsistent")
 
   # Confirm that each reduction rule selects the matching method and passes
   # the constructor telescope in source order. Recursive-call shape is also
   # checked below by the generated-family declaration and fixed arities.
-  var seen = [false, false, false]
-  let expectedNames = [mapping.runtimeIndexedNatRecursiveVarName,
+  var seen = [false, false, false, false]
+  var expectedNames = @[mapping.runtimeIndexedNatRecursiveVarName,
     mapping.runtimeIndexedNatRecursiveDataName,
     mapping.runtimeIndexedNatRecursiveMinusName]
-  let expectedArities = [1, 2, 3]
+  if hasMatVec:
+    expectedNames.add(mapping.runtimeIndexedNatRecursiveMatVecName)
+  let expectedArities = @[1, 2, 3] & (if hasMatVec: @[4] else: @[])
+  let methodArities = @[1, 2, 5] & (if hasMatVec: @[5] else: @[])
   for ctorId, branch in r.cases.pairs:
     if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
       raise newException(CgUnsupported,
         "recursive indexed Nat eliminator has an unknown constructor")
     let ordinal = expectedNames.find(ctx.refs[ctorId].name)
-    if ordinal < 0 or seen[ordinal] or
+    if ordinal < 0 or ordinal >= constructorCount or seen[ordinal] or
         branch.ctorArity != expectedArities[ordinal]:
       raise newException(CgUnsupported,
         "recursive indexed Nat eliminator has an unsupported constructor shape")
-    let methodSlot = branch.ctorArity + 1 + (2 - ctorOrdinals[ordinal])
+    let methodSlot = branch.ctorArity + 1 +
+      (constructorCount - 1 - ctorOrdinals[ordinal])
     var head = branch.contractum
     var args: seq[Term] = @[]
     while not head.isNil and head.kind == tApp:
@@ -3721,20 +3731,25 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
       head = head.fn
     args.reverse()
     if head.isNil or head.kind != tV or head.idx != methodSlot or
-        args.len != (if ordinal == 2: 5 else: expectedArities[ordinal]):
+        args.len != methodArities[ordinal]:
       raise newException(CgUnsupported,
         "recursive indexed Nat case must apply its method to fields and " &
         "interleaved induction hypotheses")
-    for j in 0 ..< expectedArities[ordinal]:
-      let argPos = if ordinal == 2: [0, 1, 3][j] else: j
+    let fieldPositions = case ordinal
+      of 0: @[0]
+      of 1: @[0, 1]
+      of 2: @[0, 1, 3]
+      else: @[0, 1, 2, 3]
+    for j, argPos in fieldPositions:
       if args[argPos].isNil or args[argPos].kind != tV or
           args[argPos].idx != branch.ctorArity - 1 - j:
         raise newException(CgUnsupported,
           "recursive indexed Nat method fields are not in constructor order")
-    if ordinal == 2:
-      for ih in [(2, 1), (4, 0)]:
-        let ihPos = ih[0]
-        let childIdx = ih[1]
+    if ordinal in {2, 3}:
+      let ihPositions = if ordinal == 2: @[2, 4] else: @[4]
+      let childIndices = if ordinal == 2: @[1, 0] else: @[0]
+      for i, ihPos in ihPositions:
+        let childIdx = childIndices[i]
         var recHead = args[ihPos]
         var recArgs: seq[Term] = @[]
         while not recHead.isNil and recHead.kind == tApp:
@@ -3745,26 +3760,28 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
             recHead.refId notin ctx.refs or
             ctx.refs[recHead.refId].kind != cgkElim or
             ctx.refs[recHead.refId].name != r.name or
-            recArgs.len != r.nargs or
+            recArgs.len != expectedNargs or
             recArgs[^1].isNil or recArgs[^1].kind != tV or
             recArgs[^1].idx != childIdx:
           raise newException(CgUnsupported,
             "recursive indexed Nat induction hypothesis must fold its child")
         for argPos in 0 ..< recArgs.len - 1:
-          let expectedVar = if argPos == 4: 2 else: 7 - argPos
+          let expectedVar = if argPos == recArgs.len - 2:
+            2
+          else: branch.ctorArity + recArgs.len - 2 - argPos
           if recArgs[argPos].isNil or recArgs[argPos].kind != tV or
               recArgs[argPos].idx != expectedVar:
             raise newException(CgUnsupported,
               "recursive indexed Nat induction hypothesis must reuse its " &
               "motive, methods, and index")
     seen[ordinal] = true
-  if not seen.allIt(it):
+  if seen[0 ..< constructorCount].anyIt(not it):
     raise newException(CgUnsupported,
       "recursive indexed Nat eliminator is missing a constructor case")
 
-  let methods = [appArgs[1 + ctorOrdinals[0]],
-    appArgs[1 + ctorOrdinals[1]], appArgs[1 + ctorOrdinals[2]]]
-  let methodArities = [1, 2, 5]
+  var methods: seq[Term] = @[]
+  for ordinal in 0 ..< constructorCount:
+    methods.add(appArgs[1 + ctorOrdinals[ordinal]])
   for ordinal, methodTerm in methods:
     var lam = methodTerm
     for _ in 0 ..< methodArities[ordinal]:
@@ -3775,8 +3792,8 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
       discard ctx.reprTypeOf(lam.dom, typeVars = ctx.reprTypeVars)
       lam = lam.scope.bdy
 
-  let expectedIndex = cgRepr(ctx, appArgs[4], env)
-  let scrutinee = cgRepr(ctx, appArgs[5], env)
+  let expectedIndex = cgRepr(ctx, appArgs[constructorCount + 1], env)
+  let scrutinee = cgRepr(ctx, appArgs[constructorCount + 2], env)
   let foldSym = genSym(nskProc, "indexedNatRecursiveFold")
   let nodeSym = genSym(nskParam, "indexedNatRecursiveNode")
   let expectedSym = genSym(nskParam, "indexedNatRecursiveExpected")
@@ -3800,6 +3817,29 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
   let minusBody = cgRepr(ctx, minusMethod.scope.bdy.scope.bdy.scope.bdy.
     scope.bdy.scope.bdy,
     @[rightIhSym, rightSym, leftIhSym, leftSym, minusIndexSym] & env)
+  var extraBranches: seq[NimNode] = @[]
+  if hasMatVec:
+    let matVecMethod = methods[3]
+    let outputIndexSym = genSym(nskLet, "indexedNatMatVecOutputIndex")
+    let inputIndexSym = genSym(nskLet, "indexedNatMatVecInputIndex")
+    let matrixSym = genSym(nskLet, "indexedNatMatVecMatrix")
+    let childSym = genSym(nskLet, "indexedNatMatVecChild")
+    let childIhSym = genSym(nskLet, "indexedNatMatVecChildIh")
+    let matVecBody = cgRepr(ctx,
+      matVecMethod.scope.bdy.scope.bdy.scope.bdy.scope.bdy.scope.bdy,
+      @[childIhSym, childSym, matrixSym, inputIndexSym, outputIndexSym] & env)
+    let matVecBranch = newTree(nnkStmtList,
+      newLetStmt(outputIndexSym, nodeIndex),
+      newLetStmt(inputIndexSym,
+        newCall(bindSym"runtimeIndexedNatRecursiveInputIndex", nodeSym)),
+      newLetStmt(matrixSym,
+        newCall(bindSym"runtimeIndexedNatRecursiveMatrix", nodeSym)),
+      newLetStmt(childSym,
+        newCall(bindSym"runtimeIndexedNatRecursiveLeft", nodeSym)),
+      newLetStmt(childIhSym, newCall(foldSym, childSym, inputIndexSym)),
+      matVecBody)
+    extraBranches.add(newTree(nnkOfBranch,
+      newLit(ctorOrdinals[3]), matVecBranch))
   let varBranch = newTree(nnkStmtList,
     newLetStmt(varIndexSym, nodeIndex), varBody)
   let dataBranch = newTree(nnkStmtList,
@@ -3816,12 +3856,14 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
       newCall(bindSym"runtimeIndexedNatRecursiveRight", nodeSym)),
     newLetStmt(rightIhSym, newCall(foldSym, rightSym, expectedSym)),
     minusBody)
-  let dispatch = newTree(nnkCaseStmt,
-    newCall(bindSym"runtimeIndexedNatConstructor", nodeSym),
-    newTree(nnkOfBranch, newLit(ctorOrdinals[0]), varBranch),
-    newTree(nnkOfBranch, newLit(ctorOrdinals[1]), dataBranch),
-    newTree(nnkOfBranch, newLit(ctorOrdinals[2]), minusBranch),
-    newTree(nnkElse, newCall(bindSym"raiseInvalidRuntimeIndexedNat")))
+  var dispatch = newNimNode(nnkCaseStmt)
+  dispatch.add(newCall(bindSym"runtimeIndexedNatConstructor", nodeSym))
+  dispatch.add(newTree(nnkOfBranch, newLit(ctorOrdinals[0]), varBranch))
+  dispatch.add(newTree(nnkOfBranch, newLit(ctorOrdinals[1]), dataBranch))
+  dispatch.add(newTree(nnkOfBranch, newLit(ctorOrdinals[2]), minusBranch))
+  for branch in extraBranches: dispatch.add(branch)
+  dispatch.add(newTree(nnkElse,
+    newCall(bindSym"raiseInvalidRuntimeIndexedNat")))
   var foldBody = newStmtList()
   foldBody.add(validate)
   foldBody.add(dispatch)

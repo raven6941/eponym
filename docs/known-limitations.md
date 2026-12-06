@@ -248,9 +248,11 @@ and validate the Nat index and vector length. The optional `vMatVec(m,n,Mat[m,n]
 with FMat compatible with nested `seq[seq[float64]]`; construction and Value
 conversion verify rows=m and row lengths=n. The opaque mapping alone does not
 prove shape. Direct representation-tier eliminator lowering supports the
-three-constructor same-index family only, for an index-independent mapped
-atomic result and matching syntactic methods; the optional `vMatVec` case
-remains unsupported by eliminators. Other constructors remain unsupported.
+three-constructor same-index family, optionally followed by `vMatVec`, for an
+index-independent mapped atomic result and matching syntactic methods. The
+`vMatVec` child is folded at its stored input index; node validation checks
+the output/input indices and matrix dimensions first. Other constructors
+remain unsupported.
 `runtimeCExprLogSum(CExpr,VExpr)` adds one narrow outer node,
 `vLogSum(n:Nat,VExpr[n]):CExpr`, using the recursive VExpr host type. Direct
 construction and checked Value conversion validate the VExpr index. Additional

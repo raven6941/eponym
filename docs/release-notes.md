@@ -7,6 +7,10 @@ describe what is in the tree.
 
 ### Added
 
+- Representation-tier recursive folds for the typed indexed `VExpr` family
+  now include the optional index-changing `vMatVec` constructor. The fold
+  evaluates its child at the stored input dimension, after checking the
+  output/input indices and matrix dimensions.
 - Native code generation: checked definitions compile to Nim procs.
   The Value backend covers everything in the compiled fragment,
   including dependent and indexed definitions such as the Paxos

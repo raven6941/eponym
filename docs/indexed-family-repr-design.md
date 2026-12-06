@@ -46,13 +46,14 @@ node retains both indices and accepts only `FMat` compatible with
 `seq[seq[float64]]`; construction and Value conversion validate row count
 and every row width. `runtimeType(Mat,FMat)` alone is a trusted host type
 assertion and does not prove matrix shape. Direct representation-tier
-eliminator lowering supports only the exact three-constructor same-index
-family, without `vMatVec`. It requires a two-binder motive with an
-index-independent mapped atomic result and syntactic methods matching `vVar`,
-`vData`, and `vMinus`; recursive induction hypotheses are folded over the two
-children. A family that includes `vMatVec` still supports construction and
-codecs, but its eliminators remain unsupported. Other constructor lists and
-shapes are rejected by this indexed mapping.
+eliminator lowering supports the exact three-constructor family and its
+optional final `vMatVec` constructor. It requires a two-binder motive with an
+index-independent mapped atomic result and a syntactic method for each
+constructor. Same-index recursive hypotheses are folded at the node index;
+the `vMatVec` hypothesis is folded at its stored input index. Before dispatch,
+node validation checks the expected output index, the input index, and matrix
+dimensions. Other constructor lists and shapes are rejected by this indexed
+mapping.
 The same-index fixture is `tests/test_runtime_indexed_nat_recursive.nim`; the
 matrix-vector fixture is `tests/test_runtime_indexed_nat_matvec.nim`.
 
