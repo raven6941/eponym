@@ -1,8 +1,10 @@
 # First representation for transparent indexed data
 
-**Status: implemented narrow slice for issue #581.** It supports only
-the two-constructor family below; it does not represent the logistic
-`VExpr`/`CExpr` families or claim general indexed-family support.
+**Status: implemented narrow slices for issue #581.** `runtimeIndexedNat(F)`
+supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`
+supports one exact three-constructor same-index recursive shape described
+later. Neither represents the full logistic `VExpr`/`CExpr` families or
+claims general indexed-family support.
 
 ## Accepted family shape
 
@@ -19,6 +21,29 @@ Its constructor index must be the Nat binder exactly; computed indices,
 additional indices, further constructors, other payload types, multiple
 payloads, recursive fields, family parameters, and quantity-zero binders are
 rejected.
+
+## Same-index recursive subset
+
+`runtimeIndexedNatRecursive(F)` is a separate opt-in with a distinct host type
+so the original `RuntimeIndexedNatVariant` and `RuntimeIndexedNatVecVariant`
+ABI stays unchanged. It accepts exactly three constructors, in declaration
+order:
+
+```text
+var(n: Nat): F[n]
+data(n: Nat, values: VectorData[n]): F[n]
+minus(n: Nat, left: F[n], right: F[n]): F[n]
+```
+
+Use `runtimeType(VectorData, FVec)` before the mapping, where `FVec` is
+`seq[float64]` compatible. The generated host node retains a constructor tag
+and Nat index, stores a typed sequence for `data`, and stores typed recursive
+children for `minus`. Construction, typed wrapper boundaries, and recursive
+Value conversion validate node indices and VectorData length. Constructor
+tags follow declaration order. Other constructor lists and shapes are rejected
+at mapping setup; `vMatVec` and `CExpr` are not supported by this API.
+Eliminator lowering for this recursive representation is not implemented.
+The end-to-end fixture is `tests/test_runtime_indexed_nat_recursive.nim`.
 
 ## Host representation and identity
 

@@ -47,12 +47,16 @@ type
     isRuntimeOption*: bool
     isRuntimeVariant*: bool
     isRuntimeIndexedNat*: bool
+    isRuntimeIndexedNatRecursive*: bool
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
     runtimeFixedConstructorName*: string
     runtimeConstructorNames*: seq[string]
     runtimeIndexedNatHasVecPayload*: bool
     runtimeIndexedNatHasVectorDataPayload*: bool
+    runtimeIndexedNatRecursiveVarName*: string
+    runtimeIndexedNatRecursiveDataName*: string
+    runtimeIndexedNatRecursiveMinusName*: string
     isRuntimeCodec*: bool
     hasRecordCodec*: bool  ## Issue #401: the Eponym type also has a
       ## `runtimeRecordTrusted` codec. The codec defines the boundary
@@ -1324,12 +1328,180 @@ proc raiseInvalidRuntimeIndexedNat*() {.noReturn.} =
   raise newException(ValueError,
     "runtime indexed Nat value has an invalid constructor tag")
 
+type RuntimeIndexedNatRecursiveVariant*[familyKey: static[string]] = ref object
+  ## Typed recursive representation for a narrow same-index indexed family.
+  ## Constructor tags follow the source declaration order.
+  constructor: int
+  index: int
+  payload: seq[float64]
+  left, right: RuntimeIndexedNatRecursiveVariant[familyKey]
+
+proc validateRuntimeIndexedNatValue*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key], expectedIndex: int)
+
+proc initRuntimeIndexedNatRecursiveVariant*[key: static[string]](
+    constructor, index: int, payload: seq[float64],
+    left, right: RuntimeIndexedNatRecursiveVariant[key]):
+    RuntimeIndexedNatRecursiveVariant[key] =
+  result = RuntimeIndexedNatRecursiveVariant[key](constructor: constructor,
+    index: index, payload: payload, left: left, right: right)
+  validateRuntimeIndexedNatValue(result, index)
+
+proc runtimeIndexedNatConstructor*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key]): int =
+  if value.isNil: raiseInvalidRuntimeIndexedNat()
+  value.constructor
+
+proc runtimeIndexedNatIndex*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key]): int =
+  if value.isNil: raiseInvalidRuntimeIndexedNat()
+  value.index
+
+proc runtimeIndexedNatRecursivePayload*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key]): seq[float64] =
+  if value.isNil: raiseInvalidRuntimeIndexedNat()
+  value.payload
+
+proc runtimeIndexedNatRecursiveLeft*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key]):
+    RuntimeIndexedNatRecursiveVariant[key] =
+  if value.isNil: raiseInvalidRuntimeIndexedNat()
+  value.left
+
+proc runtimeIndexedNatRecursiveRight*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key]):
+    RuntimeIndexedNatRecursiveVariant[key] =
+  if value.isNil: raiseInvalidRuntimeIndexedNat()
+  value.right
+
+proc validateRuntimeIndexedNatValue*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key], expectedIndex: int) =
+  if value.isNil or expectedIndex < 0 or value.index != expectedIndex:
+    raise newException(ValueError,
+      "runtime indexed Nat value has the wrong index")
+  case value.constructor
+  of 0: # nullary variable
+    if value.payload.len != 0 or not value.left.isNil or not value.right.isNil:
+      raiseInvalidRuntimeIndexedNat()
+  of 1: # vector data
+    if value.payload.len != expectedIndex or
+        not value.left.isNil or not value.right.isNil:
+      raise newException(ValueError,
+        "runtime indexed Nat VectorData length does not match its index")
+  of 2: # recursive binary node
+    if value.payload.len != 0 or value.left.isNil or value.right.isNil:
+      raiseInvalidRuntimeIndexedNat()
+    validateRuntimeIndexedNatValue(value.left, expectedIndex)
+    validateRuntimeIndexedNatValue(value.right, expectedIndex)
+  else:
+    raiseInvalidRuntimeIndexedNat()
+
+type RuntimeIndexedNatRecursiveShape* = object
+  constructorNames*: seq[string]
+  varConstructorName*: string
+  dataConstructorName*: string
+  minusConstructorName*: string
+
 type RuntimeIndexedNatShape* = object
   constructorNames*: seq[string] # source/declaration order
   dynamicConstructorName*: string # `at(n): F[n]`
   fixedConstructorName*: string # `base(): F[zero]`
   dynamicHasVecPayload*: bool
   dynamicHasVectorDataPayload*: bool
+
+proc runtimeIndexedNatRecursiveShape*(globals: Globals,
+    familyName: string): RuntimeIndexedNatRecursiveShape =
+  ## The initial transparent recursive slice has exactly three constructors:
+  ## nullary-at-index `var(n)`, `data(n, VectorData[n])`, and binary
+  ## same-index `minus(n, F[n], F[n])`. Keep the order explicit because it is
+  ## also the host tag ABI. Broader constructor shapes are rejected here.
+  if familyName notin globals or "Nat" notin globals or
+      "VectorData" notin globals:
+    raise newException(ValueError,
+      "runtimeIndexedNatRecursive requires family, Nat, and VectorData")
+  let family = globals[familyName]
+  let natId = globals["Nat"].tm.refId
+  let dataId = globals["VectorData"].tm.refId
+  if family.tm.isNil or family.tm.kind != tR or family.tm.refIsDefn or
+      globals["Nat"].tm.isNil or globals["Nat"].tm.kind != tR or
+      globals["VectorData"].tm.isNil or globals["VectorData"].tm.kind != tR or
+      family.ty.isNil or family.ty.kind != tPi or
+      family.ty.dom.isNil or family.ty.dom.kind != tR or
+      family.ty.dom.refId != natId or
+      family.ty.scope.bdy.isNil or family.ty.scope.bdy.kind != tType or
+      family.ty.qty == q0 or family.ty.impl:
+    raise newException(ValueError,
+      "runtimeIndexedNatRecursive family must have shape Nat -> Univ")
+
+  var ctors: seq[tuple[name: string, refId: int, entry: GEntry]] = @[]
+  for name, entry in globals.pairs:
+    if not entry.isDataConstructor or entry.ty.isNil: continue
+    var ret = entry.ty
+    while not ret.isNil and ret.kind == tPi: ret = ret.scope.bdy
+    if not ret.isNil and opaqueTypeHeadId(ret) == family.tm.refId:
+      ctors.add((name: name, refId: entry.tm.refId, entry: entry))
+  ctors.sort(proc(a, b: tuple[name: string, refId: int,
+      entry: GEntry]): int = cmp(a.refId, b.refId))
+  if ctors.len != 3:
+    raise newException(ValueError,
+      "runtimeIndexedNatRecursive requires exactly three constructors in " &
+      "order: variable, VectorData payload, same-index binary node")
+
+  proc args(term: Term): seq[Term] =
+    if term.isNil: return
+    if term.kind == tApp:
+      result = args(term.fn)
+      result.add(term.arg)
+  proc familyIndex(term: Term, headId, index: int): bool =
+    if term.isNil or opaqueTypeHeadId(term) != headId: return false
+    let parts = args(term)
+    parts.len == 1 and parts[0].kind == tV and parts[0].idx == index
+  proc isNat(term: Term): bool =
+    not term.isNil and term.kind == tR and term.refId == natId
+  proc isNatIndexedResult(term: Term, index: int): bool =
+    let parts = args(term)
+    parts.len == 1 and parts[0].kind == tV and parts[0].idx == index
+
+  for pos, (name, _, entry) in ctors:
+    var binders: seq[Term] = @[]
+    var ret = entry.ty
+    while not ret.isNil and ret.kind == tPi:
+      binders.add(ret)
+      ret = ret.scope.bdy
+    let resultIndex = binders.len - 1
+    if ret.isNil or ret.kind != tApp or ret.fn.kind != tR or
+        ret.fn.refId != family.tm.refId or
+        not isNatIndexedResult(ret, resultIndex) or
+        binders.len == 0 or not isNat(binders[0].dom) or
+        binders[0].qty == q0 or binders[0].impl:
+      raise newException(ValueError,
+        "runtimeIndexedNatRecursive constructor `" & name &
+        "` has an unsupported index or first field")
+    for binder in binders:
+      if binder.qty == q0 or binder.impl:
+        raise newException(ValueError,
+          "runtimeIndexedNatRecursive constructor fields must be computational")
+    case pos
+    of 0:
+      if binders.len != 1:
+        raise newException(ValueError,
+          "runtimeIndexedNatRecursive first constructor must be nullary after n")
+      result.varConstructorName = name
+    of 1:
+      if binders.len != 2 or
+          not familyIndex(binders[1].dom, dataId, 0):
+        raise newException(ValueError,
+          "runtimeIndexedNatRecursive second constructor must carry VectorData[n]")
+      result.dataConstructorName = name
+    of 2:
+      if binders.len != 3 or
+          not familyIndex(binders[1].dom, family.tm.refId, 0) or
+          not familyIndex(binders[2].dom, family.tm.refId, 1):
+        raise newException(ValueError,
+          "runtimeIndexedNatRecursive third constructor must carry two F[n] fields")
+      result.minusConstructorName = name
+    else: discard
+    result.constructorNames.add(name)
 
 proc runtimeIndexedNatShape*(globals: Globals,
     familyName: string): RuntimeIndexedNatShape =
@@ -1449,6 +1621,113 @@ proc validateRuntimeIndexedNatVecShape(globals: Globals, familyName,
       shape.fixedConstructorName != fixedConstructorName:
     raise newException(ValueError,
       "runtimeIndexedNat Vec payload mapping does not match " & familyName)
+
+proc validateRuntimeIndexedNatRecursiveShape*(globals: Globals,
+    familyName, varConstructorName, dataConstructorName,
+    minusConstructorName: string) =
+  let shape = runtimeIndexedNatRecursiveShape(globals, familyName)
+  if shape.varConstructorName != varConstructorName or
+      shape.dataConstructorName != dataConstructorName or
+      shape.minusConstructorName != minusConstructorName:
+    raise newException(ValueError,
+      "runtimeIndexedNatRecursive constructor mapping does not match " &
+      familyName)
+
+proc runtimeIndexedNatRecursiveToValue*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key], globals: Globals,
+    familyName: string, expectedIndex: int): Value =
+  let shape = runtimeIndexedNatRecursiveShape(globals, familyName)
+  validateRuntimeIndexedNatValue(value, expectedIndex)
+  let index = runtimeIndexedNatIndex(value)
+  let nat = natToValue(index, globals)
+  case runtimeIndexedNatConstructor(value)
+  of 0:
+    result = callRuntimeValue(eval(globals[shape.varConstructorName].tm, @[]),
+      @[nat])
+  of 1:
+    let dataType = callRuntimeValue(eval(globals["VectorData"].tm, @[]),
+      @[nat])
+    let data = toHostValueWithType(
+      runtimeIndexedNatRecursivePayload(value), dataType)
+    result = callRuntimeValue(eval(globals[shape.dataConstructorName].tm, @[]),
+      @[nat, data])
+  of 2:
+    let left = runtimeIndexedNatRecursiveToValue(
+      runtimeIndexedNatRecursiveLeft(value), globals, familyName, index)
+    let right = runtimeIndexedNatRecursiveToValue(
+      runtimeIndexedNatRecursiveRight(value), globals, familyName, index)
+    result = callRuntimeValue(eval(globals[shape.minusConstructorName].tm, @[]),
+      @[nat, left, right])
+  else:
+    raiseInvalidRuntimeIndexedNat()
+  let expectedType = callRuntimeValue(eval(globals[familyName].tm, @[]), @[nat])
+  validateRuntimeValueAgainstType(result, expectedType, globals)
+
+proc valueToRuntimeIndexedNatRecursive*[key: static[string]](
+    value: Value, globals: Globals, familyName: string, expectedIndex: int):
+    RuntimeIndexedNatRecursiveVariant[key] =
+  let shape = runtimeIndexedNatRecursiveShape(globals, familyName)
+  if expectedIndex < 0:
+    raise newException(ValueError, "expected Nat index cannot be negative")
+  let expectedNat = natToValue(expectedIndex, globals)
+  let expectedType = callRuntimeValue(eval(globals[familyName].tm, @[]),
+    @[expectedNat])
+  validateRuntimeValueAgainstType(value, expectedType, globals)
+  if value.whnfKind != wRef:
+    raise newException(ValueError,
+      "runtime value is not an indexed constructor of '" & familyName & "'")
+  let ctorNames = [shape.varConstructorName, shape.dataConstructorName,
+    shape.minusConstructorName]
+  for tag, ctorName in ctorNames:
+    if value.whnfRefId != globals[ctorName].tm.refId: continue
+    case tag
+    of 0:
+      if value.whnfSpineLen != 1 or value.whnfSpineKind(0) != eApp:
+        break
+      let index = valueToNat(value.whnfSpineArg(0), globals)
+      if index != expectedIndex:
+        raise newException(ValueError, "runtime value has the wrong Nat index")
+      return initRuntimeIndexedNatRecursiveVariant[key](0, index, @[], nil, nil)
+    of 1:
+      if value.whnfSpineLen != 2 or value.whnfSpineKind(0) != eApp or
+          value.whnfSpineKind(1) != eApp:
+        break
+      let index = valueToNat(value.whnfSpineArg(0), globals)
+      if index != expectedIndex:
+        raise newException(ValueError, "runtime value has the wrong Nat index")
+      let dataType = callRuntimeValue(eval(globals["VectorData"].tm, @[]),
+        @[expectedNat])
+      let encodedData = value.whnfSpineArg(1)
+      validateRuntimeValueAgainstType(encodedData, dataType, globals)
+      let payload = valueToHost[seq[float64]](encodedData)
+      validateRuntimeVectorDataLength(payload, expectedIndex)
+      return initRuntimeIndexedNatRecursiveVariant[key](1, index, payload,
+        nil, nil)
+    of 2:
+      if value.whnfSpineLen != 3 or value.whnfSpineKind(0) != eApp or
+          value.whnfSpineKind(1) != eApp or
+          value.whnfSpineKind(2) != eApp:
+        break
+      let index = valueToNat(value.whnfSpineArg(0), globals)
+      if index != expectedIndex:
+        raise newException(ValueError, "runtime value has the wrong Nat index")
+      let left = valueToRuntimeIndexedNatRecursive[key](
+        value.whnfSpineArg(1), globals, familyName, index)
+      let right = valueToRuntimeIndexedNatRecursive[key](
+        value.whnfSpineArg(2), globals, familyName, index)
+      return initRuntimeIndexedNatRecursiveVariant[key](2, index, @[],
+        left, right)
+  raise newException(ValueError,
+    "runtime value is not a supported recursive constructor of '" &
+    familyName & "'")
+
+proc valueToRuntimeIndexedNatRecursive*[key: static[string]](
+    value: Value, prototype: RuntimeIndexedNatRecursiveVariant[key],
+    globals: Globals, familyName: string, expectedIndex: int):
+    RuntimeIndexedNatRecursiveVariant[key] =
+  discard prototype
+  valueToRuntimeIndexedNatRecursive[key](value, globals, familyName,
+    expectedIndex)
 
 proc runtimeIndexedNatToValue*[key: static[string]](
     value: RuntimeIndexedNatVariant[key], globals: Globals,
