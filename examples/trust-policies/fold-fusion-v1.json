@@ -1,0 +1,39 @@
+{
+  "schema": "eponym.trust-policy/v1",
+  "profile": "fold-fusion-v1",
+  "artifact": {
+    "path": "examples/refinement-fold-fusion.json",
+    "sha256": "7012a3ff543903f1bb9cbc6e366832c6031f453f5324748173734b1fdad098d1"
+  },
+  "spec": {
+    "file": "examples/refinement-fold-fusion.ep",
+    "proc": "mapThenLength",
+    "sha256": "7ba0dae757c3d020cd746ec9720d787fddd68eda52068b3d2c5c0a22c8eeb65e"
+  },
+  "projection": {
+    "file": "examples/refinement-fold-fusion.ep",
+    "term": "mapThenLength",
+    "proof": "mapThenLengthProof"
+  },
+  "claim": {
+    "type": "Nat",
+    "from": "mapThenLength xs",
+    "via": "lengthAfterMap xs",
+    "to": "lengthAfterMap xs",
+    "projectionWitness": {
+      "file": "examples/refinement-fold-fusion.ep",
+      "proc": "mapThenLengthProof",
+      "args": ["xs"],
+      "direction": "fwd"
+    }
+  },
+  "sourceHashes": {
+    "examples/refinement-fold-fusion.ep": "7ba0dae757c3d020cd746ec9720d787fddd68eda52068b3d2c5c0a22c8eeb65e",
+    "lib/bool.ep": "a2914d6799e80d0668eb6ad25960ecf31a9480e040a6118620946fb9f7f0b3a7",
+    "lib/eq.ep": "b3e9a225e0c4a624cd30bff385abbd19f62453f91bd4143aab67cc332e7de951",
+    "lib/list.ep": "164b9c1cfcdf4de023afe64153d02f7a82a6de7f49677ee9baac7c046b61fd14",
+    "lib/nat.ep": "979554b134c401efaf759fd5c054d2e52a287ace5fc4b59e78a9b09f48f2ec51",
+    "lib/schemes.ep": "3e0fb962e023b0807dca08edee4cab761d144b0b350712b1ee19dacf0b9fb665"
+  },
+  "allowedAssumptions": ["Eq", "List", "Nat", "cons", "nil", "refl", "suc", "zero"]
+}

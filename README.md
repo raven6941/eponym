@@ -54,13 +54,12 @@ show a few useful patterns:
   editor, then refine, finish, or split a proof into cases. See the
   [shed walkthrough](examples/embedded/sheds_walkthrough.nim).
 - **Proof-preserving refinement** — record a checked derivation as an
-  artifact and verify the current reversal profile against a caller-pinned
-  trust policy. The consumer check runs in a fresh source tree without the
-  producer's worktree state. It checks the `.ep` theorem relative to the
-  reported Eponym checker and allowed assumptions; it does not certify the
-  host implementation. The v1.2 emitter can represent accumulator
-  generalization as a checked instance transition; strict acceptance remains
-  pinned to the v1.1 reversal profile. See
+  artifact and verify one of three caller-pinned profiles: reversal v1.1,
+  reversal generalization v1.2, or fold fusion v1.1. The consumer check runs
+  in a fresh source tree without the producer's worktree state. It checks the
+  `.ep` theorem relative to the reported Eponym checker and allowed
+  assumptions; it does not certify the host implementation or accept
+  arbitrary artifact shapes. See
   [refinement artifacts](docs/refinement-artifact.md).
 
 Most examples show compile-time checking of Eponym models. The runtime bridge

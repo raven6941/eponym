@@ -1,0 +1,18 @@
+# Concrete fold-fusion projection used by the independent-consumer profile.
+import "../lib/schemes.ep"
+
+# The mapped fold and fused fold are the two endpoints in the artifact.
+proc mapThenLength (xs : List Nat) : Nat =
+  length Nat (map Nat Nat suc xs)
+
+proc lengthAfterMap (xs : List Nat) : Nat =
+  length Nat xs
+
+proc mapThenLengthProof (xs : List Nat)
+    : Eq Nat (mapThenLength xs) (lengthAfterMap xs) =
+  cataMapFusion Nat Nat
+    (lam(u: List Nat) => Nat)
+    zero
+    (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) => suc ih)
+    suc
+    xs
