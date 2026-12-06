@@ -112,6 +112,7 @@ type
     shedActionStateVersions*: seq[ShedActionStateVersion]
     nextShedActionStateVersion*: int
     stateNodeCache*: NodeCache
+    committedShedStates*: seq[tuple[uri, stateId: string]]
 
 proc readMessage*(input: Stream): JsonNode =
   ## Read one LSP message from stdin (Content-Length framed).
@@ -156,6 +157,10 @@ proc agentFailureCode(why: string): string =
     return "rewrite-ambiguous-occurrence"
   if "unknown proof state" in lower or "invalid proof state" in lower:
     return "unknown-state"
+  if "cannot commit a state with open goals" in lower:
+    return "commit-open-goals"
+  if "state document has not been adopted" in lower:
+    return "commit-not-adopted"
   if "unknown goal" in lower or "selected goal" in lower:
     return "unknown-goal"
   if "environment changed" in lower or "stale" in lower:
@@ -2986,7 +2991,8 @@ proc stableActionArguments(arguments: JsonNode): string =
   for key in keys:
     result.add($key.len & ":" & key & "=" & $arguments[key] & "\n")
 
-proc shedEnvironmentFingerprint(nimFile: string, sheds: seq[ShedInfo]): string =
+proc shedEnvironmentFingerprint(nimFile: string,
+                               generatedSources: openArray[string]): string =
   var material = "eponym-shed-env-v1\nNim=" & NimVersion &
     "\nNIMFLAGS=" & getEnv("NIMFLAGS") & "\n"
   let sourceDir = parentDir(currentSourcePath())
@@ -2996,8 +3002,13 @@ proc shedEnvironmentFingerprint(nimFile: string, sheds: seq[ShedInfo]): string =
     if fileExists(path):
       material.add("checker-file:" & name & "\n" & sha256Hex(readFile(path)) & "\n")
   var queue: seq[string] = @[]
-  for shed in sheds:
-    for line in shed.genSrc.splitLines():
+  var orderedSources = @generatedSources
+  orderedSources.sort(system.cmp[string])
+  var seenSources = initTable[string, bool]()
+  for genSrc in orderedSources:
+    if seenSources.hasKey(genSrc): continue
+    seenSources[genSrc] = true
+    for line in genSrc.splitLines():
       let trimmed = line.strip()
       if not trimmed.startsWith("import "): continue
       let firstQuote = trimmed.find('"')
@@ -3038,7 +3049,9 @@ proc findStateShed(state: ShedProofState, goalId: string): tuple[found: bool, sh
 
 proc validateStateForQuery(uri: string, state: var ShedProofState): tuple[ok: bool, why: string] =
   let nimFile = uriToPath(uri)
-  let expectedEnv = shedEnvironmentFingerprint(nimFile, state.sheds) &
+  var generatedSources = toSeq(state.generatedSources.values)
+  generatedSources.sort(system.cmp[string])
+  let expectedEnv = shedEnvironmentFingerprint(nimFile, generatedSources) &
     "\0document-uri=" & uri
   if state.environment != expectedEnv:
     return (false, "state environment changed; initialize a fresh shed state")
@@ -3171,6 +3184,61 @@ proc handleStateNodes(server: var LspServer, params: JsonNode, root: NodeId):
   except CatchableError as e:
     return (false, $e.name & ": " & e.msg, @[])
 
+proc committedStateId(server: LspServer, uri: string): string =
+  for item in server.committedShedStates:
+    if item.uri == uri: return item.stateId
+
+proc rememberCommittedState(server: var LspServer, uri, stateId: string) =
+  for item in server.committedShedStates.mitems:
+    if item.uri == uri:
+      item.stateId = stateId
+      return
+  server.committedShedStates.add((uri, stateId))
+
+proc commitShedState(server: var LspServer, uri, stateId: string,
+                     nodeParams: JsonNode):
+    tuple[ok: bool, why: string, result: JsonNode] =
+  ## Record one fully checked, client-adopted root in memory. This does not
+  ## write the source or produce a refinement artifact.
+  if uri notin server.documents:
+    return (false, "unknown document; open it before committing shed state", nil)
+  let root = NodeId(stateId)
+  let imported = handleStateNodes(server, nodeParams, root)
+  if not imported.ok: return (false, imported.why, nil)
+  if imported.missing.len > 0:
+    var missing = newJArray()
+    for id in imported.missing: missing.add(%idText(id))
+    return (true, "", %*{"needsNodes": missing, "stateId": stateId})
+  var state: ShedProofState
+  try: state = restoreShedProofState(server.stateNodeCache, root)
+  except CatchableError as e:
+    return (false, "invalid proof state: " & e.msg, nil)
+  let validity = validateStateForQuery(uri, state)
+  if not validity.ok: return (false, validity.why, nil)
+  if server.documents[uri] != state.document:
+    return (false, "state document has not been adopted by the client", nil)
+  if state.sheds.len > 0:
+    return (false, "cannot commit a state with open goals", nil)
+
+  # The proof-state encoding retains generated sources even after their last
+  # shed closes. Recheck them here: the query validator only checks sources
+  # containing open goals.
+  var generatedSources = toSeq(state.generatedSources.values)
+  generatedSources.sort(system.cmp[string])
+  for genSrc in generatedSources:
+    try:
+      let checked = elabCheckHolesDir(genSrc, parentDir(uriToPath(uri)))
+      if checked.errMsg.len > 0:
+        return (false, "state source is not checker-valid: " & checked.errMsg, nil)
+      if checked.ms.holes.len > 0:
+        return (false, "cannot commit a state with open Eponym holes", nil)
+    except ParseError as e:
+      return (false, "state source no longer parses: " & e.msg, nil)
+
+  server.rememberCommittedState(uri, stateId)
+  (true, "", %*{"committed": true, "stateId": stateId,
+    "documentText": state.document})
+
 proc queryShedStateActions(server: var LspServer, uri, stateId, goalId: string,
                            nodeParams: JsonNode):
     tuple[ok: bool, why: string, result: JsonNode] =
@@ -3186,7 +3254,10 @@ proc queryShedStateActions(server: var LspServer, uri, stateId, goalId: string,
   except CatchableError as e: return (false, "invalid proof state: " & e.msg, nil)
   let validity = validateStateForQuery(uri, state)
   if not validity.ok: return (false, validity.why, nil)
-  stateActionsForGoal(uri, state, goalId)
+  let actions = stateActionsForGoal(uri, state, goalId)
+  if not actions.ok: return actions
+  actions.result["committed"] = %(server.committedStateId(uri) == stateId)
+  actions
 
 proc queryShedStateLayout(server: var LspServer, uri, stateId, goalId: string,
                           nodeParams: JsonNode):
@@ -3220,7 +3291,7 @@ proc bootstrapShedState(server: var LspServer, uri: string):
   let sidecar = sidecarPath(nimFile)
   if not fileExists(sidecar): return (false, "no sheds sidecar; compile the document first", nil)
   let (sheds, _) = readShedSidecarEx(sidecar)
-  let env = shedEnvironmentFingerprint(nimFile, sheds)
+  let env = shedEnvironmentFingerprint(nimFile, sheds.mapIt(it.genSrc))
   let state = buildShedProofState(server.documents[uri], sheds, env, uri,
     initTable[string, string]())
   for (nodeId, node) in state.nodes: server.stateNodeCache.put(nodeId, node)
@@ -3231,7 +3302,8 @@ proc bootstrapShedState(server: var LspServer, uri: string):
       "status": shedStatusToStr(shed.status),
       "nimLine": shed.nimLine, "nimCol": shed.nimCol})
   (true, "", %*{"stateId": idText(state.id), "nodes": nodesToJson(state.nodes),
-                 "goals": goals, "environment": state.environment})
+                 "goals": goals, "environment": state.environment,
+                 "committed": server.committedStateId(uri) == idText(state.id)})
 
 proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
                          actionId: string, arguments, nodeParams: JsonNode,
@@ -3324,7 +3396,7 @@ proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
         shed.nimLine = newPos.line; shed.nimCol = newPos.col
       break
   var successors = buildShedProofState(splice.document, updated,
-    shedEnvironmentFingerprint(nimFile, updated), uri, state.goalIds,
+    shedEnvironmentFingerprint(nimFile, updated.mapIt(it.genSrc)), uri, state.goalIds,
     stateId, kind, goalId)
   var changedNodes: seq[tuple[id: NodeId, node: MerkleNode]] = @[]
   for (id, node) in successors.nodes:
@@ -3563,6 +3635,25 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     if not state.ok:
       return agentError(id, -32602, state.why, agentFailureCode(state.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": state.result}
+  of "eponym/commit":
+    let id = msg["id"]
+    let params = msg["params"]
+    for key in ["textDocument", "stateId"]:
+      if key notin params:
+        return agentError(id, -32602, "commit needs textDocument.uri and stateId",
+          "action-arguments")
+    if params["textDocument"].kind != JObject or
+       "uri" notin params["textDocument"] or
+       params["textDocument"]["uri"].kind != JString or
+       params["stateId"].kind != JString:
+      return agentError(id, -32602,
+        "commit textDocument.uri and stateId must be strings", "action-arguments")
+    let nodes = if "nodes" in params: params else: newJObject()
+    let r = commitShedState(server, params["textDocument"]["uri"].getStr(),
+      params["stateId"].getStr(), nodes)
+    if not r.ok:
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
+    return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
   of "eponym/queryShedStateActions":
     let id = msg["id"]
     let params = msg["params"]

@@ -613,9 +613,12 @@ VS Code uses client-selected, immutable Merkle proof states for all seven shed
 actions: Intro, Construct, Apply, Rewrite, Refine, Give, and Case-split. Each
 state-dependent query names a state ID and goal ID. The server evaluates the
 action hypothetically, checks the generated proof state, and returns a
-successor state and changed nodes; it does not track a selected state or wait
-for a client commit. The client can switch roots and undo locally without an
-LSP request. Every open goal is addressable by its stable goal ID, and
+successor state and changed nodes. The client adopts the source text
+explicitly, then `eponym/commit` records a fully checked root as the current
+accepted state for that document. Commit status is in-memory for the LSP
+process; it does not write the file. The client can switch roots and undo
+locally without an LSP request before committing. Every open goal is
+addressable by its stable goal ID, and
 untouched sibling goals remain in successor states.
 
 The LSP verifies node hashes and rechecks goal metadata against the checked

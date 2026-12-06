@@ -33,6 +33,9 @@ describe what is in the tree.
   branchable proof states.
 - Headless agents can rewrite an open goal with a named, checked equality
   proof and select a unique direction and occurrence through the state DAG.
+- Headless agents can explicitly commit a fully checked, client-adopted shed
+  state. The LSP records the accepted root in memory without writing the
+  source file or producing a refinement artifact.
 - A strict, source-pinned verifier checks the reversal v1.1 refinement
   artifact by composing its checked steps and checking the `revAccNil`
   projection witness against the same theorem type. It requires a

@@ -19,7 +19,8 @@ goals `{goalId,name,goal,context,status,nimLine,nimCol}`. A client may send
 returned nodes back when a server does not have them.
 
 `eponym/queryShedStateActions` accepts `{textDocument,stateId,goalId,nodes?}`
-and returns action descriptors, or `{needsNodes,stateId}`. The client chooses
+and returns action descriptors with a `committed` flag, or
+`{needsNodes,stateId}`. The client chooses
 an action and calls `eponym/transitionShedState` with
 `{textDocument,stateId,goalId,action:{id,arguments},nodes?}`. A successful
 transition returns `successorStateId`, `transitionId`, changed DAG `nodes`, an
@@ -27,8 +28,9 @@ edit and document text, successor goals, validation
 `{accepted,status,yellowCount}`, and `subSheds`. The transition is hypothetical:
 the client adopts the successor root and applies the returned document text;
 the server does not accept it as a linear history. Saving recompiles the file
-and refreshes its sidecar. The full agent loop — inspect, discover, apply a
-lemma, adopt — is demonstrated end-to-end in
+and refreshes its sidecar. `eponym/commit` records a fully checked, adopted
+successor root as the document's current accepted root. The full agent loop —
+inspect, discover, apply a lemma, adopt, commit — is demonstrated end-to-end in
 `tests/test_agent_protocol_demo.nim`.
 
 The existing adapters `eponym/shedStateLayout`, `eponym/refineShed`,
@@ -95,7 +97,9 @@ Agent-method failures retain JSON-RPC `-32601` (unknown method) and `-32602`
 
 `eponym/rewriteShed` (§3) uses `rewrite-no-match` — the
 named lemma has no checked occurrence; `rewrite-ambiguous-occurrence` —
-the supplied selection leaves more than one candidate.
+the supplied selection leaves more than one candidate. `eponym/commit` uses
+`commit-open-goals` for an incomplete root and `commit-not-adopted` when the
+client has not synchronized the returned source.
 
 The checker may put the wanted goal type in `expected` and one actionable
 suggestion in `hint`; absent values are omitted rather than sent as empty
@@ -147,10 +151,22 @@ transition list remains future work.
 `RefinementStep` nodes are content-addressed in the shed-state DAG in the same
 way as shed transitions (see `docs/refinement-artifact.md`).
 
-`commit {stateId}` remains future work: it will record acceptance of a
-successor root server-side and return the adopted `documentText` plus the
-refinement-artifact extension. It adds no disk-write semantics beyond
-`transitionShedState`'s returned edit.
+`eponym/commit` accepts:
+
+```json
+{"textDocument":{"uri":"file:///…"},"stateId":"…","nodes":[…]}
+```
+
+`nodes` is the optional rehydration array. The server restores and validates
+the root, requires it to have no remaining goals, checks every retained
+generated Eponym source for errors and open holes, and requires its source
+text to match the currently synchronized document. Only after all checks pass
+does it record `stateId` as the document's current accepted root and return
+`{"committed":true,"stateId":"…","documentText":"…"}`. A failed proposal
+does not replace the previously accepted root. Commit is an in-memory server
+acknowledgment: it does not write the file or emit a refinement artifact, and
+its accepted-root record is lost when the server exits. The strict refinement
+artifact verifier is a separate consumer-facing path.
 
 ## Decisions
 
@@ -160,8 +176,9 @@ refinement-artifact extension. It adds no disk-write semantics beyond
    term codec is a follow-up.
 3. Re-identification uses file/name/position because doc-root goal IDs change
    on edits.
-4. Server-side `commit` is deferred so this round keeps proposal/adoption
-   explicit and avoids new persistence semantics.
+4. Proposal, client adoption, and server acknowledgment are separate steps.
+   `commit` records one current accepted root per document in memory, without
+   adding file-write or persistence semantics.
 5. `define` and artifact `replay` use whole-file elaboration as the checking
    boundary; the client still adopts returned source text explicitly.
 6. No type-theory or elaborator changes are made; this is a protocol adapter.
@@ -173,3 +190,5 @@ Goal IDs are fragile across edits and must be re-identified as above. Per-step
 cost is unmeasured: `validateStateForQuery` re-elaborates every yellow shed's
 source on each request, so cost scales with the whole file (issue #591); the
 refinement artifact's large-justified-steps mitigation remains available.
+Accepted-root commit status is process-local; it does not survive LSP restart,
+write source files, or serialize a refinement artifact.

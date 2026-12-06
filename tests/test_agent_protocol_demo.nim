@@ -1,7 +1,7 @@
 ## Agent demo (issue #585): an agent alternates inspection and proof
 ## construction through the headless protocol, with no graphical UI.
 ##
-##   createShedState -> queryShedStateActions -> applyLemmaShed -> adopt
+##   createShedState -> queryShedStateActions -> applyLemmaShed -> adopt -> commit
 ##
 ## The fixture proves a Nat goal by applying a lemma proc already checked
 ## in the same block. A rejected application is a proposal failure: it
@@ -80,6 +80,18 @@ var refineAvailable = false
 for action in queried["result"]["actions"]:
   if action["id"].getStr() == "refine": refineAvailable = true
 check(refineAvailable, "refine is an affordance of the lemma goal")
+check(not queried["result"]["committed"].getBool(),
+      "new proof-state roots are proposals until explicitly committed")
+
+let prematureCommit = handleMessage(server, %*{"jsonrpc": "2.0", "id": 20,
+  "method": "eponym/commit",
+  "params": {"textDocument": {"uri": uri}, "stateId": root,
+              "nodes": boot["nodes"]}})
+check("error" in prematureCommit and
+      prematureCommit["error"]["data"]["code"].getStr() == "commit-open-goals",
+  "commit refuses a proof state with unresolved goals")
+check(server.committedShedStates.len == 0,
+      "rejected open-goal commit does not establish an accepted root")
 
 # Act: apply the named lemma proc as the goal's term.
 let applied = handleMessage(server, %*{"jsonrpc": "2.0", "id": 3,
@@ -123,6 +135,17 @@ check("result" in parentStillOpen and
 # Adopt: the successor text recompiles with the shed closed. A fully
 # refined source writes no sidecar at all; a sidecar with no yellow shed
 # is the same closed state.
+let notAdopted = handleMessage(server, %*{"jsonrpc": "2.0", "id": 21,
+  "method": "eponym/commit",
+  "params": {"textDocument": {"uri": uri}, "stateId": successorRoot,
+              "nodes": successor["nodes"]}})
+check("error" in notAdopted and
+      notAdopted["error"]["data"]["code"].getStr() == "commit-not-adopted",
+  "commit requires the client to adopt the successor document first")
+check(server.committedShedStates.len == 0,
+      "rejected non-adopted commit leaves the accepted-root record unchanged")
+
+server.documents[uri] = successor["documentText"].getStr()
 writeFile(nimFile, successor["documentText"].getStr())
 let adopted = compileFixture(nimFile, scratch)
 check(adopted.ok, "adopted successor text recompiles: " & adopted.output)
@@ -131,4 +154,35 @@ check(not fileExists(sidecarFile) or
       not ("\"status\": \"yellow\"" in readFile(sidecarFile)),
       "adopted source no longer emits an open shed")
 
-echo "ok: agent protocol demo (inspect, discover, apply, adopt)"
+let noLongerOpen = handleMessage(server, %*{"jsonrpc": "2.0", "id": 22,
+  "method": "eponym/queryShedStateActions",
+  "params": {"textDocument": {"uri": uri}, "stateId": successorRoot,
+              "goalId": goalId, "nodes": successor["nodes"]}})
+check("error" in noLongerOpen and
+      noLongerOpen["error"]["data"]["code"].getStr() == "unknown-goal",
+  "closed successor remains a valid state rather than a stale environment")
+
+let committed = handleMessage(server, %*{"jsonrpc": "2.0", "id": 23,
+  "method": "eponym/commit",
+  "params": {"textDocument": {"uri": uri}, "stateId": successorRoot,
+              "nodes": successor["nodes"]}})
+check("result" in committed and committed["result"]["committed"].getBool(),
+  "fully checked, adopted successor can be committed")
+check(committed["result"]["documentText"].getStr() == successor["documentText"].getStr(),
+  "commit acknowledges the exact adopted source text without writing it")
+check(server.committedShedStates.len == 1 and
+      server.committedShedStates[0].stateId == successorRoot,
+  "server records the accepted root for this document")
+
+let rejectedOldRoot = handleMessage(server, %*{"jsonrpc": "2.0", "id": 24,
+  "method": "eponym/commit",
+  "params": {"textDocument": {"uri": uri}, "stateId": root,
+              "nodes": boot["nodes"]}})
+check("error" in rejectedOldRoot and
+      rejectedOldRoot["error"]["data"]["code"].getStr() == "commit-not-adopted",
+  "a rejected branch cannot replace the accepted root")
+check(server.committedShedStates.len == 1 and
+      server.committedShedStates[0].stateId == successorRoot,
+  "failed commit preserves the previously accepted root")
+
+echo "ok: agent protocol demo (inspect, discover, apply, adopt, commit)"
