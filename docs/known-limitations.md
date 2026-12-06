@@ -261,17 +261,18 @@ remain unsupported.
 `vLogSum(n:Nat,VExpr[n]):CExpr`, using the recursive VExpr host type. Direct
 construction, checked Value conversion, and its saturated index-independent
 atomic-result eliminator validate the VExpr index. The logistic residual fold
-returns `Vec Float n`, with each result checked against its index; variable
-lookup, data conversion, vector operations, and matrix-vector multiplication
-remain explicitly trusted Nim kernels. Softplus traversal and accumulation are
-checked, with stable scalar softplus and floating addition as trusted Nim
-primitives and a trusted zero seed. Issue #667 proposes a checked same-index
-`vzipWith`, but its direct runtime path is currently blocked because the
-generic helper requires a length-dependent callback result type outside the
-callable representation fragment. Additional CExpr constructors, proof
-families, and the complete logistic optimizer/demo still lack a general typed
-representation. The runtime example does not verify the remaining Nim
-kernels' implementations. The target
+returns `Vec Float n`, with each result checked against its index. Variable
+lookup, data conversion, scalar Float subtraction, matrix-vector multiplication,
+and optimizer behavior remain explicitly trusted Nim operations. Checked
+same-index `vzipWith` now handles the paired vector traversal in generated
+code, checking both sequence lengths before applying its element callback.
+Its length-dependent callback lowering is an internal codegen path; it does
+not broaden the public runtime representation mapping for dependent callback
+types. Softplus traversal and accumulation are checked, with stable scalar
+softplus and floating addition as trusted Nim primitives and a trusted zero
+seed. Additional CExpr constructors, proof families, and the complete logistic
+optimizer/demo still lack a general typed representation. The runtime example
+does not verify the remaining Nim operations' implementations. The target
 contract and implementation sequence are in
 [codegen coverage](codegen-coverage.md).
 
