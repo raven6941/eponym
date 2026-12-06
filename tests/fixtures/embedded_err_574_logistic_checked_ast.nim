@@ -11,11 +11,7 @@ type EvalEnvironment = FVec
 # These are explicit trusted runtime kernels. The checked methods decide
 # which kernels to call while traversing the typed AST.
 proc hostDataToVector(values: FVec): FVec = values
-proc hostSubtractVectors(left, right: FVec): FVec =
-  if left.len != right.len:
-    raise newException(ValueError, "checked residual vector length mismatch")
-  result = newSeq[float64](left.len)
-  for i in 0 ..< left.len: result[i] = left[i] - right[i]
+proc hostSubtractScalars(left, right: float64): float64 = left - right
 proc hostEvalMatVec(matrix: FMat, vector: FVec): FVec =
   if matrix.len == 0:
     raise newException(ValueError, "checked matrix must have at least one row")
@@ -33,9 +29,8 @@ proc hostLookupVar(environment: EvalEnvironment): FVec = environment
 eponymBlock:
   import "runtime_cexpr_logsum.ep"
   postulate(EvalEnv, Univ)
+  postulate(floatSub, Pi(Float, Float -> Float))
   postulate(dataToVector, Pi(n: Nat, VectorData[n] -> Vec[Float, n]))
-  postulate(subVectors, Pi(n: Nat,
-    Vec[Float, n] -> Vec[Float, n] -> Vec[Float, n]))
   postulate(evalMatVec, Pi(m: Nat, n: Nat,
     Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))
   postulate(lookupVar, Pi(n: Nat, EvalEnv -> Vec[Float, n]))
@@ -51,11 +46,17 @@ eponymBlock:
   runtimeCExprLogSum(CExpr, VExpr)
   # These map each runtime value argument and result; Vec's Float element
   # type is read from the checked postulate signature.
+  bindPostulate(floatSub, hostSubtractScalars, Float, Float, Float)
   bindPostulate(dataToVector, hostDataToVector, VectorData, Vec)
-  bindPostulate(subVectors, hostSubtractVectors, Vec, Vec, Vec)
   bindPostulate(evalMatVec, hostEvalMatVec, Mat, Vec, Vec)
   bindPostulate(lookupVar, hostLookupVar, EvalEnv, Vec)
   bindPostulate(softplusSum, hostSoftplusSum, Vec, Float)
+  proc subVectors(n: Nat, left, right: Vec[Float, n]): Vec[Float, n] =
+    vzipWith[Float, Float, Float, n](lam(x: Float) => lam(y: Float) =>
+      floatSub(x, y), left, right)
+  proc zipPrefix(left: Vec[Float, 3], right: Vec[Float, 2]): Vec[Float, 2] =
+    vzipWithAny[Float, Float, Float](lam(x: Float) => lam(y: Float) =>
+      floatSub(x, y), left, right)
   requireCompiled()
 
   proc lrTerm(m: Nat, n: Nat, a: Mat[m, n], b: VectorData[m]): CExpr =
@@ -72,6 +73,8 @@ static:
   doAssert declared(eponymCompiledRepr_executeChecked)
   doAssert declared(eponymCompiledRepr_evalResidual)
   doAssert declared(eponymCompiledRepr_checkedLogisticLoss)
+  doAssert declared(eponymCompiledRepr_subVectors)
+  doAssert declared(eponymCompiledRepr_zipPrefix)
 
 let matrix: FMat = @[@[1.0, 2.0, 3.0], @[4.0, 5.0, 6.0]]
 let labels: FVec = @[1.0, 0.0]
@@ -85,6 +88,22 @@ for i, row in matrix:
   for j, x in row: z += x * weights[j]
   hostLoss += (if z > 0: z + ln(1.0 + exp(-z)) else: ln(1.0 + exp(z)))
 doAssert abs(checkedLoss - hostLoss) < 1e-12
+doAssert subVectors(3, @[1.0, 2.0, 3.0], @[0.5, 2.5, 1.0]) ==
+  @[0.5, -0.5, 2.0]
+doAssert subVectors(0, @[], @[]) == @[]
+doAssert zipPrefix(@[1.0, 2.0, 3.0], @[0.5, 2.5]) == @[0.5, -0.5]
+var rejectedLeftZipLength = false
+try:
+  discard subVectors(3, @[1.0, 2.0], @[0.5, 2.5, 1.0])
+except ValueError:
+  rejectedLeftZipLength = true
+doAssert rejectedLeftZipLength
+var rejectedRightZipLength = false
+try:
+  discard subVectors(3, @[1.0, 2.0, 3.0], @[0.5, 2.5])
+except ValueError:
+  rejectedRightZipLength = true
+doAssert rejectedRightZipLength
 var rejectedWrongEnvironmentLength = false
 try:
   discard checkedLogisticLoss(@[0.25, -0.5], checked)

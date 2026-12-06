@@ -262,11 +262,14 @@ remain unsupported.
 construction, checked Value conversion, and its saturated index-independent
 atomic-result eliminator validate the VExpr index. The logistic residual fold
 returns `Vec Float n`, with each result checked against its index; variable
-lookup, data conversion, vector operations, matrix-vector multiplication, and
-softplus remain explicitly trusted Nim kernels. Additional CExpr constructors,
-proof families, and the complete logistic optimizer/demo still lack a general
-typed representation. The runtime example does not verify the Nim kernels'
-implementations. The target
+lookup, data conversion, matrix-vector multiplication, scalar Float
+subtraction, and softplus remain explicitly trusted Nim kernels. Same-index
+vector subtraction uses the checked `vzipWith` traversal, and its typed
+boundary validates both input lengths against the shared index. This does not
+verify the host scalar subtraction. Additional CExpr constructors, proof
+families, and the complete logistic optimizer/demo still lack a general typed
+representation. The runtime example does not verify the remaining Nim
+kernels' implementations. The target
 contract and implementation sequence are in
 [codegen coverage](codegen-coverage.md).
 

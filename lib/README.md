@@ -32,7 +32,8 @@ chain. `tests/run_examples.nim` elaborates every file with
   to Nim explicitly.
 - **text.ep** — opaque `String` and `Char` types for checked signatures and
   runtime mappings. Construction and text/character operations come from Nim.
-- **nat.ep** — `Nat` (`data` with `zero`/`suc`), `add`, `mul`.
+- **nat.ep** — `Nat` (`data` with `zero`/`suc`), `add`, `mul`, and
+  `natMin` with its checked `natMinSelf` equality.
   `add` recurses on its first argument (Idris's `plus` — `add zero n` ≡ `n`
   definitionally, which `append`'s motive relies on); `mul` is defined via
   `add`.
@@ -60,9 +61,10 @@ chain. `tests/run_examples.nim` elaborates every file with
 - **nat_lemmas.ep** — `addZeroR`/`addSucR` (induction), `addComm`/`addAssoc`
   (`by arith`, #41), `mulZeroR`, plus the computational check
   `twoPlusTwoIsFour` (`by refl` — `add 2 2` really computes to `4`).
-- **vec.ep** — `Vec` (length-indexed), `vappend`, `vmap`, `vmapId`
-  (map-identity, by induction — #125 showed the earlier failure was an
-  ill-typed repro, not an elaborator bug).
+- **vec.ep** — `Vec` (length-indexed), `vappend`, `vmap`, and `vzipWith`
+  (same-index checked zip); `vzipWithAny` truncates at the shorter input.
+  `vmapId` proves map-identity by induction — #125 showed the earlier
+  failure was an ill-typed repro, not an elaborator bug.
 - **schemes.ep** — recursion schemes over Nat/List (#48): `cataNat`,
   `cataList` (the eliminators, renamed), `anaList` (fuel-bounded unfold),
   `replicate`, `pred`, `isZero`; laws `cataNatRefl` (reflection),
@@ -97,7 +99,7 @@ chain. `tests/run_examples.nim` elaborates every file with
   reified as values of a data type, so a single operator indexed by a
   `Usage` value covers all quantities.
 
-Import graph: `bool.ep` → `eq`; `list.ep` → `nat`, `eq`;
+Import graph: `bool.ep` → `eq`; `nat.ep` → `eq`; `list.ep` → `nat`, `eq`;
 `nat_lemmas.ep` → `nat`, `eq`; `vec.ep` → `nat`, `eq`;
 `schemes.ep` → `nat`, `bool`, `list`, `eq`;
 `schemes_vec.ep` → `nat`, `vec`, `eq`.

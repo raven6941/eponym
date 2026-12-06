@@ -5,9 +5,11 @@
 ## certified term (`Mat[m, n]`, `VectorData[m]`, `Vec[Float, n]` indices)
 ## and in the checked wrapper types at generic m, n. The `runCheckedAstSmall`
 ## exercise evaluates the runtime `lrTerm` AST through a compiled Eponym
-## eliminator. Its scalar, vector, and matrix kernels are trusted Nim
-## bindings; the gradient, LBFGS and line search are also host code. The
-## existing benchmark path still uses the trusted host objective directly.
+## eliminator. Same-index vector subtraction uses the checked `vzipWith`
+## traversal; scalar Float subtraction, variable lookup, data conversion,
+## matrix-vector multiplication, and softplus are trusted Nim bindings. The
+## gradient, LBFGS, and line search are also host code. The existing benchmark
+## path still uses the trusted host objective directly.
 ## `lrCert` remains compile-time-only and is erased when passed to `minimize`.
 ## The weights cross the boundary as `Vec[Float, n]` (see below).
 ##
