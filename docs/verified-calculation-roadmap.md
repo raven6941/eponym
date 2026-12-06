@@ -1,57 +1,58 @@
 # Verified calculation program roadmap
 
 This roadmap records the ordering, dependencies, and decision gates for the
-verified-calculation issues (#583–#593). It reflects the public issue states
-and comments on 2026-12-04; local-only work is called out separately from
-merged work.
+verified-calculation issues (#583–#593). Status reflects the public issue
+states and merged work on 2026-12-06.
 
 ## Current status
 
 | Issue | State | Status and dependency |
 | --- | --- | --- |
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
-| #584 | Closed | Refinement artifact design and v1.1 projection emitter landed in PRs #607 and #610. |
+| #584 | Closed | Refinement artifacts and v1.1 projection emitter landed in PRs #607 and #610. |
 | #585 | In progress | Round 1 merged in #611; round 2 part 1 is on `585-agent-protocol-round2`, and round 3 has been dispatched. |
-| #586 | In progress | Strict reversal verifier is in PR #637; general artifacts, logistic policy, and host-semantics evidence remain open. |
+| #586 | Open | Strict source-pinned reversal verifier landed in #637; broader artifacts, logistic policy, and host-semantics evidence remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Controlled comparison; gate before investing in #587 or #589. |
 | #589 | Open | Pure Nim subset investigation; coordinate with active codegen work in #581. |
-| #590 | Open | Specification authorship and validation; local draft commit `4f787be` in `/workspace/eponym-590`. |
-| #591 | Open | Per-step elaboration profile; local draft commit `623ad54` in `/workspace/eponym-591`. |
-| #592 | In progress | Fresh-consumer harness is implemented on top of PR #637; it runs without producer worktree state or `.git` metadata. |
+| #590 | Closed | Specification authorship and validation guidance landed. |
+| #591 | Closed | Reversal per-step elaboration profile landed. |
+| #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
+| #609 | In progress | v1.2 generalize transition is being implemented on `issue-609-generalize`; it keeps the v1.1 verifier profile unchanged. |
 
 The strict reversal verifier applies the existing checked-definition
-dependency graph and reports the exact `.ep` import hashes, policy, checker,
-and allowed postulates. The LSP source replay from #636 remains explicitly
+dependency graph and reports exact `.ep` import hashes, policy, checker,
+and reachable postulates. The LSP source replay from #636 remains explicitly
 source-only and unverified; the strict verifier does not change that response.
-The broader #586 policy still depends on trust reports from #576/#579 and the
-agent workflow from #585, especially for host adapters and non-reversal claims.
+The broader #586 policy still needs host-adapter and non-reversal coverage.
+The v1.2 generalize emitter checks its instance equality and specializes later
+steps through recorded instances; the strict verifier and #592 consumer profile
+remain pinned to v1.1 until a v1.2 policy explicitly supports those semantics.
 
 ## Recommended order
 
-1. **Finish #585.** Complete the in-progress `define`/`replay` and adaptive
-   stdio work. Keep the protocol's accepted-state and rejection-safety
-   behavior as the basis for a policy-enforced workflow.
-2. **Review #576, #579, and #578.** These are already implemented locally.
-   Land the assumption and LSP trust reports before #586; keep the Vec
-   representation guidance aligned with #581's codegen/boundary work.
-3. **Complete #586.** Generalize the strict reversal profile's source and
-   assumption pins to other artifacts, then add policy for host adapters and
-   unresolved goals. Use #590's evidence levels so a checked theorem is not
-   presented as proof that its specification or host implementation matches
-   intent.
-4. **Complete #592.** Confirm that the fresh consumer run reaches the expected
-   verdict with the artifact, pinned policy, verifier/kernel sources, and
-   exact `.ep` closure. The report documents what it trusts and excludes host
-   runtime adapters; finish after PR #637 and this harness pass CI.
-5. **Run #588 as the investment gate.** Compare checked incremental
+1. **Finish #585 and #609.** Complete the protocol's remaining `define`/`replay`
+   and stdio work, and make generalization an explicit checked transition.
+   Keep accepted-state and rejection-safety behavior in the agent protocol;
+   keep the schema/emitter as a consumer of Eponym's checked definitions.
+2. **Broaden #586.** Extend source and assumption pins beyond the reversal
+   profile, then add policy for host adapters and unresolved goals. Use #590's
+   evidence levels so a checked theorem is not presented as proof that its
+   specification or host implementation matches intent.
+3. **Run #588 as the investment gate.** Compare checked incremental
    calculation with conventional implementation-then-proof on the same
    reversal task, tools, and budget. Use the result to decide whether more
    calculation machinery earns investment.
-6. **Only then take up #587 and #589.** Keep #589 coordinated with #581 and
+4. **Only then take up #587 and #589.** Keep #589 coordinated with #581 and
    limit its Nim claim to the semantics and effects the experiment actually
    models.
+
+The v1.1 producer-to-consumer path is now complete: #637 checks a pinned
+reversal derivation, and #638 repeats acceptance in a fresh source tree. The
+next artifact milestone is #609's explicit generalization, followed by
+deliberate v1.2 support in the strict policy verifier rather than an implicit
+schema widening.
 
 ## Companion evidence and gates
 

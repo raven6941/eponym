@@ -1,0 +1,77 @@
+{
+  "schema": "eponym.refinement/v1.2",
+  "program": "reversal-generalized",
+  "spec": {
+    "file": "lib/reverse.ep",
+    "proc": "reverse",
+    "term": "reverse A xs",
+    "type": "List A",
+    "telescope": [
+      {"name": "A", "type": "Univ"},
+      {"name": "xs", "type": "List A"}
+    ]
+  },
+  "nodes": [
+    {
+      "id": "rev-generalize-acc",
+      "kind": "spec",
+      "status": "checked",
+      "term": "reverse A xs",
+      "file": "lib/reverse.ep"
+    },
+    {
+      "id": "rev-generalize",
+      "kind": "step",
+      "stepKind": "generalize",
+      "parent": "rev-generalize-acc",
+      "status": "checked",
+      "from": "reverse A xs",
+      "to": "append A (reverse A xs) acc",
+      "toType": "List A",
+      "telescope": [
+        {"name": "A", "type": "Univ"},
+        {"name": "xs", "type": "List A"},
+        {"name": "acc", "type": "List A"}
+      ],
+      "instance": {"acc": "nil A"},
+      "justification": {
+        "kind": "lemma",
+        "file": "lib/list.ep",
+        "proc": "appendNilR",
+        "args": ["A", "reverse A xs"],
+        "direction": "sym"
+      },
+      "note": "The instance acc = nil A is checked; subsequent steps stay general in acc."
+    },
+    {
+      "id": "rev-acc-correct",
+      "kind": "step",
+      "stepKind": "rewrite",
+      "parent": "rev-generalize",
+      "status": "checked",
+      "from": "append A (reverse A xs) acc",
+      "to": "revAcc A xs acc",
+      "toType": "List A",
+      "telescope": [
+        {"name": "A", "type": "Univ"},
+        {"name": "xs", "type": "List A"},
+        {"name": "acc", "type": "List A"}
+      ],
+      "justification": {
+        "kind": "induction",
+        "file": "lib/reverse.ep",
+        "proc": "revAccCorrect",
+        "eliminator": "listElim",
+        "motive": "Pi(acc: List A, Eq (List A) (revAcc A u acc) (append A (reverse A u) acc))",
+        "args": ["A", "xs", "acc"],
+        "direction": "sym"
+      },
+      "note": "The generalized theorem is checked for arbitrary acc."
+    }
+  ],
+  "projection": {
+    "file": "lib/reverse.ep",
+    "term": "revAcc",
+    "proof": "revAccNil"
+  }
+}

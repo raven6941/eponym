@@ -1,8 +1,10 @@
 # Proof-preserving refinement as a first-class artifact
 
-Issue #584. Status: schema v1.1 and the `.ep` projection emitter are landed.
-Issue #586 adds a strict, source-pinned verifier for the current reversal
-artifact profile. It does not yet accept arbitrary v1.1 artifacts.
+Issue #584. Schema v1.1 and its `.ep` projection emitter are landed. The
+strict reversal verifier from #586 and fresh-consumer demonstration from
+#592 are also landed. Schema v1.2 adds an explicit, instance-checked
+generalization transition; the strict verifier remains on its pinned v1.1
+reversal profile until it explicitly adds v1.2 policy support.
 
 ## What a refinement is
 
@@ -62,13 +64,15 @@ records which direction the cited proc proves in its note.
 | `induction` | `file`, `proc`, `eliminator`, `motive`, optional `args`, optional `direction` | eliminator application with an explicit motive — the #583 pattern (`listElim` with a Pi motive over the accumulator) |
 | `shed` | `goalId` | backward step: introduces a goal; the node is speculative until the shed is filled |
 
-`file`/`proc` references are checked by the validator: the named proc
-must exist in the named `.ep` file, and that file must be checked by
-the CI matrix (so a `checked` step's justification is kernel-checked,
-not merely claimed). A `checked` step may only depend on `checked`
-nodes; any node with a `shed` justification, or with a speculative
-ancestor, is speculative. The artifact root is `checked` only if every
-node on its path is checked.
+`file`/`proc` references are checked structurally: the named proc must
+exist in the named `.ep` file. The validator does not establish that the
+proc proves the recorded equality, and a node's `status: "checked"` is
+artifact metadata, not a verification result. The generated `.ep` must be
+elaborated by Eponym's checker; strict acceptance additionally requires the
+source pins and policy described below. A `checked` step may only depend on
+`checked` nodes; any node with a `shed` justification, or with a speculative
+ancestor, is marked speculative. These status fields do not replace replay
+or kernel checking.
 
 ### Local context and lemmas
 
@@ -167,6 +171,70 @@ work.
 
 v1 artifacts remain valid under the validator, but cannot be emitted
 because they lack the v1.1 telescope and result type.
+
+## Generalization transition (v1.2, `eponym.refinement/v1.2`)
+
+Accumulator-style calculation often proves a more general statement than
+the current goal. A generalize transition records that move without
+claiming an equality between the original term and the term with a free
+new variable. The v1.2 `spec` object records the root `term`, its `type`,
+and the root `telescope`. Every step has a `stepKind`: `rewrite` preserves
+its parent's telescope; `generalize` extends it with fresh trailing
+binders and records an `instance` mapping for every added binder.
+
+For example, the reversal derivation can generalize
+`reverse A xs` to `append A (reverse A xs) acc` with the instance
+`acc = nil A`. Its checked obligation is only
+`Eq (List A) (reverse A xs) (append A (reverse A xs) (nil A))`, which
+`appendNilR` proves in the parent telescope. It does not claim that
+`reverse A xs` equals `append A (reverse A xs) acc` for arbitrary `acc`.
+The following `revAccCorrect` step is checked under the extended
+telescope, then the emitter specializes it at the recorded instance
+before composing the chain. Eponym's ordinary elaborator and kernel check
+the generated instance equality and composed theorem.
+
+```json
+{
+  "schema": "eponym.refinement/v1.2",
+  "spec": {
+    "file": "lib/reverse.ep", "proc": "reverse",
+    "term": "reverse A xs", "type": "List A",
+    "telescope": [{"name":"A","type":"Univ"}, {"name":"xs","type":"List A"}]
+  },
+  "nodes": [
+    {"id":"rev-spec", "kind":"spec", "status":"checked",
+     "file":"lib/reverse.ep", "term":"reverse A xs"},
+    {"id":"generalize-acc", "kind":"step", "stepKind":"generalize",
+     "parent":"rev-spec", "status":"checked",
+     "from":"reverse A xs", "to":"append A (reverse A xs) acc",
+     "toType":"List A",
+     "telescope":[{"name":"A","type":"Univ"}, {"name":"xs","type":"List A"},
+                  {"name":"acc","type":"List A"}],
+     "instance":{"acc":"nil A"},
+     "justification":{"kind":"lemma", "file":"lib/list.ep",
+                      "proc":"appendNilR", "args":["A","reverse A xs"],
+                      "direction":"sym"}}
+  ]
+}
+```
+
+The validator requires the parent telescope to be an exact prefix, all
+new binders to be fresh, and the instance to map exactly those binders.
+The generated instance helper gives Eponym's checker the declared binder
+types and parent context, so ill-typed instance terms fail elaboration.
+Proof mismatch also fails: the cited proof must establish the equality
+after applying the instance. The validator checks structure; it does not
+check those typing or proof obligations by itself. The v1.2 emitter currently
+supports linear chains of at most four steps, keeps the value type
+invariant across a generalize transition, and accepts `refl`, `lemma`,
+`cong`, or `induction` as step justifications. This is the initial
+accumulator-generalization profile; broader dependent instances and
+branching remain future work.
+
+The strict source-pinned verifier and the independent-consumer harness
+currently accept only the v1.1 reversal artifact. They reject v1.2 until a
+trust policy and verifier profile explicitly cover its generalize
+semantics. The v1.1 artifacts and generated outputs remain unchanged.
 
 ## Relation to sheds and proof state
 

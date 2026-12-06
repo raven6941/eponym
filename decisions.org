@@ -4130,3 +4130,27 @@
   is a possible outcome, not a current commitment. This extends the
   2026-10-11 decision to keep recursion schemes as library combinators
   over Eponym's generated eliminators.
+
+* 2026-12-06 — Generalization is an instance-checked refinement transition (#609)
+
+  Context: accumulator-style calculation changes a proof goal from a
+  concrete term to a more general term with fresh binders. Recording this
+  as an ordinary Eq rewrite would falsely claim equality for every value
+  of the new binders; a single concrete lemma such as =appendNilR= only
+  proves the chosen instance.
+  Options considered: represent the generalization as an unconditional Eq;
+  leave it implicit inside a separately checked induction theorem; or
+  record the new context plus a concrete, checked instance that connects
+  the old goal to the generalized term.
+  Decision: use a v1.2 =generalize= transition. It extends the parent
+  telescope by fresh trailing binders, gives a total instance for those
+  binders in the parent context, and checks the cited equality only after
+  applying that instance. Later steps are checked in the extended context;
+  the emitter specializes them through the recorded instances before it
+  composes the final Eq theorem with Eponym's ordinary checker/kernel.
+  Consequences: the general term is a proof obligation, never an asserted
+  equality to the original term for arbitrary new variables. v1.1 artifacts
+  and the strict v1.1 trust-policy profile remain unchanged; a v1.2 artifact
+  is not independently accepted until a strict verifier profile pins and
+  checks its new transition semantics. The initial emitter profile is
+  linear and bounded, with wider dependent instances and branching deferred.
