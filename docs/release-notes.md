@@ -66,7 +66,12 @@ payload and recursive constructors remain unsupported by this mapping.
 constructors. It requires nested `seq[seq[float64]]` storage and validates
 both matrix dimensions through constructors, wrappers, and Value conversions.
 The opaque Mat mapping alone does not prove matrix shape. Eliminator lowering
-and unindexed `CExpr` remain unsupported.
+and additional CExpr constructors remain unsupported.
+
+`runtimeCExprLogSum(CExpr,VExpr)` supports one unindexed outer constructor,
+`vLogSum(n:Nat,VExpr[n]):CExpr`, on top of the typed recursive VExpr mapping.
+It provides direct construction and checked Value conversion for that shape;
+it does not implement the full logistic AST/demo or eliminators.
 
 See [known-limitations.md](known-limitations.md) for the current
 boundary: which definitions get wrappers, which shapes the representation
