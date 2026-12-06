@@ -262,8 +262,10 @@ remain unsupported.
 construction, checked Value conversion, and its saturated index-independent
 atomic-result eliminator validate the VExpr index. The logistic residual fold
 returns `Vec Float n`, with each result checked against its index; variable
-lookup, data conversion, vector operations, matrix-vector multiplication, and
-softplus remain explicitly trusted Nim kernels. Additional CExpr constructors,
+lookup, data conversion, vector operations, and matrix-vector multiplication
+remain explicitly trusted Nim kernels. Softplus traversal and accumulation are
+checked, with stable scalar softplus and floating addition as trusted Nim
+primitives. Additional CExpr constructors,
 proof families, and the complete logistic optimizer/demo still lack a general
 typed representation. The runtime example does not verify the Nim kernels'
 implementations. The target

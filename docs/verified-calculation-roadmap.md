@@ -20,7 +20,7 @@ the public issue states and merged work through 2026-12-06.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. Variable lookup, data conversion, vector operations, and softplus remain trusted host bindings; LBFGS remains host-driven. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. Logistic variable lookup, data conversion, vector operations, and scalar softplus/addition remain trusted host primitives; softplus traversal and accumulation now use a checked Vec fold. LBFGS remains host-driven. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
@@ -38,9 +38,11 @@ needs general artifact, host-adapter, and host-semantics coverage.
 1. **Continue #581 by shrinking the trusted runtime boundary.** The logistic
    example now constructs and evaluates a checked CExpr/VExpr computation
    through generated code, including the index-changing `vMatVec` fold. Its
-   data conversion, vector subtraction, matrix multiplication, and softplus
-   are still explicit trusted Nim bindings, dependent-result eliminators are
-   unsupported, and LBFGS remains host-driven. The next acceptance step
+   data conversion, vector subtraction, and matrix multiplication remain
+   explicit trusted Nim bindings; stable scalar softplus and float addition
+   are host primitives, while the vector traversal and accumulation are
+   checked. Dependent-result eliminators are unsupported, and LBFGS remains
+   host-driven. The next acceptance step
    should move one remaining computation into the checked/generated path and
    retain an independent result check.
 2. **Finish #585's protocol integration.** The server can now record a fully

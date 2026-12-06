@@ -67,9 +67,10 @@ proc hostEvalMatVec(matrix: FMat, vector: FVec): FVec =
       raise newException(ValueError, "checked matrix/vector shape mismatch")
     for j, x in row: result[i] += x * vector[j]
 proc hostLookupVar(environment: FVec): FVec = environment
-proc hostSoftplusSum(values: FVec): float =
-  for z in values:
-    result += (if z > 0: z + ln(1.0 + exp(-z)) else: ln(1.0 + exp(z)))
+proc hostSoftplus(value: float): float =
+  if value > 0: value + ln(1.0 + exp(-value))
+  else: ln(1.0 + exp(value))
+proc hostAddFloat(left, right: float): float = left + right
 
 eponymBlock:
   import "../../lib/nat.ep"
@@ -125,13 +126,17 @@ eponymBlock:
   postulate(evalMatVec, Pi(m: Nat, n: Nat,
     Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))
   postulate(lookupVar, Pi(n: Nat, EvalEnv -> Vec[Float, n]))
-  postulate(softplusSum, Pi(n: Nat, Vec[Float, n] -> Float))
+  postulate(softplusAtom, Float -> Float)
+  postulate(addFloat, Float -> Float -> Float)
   runtimeType(EvalEnv, FVec)
   bindPostulate(dataToVector, hostDataToVector, VectorData, Vec)
   bindPostulate(subVectors, hostSubtractVectors, Vec, Vec, Vec)
   bindPostulate(evalMatVec, hostEvalMatVec, Mat, Vec, Vec)
   bindPostulate(lookupVar, hostLookupVar, EvalEnv, Vec)
-  bindPostulate(softplusSum, hostSoftplusSum, Vec, Float)
+  # Keep the scalar transcendental and floating addition as explicit host
+  # primitives; the traversal and accumulation below are checked Eponym code.
+  bindPostulate(softplusAtom, hostSoftplus, Float, Float)
+  bindPostulate(addFloat, hostAddFloat, Float, Float, Float)
 
   postulate(logisticLoss, Pi(m: Nat, n: Nat, Mat[m, n] -> VectorData[m] ->
     Vec[Float, n] -> Float))
@@ -148,8 +153,14 @@ eponymBlock:
   proc evalResidual(n: Nat, environment: EvalEnv,
       expression: VExpr[n]): Vec[Float, n] = vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i]) (lam(i: Nat) => lookupVar(i, environment)) (lam(i: Nat) => lam(values: VectorData[i]) => dataToVector(i, values)) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) => lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) => subVectors(i, leftValue, rightValue)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) => evalMatVec(m, n, matrix, childValue)) n expression
 
+  proc checkedSoftplusSum(n: Nat, values: Vec[Float, n]): Float =
+    vecElim[Float](lam(i: Nat) => lam(v: Vec[Float, i]) => Float,
+      0.0,
+      lam(i: Nat) => lam(x: Float) => lam(xs: Vec[Float, i]) =>
+        lam(ih: Float) => addFloat(softplusAtom(x), ih), n, values)
+
   proc checkedLogisticLoss(environment: EvalEnv,
-      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(rows: Nat) => lam(ast: VExpr[rows]) => softplusSum(rows, evalResidual(rows, environment, ast))) expression
+      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(rows: Nat) => lam(ast: VExpr[rows]) => checkedSoftplusSum(rows, evalResidual(rows, environment, ast))) expression
 
   # Mapping the identity over a vector is the identity — but only a real
   # Vec admits the eliminator: this would not typecheck for VectorData.
