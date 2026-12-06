@@ -10,8 +10,8 @@ the public issue states and merged work through 2026-12-06.
 | --- | --- | --- |
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifacts and v1.1 projection emitter landed in PRs #607 and #610. |
-| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, and an in-memory accepted-root commit (#644). Broader protocol integration remains open. |
-| #586 | Open | Strict verification now covers pinned reversal v1.1/v1.2 and one concrete fold-fusion v1.1 profile (#662). General v1.1 artifacts, adapters, and host-semantics policy remain open. |
+| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, an in-memory accepted-root commit (#644), and an end-to-end stdio define-to-commit flow (#659). Broader protocol capabilities remain open. |
+| #586 | Open | Strict verification covers pinned reversal v1.1/v1.2 and one concrete fold-fusion v1.1 profile (#662); #665 pins checker source and Nim-version identity in every profile. General artifact policy, adapters, and host-semantics enforcement remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Comparison protocol and machine-side rehearsal are in `docs/calculation-comparison.md`; paired model runs and human review remain pending. |
 | #589 | Open | Short-circuit semantics for translated Nim `and`/`or` landed in #643; the broader verified pure Nim subset remains an investigation coordinated with #581. |
@@ -20,13 +20,14 @@ the public issue states and merged work through 2026-12-06.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. Variable lookup, data conversion, vector operations, and softplus remain trusted host bindings; LBFGS remains host-driven. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. Variable lookup, data conversion, vector operations, and softplus remain trusted host bindings; LBFGS remains host-driven. PR #664 proposes checking softplus accumulation, but its CI is blocked by a repeated shard-2 failure whose failing test is not yet identified. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
 dependency graph and reports exact `.ep` import hashes, policy, checker,
 and reachable postulates for the exact profiles it accepts: reversal v1.1,
-reversal v1.2 generalization, and `cataMapFusion` fold fusion v1.1. The LSP
+reversal v1.2 generalization, and `cataMapFusion` fold fusion v1.1. PR #665
+also pins checker source and Nim-version identity in each profile. The LSP
 source replay from #636 remains explicitly source-only and unverified; the
 strict verifier does not change that response. PR #645 also requires the
 artifact's specification hash to match the pinned source-closure hash and
@@ -64,8 +65,8 @@ needs general artifact, host-adapter, and host-semantics coverage.
 
 The producer-to-consumer path now has pinned reversal v1.1 and v1.2 profiles.
 Follow-up #662 adds one non-reversal fold-fusion profile and repeats acceptance
-in a fresh source tree. This is a second concrete case, not broad v1.1
-verifier support.
+in a fresh source tree; #665 pins the checker identity across all three
+profiles. These are three concrete cases, not broad verifier support.
 
 ## Companion evidence and gates
 
