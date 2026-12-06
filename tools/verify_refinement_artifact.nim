@@ -66,6 +66,15 @@ proc checkerIdentity(profile: string): JsonNode =
     "nimVersion": NimVersion
   }
 
+proc checkPinnedCheckerIdentity(policy: JsonNode, profile: string) =
+  let expected = requiredObject(policy, "checker", "policy")
+  let actual = checkerIdentity(profile)
+  for field in ["implementation", "verifierSha256", "emitterSha256",
+      "elabSha256", "codegenSha256", "kernelSha256", "nimVersion"]:
+    if stringField(expected, field) != stringField(actual, field):
+      raise newException(ValueError,
+        "checker identity mismatch for " & field)
+
 proc checkReversalShape(artifact, policy: JsonNode): StrictArtifactShape =
   if stringField(artifact, "schema") != "eponym.refinement/v1.1":
     raise newException(ValueError, "strict reversal profile requires schema eponym.refinement/v1.1")
@@ -468,6 +477,8 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     let profile = stringField(policy, "profile")
     if profile notin ["reversal-v1", "reversal-v1.2-generalize", "fold-fusion-v1"]:
       return fail("unsupported strict verifier profile")
+    if profile == "fold-fusion-v1":
+      checkPinnedCheckerIdentity(policy, profile)
     let pinnedArtifact = requiredObject(policy, "artifact", "policy")
     if stringField(pinnedArtifact, "path") != artifactRelPath:
       return fail("artifact path does not match policy pin")

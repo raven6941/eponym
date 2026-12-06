@@ -21,7 +21,7 @@ the public issue states and merged work through 2026-12-06.
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
 | #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. Variable lookup, data conversion, vector operations, and softplus remain trusted host bindings; LBFGS remains host-driven. |
-| #662 | Closed | Added a fail-closed `cataMapFusion` profile with a pinned policy, refreshed-pin mutation rejection, and fresh-consumer verification. |
+| #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
 dependency graph and reports exact `.ep` import hashes, policy, checker,

@@ -142,7 +142,8 @@ specialization, the telescope `(xs:List Nat)`, and the named
 arguments, node order, or projection names.
 
 The caller policy `examples/trust-policies/fold-fusion-v1.json` pins the
-artifact, the source identity, the six-file Eponym import closure, and the
+artifact, the source identity, the six-file Eponym import closure, the
+verifier/emitter/elaborator/kernel source hashes, the Nim version, and the
 reachable assumptions `Eq`, `List`, `Nat`, `cons`, `nil`, `refl`, `suc`, and
 `zero`. The fresh-consumer test verifies the policy-pinned artifact without
 producer state or `.git` metadata. The profile demonstrates independent

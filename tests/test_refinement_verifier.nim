@@ -100,6 +100,15 @@ check(foldPositive.report["assumptions"].len == 8 and
       foldPositive.report["sourceHashes"].len == 6,
   "fold-fusion result pins its source closure and reports every reachable assumption")
 
+var badFoldCheckerPolicy = parseJson($foldPolicy)
+badFoldCheckerPolicy["checker"]["verifierSha256"] = %repeat('0', 64)
+let badFoldCheckerRel = "examples/trust-policies/fold-fusion-bad-checker.json"
+let badFoldCheckerHash = writePolicy(badFoldCheckerRel, badFoldCheckerPolicy)
+let badFoldChecker = verify(badFoldCheckerRel, badFoldCheckerHash, ArtifactFoldRel)
+check(not badFoldChecker.ok and badFoldChecker.message.contains(
+    "checker identity mismatch for verifierSha256"),
+  "fold-fusion policy rejects a changed verifier identity")
+
 var badFoldArtifact = parseJson(readFile(scratch / ArtifactFoldRel))
 badFoldArtifact["nodes"][1]["to"] = %"mapThenLength xs"
 let badFoldArtifactRel = "examples/refinement-fold-fusion-bad-endpoint.json"

@@ -379,12 +379,13 @@ specialization and its `mapThenLengthProof` projection witness; it does not
 generalize strict acceptance to arbitrary artifacts.
 
 Each policy pins the artifact, spec source identity, complete source import
-closure, and permitted reachable postulates. The caller must supply the
-policy's trusted SHA-256 digest; the verifier reports its commit and source
-hashes, but the policy digest does not itself authenticate the checker
-binary. Reversal profiles allow `Eq`, `List`, `cons`, `nil`, and `refl`; the
-fold-fusion profile additionally allows the `Nat`, `zero`, and `suc`
-postulates it reaches. Every accepted theorem is relative to Eponym's
+closure, and permitted reachable postulates. The fold-fusion policy also
+pins the verifier, emitter, elaborator, kernel, codegen source hashes, and
+Nim version. The caller must supply the policy's trusted SHA-256 digest; the
+verifier reports its commit and source hashes, but the policy digest does not
+itself authenticate the checker binary. Reversal profiles allow `Eq`,
+`List`, `cons`, `nil`, and `refl`; the fold-fusion profile additionally
+allows the `Nat`, `zero`, and `suc` postulates it reaches. Every accepted theorem is relative to Eponym's
 elaborator and kernel, the reported checker identity, and the policy's
 allowed assumptions. These profiles check no Nim wrapper or host adapter and
 establish no correspondence between the specification and host runtime
