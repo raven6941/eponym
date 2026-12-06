@@ -226,11 +226,17 @@ assumptions; it does not prove the postulates or the host Float operations.
 Issue [#581](https://github.com/raven6941/eponym/issues/581) tracks the gap
 between the language accepted by the checker and the definitions strict
 codegen can execute. The current direct representation tier is a subset.
-Transparent indexed user data families such as the `VExpr[n]`/`CExpr`
-logistic AST do not yet have a typed direct representation. A mapped opaque
-postulate plus typed host adapters can build a Nim AST directly, but that
-trusted route does not give the checker transparent constructors or
-eliminators. The target contract and implementation sequence are in
+`runtimeIndexedNat(F)` supports one transparent family shape:
+`F : Nat -> Univ` with one constructor `at(n: Nat): F[n]`. The generated host
+value retains its index; constructor lowering, typed wrapper boundaries, and
+saturated eliminators check it. Eliminators require a syntactic method lambda
+and a supported atomic, index-independent result. Additional constructors,
+parameters, payloads, recursive fields, and indexed results remain unsupported.
+Transparent indexed user data families such as the logistic `VExpr[n]`/`CExpr`
+AST still do not have a typed direct representation. A mapped opaque postulate
+plus typed host adapters can build a Nim AST directly, but that trusted route
+does not give the checker transparent constructors or eliminators. The target
+contract and implementation sequence are in
 [codegen coverage](codegen-coverage.md).
 
 When strict codegen rejects a checked definition, the diagnostic now explains

@@ -95,9 +95,11 @@ coverage, fallback behavior, and compile-time-only examples.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-The checker and direct representation code generator currently accept
-different runtime fragments. Issue #581 defines the parity target and the
-staged implementation path in [`docs/codegen-coverage.md`](docs/codegen-coverage.md).
+The checker and direct representation code generator still accept different
+runtime fragments. Issue #581 defines the parity target and staged path; the
+first transparent indexed-family slice now supports one Nat-indexed
+constructor, while broader family support remains open. See
+[`docs/codegen-coverage.md`](docs/codegen-coverage.md).
 
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator

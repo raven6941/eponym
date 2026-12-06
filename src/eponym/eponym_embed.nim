@@ -34,7 +34,7 @@ type
 type
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeVector`/`runtimeList`/`runtimeOption`/
-    ## `runtimeVariant`/`runtimeCodec` declaration from an `eponymBlock` body:
+    ## `runtimeVariant`/`runtimeIndexedNat`/`runtimeCodec` declaration from an `eponymBlock` body:
     ## the host representation the typed wrappers convert to at the boundary.
     ## Issue #330 uses this as the backend's representation spec: the codegen
     ## emitter consults it to compile bodies against host representations
@@ -45,6 +45,9 @@ type
     isRuntimeList*: bool
     isRuntimeOption*: bool
     isRuntimeVariant*: bool
+    isRuntimeIndexedNat*: bool
+    runtimeFamilyKey*: string
+    runtimeConstructorName*: string
     isRuntimeCodec*: bool
     hasRecordCodec*: bool  ## Issue #401: the Eponym type also has a
       ## `runtimeRecordTrusted` codec. The codec defines the boundary
@@ -1232,6 +1235,134 @@ type RuntimeVariant* = object
   ## value against its expected Eponym type.
   constructor*: string
   arguments*: seq[Value]
+
+type RuntimeIndexedNatVariant*[familyKey: static[string]] = object
+  ## A transparent one-constructor indexed family value. Callers cannot
+  ## mutate fields directly; generated boundaries still validate all facts.
+  constructor: int
+  index: int
+
+proc initRuntimeIndexedNatVariant*[familyKey: static[string]](
+    constructor, index: int): RuntimeIndexedNatVariant[familyKey] =
+  RuntimeIndexedNatVariant[familyKey](constructor: constructor, index: index)
+
+proc initRuntimeIndexedNatVariant*[familyKey: static[string]](
+    prototype: RuntimeIndexedNatVariant[familyKey], constructor, index: int):
+    RuntimeIndexedNatVariant[familyKey] =
+  discard prototype
+  RuntimeIndexedNatVariant[familyKey](constructor: constructor, index: index)
+
+proc runtimeIndexedNatConstructor*[familyKey: static[string]](
+    value: RuntimeIndexedNatVariant[familyKey]): int = value.constructor
+
+proc runtimeIndexedNatIndex*[familyKey: static[string]](
+    value: RuntimeIndexedNatVariant[familyKey]): int = value.index
+
+proc validateRuntimeIndexedNatValue*[key: static[string]](
+    value: RuntimeIndexedNatVariant[key], expectedIndex: int) =
+  if expectedIndex < 0 or runtimeIndexedNatConstructor(value) != 0 or
+      runtimeIndexedNatIndex(value) < 0 or
+      runtimeIndexedNatIndex(value) != expectedIndex:
+    raise newException(ValueError,
+      "runtime indexed Nat value has an invalid constructor or index")
+
+proc validateRuntimeIndexedNatShape*(globals: Globals,
+    familyName, constructorName: string) =
+  if familyName notin globals or constructorName notin globals or
+      "Nat" notin globals:
+    raise newException(ValueError,
+      "runtimeIndexedNat requires family, constructor, and Nat declarations")
+  let family = globals[familyName]
+  let ctor = globals[constructorName]
+  if family.tm.isNil or family.tm.kind != tR or family.tm.refIsDefn or
+      globals["Nat"].tm.isNil or globals["Nat"].tm.kind != tR or
+      family.ty.isNil or family.ty.kind != tPi or
+      family.ty.dom.isNil or family.ty.dom.kind != tR or
+      family.ty.dom.refId != globals["Nat"].tm.refId or
+      family.ty.scope.bdy.isNil or family.ty.scope.bdy.kind != tType or
+      family.ty.qty == q0 or family.ty.impl:
+    raise newException(ValueError,
+      "runtimeIndexedNat family must have exactly the shape Nat -> Univ")
+  if not ctor.isDataConstructor or ctor.ty.isNil or ctor.ty.kind != tPi or
+      ctor.ty.dom.isNil or ctor.ty.dom.kind != tR or
+      ctor.ty.dom.refId != globals["Nat"].tm.refId or
+      ctor.ty.qty == q0 or ctor.ty.impl:
+    raise newException(ValueError,
+      "runtimeIndexedNat constructor must be exactly Pi(n: Nat, F[n])")
+  let resultType = ctor.ty.scope.bdy
+  if resultType.isNil or resultType.kind != tApp or resultType.fn.kind != tR or
+      resultType.fn.refId != family.tm.refId or resultType.arg.kind != tV or
+      resultType.arg.idx != 0:
+    raise newException(ValueError,
+      "runtimeIndexedNat constructor result must be F[n]")
+  var constructors = 0
+  for _, entry in globals.pairs:
+    if not entry.isDataConstructor or entry.ty.isNil: continue
+    var ret = entry.ty
+    while not ret.isNil and ret.kind == tPi: ret = ret.scope.bdy
+    if not ret.isNil and opaqueTypeHeadId(ret) == family.tm.refId:
+      inc constructors
+  if constructors != 1:
+    raise newException(ValueError,
+      "runtimeIndexedNat supports exactly one constructor")
+
+proc runtimeIndexedNatConstructorName*(globals: Globals,
+    familyName: string): string =
+  if familyName notin globals:
+    raise newException(ValueError,
+      "runtimeIndexedNat family '" & familyName & "' is not declared")
+  let familyId = globals[familyName].tm.refId
+  for name, entry in globals.pairs:
+    if not entry.isDataConstructor or entry.ty.isNil: continue
+    var ret = entry.ty
+    while not ret.isNil and ret.kind == tPi: ret = ret.scope.bdy
+    if not ret.isNil and opaqueTypeHeadId(ret) == familyId:
+      if result.len > 0:
+        raise newException(ValueError,
+          "runtimeIndexedNat supports exactly one constructor")
+      result = name
+  if result.len == 0:
+    raise newException(ValueError,
+      "runtimeIndexedNat family has no constructor")
+
+proc runtimeIndexedNatToValue*[key: static[string]](
+    value: RuntimeIndexedNatVariant[key], globals: Globals,
+    familyName, constructorName: string, expectedIndex: int): Value =
+  validateRuntimeIndexedNatShape(globals, familyName, constructorName)
+  validateRuntimeIndexedNatValue(value, expectedIndex)
+  let index = runtimeIndexedNatIndex(value)
+  result = callRuntimeValue(eval(globals[constructorName].tm, @[]),
+    @[natToValue(index, globals)])
+  let expectedType = callRuntimeValue(eval(globals[familyName].tm, @[]),
+    @[natToValue(expectedIndex, globals)])
+  validateRuntimeValueAgainstType(result, expectedType, globals)
+
+proc valueToRuntimeIndexedNat*[key: static[string]](
+    value: Value, globals: Globals, familyName, constructorName: string,
+    expectedIndex: int): RuntimeIndexedNatVariant[key] =
+  validateRuntimeIndexedNatShape(globals, familyName, constructorName)
+  if expectedIndex < 0:
+    raise newException(ValueError, "expected Nat index cannot be negative")
+  let expectedType = callRuntimeValue(eval(globals[familyName].tm, @[]),
+    @[natToValue(expectedIndex, globals)])
+  validateRuntimeValueAgainstType(value, expectedType, globals)
+  if value.whnfKind != wRef or
+      value.whnfRefId != globals[constructorName].tm.refId or
+      value.whnfSpineLen != 1 or value.whnfSpineKind(0) != eApp:
+    raise newException(ValueError,
+      "runtime value is not the indexed constructor of '" & familyName & "'")
+  let index = valueToNat(value.whnfSpineArg(0), globals)
+  if index != expectedIndex:
+    raise newException(ValueError, "runtime value has the wrong Nat index")
+  initRuntimeIndexedNatVariant[key](0, index)
+
+proc valueToRuntimeIndexedNat*[key: static[string]](
+    value: Value, prototype: RuntimeIndexedNatVariant[key], globals: Globals,
+    familyName, constructorName: string,
+    expectedIndex: int): RuntimeIndexedNatVariant[key] =
+  discard prototype
+  valueToRuntimeIndexedNat[key](value, globals, familyName, constructorName,
+    expectedIndex)
 
 proc runtimeVariantArity(entry: GEntry): int =
   var ty = entry.ty

@@ -52,6 +52,11 @@ describe what is in the tree.
 
 ### Known limitations
 
+`runtimeIndexedNat(F)` now provides a narrow direct representation for a
+parameter-free Nat-indexed family with one constructor `at(n): F[n]`. The host
+object keeps its index and generated wrappers/eliminators check it. More
+complex indexed families, including the logistic AST, remain unsupported.
+
 See [known-limitations.md](known-limitations.md) for the current
 boundary: which definitions get wrappers, which shapes the representation
 backend admits, and which parts of the Nim boundary stay

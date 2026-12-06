@@ -66,6 +66,7 @@ type
     repSeq  # `Vec`/`List` family mapped to Nim `seq[element]`
     repArray  # fixed/symbolic-length `Vec` family mapped to Nim `array[n, element]`
     repOption  # `Option` family mapped to Nim `Option[element]`
+    repIndexedNat # transparent single-constructor family; retains its index
     repOpaque  # Issue #401: any other concrete `runtimeType` mapping is an
       # identity representation over its declared host type. Covers atomic
       # postulated types (`Promise` -> `PaxosPromise`) and applied families
@@ -847,6 +848,7 @@ proc isPlainIntMapping*(m: HostRuntimeType): bool =
   ## is exactly Nim `int` with the identity boundary conversion.
   not m.isRuntimeVector and not m.isRuntimeList and
     not m.isRuntimeOption and not m.isRuntimeVariant and
+    not m.isRuntimeIndexedNat and
     not m.isRuntimeCodec and
     m.nimType.kind in {nnkIdent, nnkSym} and $m.nimType == "int"
 
@@ -876,6 +878,7 @@ proc isOpaqueIdentityMapping*(m: HostRuntimeType): bool =
   ## representation kind.
   not m.isRuntimeVector and not m.isRuntimeList and
     not m.isRuntimeOption and not m.isRuntimeVariant and
+    not m.isRuntimeIndexedNat and
     not m.isRuntimeCodec and not m.isPlainIntMapping and
     not m.isTypeVariableMapping and not m.hasRecordCodec
 
@@ -976,7 +979,8 @@ proc definitionTrustLinesWithGraph*(d: ElabDef, globals: Globals,
         mapping.nimType.repr & "): identity int representation; " &
         "the Eponym/Nim correspondence is trusted")
     elif not mapping.isRuntimeVector and not mapping.isRuntimeList and
-        not mapping.isRuntimeOption and not mapping.isRuntimeVariant:
+        not mapping.isRuntimeOption and not mapping.isRuntimeVariant and
+        not mapping.isRuntimeIndexedNat:
       mapped.add("runtimeType(" & mapping.eponymName & ", " &
         mapping.nimType.repr & "): Nim/Eponym type correspondence is trusted; " &
         "host identity, aliasing, and lifetime rules remain with the caller")
@@ -1483,6 +1487,8 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
     return repSeq
   if m.isRuntimeOption:
     return repOption
+  if m.isRuntimeIndexedNat:
+    return repIndexedNat
   if m.isRuntimeVariant:
     raise newException(CgUnsupported,
       "RuntimeVariant mapping for '" & m.eponymName & "' supports the " &
@@ -1545,6 +1551,8 @@ proc reprTypeLiveMentionsMarker(rt: ReprType, markerRefId: int): bool =
   case rt.kind
   of repSeq:
     rt.isVector and reprTypeMentionsMarker(rt.index, markerRefId)
+  of repIndexedNat:
+    reprTypeMentionsMarker(rt.index, markerRefId)
   of repArray:
     false
   of repSigma:
@@ -1665,6 +1673,12 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
           "Option application has " & $appArgs.len & " args, needs 1")
       let elem = ctx.collectionElemRepr(appArgs[0], "Option", typeVars)
       return ReprType(kind: repOption, elem: boxRepr(elem))
+    if m.isRuntimeIndexedNat:
+      if appArgs.len != 1 or appArgs[0].kind notin {tV, tNatLit}:
+        raise newException(CgUnsupported,
+          "runtimeIndexedNat requires one variable or literal Nat index")
+      return ReprType(kind: repIndexedNat, index: appArgs[0],
+                      hostType: copyNimTree(m.nimType))
     if m.isRuntimeVariant:
       raise newException(CgUnsupported,
         "RuntimeVariant mapping for '" & m.eponymName & "' supports the " &
@@ -1692,6 +1706,7 @@ proc nimReprType*(rt: ReprType): NimNode =
                        else: ident(rt.arrayLenName),
                        nimReprType(rt.elem[]))
   of repOption: newTree(nnkBracketExpr, ident"Option", nimReprType(rt.elem[]))
+  of repIndexedNat: copyNimTree(rt.hostType)
   of repOpaque: copyNimTree(rt.hostType)
   of repSigma:
     # The host tuple of the component representations. `nnkTupleConstr`
@@ -1753,6 +1768,7 @@ proc reprTypeName*(rt: ReprType): string =
     "array[" & (if rt.arrayLen >= 0: $rt.arrayLen else: rt.arrayLenName) &
       ", " & reprTypeName(rt.elem[]) & "]"
   of repOption: "Option[" & reprTypeName(rt.elem[]) & "]"
+  of repIndexedNat: nimTypeName(rt.hostType)
   of repOpaque: nimTypeName(rt.hostType)
   of repSigma: "(" & rt.sigmaFields.mapIt(reprTypeName(it)).join(", ") & ")"
   of repFunc:
@@ -1830,6 +1846,8 @@ proc nimTypeMatchesRepr*(n: NimNode, rt: ReprType): bool =
       n[0].kind in {nnkIdent, nnkSym} and $n[0] == "Option" and
       nimTypeMatchesRepr(n[1], rt.elem[])
   of repOpaque:
+    sameNimTypeName(n, rt.hostType)
+  of repIndexedNat:
     sameNimTypeName(n, rt.hostType)
   of repSigma:
     # The wrapper layer renders `Sig` as an `nnkTupleConstr`; named-field
@@ -2460,6 +2478,9 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
 proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode  # forward
 proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                 env: seq[NimNode]): NimNode  # forward
+proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
+    appArgs: seq[Term], env: seq[NimNode],
+    mapping: HostRuntimeType): NimNode  # forward
 proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                        env: seq[NimNode]): NimNode  # forward
 proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
@@ -2476,6 +2497,7 @@ proc sameReprType(a, b: ReprType): bool =
   of repArray: a.arrayLen == b.arrayLen and sameReprType(a.elem[], b.elem[])
   of repOption: sameReprType(a.elem[], b.elem[])
   of repOpaque: sameNimTypeName(a.hostType, b.hostType)
+  of repIndexedNat: sameNimTypeName(a.hostType, b.hostType)
   of repSigma:
     a.sigmaFields.len == b.sigmaFields.len and
       toSeq(0 ..< a.sigmaFields.len).allIt(
@@ -3596,8 +3618,87 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   of "listElim": cgReprListElim(ctx, r, appArgs, env)
   of "optionElim": cgReprOptionElim(ctx, r, appArgs, env)
   else:
-    raise newException(CgUnsupported, "eliminator '" & r.name &
-      "' outside the representation fragment")
+    if r.cases.len != 1:
+      raise newException(CgUnsupported,
+        "indexed-family eliminator must have one constructor case")
+    var familyMapping: HostRuntimeType
+    var found = false
+    for ctorId, _ in r.cases.pairs:
+      if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
+        raise newException(CgUnsupported,
+          "indexed-family eliminator has an unknown constructor")
+      let familyId = ctx.refs[ctorId].famRefId
+      if familyId notin ctx.reps or
+          not ctx.reps[familyId].isRuntimeIndexedNat:
+        raise newException(CgUnsupported, "eliminator '" & r.name &
+          "' outside the representation fragment")
+      familyMapping = ctx.reps[familyId]
+      found = true
+    if not found:
+      raise newException(CgUnsupported,
+        "indexed-family eliminator has no constructor case")
+    cgReprIndexedNatElim(ctx, r, appArgs, env, familyMapping)
+
+proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
+    appArgs: seq[Term], env: seq[NimNode],
+    mapping: HostRuntimeType): NimNode =
+  ## The restricted eliminator ABI is [motive, method, index, value].
+  ## Its one reduction contractum must be exactly the method applied to the
+  ## constructor's sole field. Inline a syntactic method lambda with that
+  ## field as the innermost repr environment entry.
+  if r.nParams != 0 or r.nargs != 4 or appArgs.len != 4 or r.cases.len != 1:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat eliminator requires [motive, method, index, value]")
+  var ctorId = -1
+  var branch: CgElimCase
+  for id, candidate in r.cases.pairs:
+    ctorId = id
+    branch = candidate
+  if branch.ctorArity != 1:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat eliminator constructor must have one Nat field")
+  let methodTerm = appArgs[1]
+  if methodTerm.isNil or methodTerm.kind != tLam or methodTerm.qty == q0:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat eliminator method must be a computational lambda")
+  let contractum = branch.contractum
+  if contractum.isNil or contractum.kind != tApp or
+      contractum.fn.kind != tV or contractum.fn.idx != 2 or
+      contractum.arg.kind != tV or contractum.arg.idx != 0:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat eliminator contractum must apply its method to n")
+  let motive = appArgs[0]
+  if motive.isNil or motive.kind != tLam or motive.scope.bdy.isNil or
+      motive.scope.bdy.kind != tLam:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat motive must be a two-argument lambda")
+  let motiveResult = motive.scope.bdy.scope.bdy
+  if motiveResult.isNil or motiveResult.kind != tR:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat motive result must be an index-independent atomic type")
+  discard ctx.reprTypeOf(motiveResult, typeVars = ctx.reprTypeVars)
+  if methodTerm.dom.isNil or methodTerm.dom.kind != tR or
+      methodTerm.dom.refId notin ctx.reps or
+      not ctx.reps[methodTerm.dom.refId].isPlainIntMapping:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat eliminator method must take Nat")
+  if ctorId notin ctx.refs or ctx.refs[ctorId].name !=
+      mapping.runtimeConstructorName:
+    raise newException(CgUnsupported,
+      "runtimeIndexedNat eliminator constructor does not match its mapping")
+  let expectedIndex = cgRepr(ctx, appArgs[2], env)
+  let scrutinee = cgRepr(ctx, appArgs[3], env)
+  let valueSym = genSym(nskLet, "indexedNatScrutinee")
+  let indexSym = genSym(nskLet, "indexedNatIndex")
+  let expectedSym = genSym(nskLet, "indexedNatExpected")
+  let storedIndex = newCall(bindSym"runtimeIndexedNatIndex", valueSym)
+  let branchCode = cgRepr(ctx, methodTerm.scope.bdy, @[indexSym] & env)
+  result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
+    newLetStmt(expectedSym, expectedIndex),
+    newLetStmt(valueSym, scrutinee),
+    newCall(bindSym"validateRuntimeIndexedNatValue", valueSym, expectedSym),
+    newLetStmt(indexSym, storedIndex),
+    branchCode))
 
 proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                        env: seq[NimNode]): NimNode =
@@ -3769,6 +3870,15 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     raise newException(CgUnsupported, "constructor '" & r.name &
       "' of a type without a runtime representation mapping")
   let m = ctx.reps[r.famRefId]
+  if m.isRuntimeIndexedNat:
+    if r.name != m.runtimeConstructorName or appArgs.len != 1:
+      raise newException(CgUnsupported,
+        "runtimeIndexedNat constructor must be its sole Nat field")
+    let index = cgRepr(ctx, appArgs[0], env)
+    let checkedIndex = newCall(bindSym"natIndexAdd", index, newLit(0))
+    let initProc = newTree(nnkBracketExpr,
+      bindSym"initRuntimeIndexedNatVariant", newLit(m.runtimeFamilyKey))
+    return newCall(initProc, newLit(0), checkedIndex)
   if m.isPlainIntMapping:
     let famName = m.eponymName
     case famName
