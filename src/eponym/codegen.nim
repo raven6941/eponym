@@ -848,7 +848,7 @@ proc isPlainIntMapping*(m: HostRuntimeType): bool =
   ## is exactly Nim `int` with the identity boundary conversion.
   not m.isRuntimeVector and not m.isRuntimeList and
     not m.isRuntimeOption and not m.isRuntimeVariant and
-    not m.isRuntimeIndexedNat and
+    not m.isRuntimeIndexedNat and not m.isRuntimeCExprLogSum and
     not m.isRuntimeCodec and
     m.nimType.kind in {nnkIdent, nnkSym} and $m.nimType == "int"
 
@@ -878,7 +878,7 @@ proc isOpaqueIdentityMapping*(m: HostRuntimeType): bool =
   ## representation kind.
   not m.isRuntimeVector and not m.isRuntimeList and
     not m.isRuntimeOption and not m.isRuntimeVariant and
-    not m.isRuntimeIndexedNat and
+    not m.isRuntimeIndexedNat and not m.isRuntimeCExprLogSum and
     not m.isRuntimeCodec and not m.isPlainIntMapping and
     not m.isTypeVariableMapping and not m.hasRecordCodec
 
@@ -1489,6 +1489,8 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
     return repOption
   if m.isRuntimeIndexedNat:
     return repIndexedNat
+  if m.isRuntimeCExprLogSum:
+    return repOpaque
   if m.isRuntimeVariant:
     raise newException(CgUnsupported,
       "RuntimeVariant mapping for '" & m.eponymName & "' supports the " &
@@ -1686,6 +1688,8 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
           "runtimeIndexedNat requires one variable or literal Nat index")
       return ReprType(kind: repIndexedNat, index: appArgs[0],
                       hostType: copyNimTree(m.nimType))
+    if m.isRuntimeCExprLogSum:
+      return ReprType(kind: repOpaque, hostType: copyNimTree(m.nimType))
     if m.isRuntimeVariant:
       raise newException(CgUnsupported,
         "RuntimeVariant mapping for '" & m.eponymName & "' supports the " &
@@ -3936,6 +3940,16 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     raise newException(CgUnsupported, "constructor '" & r.name &
       "' of a type without a runtime representation mapping")
   let m = ctx.reps[r.famRefId]
+  if m.isRuntimeCExprLogSum:
+    if r.name == m.runtimeCExprLogSumConstructorName and appArgs.len == 2:
+      let index = cgRepr(ctx, appArgs[0], env)
+      let expression = cgRepr(ctx, appArgs[1], env)
+      let initProc = newTree(nnkBracketExpr, bindSym"initRuntimeCExprLogSum",
+        newLit(m.runtimeFamilyKey))
+      return newCall(initProc, newCall(bindSym"natIndexAdd", index, newLit(0)),
+        expression)
+    raise newException(CgUnsupported,
+      "runtimeCExprLogSum supports only its mapped unary indexed constructor")
   if m.isRuntimeIndexedNat:
     if m.isRuntimeIndexedNatRecursive:
       let initProc = newTree(nnkBracketExpr,
