@@ -46,6 +46,9 @@ describe what is in the tree.
   caller-supplied policy digest and reports its Eponym checker identity,
   allowed assumptions, and complete `.ep` source hashes. This profile does
   not verify Nim runtime semantics and does not accept general artifacts.
+  Its independent-consumer profile also accepts one pinned v1.2 reversal
+  generalization (`acc = nil A`), kernel-checks that instance and the
+  specialized proof chain, and remains fail-closed for other v1.2 shapes.
 - Definition hover in VS Code: standalone `.ep` files show the checked type
   and reachable postulates; saved Nim `eponymBlock` definitions show the
   actual generated signature, checks, host trust boundaries, reachable
