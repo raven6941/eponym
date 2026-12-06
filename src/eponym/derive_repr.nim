@@ -112,6 +112,7 @@ proc isPlainIntMapping(m: HostRuntimeType): bool =
   ## Mirror of codegen's classifier: a plain `runtimeType .. -> int`.
   not m.isRuntimeVector and not m.isRuntimeList and
     not m.isRuntimeOption and not m.isRuntimeVariant and
+    not m.isRuntimeIndexedNat and
     not m.isRuntimeCodec and not m.hasRecordCodec and
     m.nimType.kind in {nnkIdent, nnkSym} and $m.nimType == "int"
 
@@ -119,6 +120,7 @@ proc isOpaqueIdentityMapping(m: HostRuntimeType): bool =
   ## Mirror of codegen's classifier: a concrete `runtimeType` used as-is.
   not m.isRuntimeVector and not m.isRuntimeList and
     not m.isRuntimeOption and not m.isRuntimeVariant and
+    not m.isRuntimeIndexedNat and
     not m.isRuntimeCodec and not m.isPlainIntMapping and
     not m.hasRecordCodec and
     not (m.nimType.kind in {nnkIdent, nnkSym} and $m.nimType == m.eponymName)

@@ -299,6 +299,19 @@ family index is erased. The checked distinction between values such as
 inspected to recover its index or dispatch on it at runtime. Treat the mapping
 as Eponym's trusted assertion that the representation is index-independent.
 
+**The `runtimeIndexedNat` representation retains and checks one index.**
+This opt-in accepts only a parameter-free family `F : Nat -> Univ` with the
+sole constructor `at(n: Nat): F[n]`. Its shared generic Nim object stores the
+constructor tag and Nat index. Generated constructor code, wrapper entry and
+exit, and saturated eliminators validate the tag and expected index; the
+Value fallback codec checks the same family/index correspondence. The object
+fields are private, but the exported initializer permits host code to create
+values, so the generated checks remain necessary. This does not authorize
+recursive fields, additional constructors, payloads, computed indices, or
+index-dependent eliminator results. The static family key uses the normalized
+defining Eponym source path and family name; it is a same-source compilation
+identity, not a portable serialization format.
+
 The runtime units example uses this rule for a nominal indexed family
 `Qty : Vec Int 3 -> Univ`, mapped to `float64` for every dimension. Eponym
 still checks dimension equality in `Qty d`; the runtime mapping erases `d`.

@@ -1467,6 +1467,10 @@ proc blockToEponymInternal(body: NimNode, sourceDir: string,
         # Raw structural codec for payload-bearing data families.
         if st.len != 2 or st[1].kind != nnkIdent:
           error("runtimeVariant expects (DataFamily)", st)
+      elif head == "runtimeIndexedNat":
+        # Direct host representation for a one-constructor Nat-indexed family.
+        if st.len != 2 or st[1].kind != nnkIdent:
+          error("runtimeIndexedNat expects (IndexedFamily)", st)
       elif head == "runtimeDerive":
         # Representation mapping derived from the checked type structure
         # (issue #402); consumed by the wrapper generator, never
@@ -1603,7 +1607,7 @@ proc findHostRecord(records: seq[HostRecord], name: string): int =
   -1
 
 proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
-    emitted: var seq[NimNode]): seq[HostRuntimeType] =
+    emitted: var seq[NimNode], sourcePath = ""): seq[HostRuntimeType] =
   ## Exported for testing (issue #402).
   var seen = initHashSet[string]()
   # Manual declarations parsed so far, keyed by type refId: the base cases
@@ -1613,13 +1617,14 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
   for st in body:
     if st.kind == nnkCall and st.len > 0 and st[0].kind == nnkIdent and
         $st[0] in ["runtimeType", "runtimeVector", "runtimeList",
-                   "runtimeOption", "runtimeVariant", "runtimeCodec",
+                   "runtimeOption", "runtimeVariant", "runtimeIndexedNat", "runtimeCodec",
                    "runtimeDerive"]:
       let head = $st[0]
       let isVector = head == "runtimeVector"
       let isList = head == "runtimeList"
       let isOption = head == "runtimeOption"
       let isVariant = head == "runtimeVariant"
+      let isIndexedNat = head == "runtimeIndexedNat"
       let isCodec = head == "runtimeCodec"
       let isDerive = head == "runtimeDerive"
       if isDerive:
@@ -1627,18 +1632,19 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             (st.len == 3 and st[2].kind != nnkIdent):
           error("runtimeDerive expects (EponymType) or " &
             "(EponymType, HostType)", st)
-      elif ((isVector or isList or isOption or isVariant) and
+      elif ((isVector or isList or isOption or isVariant or isIndexedNat) and
           (st.len != 2 or st[1].kind != nnkIdent)) or
           (isCodec and (st.len != 5 or st[1].kind != nnkIdent or
             st[3].kind notin {nnkIdent, nnkSym} or
             st[4].kind notin {nnkIdent, nnkSym})) or
           (not isVector and not isList and not isOption and not isVariant and
-            not isCodec and
+            not isIndexedNat and not isCodec and
             (st.len != 3 or st[1].kind != nnkIdent)):
         error(if isVector: "runtimeVector expects (VecFamily)"
           elif isList: "runtimeList expects (ListFamily)"
           elif isOption: "runtimeOption expects (OptionFamily)"
           elif isVariant: "runtimeVariant expects (DataFamily)"
+          elif isIndexedNat: "runtimeIndexedNat expects (IndexedFamily)"
           elif isCodec: "runtimeCodec expects (EponymType, NimType, encoder, decoder)"
           else: "runtimeType expects (EponymType, NimType)", st)
       let name = $st[1]
@@ -1650,6 +1656,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       # trust boundary visible at the declaration, but keep structural
       # mappings (and non-indexed opaque types) quiet.
       if (not isVector and not isList and not isOption and not isVariant and
+          not isIndexedNat and
           not isCodec and name in checkedGlobals and
           not checkedGlobals[name].ty.isNil and
           checkedGlobals[name].ty.kind == tPi and
@@ -1745,12 +1752,33 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         let checkedType = checkedGlobals[name].ty
         genericTypeWitnessable = not checkedType.isNil and
           checkedType.kind == tType and checkedType.lvl == 0
+      var indexedNatFamilyKey = ""
+      var indexedNatCtorName = ""
+      if isIndexedNat:
+        if name notin checkedGlobals:
+          error("runtimeIndexedNat family '" & name & "' is not declared", st)
+        try:
+          indexedNatCtorName = runtimeIndexedNatConstructorName(
+            checkedGlobals, name)
+          validateRuntimeIndexedNatShape(checkedGlobals, name,
+            indexedNatCtorName)
+        except ValueError as e:
+          error("runtimeIndexedNat(" & name & "): " & e.msg, st)
+        let definingSource = if checkedGlobals[name].loc.source.len > 0:
+          checkedGlobals[name].loc.source else: sourcePath
+        indexedNatFamilyKey = normalizedPath(definingSource) & "#" & name
       let manual = HostRuntimeType(eponymName: name,
         nimType: if isVector or isList: ident"seq"
           elif isVariant: bindSym"RuntimeVariant"
+          elif isIndexedNat: newTree(nnkBracketExpr,
+            bindSym"RuntimeIndexedNatVariant",
+            newLit(indexedNatFamilyKey))
           elif isOption: ident"Option" else: st[2],
         isRuntimeVector: isVector, isRuntimeList: isList,
         isRuntimeOption: isOption, isRuntimeVariant: isVariant,
+        isRuntimeIndexedNat: isIndexedNat,
+        runtimeFamilyKey: indexedNatFamilyKey,
+        runtimeConstructorName: indexedNatCtorName,
         isRuntimeCodec: isCodec,
         isGenericTypeWitnessable: genericTypeWitnessable,
         encoder: if isCodec: st[3] else: nil,
@@ -2109,6 +2137,9 @@ proc trustBoundaryReportLines(bindings: seq[HostPostulateBinding],
     result.add(postulateTrustLine(binding))
 
   for mapping in mappings:
+    if mapping.isRuntimeIndexedNat:
+      result.add("runtimeIndexedNat(" & mapping.eponymName & "): host layout " &
+        "retains the Nat index; generated wrapper and eliminator checks guard it")
     if mapping.isRuntimeCodec:
       result.add("runtimeCodec(" & mapping.eponymName & ", " &
         mapping.nimType.repr & "): custom encoder/decoder behavior " &
@@ -2124,7 +2155,8 @@ proc trustBoundaryReportLines(bindings: seq[HostPostulateBinding],
         mapping.nimType.repr & "): identity int representation; " &
         "the Eponym/Nim correspondence is trusted")
     elif not mapping.isRuntimeVector and not mapping.isRuntimeList and
-        not mapping.isRuntimeOption and not mapping.isRuntimeVariant:
+        not mapping.isRuntimeOption and not mapping.isRuntimeVariant and
+        not mapping.isRuntimeIndexedNat:
       result.add("runtimeType(" & mapping.eponymName & ", " &
         mapping.nimType.repr & "): Nim/Eponym type correspondence is " &
         "trusted; host identity, aliasing, and lifetime rules remain with " &
@@ -2251,6 +2283,13 @@ proc runtimeVectorComponents(n: NimNode, familyName: string):
     return
   (n[1], n[2])
 
+proc runtimeIndexedNatIndexAst(n: NimNode, familyName: string): NimNode =
+  if n.kind notin {nnkCall, nnkCommand, nnkObjConstr, nnkBracketExpr} or
+      n.len != 2 or n[0].kind notin {nnkIdent, nnkSym} or
+      $n[0] != familyName:
+    return nil
+  n[1]
+
 proc runtimeListElementType(n: NimNode, familyName: string): NimNode =
   if n.kind notin {nnkCall, nnkCommand, nnkObjConstr, nnkBracketExpr} or
       n.len != 2 or
@@ -2361,6 +2400,21 @@ proc runtimeNatIndexExpr(n: NimNode,
         bindSym"natIndexMul", left, right)
   nil
 
+proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
+    mappings: seq[HostRuntimeType],
+    overrides: seq[tuple[name: string, value: NimNode]]): NimNode =
+  let head = runtimeTypeHead(eponymType)
+  if head.isNil or head.kind notin {nnkIdent, nnkSym}: return nil
+  for mapping in mappings:
+    if not mapping.isRuntimeIndexedNat or mapping.eponymName != $head:
+      continue
+    let indexAst = runtimeIndexedNatIndexAst(eponymType, mapping.eponymName)
+    if indexAst.isNil: return nil
+    let expected = runtimeNatIndexExpr(indexAst, overrides)
+    if expected.isNil: return nil
+    return newCall(bindSym"validateRuntimeIndexedNatValue", value, expected)
+  nil
+
 proc runtimeIndexDependencyCodecSupports(n: NimNode, binder: string,
     mappings: seq[HostRuntimeType]): bool =
   ## Check that every occurrence of an outer Sigma index is guarded by a
@@ -2401,6 +2455,7 @@ proc runtimeOpaqueIndexDependencyOnly(n: NimNode, binder: string,
       if mapping.eponymName == $head and
           not mapping.isRuntimeVector and not mapping.isRuntimeList and
           not mapping.isRuntimeOption and not mapping.isRuntimeVariant and
+          not mapping.isRuntimeIndexedNat and
           not mapping.isRuntimeCodec and not mapping.hasRecordCodec:
         return true
   let sigma = runtimeSigmaComponents(n, allowDependent = true)
@@ -2553,6 +2608,9 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
         return mapping.nimType
       if mapping.isRuntimeVariant and mapping.eponymName == $typeHead:
         return bindSym"RuntimeVariant"
+      if mapping.isRuntimeIndexedNat and mapping.eponymName == $typeHead:
+        if runtimeIndexedNatIndexAst(n, mapping.eponymName).isNil: return nil
+        return copyNimTree(mapping.nimType)
   for mapping in mappings:
     if mapping.isRuntimeVector:
       let vector = runtimeVectorComponents(n, mapping.eponymName)
@@ -2772,6 +2830,7 @@ proc isGenericTypeWitnessMapping(mapping: HostRuntimeType): bool =
   not isSyntheticGenericRuntimeType(mapping) and
     not mapping.isRuntimeVector and not mapping.isRuntimeList and
     not mapping.isRuntimeOption and not mapping.isRuntimeVariant and
+    not mapping.isRuntimeIndexedNat and
     (not mapping.isRuntimeCodec or mapping.isGenericTypeWitnessable)
 
 proc runtimeGenericTypeWitnessExpr(n, globals: NimNode,
@@ -3056,6 +3115,26 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
       if mapping.isRuntimeCodec and mapping.eponymName == $typeHead:
         let codec = copyNimTree(if toValue: mapping.encoder else: mapping.decoder)
         return newCall(codec, value, globals)
+      if mapping.isRuntimeIndexedNat and mapping.eponymName == $typeHead:
+        let indexAst = runtimeIndexedNatIndexAst(eponymType,
+          mapping.eponymName)
+        if indexAst.isNil: return nil
+        let expectedIndex = runtimeNatIndexExpr(indexAst, indexOverrides)
+        if expectedIndex.isNil: return nil
+        let familyName = newLit(mapping.eponymName)
+        let constructorName = newLit(mapping.runtimeConstructorName)
+        if toValue:
+          let codec = newTree(nnkBracketExpr,
+            bindSym"runtimeIndexedNatToValue", newLit(mapping.runtimeFamilyKey))
+          return newCall(codec, value, globals,
+            familyName, constructorName, expectedIndex)
+        let codec = newTree(nnkBracketExpr,
+          bindSym"valueToRuntimeIndexedNat", newLit(mapping.runtimeFamilyKey))
+        let prototype = newCall(newTree(nnkBracketExpr,
+          bindSym"initRuntimeIndexedNatVariant", newLit(mapping.runtimeFamilyKey)),
+          newLit(0), newLit(0))
+        return newCall(codec, value, prototype, globals,
+          familyName, constructorName, expectedIndex)
       if mapping.isRuntimeVariant and mapping.eponymName == $typeHead:
         let familyName = newLit(mapping.eponymName)
         let constructors = newCall(bindSym"runtimeVariantConstructorNames",
@@ -3086,6 +3165,7 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
       if mapping.eponymName == $typeHead and
           not isSyntheticGenericRuntimeType(mapping) and
           not mapping.isRuntimeCodec and not mapping.isRuntimeVariant and
+          not mapping.isRuntimeIndexedNat and
           not mapping.isRuntimeVector and not mapping.isRuntimeList and
           not mapping.isRuntimeOption and
           findHostRecord(records, mapping.eponymName) < 0:
@@ -4223,6 +4303,19 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
         reprCall.add(argSym)
     if useRepr:
+      var reprStatements = newStmtList()
+      for i, argSym in argSyms:
+        let guard = runtimeIndexedNatGuardExpr(argEponymTypes[i], argSym,
+          codecMappings, wrapperIndexOverrides)
+        if not guard.isNil: reprStatements.add(guard)
+      let reprResult = genSym(nskLet, "checkedIndexedResult")
+      reprStatements.add(newLetStmt(reprResult, reprCall))
+      let resultGuard = runtimeIndexedNatGuardExpr(params[0], reprResult,
+        codecMappings, wrapperIndexOverrides)
+      if not resultGuard.isNil: reprStatements.add(resultGuard)
+      reprStatements.add(reprResult)
+      var guardedReprBody = newTree(nnkBlockExpr, newEmptyNode(),
+        reprStatements)
       result = newNimNode(nnkProcDef)
       result.add(newTree(nnkPostfix, ident("*"), ident(defName)))
       result.add(newEmptyNode())
@@ -4230,7 +4323,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       result.add(reprFormal)
       result.add(newEmptyNode())
       result.add(newEmptyNode())
-      result.add(reprCall)
+      result.add(guardedReprBody)
       return result
   if compiledName.len > 0:
     # Issue #329: the definition has a native Value proc; evaluate through
@@ -5451,7 +5544,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         binding.postulateName & "' is unused by every proc body", body)
   var emittedDerivedCodecs: seq[NimNode] = @[]
   var runtimeTypes = hostRuntimeTypes(body, checkedGlobals,
-                                      emittedDerivedCodecs)
+                                      emittedDerivedCodecs, nimFile)
   let trustedRuntimeRecords = trustedRuntimeRecordNames(body)
   # Issue #401: a `runtimeType` mapping for a trusted record carries a
   # codec with boundary semantics (dependent-index checks); it must not
@@ -5549,6 +5642,9 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           mapping.eponymName)
         validateRuntimeVariantConstructors(checkedGlobals,
           mapping.eponymName, constructors)
+      elif mapping.isRuntimeIndexedNat:
+        validateRuntimeIndexedNatShape(checkedGlobals, mapping.eponymName,
+          mapping.runtimeConstructorName)
       elif mapping.isRuntimeCodec:
         validateHostRuntimeCodecType(checkedGlobals, mapping.eponymName)
       else:
@@ -5577,6 +5673,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           runtimeTypes.anyIt(it.eponymName == secondTypeName and
             not it.isRuntimeVector and not it.isRuntimeList and
             not it.isRuntimeOption and not it.isRuntimeVariant and
+            not it.isRuntimeIndexedNat and
             not it.isRuntimeCodec and not it.hasRecordCodec)
         validateHostSigmaAdapterType(checkedGlobals,
           binding.postulateName, pairArgs,

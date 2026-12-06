@@ -77,12 +77,16 @@ distinct cases:
   route does not establish constructor disjointness or reduce transparent
   family eliminators. See `tests/test_indexed_host_ast.nim` for an end-to-end
   example.
-- **Transparent Eponym `data` family:** still needs a direct typed family
-  representation plus constructor and eliminator lowering. An indexed
-  family such as `VExpr[n]` must preserve the index obligations observable
-  at Nim boundaries. `RuntimeVariant` continues to provide the checked Value
-  boundary, but does not implement direct representation codegen for these
-  constructors or eliminators.
+- **Transparent Eponym `data` family:** `runtimeIndexedNat(F)` now supports
+  one parameter-free `F : Nat -> Univ` family with one constructor
+  `at(n: Nat): F[n]`, preserving and checking the index through direct
+  constructor/eliminator lowering and typed wrapper boundaries. Its saturated
+  eliminator requires a two-binder motive with an atomic index-independent
+  mapped result and a syntactic one-argument method lambda. Additional
+  constructors, payloads, recursive fields, and indexed results remain
+  unsupported. The logistic `VExpr[n]` still needs typed payload codecs and
+  broader eliminator lowering. `RuntimeVariant` continues to provide the
+  checked Value boundary, but not direct repr codegen.
 
 ## Boundary costs and trust
 
@@ -106,11 +110,10 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    `Univ`-polymorphic definitions. Start with identity and simple
    representation-preserving bodies; retain specialization fallback for
    unsupported bodies. This is the first outward-boundary slice.
-2. **Indexed data:** extend beyond the opaque postulate-and-adapter route:
-   define and implement a direct host representation for transparent indexed
-   constructors, with generated constructor and eliminator cases and runtime
-   index checks where the host type cannot state the invariant. Use the
-   checked logistic `VExpr`/`CExpr` AST from #574 as an end-to-end case.
+2. **Indexed data:** extend the shipped one-constructor Nat-indexed slice to
+   multiple constructors and typed payloads, retaining checks for every
+   index the host representation cannot state. Use the checked logistic
+   `VExpr`/`CExpr` AST from #574 as the end-to-end goal.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked
    definition, strict compilation must either emit the direct backend or
@@ -125,9 +128,9 @@ backend can lower the checked body under its declared type parameters and the
 boundary has no pure length binders. This includes identity projections and
 generic callback application such as `f x`; the callback crosses as a Nim
 closure. Other generic definitions keep call-site specialization when their
-body cannot be lowered parametrically. Indexed families remain outside this
-slice. The indexed-family and parity work remains required before claiming the
-full #581 contract.
+body cannot be lowered parametrically. Complex indexed families remain
+outside the shipped slice; broader indexed-family and parity work remains
+required before claiming the full #581 contract.
 
 The embedded regression `tests/test_codegen_generic_apply.nim` checks this
 capability separately from the public wrapper: it asserts the generated

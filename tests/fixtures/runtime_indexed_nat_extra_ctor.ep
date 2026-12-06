@@ -1,0 +1,5 @@
+import "../../lib/nat.ep"
+
+data(IndexCellExtra, Nat -> Univ) where
+| cellAtExtra (n : Nat) : IndexCellExtra n
+| cellAtExtra2 (n : Nat) : IndexCellExtra n

@@ -1,0 +1,4 @@
+import "../../lib/nat.ep"
+
+data(IndexCell, Nat -> Univ) where
+| cellAt (n : Nat) : IndexCell n
