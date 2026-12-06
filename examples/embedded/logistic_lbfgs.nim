@@ -53,11 +53,7 @@ proc hostLogisticGrad*(a: FMat, b, w: FVec): FVec =
     for j, x in row: result[j] += x * s
 
 proc hostDataToVector(values: FVec): FVec = values
-proc hostSubtractVectors(left, right: FVec): FVec =
-  if left.len != right.len:
-    raise newException(ValueError, "checked residual vector length mismatch")
-  result = newSeq[float](left.len)
-  for i in 0 ..< left.len: result[i] = left[i] - right[i]
+proc hostSubtractScalars(left, right: float): float = left - right
 proc hostEvalMatVec(matrix: FMat, vector: FVec): FVec =
   if matrix.len == 0:
     raise newException(ValueError, "checked matrix must have at least one row")
@@ -77,6 +73,8 @@ eponymBlock:
   postulate(EvalEnv, Univ)
   postulate(Int, Univ)
   postulate(Float, Univ)
+  postulate(floatSub, Pi(Float, Float -> Float))
+  postulate(floatSub, Pi(Float, Float -> Float))
   postulate(Mat, Nat -> Nat -> Univ)
   postulate(VectorData, Nat -> Univ)
 
@@ -120,18 +118,20 @@ eponymBlock:
   runtimeCExprLogSum(CExpr, VExpr)
 
   postulate(dataToVector, Pi(n: Nat, VectorData[n] -> Vec[Float, n]))
-  postulate(subVectors, Pi(n: Nat,
-    Vec[Float, n] -> Vec[Float, n] -> Vec[Float, n]))
   postulate(evalMatVec, Pi(m: Nat, n: Nat,
     Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))
   postulate(lookupVar, Pi(n: Nat, EvalEnv -> Vec[Float, n]))
   postulate(softplusSum, Pi(n: Nat, Vec[Float, n] -> Float))
   runtimeType(EvalEnv, FVec)
   bindPostulate(dataToVector, hostDataToVector, VectorData, Vec)
-  bindPostulate(subVectors, hostSubtractVectors, Vec, Vec, Vec)
+  bindPostulate(floatSub, hostSubtractScalars, Float, Float, Float)
   bindPostulate(evalMatVec, hostEvalMatVec, Mat, Vec, Vec)
   bindPostulate(lookupVar, hostLookupVar, EvalEnv, Vec)
   bindPostulate(softplusSum, hostSoftplusSum, Vec, Float)
+
+  proc subVectors(n: Nat, left, right: Vec[Float, n]): Vec[Float, n] =
+    vzipWith[Float, Float, Float, n](lam(x: Float) => lam(y: Float) =>
+      floatSub(x, y), left, right)
 
   postulate(logisticLoss, Pi(m: Nat, n: Nat, Mat[m, n] -> VectorData[m] ->
     Vec[Float, n] -> Float))
@@ -172,6 +172,9 @@ type LbfgsResult*[V] = object
 # `w` crosses as a real Vec (seq[float]) and the entry check validates
 # its length against `n`.
 proc mapWeights*(n: int, w: FVec): FVec = wIdMap(n, w)
+
+proc checkedSubtractVectors*(n: int, left, right: FVec): FVec =
+  subVectors(n, left, right)
 
 proc dot[V](a, b: V): float =
   for i in 0 ..< a.len: result += a[i] * b[i]
