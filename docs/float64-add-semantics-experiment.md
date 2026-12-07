@@ -55,6 +55,10 @@ nim c -r --hints:off --path:src --path:src/eponym \
   tests/test_float64_add_semantics.nim
 ```
 
+The fixture calls `requireCompiled()` so the arithmetic must cross the typed
+generated-code boundary; it cannot silently pass through the Value
+interpreter.
+
 The optional SMT differential harness needs Python 3.10+ and Z3. It is not an
 Eponym runtime or CI dependency:
 
@@ -78,8 +82,8 @@ On 2026-12-07, using Nim 2.4.0, GCC 14.2.0, and Z3 5.5.0 on Linux x86_64:
 - One observed witness was `a=b03bffffffffff0d`, `b=2d9771929ce4142d`;
   expected addition was `b03bfffffffff931` and subtraction produced
   `b03c0000000004e9`.
-- The checked Nim fixture compiled in about 5.5 seconds. The probe process for
-  12 cases took about 1.0 ms; the Z3 counterexample query took about 0.11 s.
+- The checked Nim fixture compiled in about 4.8 seconds. The probe process for
+  12 cases took about 3.5 ms; the Z3 counterexample query took about 0.12 s.
 
 These timings describe one local run, not a general performance guarantee.
 The remaining trusted step is the Nim/C compiler and target implementation of

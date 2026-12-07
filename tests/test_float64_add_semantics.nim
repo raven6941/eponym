@@ -21,6 +21,7 @@ eponymBlock:
   proc checkedAddFloat(left, right: Float): Float = addFloat(left, right)
   proc checkedWrongAddFloat(left, right: Float): Float =
     wrongAddFloat(left, right)
+  requireCompiled()
 
 proc fromBits(bits: uint64): float64 {.inline.} = cast[float64](bits)
 proc toBits(value: float64): uint64 {.inline.} = cast[uint64](value)
