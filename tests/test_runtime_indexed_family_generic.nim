@@ -4,7 +4,32 @@ import fixtures/runtime_indexed_family_host
 import eponym_embed
 
 when defined(eponymRuntimeBridgeTests):
+  import eponym_init
+  import std/os
   import runtime_indexed_family_codec
+  let codecGlobals = getGlobalsDir(parentDir(currentSourcePath()),
+    "import \"fixtures/runtime_indexed_family_generic.ep\"")
+  let expectedGenericIndexed2 = callRuntimeValue(
+    runtimeGlobalValue(codecGlobals, "GenericIndexed"),
+    @[natToValue(2, codecGlobals)])
+  proc rejectsWrongIndexedValue(value: RuntimeValue): bool =
+    try:
+      validateRuntimeValueAgainstType(value, expectedGenericIndexed2,
+        codecGlobals)
+    except ValueError:
+      return true
+    false
+  let rawWrongIndex = callRuntimeValue(
+    runtimeGlobalValue(codecGlobals, "genericScalar"), @[
+      natToValue(1, codecGlobals),
+      toHostValueWithType(8.0, runtimeGlobalValue(codecGlobals, "Float"))])
+  let rawWrongTag = runtimeGlobalValue(codecGlobals, "genericEmpty")
+  let rawWrongSpine = callRuntimeValue(
+    runtimeGlobalValue(codecGlobals, "genericScalar"),
+    @[natToValue(2, codecGlobals)])
+  doAssert rejectsWrongIndexedValue(rawWrongIndex)
+  doAssert rejectsWrongIndexedValue(rawWrongTag)
+  doAssert rejectsWrongIndexedValue(rawWrongSpine)
 
 let empty = makeEmpty()
 doAssert runtimeIndexedFamilyConstructor(empty) == 0
