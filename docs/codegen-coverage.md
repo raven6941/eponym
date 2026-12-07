@@ -192,15 +192,15 @@ distinct cases:
   array on the common typed node, so independently compiled producer and
   consumer blocks derive the same Nim type without `Value` payloads. Generated
   constructors reject mismatched Vec lengths and recursive child indices.
-  The current typed-wrapper guard checks the expected dynamic index,
-  tag/layout agreement, and indices of present children, but it is partial: it
-  does not verify fixed-index/tag compatibility or exact recursive child
-  arity, and it does not recheck Vec lengths after host mutation. #708 must
-  complete this boundary before arbitrary host-supplied or mutated values can
-  be trusted by checked code.
+  Descriptor-driven wrapper validation checks expected and fixed indices,
+  tag/layout agreement, exact child arity, child family/index, and Vec lengths
+  recursively, including after host mutation. Explicit Value encode/decode
+  boundaries use the same recursive validator; Value is only the transient
+  boundary representation, while typed nodes retain their structural payload
+  layout and fixed-size child array.
   Unsupported result-index or payload shapes fail during macro expansion with
   the constructor identified in the diagnostic. This path currently lowers
-  constructors only: it does not supply generic Value codecs or generic
+  constructors and Value codecs for this same-index shape, but not generic
   indexed eliminators; the existing VExpr/CExpr mappings keep their current
   representation until their migration work.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three

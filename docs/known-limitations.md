@@ -268,16 +268,15 @@ nullary literal-index constructors and constructors with a first Nat index,
 scalar or opaque mapped payloads, `Vec A n` payloads, and same-index
 recursive fields. Constructor tags follow declaration order. Payloads use a
 structural nested `RuntimeEither` sum-of-products; recursive children use a
-fixed-size array on the common node. Generated constructors check Vec lengths
-and recursive child indices. The current typed-wrapper guard checks the
-expected dynamic index, tag/layout agreement, and indices of present children.
-It does not check fixed-index/tag compatibility, exact recursive child arity,
-or Vec length after host mutation. The initializer is exported, so arbitrary
-host-supplied or mutated values must not be trusted by checked code until
-#708 provides complete validation. Unsupported payload or index forms fail
-closed with the constructor named in the diagnostic. This initial path lowers
-constructors only; it does not yet provide Value codecs or generic indexed
-eliminators.
+fixed-size array on the common node. Generated constructors and typed wrappers
+validate indices, fixed constructor indices, tag/layout agreement, exact
+child arity, child family/index, and Vec lengths recursively. Explicit Value
+encode/decode boundaries use that same validator while keeping typed node
+storage internally. The initializer remains exported, so arbitrary host
+construction is possible, but wrappers and codecs validate before checked
+consumption. Unsupported payload or index forms fail closed with the
+constructor named in the diagnostic. Generic indexed eliminators are not
+included.
 `runtimeCExpr(CExpr,VExpr)` supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf,
 an optional recursive `cAdd(CExpr,CExpr):CExpr` node, an optional scalar
 `cConst(Float):CExpr` leaf, and an optional mixed

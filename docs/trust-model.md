@@ -334,21 +334,21 @@ The static family key uses the normalized defining Eponym source path and
 family name; it is a same-source compilation identity, not a portable
 serialization format.
 
-`runtimeIndexedFamily(F)` is the initial declaration-derived constructor
+`runtimeIndexedFamily(F)` is the declaration-derived constructor
 representation. The checked declaration determines declaration-order tags,
-field layouts, and the one retained Nat index. Generated constructor code
-checks Vec payload lengths and same-index recursive children before creating
-the typed node. The current wrapper guard checks the expected dynamic index,
-tag/layout agreement, and indices of present children. It does not validate
-fixed-index/tag compatibility, exact recursive child arity, or Vec length
-after host mutation. The initializer is exported, so arbitrary host-supplied
-or mutated values are not yet safe for checked consumption; #708 must complete
-these checks. The fixed child array has capacity equal to the largest
-recursive arity in the family; unused slots remain nil. Scalar and opaque
-payload types rely on their `runtimeType` mappings as trusted Nim/Eponym
-correspondence assertions. This constructor-only slice does not yet provide a
-Value codec or a generic eliminator; direct calls to the exported initializer
-are not a checked boundary, so callers should use generated constructors.
+field layouts, and the one retained Nat index. Generated constructors and
+typed wrappers use descriptor-driven validation for expected indices, fixed
+constructor indices, tag/layout agreement, exact recursive child arity, child
+family/index, and every declared Vec payload length. The same recursive
+validator runs at explicit Value encode/decode boundaries, so nested nodes and
+a Vec mutated after construction are checked before checked execution. The
+family codec is a boundary adapter; internal nodes keep typed fields and a
+fixed-size child array. The initializer is exported, so arbitrary host
+construction remains possible; every path into checked evaluation must pass
+through a generated wrapper or codec. Unused child slots remain nil. Scalar
+and opaque payload types rely on their `runtimeType` mappings as trusted
+Nim/Eponym correspondence assertions. This same-index slice does not provide
+a generic eliminator.
 
 The runtime units example uses this rule for a nominal indexed family
 `Qty : Vec Int 3 -> Univ`, mapped to `float64` for every dimension. Eponym

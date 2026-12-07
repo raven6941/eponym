@@ -9,7 +9,6 @@ eponymBlock:
   runtimeVector(Vec)
   runtimeType(HostTokenType, HostToken)
   runtimeIndexedFamily(GenericIndexed)
-  requireCompiled()
 
   proc passThrough(n: Nat, value: GenericIndexed[n]): GenericIndexed[n] =
     value

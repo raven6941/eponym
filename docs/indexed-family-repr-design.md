@@ -1,20 +1,20 @@
 # First representation for transparent indexed data
 
-**Status: implemented narrow slices for issue #581 and the constructor-only
-generic slice from #707.** `runtimeIndexedFamily(F)` derives a tagged host
+**Status: implemented narrow slices for issue #581 and the same-index generic
+slice from #707/#708.** `runtimeIndexedFamily(F)` derives a tagged host
 representation from checked family and constructor declarations. It supports
 nullary literal-index constructors and first-Nat-index constructors with
 scalar or opaque mapped fields, `Vec A n` payloads, and same-index recursive
 fields. Payload products use a declaration-ordered nested `RuntimeEither`;
 recursive children occupy a fixed-size array on the common typed node, which
 avoids per-node child-sequence allocation and preserves cross-module type
-identity. Generated constructors check Vec lengths and child indices. The
-current wrapper guard checks the expected dynamic index, tag/layout agreement,
-and indices of present recursive children. It does not verify fixed-index/tag
-compatibility, exact child arity, or Vec lengths after a host mutation. Since
-the initializer is exported, do not trust arbitrary host-supplied or mutated
-values at checked boundaries until #708 adds complete validation. This slice
-does not add Value codecs or generic eliminators.
+identity. Descriptor-driven guards validate fixed indices, tag/layout
+agreement, exact child arity, child family/index, and Vec lengths recursively.
+Explicit Value codecs use those checks at the boundary while preserving typed
+node storage internally. The exported initializer can still construct
+arbitrary values; checked wrappers and codecs validate before consumption.
+This slice does not add generic eliminators or per-field index-changing
+relations.
 
 `runtimeIndexedNat(F)`
 supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`

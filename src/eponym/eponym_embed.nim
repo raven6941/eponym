@@ -53,9 +53,11 @@ type
     runtimeIndexedFamilyConstructorNames*: seq[string]
     runtimeIndexedFamilyArgumentCounts*: seq[int]
     runtimeIndexedFamilyIndexArgumentPositions*: seq[int]
+    runtimeIndexedFamilyIndexBinderNames*: seq[string]
     runtimeIndexedFamilyFixedIndices*: seq[int]
     runtimeIndexedFamilyPayloadArgumentPositions*: seq[seq[int]]
     runtimeIndexedFamilyPayloadTypes*: seq[seq[NimNode]]
+    runtimeIndexedFamilyPayloadEponymTypes*: seq[seq[NimNode]]
     runtimeIndexedFamilyRecursiveArgumentPositions*: seq[seq[int]]
     runtimeIndexedFamilyVectorPayloadArguments*: seq[seq[int]]
     runtimeIndexedFamilyMaxChildren*: int
@@ -1280,6 +1282,7 @@ type
     ## Family-neutral direct representation. Constructor payloads use a
     ## structural nested sum-of-products `Layout`; recursive same-index
     ## children occupy a fixed-size array and retain their own indices.
+    familyIdentity: string
     constructor: int
     index: int
     payload: Layout
@@ -1294,7 +1297,8 @@ proc initRuntimeIndexedFamily*[familyKey: static[string], Layout;
     raise newException(ValueError,
       "invalid generated indexed-family constructor or index")
   result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
-    constructor: constructor, index: index, payload: payload)
+    familyIdentity: familyKey, constructor: constructor, index: index,
+    payload: payload)
   for i, child in children:
     if child.isNil or child.index != index:
       raise newException(ValueError,
@@ -1339,20 +1343,91 @@ proc runtimeIndexedFamilyLayoutTag[Layout](payload: Layout): int =
   else:
     0
 
-proc validateRuntimeIndexedFamilyValue*[familyKey: static[string], Layout;
-    maxChildren: static[int]](
+proc validateRuntimeIndexedFamilyValueShallow*[familyKey: static[string],
+    Layout; maxChildren: static[int]](
     value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
-    expectedIndex: int) =
-  ## A host boundary check for the index, declaration-derived tag, and every
-  ## same-index recursive child. Payload field lengths are checked by the
-  ## generated constructor; the node keeps its payload private.
-  if value.isNil or expectedIndex < 0 or value.index != expectedIndex or
+    expectedIndex: int, fixedIndices, childCounts: openArray[int]) =
+  ## Check one node against the descriptor emitted for its checked family.
+  ## The family key is stored in the node so a value forged by `cast` from a
+  ## different family cannot pass merely because both families use the same
+  ## structural Layout.
+  if value.isNil or value.familyIdentity != familyKey:
+    raise newException(ValueError,
+      "runtime indexed-family value belongs to a different family")
+  if expectedIndex < 0 or value.index != expectedIndex or
+      value.constructor < 0 or value.constructor >= fixedIndices.len or
+      fixedIndices.len != childCounts.len or
       value.constructor != runtimeIndexedFamilyLayoutTag(value.payload):
     raise newException(ValueError,
       "runtime indexed-family value has the wrong tag or index")
+  let fixedIndex = fixedIndices[value.constructor]
+  if fixedIndex >= 0 and (value.index != fixedIndex or
+      expectedIndex != fixedIndex):
+    raise newException(ValueError,
+      "runtime indexed-family fixed constructor has the wrong index")
+  let requiredChildren = childCounts[value.constructor]
+  if requiredChildren < 0 or requiredChildren > maxChildren:
+    raise newException(ValueError,
+      "runtime indexed-family descriptor has an invalid child count")
+  for i, child in value.children:
+    if i < requiredChildren:
+      if child.isNil:
+        raise newException(ValueError,
+          "runtime indexed-family constructor is missing a recursive child")
+      if child.familyIdentity != familyKey or child.index != value.index:
+        raise newException(ValueError,
+          "runtime indexed-family recursive child has the wrong family or index")
+    elif not child.isNil:
+      raise newException(ValueError,
+        "runtime indexed-family constructor has an extra recursive child")
+
+proc validateRuntimeIndexedFamilyValue*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+    expectedIndex: int, fixedIndices, childCounts: openArray[int]) =
+  ## Check a complete same-index tree. The generated wrapper additionally
+  ## checks descriptor-declared Vec payload lengths at every recursive node.
+  validateRuntimeIndexedFamilyValueShallow(value, expectedIndex,
+    fixedIndices, childCounts)
   for child in value.children:
     if not child.isNil:
-      validateRuntimeIndexedFamilyValue(child, expectedIndex)
+      validateRuntimeIndexedFamilyValue(child, expectedIndex,
+        fixedIndices, childCounts)
+
+proc runtimeValueSpineIsApplication*(value: Value, position: int): bool =
+  whnfSpineKind(value, position) == eApp
+
+when defined(eponymRuntimeBridgeTests):
+  proc testSetRuntimeIndexedFamilyPayload*[familyKey: static[string], Layout;
+      maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      payload: Layout) =
+    value.payload = payload
+
+  proc testSetRuntimeIndexedFamilyConstructor*[familyKey: static[string], Layout;
+      maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      constructor: int) =
+    value.constructor = constructor
+
+  proc testSetRuntimeIndexedFamilyChild*[familyKey: static[string], Layout;
+      maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      position: int, child: RuntimeIndexedFamily[familyKey, Layout,
+        maxChildren]) =
+    value.children[position] = child
+
+  proc testClearRuntimeIndexedFamilyChild*[familyKey: static[string], Layout;
+      maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      position: int) =
+    value.children[position] = nil
+
+  proc testSetRuntimeIndexedFamilyIdentity*[familyKey: static[string], Layout;
+      maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      identity: string) =
+    value.familyIdentity = identity
 
 type RuntimeIndexedNatVariant*[familyKey: static[string]] = object
   ## A transparent two-constructor indexed family value. Callers cannot
