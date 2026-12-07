@@ -1530,6 +1530,7 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
 
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[]): ReprType
+proc sameReprType(a, b: ReprType): bool
 
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
@@ -1655,9 +1656,12 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
     if t.qty == q0:
       raise newException(CgUnsupported,
         "quantity-0 function domain has no host representation")
-    # Phase 2 can represent this one dependent closure shape because each
+    # Phase 2 can represent this dependent vector closure shape because each
     # generated direct-repr procedure wraps it with a validating adapter.
-    # Keep the exception exact; ordinary function codomains remain fail-closed.
+    # Keep the exception exact: the callback's index must flow directly from
+    # the Nat binder to matching Vec input/output lengths, and elements must
+    # have the same direct scalar representation. Ordinary dependent
+    # function codomains remain fail-closed.
     if t.qty != q0 and not t.dom.isNil and t.dom.kind == tR and
         t.dom.refId in ctx.refs and ctx.refs[t.dom.refId].name == "Nat" and
         not t.scope.bdy.isNil and t.scope.bdy.kind == tPi and
@@ -1683,13 +1687,13 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
           ctx.reps[inputHead.refId].isRuntimeVector and
           inputArgs[0].kind == tR and outputArgs[0].kind == tR and
           inputArgs[0].refId == outputArgs[0].refId and
-          inputArgs[0].refId in ctx.refs and
-          ctx.refs[inputArgs[0].refId].name == "Int":
+          inputArgs[0].refId in ctx.refs:
         let domRt = ctx.reprTypeOf(inner.dom, typeVars = typeVars)
         let codRt = ctx.reprTypeOf(inner.scope.bdy, typeVars = typeVars)
         if domRt.kind == repSeq and domRt.isVector and
             codRt.kind == repSeq and codRt.isVector and
-            domRt.elem[].kind == repInt and codRt.elem[].kind == repInt:
+            domRt.elem[].kind in {repInt, repOpaque} and
+            sameReprType(domRt.elem[], codRt.elem[]):
           let natRt = ctx.reprTypeOf(t.dom, typeVars = typeVars)
           return ReprType(kind: repFunc, checkedDependentVecCallback: true,
             funcDom: boxRepr(natRt),
@@ -5405,7 +5409,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         let ysSym = genSym(nskLet, "cgCallbackYs")
         let checkedSym = genSym(nskLet, "cgCheckedCallback")
         let intType = ident"int"
-        let vectorType = newTree(nnkBracketExpr, ident"seq", ident"int")
+        let vectorType = nimReprType(rt.funcCod[].funcDom[])
         let callbackBody = newStmtList(
           newTree(nnkIfStmt,
             newTree(nnkElifBranch,
