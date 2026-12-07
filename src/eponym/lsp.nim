@@ -3195,6 +3195,24 @@ proc rememberCommittedState(server: var LspServer, uri, stateId: string) =
       return
   server.committedShedStates.add((uri, stateId))
 
+proc commitSourceReceipt(uri, stateId, document: string,
+                        generatedSources: Table[string, string]): JsonNode =
+  ## A content receipt makes the exact committed source set inspectable by
+  ## external tools. It is deliberately not a refinement-verifier result.
+  var digests = newJArray()
+  digests.add(%*{"role": "document", "uri": uri,
+    "sha256": sha256Hex(document)})
+  var blockIds = toSeq(generatedSources.keys)
+  blockIds.sort(system.cmp[string])
+  for blockId in blockIds:
+    digests.add(%*{"role": "generated-eponym-source", "blockId": blockId,
+      "sha256": sha256Hex(generatedSources[blockId])})
+  %*{"schema": "eponym.checked-state-receipt/v1",
+    "stateId": stateId,
+    "sourceDigests": digests,
+    "assurance": "server-checked-state-only",
+    "strictArtifactVerified": false}
+
 proc commitShedState(server: var LspServer, uri, stateId: string,
                      nodeParams: JsonNode):
     tuple[ok: bool, why: string, result: JsonNode] =
@@ -3237,7 +3255,9 @@ proc commitShedState(server: var LspServer, uri, stateId: string,
 
   server.rememberCommittedState(uri, stateId)
   (true, "", %*{"committed": true, "stateId": stateId,
-    "documentText": state.document})
+    "documentText": state.document,
+    "receipt": commitSourceReceipt(uri, stateId, state.document,
+      state.generatedSources)})
 
 proc queryShedStateActions(server: var LspServer, uri, stateId, goalId: string,
                            nodeParams: JsonNode):
