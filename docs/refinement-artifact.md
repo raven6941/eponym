@@ -177,13 +177,16 @@ nim c -r --path:src --path:src/eponym --path:tools \
 ```
 
 The JSON result includes artifact, policy, spec, and source hashes; the actual
-reachable assumptions; and the verifier commit and source hashes. Consumers
-must trust the reported Eponym checker/kernel and the caller-pinned policy.
-The verifier establishes the checked `.ep` theorem relative to that trust
-base. It does not verify Nim wrappers, host adapters, or a connection from
-the mathematical specification to host runtime semantics; those remain
-separate trust evidence as described in `docs/spec-validation.md` and
-`docs/trust-model.md`.
+reachable assumptions; and the verifier commit and source hashes. Its stable
+`acceptanceScope` object separates the result established by the checker from
+remaining trust claims: `proof` is verified relative to the pinned policy,
+while `specificationFidelity` is assumed, and `nimCodegen`, `hostAdapters`,
+and `runtimeBehavior` are not verified or established. Consumers must trust
+the reported Eponym checker/kernel and the caller-pinned policy. The verifier
+establishes the checked `.ep` theorem relative to that trust base. It does not
+verify Nim wrappers or host adapters, or connect the mathematical
+specification to host runtime semantics; those remain separate trust
+evidence as described in `docs/spec-validation.md` and `docs/trust-model.md`.
 
 ### Independent consumer run (#592, #662)
 

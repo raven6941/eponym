@@ -637,7 +637,14 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
       },
       "sourceHashes": hashes,
       "assumptions": assumptions,
-      "runtimeSemantics": "not-verified; host adapters remain a separate trust boundary"
+      "runtimeSemantics": "not-verified; host adapters remain a separate trust boundary",
+      "acceptanceScope": {
+        "proof": "verified-relative-to-pinned-policy",
+        "specificationFidelity": "assumed",
+        "nimCodegen": "not-verified",
+        "hostAdapters": "not-verified",
+        "runtimeBehavior": "not-established"
+      }
     }
     VerifyResult(ok: true, message: "verified", report: report)
   except CatchableError as e:
