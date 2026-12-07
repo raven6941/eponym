@@ -258,8 +258,10 @@ index-independent mapped atomic result, `VectorData[index]`, or `Vec A index`,
 with matching syntactic methods. Dependent vector results are checked at each
 fold node. Other indexed results remain unsupported. The
 `vMatVec` child is folded at its stored input index; node validation checks
-the output/input indices and matrix dimensions first. Other constructors
-remain unsupported.
+the output/input indices and matrix dimensions first. The boundary fully
+validates the host tree, then the generated fold uses local node checks while
+visiting it so it does not recursively recheck every descendant at each fold
+step. Other constructors remain unsupported.
 `runtimeCExpr(CExpr,VExpr)` supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf
 and an optional recursive `cAdd(CExpr,CExpr):CExpr` node, using the recursive
 VExpr host type. Direct construction, checked Value conversion, and its

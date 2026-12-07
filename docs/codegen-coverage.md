@@ -122,7 +122,9 @@ distinct cases:
   `vMatVec`, the recursive child is folded at the stored input index, while
   node validation checks the output index, input index, and matrix dimensions
   before dispatch. Other constructors, indexed results, and method shapes
-  remain unsupported.
+  remain unsupported. The typed boundary fully validates the host tree; the
+  generated recursive fold then checks each node shallowly as it visits it,
+  rather than rescanning every descendant at every fold step.
 - **Unindexed expression wrapper:** `runtimeCExpr(CExpr,VExpr)` accepts
   `vLogSum(n:Nat, VExpr[n]):CExpr` and optionally one recursive binary
   `cAdd(CExpr,CExpr):CExpr`, and requires the typed recursive VExpr mapping.

@@ -1500,7 +1500,7 @@ proc runtimeIndexedNatRecursiveRight*[key: static[string]](
   if value.isNil: raiseInvalidRuntimeIndexedNat()
   value.right
 
-proc validateRuntimeIndexedNatValue*[key: static[string]](
+proc validateRuntimeIndexedNatValueShallow*[key: static[string]](
     value: RuntimeIndexedNatRecursiveVariant[key], expectedIndex: int) =
   if value.isNil or expectedIndex < 0 or value.index != expectedIndex:
     raise newException(ValueError,
@@ -1518,19 +1518,31 @@ proc validateRuntimeIndexedNatValue*[key: static[string]](
         "runtime indexed Nat VectorData length does not match its index")
   of 2: # recursive binary node
     if value.inputIndex != -1 or value.matrix.len != 0 or
-        value.payload.len != 0 or value.left.isNil or value.right.isNil:
+        value.payload.len != 0 or value.left.isNil or value.right.isNil or
+        value.left.index != expectedIndex or
+        value.right.index != expectedIndex:
       raiseInvalidRuntimeIndexedNat()
-    validateRuntimeIndexedNatValue(value.left, expectedIndex)
-    validateRuntimeIndexedNatValue(value.right, expectedIndex)
   of 3: # matrix-vector node, output index is m and child index is n
     if value.inputIndex < 0 or value.payload.len != 0 or value.left.isNil or
-        not value.right.isNil:
+        not value.right.isNil or value.left.index != value.inputIndex:
       raiseInvalidRuntimeIndexedNat()
     validateRuntimeMatrixDimensions(value.matrix, expectedIndex,
       value.inputIndex)
-    validateRuntimeIndexedNatValue(value.left, value.inputIndex)
   else:
     raiseInvalidRuntimeIndexedNat()
+
+proc validateRuntimeIndexedNatValue*[key: static[string]](
+    value: RuntimeIndexedNatRecursiveVariant[key], expectedIndex: int) =
+  ## Validate the complete host value at an external boundary.
+  validateRuntimeIndexedNatValueShallow(value, expectedIndex)
+  case value.constructor
+  of 2:
+    validateRuntimeIndexedNatValue(value.left, expectedIndex)
+    validateRuntimeIndexedNatValue(value.right, expectedIndex)
+  of 3:
+    validateRuntimeIndexedNatValue(value.left, value.inputIndex)
+  else:
+    discard
 
 type RuntimeIndexedNatRecursiveShape* = object
   constructorNames*: seq[string]
