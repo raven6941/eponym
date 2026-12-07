@@ -84,4 +84,42 @@ except ValueError as error:
     "runtime callback Vec output length does not match n"
 doAssert badFloatOutputRejected
 
-echo "test_codegen_dependent_callback: same-index Int and Float checks passed"
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/vec.ep"
+  postulate(Int, Univ)
+  postulate(Float, Univ)
+  runtimeType(Nat, int)
+  runtimeType(Int, int)
+  runtimeType(Float, float)
+  runtimeVector(Vec)
+  proc applyIntToFloatCallback(
+      callback: Pi(n: Nat, Pi(xs: Vec[Int, n], Vec[Float, n])),
+      n: Nat, xs: Vec[Int, n]): Vec[Float, n] = callback n xs
+  requireCompiled()
+
+let widen: proc(n: int, xs: seq[int]): seq[float] {.closure.} =
+  proc(n: int, xs: seq[int]): seq[float] = xs.mapIt(float(it) + 0.5)
+let wrongMappedLength: proc(n: int, xs: seq[int]): seq[float] {.closure.} =
+  proc(n: int, xs: seq[int]): seq[float] = @[]
+
+doAssert applyIntToFloatCallback(widen, 0, @[]) == @[]
+doAssert applyIntToFloatCallback(widen, 3, @[2, -1, 8]) == @[2.5, -0.5, 8.5]
+
+var badMappedInputRejected = false
+try:
+  discard applyIntToFloatCallback(widen, 3, @[2, -1])
+except ValueError as error:
+  badMappedInputRejected = error.msg ==
+    "repr Vec length mismatch: expected 3, got 2"
+doAssert badMappedInputRejected
+
+var badMappedOutputRejected = false
+try:
+  discard applyIntToFloatCallback(wrongMappedLength, 3, @[1, 2, 3])
+except ValueError as error:
+  badMappedOutputRejected = error.msg ==
+    "runtime callback Vec output length does not match n"
+doAssert badMappedOutputRejected
+
+echo "test_codegen_dependent_callback: same- and mixed-scalar checks passed"

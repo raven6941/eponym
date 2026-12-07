@@ -202,13 +202,14 @@ array type, with no sequence/array conversion. Identity projections and
 generic callback application such as `f x` are also supported; callbacks
 cross as Nim closures when their argument and result types have direct
 representations. A dependent callback of shape
-`Pi(n: Nat, Pi(xs: Vec[A,n], Vec[A,n]))` crosses as a flattened
-`proc(n: int, xs: seq[T]): seq[T] {.closure.}` when `A` has a direct scalar
-representation `T` (currently primitive `Int` or an explicit opaque mapping
-such as `Float`). Each generated direct-repr procedure checks the callback's
-Nat and both Vec lengths on every invocation. These checks enforce only the
-runtime shape; Nim callback semantics and purity remain trusted. Other
-dependent callback shapes remain unsupported. Definitions explicitly
+`Pi(n: Nat, Pi(xs: Vec[A,n], Vec[B,n]))` crosses as a flattened
+`proc(n: int, xs: seq[T]): seq[U] {.closure.}` when `A` and `B` each have a
+direct scalar representation (`Int` or an explicit opaque mapping such as
+`Float`). The input and output element representations may differ. Each
+generated direct-repr procedure checks the callback's Nat and both Vec
+lengths on every invocation. These checks enforce only the runtime shape;
+Nim callback semantics and purity remain trusted. Other dependent callback
+shapes remain unsupported. Definitions explicitly
 requested with `runtimeValue(name)` keep their typed wrapper on the existing
 Value-backed, sequence-based path.
 Other generic definitions keep call-site specialization

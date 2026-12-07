@@ -1659,9 +1659,10 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
     # Phase 2 can represent this dependent vector closure shape because each
     # generated direct-repr procedure wraps it with a validating adapter.
     # Keep the exception exact: the callback's index must flow directly from
-    # the Nat binder to matching Vec input/output lengths, and elements must
-    # have the same direct scalar representation. Ordinary dependent
-    # function codomains remain fail-closed.
+    # the Nat binder to matching Vec input/output lengths, and both element
+    # types must have direct scalar representations. They may differ, since
+    # the host callback type carries separate input and result sequences.
+    # Ordinary dependent function codomains remain fail-closed.
     if t.qty != q0 and not t.dom.isNil and t.dom.kind == tR and
         t.dom.refId in ctx.refs and ctx.refs[t.dom.refId].name == "Nat" and
         not t.scope.bdy.isNil and t.scope.bdy.kind == tPi and
@@ -1686,14 +1687,14 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
           inputHead.refId in ctx.reps and
           ctx.reps[inputHead.refId].isRuntimeVector and
           inputArgs[0].kind == tR and outputArgs[0].kind == tR and
-          inputArgs[0].refId == outputArgs[0].refId and
-          inputArgs[0].refId in ctx.refs:
+          inputArgs[0].refId in ctx.refs and
+          outputArgs[0].refId in ctx.refs:
         let domRt = ctx.reprTypeOf(inner.dom, typeVars = typeVars)
         let codRt = ctx.reprTypeOf(inner.scope.bdy, typeVars = typeVars)
         if domRt.kind == repSeq and domRt.isVector and
             codRt.kind == repSeq and codRt.isVector and
             domRt.elem[].kind in {repInt, repOpaque} and
-            sameReprType(domRt.elem[], codRt.elem[]):
+            codRt.elem[].kind in {repInt, repOpaque}:
           let natRt = ctx.reprTypeOf(t.dom, typeVars = typeVars)
           return ReprType(kind: repFunc, checkedDependentVecCallback: true,
             funcDom: boxRepr(natRt),
@@ -5409,7 +5410,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         let ysSym = genSym(nskLet, "cgCallbackYs")
         let checkedSym = genSym(nskLet, "cgCheckedCallback")
         let intType = ident"int"
-        let vectorType = nimReprType(rt.funcCod[].funcDom[])
+        let inputVectorType = nimReprType(rt.funcCod[].funcDom[])
+        let outputVectorType = nimReprType(rt.funcCod[].funcCod[])
         let callbackBody = newStmtList(
           newTree(nnkIfStmt,
             newTree(nnkElifBranch,
@@ -5434,9 +5436,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                   newLit("runtime callback Vec output length does not match n")))))),
           newTree(nnkReturnStmt, ysSym))
         let checkedProc = newProc(
-          params = @[copyNimTree(vectorType),
+          params = @[copyNimTree(outputVectorType),
             newIdentDefs(nSym, intType, newEmptyNode()),
-            newIdentDefs(xsSym, copyNimTree(vectorType), newEmptyNode())],
+            newIdentDefs(xsSym, copyNimTree(inputVectorType), newEmptyNode())],
           pragmas = newTree(nnkPragma, ident"closure"),
           body = callbackBody)
         callbackAdapters.add(newLetStmt(checkedSym, checkedProc))
