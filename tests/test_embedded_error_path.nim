@@ -283,7 +283,7 @@ if not checkFixture(
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_cexpr_logsum_extra.nim",
-    "requires exactly one CExpr constructor"):
+    "runtimeCExpr constructors must be vLogSum"):
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_q0_unmapped_proof_live.nim",

@@ -260,13 +260,14 @@ fold node. Other indexed results remain unsupported. The
 `vMatVec` child is folded at its stored input index; node validation checks
 the output/input indices and matrix dimensions first. Other constructors
 remain unsupported.
-`runtimeCExprLogSum(CExpr,VExpr)` adds one narrow outer node,
-`vLogSum(n:Nat,VExpr[n]):CExpr`, using the recursive VExpr host type. Direct
-construction, checked Value conversion, and its saturated index-independent
-atomic-result eliminator validate the VExpr index. The logistic residual fold
-returns `Vec Float n`, with each result checked against its index. Variable
-lookup, scalar Float subtraction, matrix-vector multiplication,
-and optimizer behavior remain explicitly trusted Nim operations. Checked
+`runtimeCExpr(CExpr,VExpr)` supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf
+and an optional recursive `cAdd(CExpr,CExpr):CExpr` node, using the recursive
+VExpr host type. Direct construction, checked Value conversion, and its
+saturated index-independent atomic-result fold validate tags, recursive
+children, and VExpr indices. The logistic residual fold returns `Vec Float n`,
+with each result checked against its index. Variable lookup, scalar Float
+subtraction, matrix-vector multiplication, softplus, and optimizer behavior
+remain explicitly trusted Nim operations. Checked
 same-index `vzipWith` now handles the paired vector traversal in generated
 code, checking both sequence lengths before applying its element callback.
 The logistic AST stores data as `Vec Float n`, using the same checked indexed

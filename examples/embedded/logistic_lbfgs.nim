@@ -85,6 +85,7 @@ eponymBlock:
     proc vMinus(n: Nat, e1: VExpr[n], e2: VExpr[n]): VExpr[n]
     proc vMatVec(m: Nat, n: Nat, A: Mat[m, n], e: VExpr[n]): VExpr[m]
   data(CExpr, Univ):
+    proc cAdd(left, right: CExpr): CExpr
     proc vLogSum(n: Nat, e: VExpr[n]): CExpr
   data(VAffine, [n: Nat], VExpr[n] -> Univ):
     proc vafVar(): VAffine[n, vVar[n]()]
@@ -115,7 +116,7 @@ eponymBlock:
   runtimeType(Mat, FMat)
   runtimeVector(Vec)
   runtimeIndexedNatRecursive(VExpr)
-  runtimeCExprLogSum(CExpr, VExpr)
+  runtimeCExpr(CExpr, VExpr)
 
   postulate(evalMatVec, Pi(m: Nat, n: Nat,
     Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))
@@ -158,8 +159,9 @@ eponymBlock:
       lam(i: Nat) => lam(x: Float) => lam(xs: Vec[Float, i]) =>
         lam(ih: Float) => addFloat(softplusAtom(x), ih), n, values)
 
+  proc combineLosses(left, right: CExpr): CExpr = cAdd(left, right)
   proc checkedLogisticLoss(environment: EvalEnv,
-      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(rows: Nat) => lam(ast: VExpr[rows]) => checkedSoftplusSum(rows, evalResidual(rows, environment, ast))) expression
+      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(left: CExpr) => lam(leftValue: Float) => lam(right: CExpr) => lam(rightValue: Float) => addFloat(leftValue, rightValue)) (lam(rows: Nat) => lam(ast: VExpr[rows]) => checkedSoftplusSum(rows, evalResidual(rows, environment, ast))) expression
 
   # Mapping the identity over a vector is the identity; the checked AST uses
   # this same Vec representation for its data constructor.

@@ -14,4 +14,4 @@ eponymBlock:
     proc cConst(): CExpr
   runtimeType(VectorData, FVec)
   runtimeIndexedNatRecursive(VExpr)
-  runtimeCExprLogSum(CExpr, VExpr)
+  runtimeCExpr(CExpr, VExpr)
