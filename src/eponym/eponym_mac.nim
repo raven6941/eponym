@@ -1820,6 +1820,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyMatrixPayloadArguments: seq[seq[int]] = @[]
       var indexedFamilyMatrixPayloadIndices: seq[seq[seq[RuntimeNatIndexExpr]]] = @[]
       var indexedFamilyMaxChildren = 0
+      var indexedFamilyHasIndex = false
       var indexedFamilyLayout: NimNode
       var indexedNatCtorName = ""
       var indexedNatFixedCtorName = ""
@@ -1979,6 +1980,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         var constructorProducts: seq[NimNode] = @[]
         try:
           let shape = runtimeIndexedFamilyShape(checkedGlobals, name)
+          indexedFamilyHasIndex = shape.hasIndex
           indexedFamilyMaxChildren = shape.maxChildren
           var refNames = initTable[int, string]()
           for globalName, entry in checkedGlobals.pairs:
@@ -2125,6 +2127,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         isRuntimeIndexedNat: isIndexedNat or isIndexedNatRecursive,
         isRuntimeIndexedNatRecursive: isIndexedNatRecursive,
         isRuntimeIndexedFamily: isIndexedFamily,
+        runtimeIndexedFamilyHasIndex: indexedFamilyHasIndex,
         runtimeIndexedFamilyConstructorRefIds: indexedFamilyConstructorRefIds,
         runtimeIndexedFamilyConstructorNames: indexedFamilyConstructorNames,
         runtimeIndexedFamilyArgumentCounts: indexedFamilyArgumentCounts,
@@ -2808,8 +2811,14 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         not mapping.isRuntimeIndexedFamily) or mapping.eponymName != $head:
       continue
     let indexAst = runtimeIndexedNatIndexAst(eponymType, mapping.eponymName)
-    if indexAst.isNil: return nil
-    let expected = runtimeNatIndexExpr(indexAst, overrides)
+    if mapping.isRuntimeIndexedFamily and
+        not mapping.runtimeIndexedFamilyHasIndex:
+      if not indexAst.isNil: return nil
+    elif indexAst.isNil:
+      return nil
+    let expected = if mapping.isRuntimeIndexedFamily and
+        not mapping.runtimeIndexedFamilyHasIndex: newLit(0)
+      else: runtimeNatIndexExpr(indexAst, overrides)
     if expected.isNil: return nil
     if mapping.isRuntimeIndexedFamily:
       proc intSeq(values: seq[int]): NimNode =
@@ -2846,6 +2855,17 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
       dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
       for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
         var branch = newStmtList()
+        let descriptorResultIndex = storedIndex(nodeSym,
+          mapping.runtimeIndexedFamilyResultIndices[ctorIndex])
+        if descriptorResultIndex.isNil: return nil
+        let wrongResultIndex = newTree(nnkInfix, ident"!=",
+          newCall(bindSym"runtimeIndexedFamilyIndex", nodeSym),
+          descriptorResultIndex)
+        branch.add(newTree(nnkIfStmt,
+          newTree(nnkElifBranch, wrongResultIndex, newStmtList(
+            newTree(nnkRaiseStmt, newCall(bindSym"newException",
+              ident"ValueError", newLit(
+                "runtime indexed-family result index does not match its descriptor")))))))
         let payload = payloadBranch(nodeSym, ctorIndex,
           mapping.runtimeIndexedFamilyConstructorNames.len)
         let payloadPositions =
@@ -2887,13 +2907,26 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                   "runtime indexed-family Mat payload dimensions do not match its indices")))))))
         if validateChildren:
           for childIndex in 0 ..< childCounts[ctorIndex]:
+            let descriptorChildIndex = storedIndex(nodeSym,
+              mapping.runtimeIndexedFamilyRecursiveArgumentIndices[
+                ctorIndex][childIndex])
+            if descriptorChildIndex.isNil: return nil
+            let storedChildIndex = newCall(
+              bindSym"runtimeIndexedFamilyChildExpectedIndex", nodeSym,
+              newLit(childIndex))
+            let wrongChildIndex = newTree(nnkInfix, ident"!=",
+              storedChildIndex, descriptorChildIndex)
+            branch.add(newTree(nnkIfStmt,
+              newTree(nnkElifBranch, wrongChildIndex, newStmtList(
+                newTree(nnkRaiseStmt, newCall(bindSym"newException",
+                  ident"ValueError", newLit(
+                    "runtime indexed-family child index does not match its descriptor")))))))
             let childSym = genSym(nskLet, "indexedFamilyBoundaryChild")
             branch.add(newLetStmt(childSym,
               newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
                 newLit(childIndex))))
             branch.add(newCall(validateName, childSym,
-              newCall(bindSym"runtimeIndexedFamilyChildExpectedIndex",
-                nodeSym, newLit(childIndex))))
+              descriptorChildIndex))
         dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex), branch))
       dispatch.add(newTree(nnkElse, newStmtList()))
       body.add(dispatch)
@@ -3188,7 +3221,8 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
         if runtimeIndexedNatIndexAst(n, mapping.eponymName).isNil: return nil
         return copyNimTree(mapping.nimType)
       if mapping.isRuntimeIndexedFamily and mapping.eponymName == $typeHead:
-        if runtimeIndexedNatIndexAst(n, mapping.eponymName).isNil: return nil
+        let indexAst = runtimeIndexedNatIndexAst(n, mapping.eponymName)
+        if mapping.runtimeIndexedFamilyHasIndex == indexAst.isNil: return nil
         return copyNimTree(mapping.nimType)
   for mapping in mappings:
     if mapping.isRuntimeVector:
@@ -3520,9 +3554,11 @@ proc indexedFamilyPayloadValue(mapping: HostRuntimeType,
       newTree(nnkExprColonExpr, ident"isA", newLit(false)),
       newTree(nnkExprColonExpr, ident"b", result))
 
-proc indexedFamilyAppliedType(globals, familyName, index: NimNode): NimNode =
-  newCall(bindSym"callRuntimeValue",
-    newCall(bindSym"runtimeGlobalValue", globals, familyName),
+proc indexedFamilyAppliedType(globals, familyName, index: NimNode,
+    hasIndex: bool): NimNode =
+  let familyValue = newCall(bindSym"runtimeGlobalValue", globals, familyName)
+  if not hasIndex: return familyValue
+  newCall(bindSym"callRuntimeValue", familyValue,
     newTree(nnkBracket, newCall(bindSym"natToValue", index, globals)))
 
 proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
@@ -3531,8 +3567,9 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     allowDependentSigma: bool,
     indexOverrides: seq[tuple[name: string, value: NimNode]]): NimNode =
   let indexAst = runtimeIndexedNatIndexAst(eponymType, mapping.eponymName)
-  if indexAst.isNil: return nil
-  let outerIndex = runtimeNatIndexExpr(indexAst, indexOverrides)
+  if mapping.runtimeIndexedFamilyHasIndex == indexAst.isNil: return nil
+  let outerIndex = if mapping.runtimeIndexedFamilyHasIndex:
+      runtimeNatIndexExpr(indexAst, indexOverrides) else: newLit(0)
   if outerIndex.isNil: return nil
   let nodeType = copyNimTree(mapping.nimType)
   let familyName = newLit(mapping.eponymName)
@@ -3548,7 +3585,9 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     var body = newStmtList()
     # Build the recursive guard using the same family mapping but substitute
     # the expected index with this node's runtime index.
-    let localType = newCall(ident(mapping.eponymName), expectedSym)
+    let localType = if mapping.runtimeIndexedFamilyHasIndex:
+        newCall(ident(mapping.eponymName), expectedSym)
+      else: ident(mapping.eponymName)
     let nodeGuard = runtimeIndexedNatGuardExpr(localType, nodeSym, mappings,
       @[("runtimeIndexedFamilyIndex", expectedSym)],
       validateChildren = false)
@@ -3626,7 +3665,8 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         newCall(bindSym"runtimeGlobalValue", globalsSym, newLit(ctorName)),
         args)))
       branch.add(newCall(bindSym"validateRuntimeValueAgainstType", encoded,
-        indexedFamilyAppliedType(globalsSym, familyName, expectedSym),
+        indexedFamilyAppliedType(globalsSym, familyName, expectedSym,
+          mapping.runtimeIndexedFamilyHasIndex),
         globalsSym))
       branch.add(newTree(nnkReturnStmt, encoded))
       dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex), branch))
@@ -3656,7 +3696,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
   let globalsSym = genSym(nskParam, "indexedFamilyGlobals")
   var decodeBody = newStmtList()
   let expectedType = indexedFamilyAppliedType(globalsSym, familyName,
-    expectedSym)
+    expectedSym, mapping.runtimeIndexedFamilyHasIndex)
   decodeBody.add(newCall(bindSym"validateRuntimeValueAgainstType",
     valueSym, expectedType, globalsSym))
   for ctorIndex, ctorName in mapping.runtimeIndexedFamilyConstructorNames:
@@ -3784,7 +3824,9 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     initArgs.add(decodedChildren)
     let decodedNode = genSym(nskLet, "indexedFamilyDecodedNode")
     branch.add(newLetStmt(decodedNode, newCall(initializer, initArgs)))
-    let nodeTypeAst = newCall(ident(mapping.eponymName), nodeIndex)
+    let nodeTypeAst = if mapping.runtimeIndexedFamilyHasIndex:
+        newCall(ident(mapping.eponymName), nodeIndex)
+      else: ident(mapping.eponymName)
     let nodeGuard = runtimeIndexedNatGuardExpr(nodeTypeAst, decodedNode,
       mappings, @[(indexBinder, nodeIndex)], validateChildren = false)
     if not nodeGuard.isNil:
