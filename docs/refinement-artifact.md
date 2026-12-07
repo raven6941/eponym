@@ -158,7 +158,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-fold-fusion.json \
   examples/trust-policies/fold-fusion-v1.json \
-  59ee50957daf677e72786a5d0961a0ce7ef6950ad3356821409e332c4494d3a8
+  afc07e3ddb17de97e0d3eab41dfe1c0e7080f481d15b9c1af8bc24f4528f3b6d
 ```
 
 ```sh
@@ -173,7 +173,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal-v1.2.json \
   examples/trust-policies/reversal-v1.2-generalize.json \
-  d923478b7c25ec87267a374208564e1b50eec4fa6215e90b6754755cccef74ff
+  c22f1db99285d47b9e1ae33ea528a48942181066af96ef27b3f76506fcd9187f
 ```
 
 The JSON result includes artifact, policy, spec, and source hashes; the actual
@@ -202,7 +202,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal.json \
   examples/trust-policies/reversal-v1.json \
-  de7075bef7ffda233df615591a0e9e4b780ce9ae351d5bc8ab3026fed6058891
+  0440871065d60c884918801c9cf0ac5be01256448ddeb0a57b68ac078a2e7624
 ```
 
 The final argument is the consumer's pinned policy digest. Obtain it through

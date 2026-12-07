@@ -30,19 +30,18 @@ before their types are mapped. This includes proof-type binders with no runtime
 representation. The checked binder remains in the Pi telescope; Value-backed
 calls use an inert unit witness, while direct representation calls omit it.
 
-For built-in `Bool`, typed wrappers expose Nim `bool`, while the representation
-backend uses `int` (`true = 1`, `false = 0`). With `runtimeType(Bool, int)`, the
-direct wrapper converts at the call and result boundary; it does not encode or
-decode an Eponym `Value`.
+For built-in `Bool`, `runtimeType(Bool, int)` retains the direct backend's
+integer encoding (`true = 1`, `false = 0`); typed wrappers expose Nim `bool`
+and convert at the call and result boundary. With `runtimeType(Bool, bool)`,
+the direct backend uses native Nim `bool`, including for constructors and
+`boolElim`.
 
 Typed boundary adapters are compositional: identity-mapped element types keep
 the direct `seq[T]` path, and a supported element conversion is lifted through
 `Vec` while retaining its direct representation. For example, with
-`runtimeType(Bool, bool)`, the wrapper exposes `Vec[Bool,n]` as `seq[bool]`
-while generated code keeps `seq[int]`. Crossing that boundary converts each
-element and allocates a new sequence in each direction, so its cost is O(n).
-The dynamic vector length is checked before conversion at both argument and
-result boundaries. End-to-end coverage is in
+`runtimeType(Bool, bool)`, the wrapper and generated direct code both use
+`Vec[Bool,n]` as `seq[bool]`, so the boundary is an identity conversion. The
+dynamic vector length check is retained. End-to-end coverage is in
 `tests/test_codegen_phase2_vec_e2e.nim`.
 
 ## Core term-kind inventory for direct representation codegen
