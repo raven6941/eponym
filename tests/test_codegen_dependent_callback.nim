@@ -1,6 +1,6 @@
 ## Phase 2 boundary checks for the exact same-index callback shape.
 import eponym_mac
-import std/strutils
+import std/[strutils, sequtils]
 
 eponymBlock:
   import "../lib/nat.ep"
@@ -45,4 +45,43 @@ except ValueError as error:
   negativeNatRejected = "negative" in error.msg or "expected -1" in error.msg
 doAssert negativeNatRejected
 
-echo "test_codegen_dependent_callback: same-index callback checks passed"
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/vec.ep"
+  postulate(Float, Univ)
+  runtimeType(Nat, int)
+  runtimeType(Float, float)
+  runtimeVector(Vec)
+  proc applyIndexedFloatCallback(
+      callback: Pi(n: Nat, Pi(xs: Vec[Float, n], Vec[Float, n])),
+      n: Nat, xs: Vec[Float, n]): Vec[Float, n] = callback n xs
+  requireCompiled()
+
+let addOne: proc(n: int, xs: seq[float]): seq[float] {.closure.} =
+  proc(n: int, xs: seq[float]): seq[float] =
+    xs.mapIt(it + 1.0)
+let wrongFloatLength: proc(n: int, xs: seq[float]): seq[float] {.closure.} =
+  proc(n: int, xs: seq[float]): seq[float] = @[]
+
+doAssert applyIndexedFloatCallback(addOne, 0, @[]) == @[]
+doAssert applyIndexedFloatCallback(addOne, 3, @[1.0, 2.5, -4.0]) ==
+  @[2.0, 3.5, -3.0]
+
+var badFloatInputRejected = false
+try:
+  discard applyIndexedFloatCallback(addOne, 3, @[1.0, 2.0])
+except ValueError as error:
+  badFloatInputRejected = error.msg ==
+    "repr Vec length mismatch: expected 3, got 2"
+doAssert badFloatInputRejected
+
+var badFloatOutputRejected = false
+try:
+  discard applyIndexedFloatCallback(wrongFloatLength, 3,
+    @[1.0, 2.0, 3.0])
+except ValueError as error:
+  badFloatOutputRejected = error.msg ==
+    "runtime callback Vec output length does not match n"
+doAssert badFloatOutputRejected
+
+echo "test_codegen_dependent_callback: same-index Int and Float checks passed"
