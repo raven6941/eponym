@@ -239,7 +239,11 @@ distinct cases:
   expression, and checks each child's stored expected index against the
   descriptor-derived child index before recursively validating it. The
   descriptor-driven fold is constructor-name-agnostic and reconstructs method
-  arguments and recursive hypotheses from declaration metadata.
+  arguments and recursive hypotheses from declaration metadata. Indexed
+  folds accept index-independent result types or dependent
+  `VectorData[index]` and `Vec A index` results, whose lengths are checked at
+  each recursive fold node. Other index-dependent motives fail with a named
+  compile-time diagnostic.
 - **Unindexed expression family:** `runtimeIndexedFamily(CExpr)` accepts
   `vLogSum(n:Nat, VExpr[n]):CExpr`, optionally one recursive binary
   `cAdd(CExpr,CExpr):CExpr`, optionally one scalar `cConst(Float):CExpr`,
