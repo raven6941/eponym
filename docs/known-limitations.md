@@ -264,19 +264,22 @@ visiting it so it does not recursively recheck every descendant at each fold
 step. Other constructors remain unsupported.
 `runtimeIndexedFamily(F)` adds a declaration-derived typed constructor
 representation for a parameter-free `F : Nat -> Univ` family. It supports
-nullary literal-index constructors and constructors with a first Nat index,
-scalar or opaque mapped payloads, `Vec A n` payloads, and same-index
-recursive fields. Constructor tags follow declaration order. Payloads use a
+nullary literal-index constructors and constructors with Nat arguments,
+scalar or opaque mapped payloads, `Vec A n` payloads, and same-family
+recursive fields. Result, child, Vec, and Mat indices may refer directly to a
+constructor Nat argument or a non-negative literal, including cases where the
+result index differs from a child or payload index. Constructor tags follow
+declaration order. Payloads use a
 structural nested `RuntimeEither` sum-of-products; recursive children use a
 fixed-size array on the common node. Generated constructors and typed wrappers
 validate indices, fixed constructor indices, tag/layout agreement, exact
-child arity, child family/index, and Vec lengths recursively. Explicit Value
-encode/decode boundaries use that same validator while keeping typed node
+child arity, child family/index, Vec lengths, and Mat dimensions recursively.
+Explicit Value encode/decode boundaries use that same validator while keeping typed node
 storage internally. The initializer remains exported, so arbitrary host
 construction is possible, but wrappers and codecs validate before checked
-consumption. Unsupported payload or index forms fail closed with the
-constructor named in the diagnostic. Generic indexed eliminators are not
-included.
+consumption. Arithmetic index expressions, cross-family recursive fields, and
+generic indexed eliminators are not supported. Unsupported payload or index
+forms fail closed with the constructor named in the diagnostic.
 `runtimeCExpr(CExpr,VExpr)` supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf,
 an optional recursive `cAdd(CExpr,CExpr):CExpr` node, an optional scalar
 `cConst(Float):CExpr` leaf, and an optional mixed

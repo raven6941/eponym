@@ -1,0 +1,12 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+postulate(Mat, Nat -> Nat -> Univ)
+
+data(IndexedRelation, Nat -> Univ) where
+| relationEmpty : IndexedRelation zero
+| relationNode (childIndex : Nat) (resultIndex : Nat)
+    (child : IndexedRelation childIndex)
+    (payload : Vec Nat childIndex) : IndexedRelation resultIndex
+| relationMatVec (inputIndex : Nat) (resultIndex : Nat)
+    (matrix : Mat resultIndex inputIndex)
+    (child : IndexedRelation inputIndex) : IndexedRelation resultIndex

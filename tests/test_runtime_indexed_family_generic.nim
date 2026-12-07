@@ -1,5 +1,7 @@
 import runtime_indexed_family_producer
 import runtime_indexed_family_consumer
+import runtime_indexed_relation_producer
+import runtime_indexed_relation_consumer
 import fixtures/runtime_indexed_family_host
 import eponym_embed
 
@@ -7,8 +9,19 @@ when defined(eponymRuntimeBridgeTests):
   import eponym_init
   import std/os
   import runtime_indexed_family_codec
+  import runtime_indexed_relation_codec
   let codecGlobals = getGlobalsDir(parentDir(currentSourcePath()),
     "import \"fixtures/runtime_indexed_family_generic.ep\"")
+  let relationCodecGlobals = getGlobalsDir(parentDir(currentSourcePath()),
+    "import \"fixtures/runtime_indexed_relation.ep\"")
+  let relationShape = runtimeIndexedFamilyShape(relationCodecGlobals,
+    "IndexedRelation")
+  let relationNode = relationShape.constructors[1]
+  doAssert relationNode.indexArgumentPosition == 1
+  doAssert relationNode.recursiveArgumentPositions == @[2]
+  doAssert relationNode.recursiveArgumentIndices[0].kind == rnieArgument
+  doAssert relationNode.recursiveArgumentIndices[0].argumentPosition == 0
+  doAssert relationNode.vectorPayloadIndices[0].argumentPosition == 0
   let expectedGenericIndexed2 = callRuntimeValue(
     runtimeGlobalValue(codecGlobals, "GenericIndexed"),
     @[natToValue(2, codecGlobals)])
@@ -145,5 +158,64 @@ when defined(eponymRuntimeBridgeTests):
   except ValueError:
     rejected = true
   doAssert rejected
+
+let relationEmpty = makeRelationEmpty()
+let relationMiddle = makeRelationNode(0, 1, relationEmpty, @[])
+let relationRoot = makeRelationNode(1, 4, relationMiddle, @[42])
+doAssert runtimeIndexedFamilyIndex(relationRoot) == 4
+doAssert runtimeIndexedFamilyChildExpectedIndex(relationRoot, 0) == 1
+doAssert runtimeIndexedFamilyIndex(
+  runtimeIndexedFamilyChild(relationRoot, 0)) == 1
+doAssert validateRelation(4, relationRoot) == relationRoot
+rejected = false
+try:
+  discard makeRelationNode(1, 4, relationMiddle, @[])
+except ValueError:
+  rejected = true
+doAssert rejected
+
+let matrixRelation = makeRelationMatVec(1, 3,
+  @[@[10], @[20], @[30]], relationMiddle)
+doAssert runtimeIndexedFamilyIndex(matrixRelation) == 3
+doAssert runtimeIndexedFamilyChildExpectedIndex(matrixRelation, 0) == 1
+doAssert validateRelation(3, matrixRelation) == matrixRelation
+when defined(eponymRuntimeBridgeTests):
+  let encodedRelationRoot = relationCodecRoundTrip(4, relationRoot)
+  doAssert runtimeIndexedFamilyIndex(encodedRelationRoot) == 4
+  doAssert runtimeIndexedFamilyIndex(
+    runtimeIndexedFamilyChild(encodedRelationRoot, 0)) == 1
+  let encodedMatrixRelation = relationCodecRoundTrip(3, matrixRelation)
+  doAssert runtimeIndexedFamilyIndex(encodedMatrixRelation) == 3
+  doAssert runtimeIndexedFamilyIndex(
+    runtimeIndexedFamilyChild(encodedMatrixRelation, 0)) == 1
+  # Malformed host mutation after construction must still fail at both typed
+  # and Value boundaries.
+  var malformedMatrixPayload = runtimeIndexedFamilyPayload(matrixRelation)
+  malformedMatrixPayload.b.b.field1[0].setLen(0)
+  testSetRuntimeIndexedFamilyPayload(matrixRelation,
+    malformedMatrixPayload)
+  for useCodec in [false, true]:
+    rejected = false
+    try:
+      if useCodec:
+        discard relationCodecRoundTrip(3, matrixRelation)
+      else:
+        discard validateRelation(3, matrixRelation)
+    except ValueError:
+      rejected = true
+    doAssert rejected
+rejected = false
+try:
+  discard makeRelationMatVec(1, 3, @[@[10], @[20]], relationMiddle)
+except ValueError:
+  rejected = true
+doAssert rejected
+rejected = false
+try:
+  discard makeRelationMatVec(1, 3,
+    @[@[10, 11], @[20, 21], @[30, 31]], relationMiddle)
+except ValueError:
+  rejected = true
+doAssert rejected
 
 echo "test_runtime_indexed_family_generic: generic typed representation passed"

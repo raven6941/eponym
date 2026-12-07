@@ -1,7 +1,8 @@
 # First representation for transparent indexed data
 
-**Status: implemented narrow slices for issue #581 and the same-index generic
-slice from #707/#708.** `runtimeIndexedFamily(F)` derives a tagged host
+**Status: implemented narrow slices for issue #581 and the generic
+same-index/index-changing representation from #707/#708/#710.**
+`runtimeIndexedFamily(F)` derives a tagged host
 representation from checked family and constructor declarations. It supports
 nullary literal-index constructors and first-Nat-index constructors with
 scalar or opaque mapped fields, `Vec A n` payloads, and same-index recursive
@@ -13,8 +14,11 @@ agreement, exact child arity, child family/index, and Vec lengths recursively.
 Explicit Value codecs use those checks at the boundary while preserving typed
 node storage internally. The exported initializer can still construct
 arbitrary values; checked wrappers and codecs validate before consumption.
-This slice does not add generic eliminators or per-field index-changing
-relations.
+Index-changing constructors record each Nat argument, the result index, and
+the expected indices of recursive and Vec/Mat fields. Indices may be a
+constructor Nat argument or a non-negative literal; arithmetic index
+expressions and cross-family recursive fields remain unsupported. This slice
+still does not add generic indexed eliminators.
 
 `runtimeIndexedNat(F)`
 supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`
@@ -77,7 +81,20 @@ node validation checks the expected output index, the input index, and matrix
 dimensions. Other constructor lists and shapes are rejected by this indexed
 mapping.
 The same-index fixture is `tests/test_runtime_indexed_nat_recursive.nim`; the
-matrix-vector fixture is `tests/test_runtime_indexed_nat_matvec.nim`.
+specialized matrix-vector fixture is `tests/test_runtime_indexed_nat_matvec.nim`.
+
+## Index-changing family fields
+
+`runtimeIndexedFamily(F)` also accepts constructors whose result index differs
+from a recursive child or indexed payload. For example, a constructor may have
+the shape `step(input: Nat, output: Nat, child: F[input], values: Vec Nat
+input, matrix: Mat[output,input]): F[output]`. The generated typed node stores
+the constructor's Nat arguments and each child's expected index. Constructors,
+deep validators, and Value codecs all consume the same descriptor, checking
+child indices, vector lengths, and both matrix dimensions. Nat index
+expressions are limited to direct constructor arguments and non-negative
+literals. Same-family recursion is supported; cross-family recursive fields
+and generic eliminator lowering remain separate work in #711/#701.
 
 ## Recursive unindexed wrapper
 

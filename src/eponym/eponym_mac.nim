@@ -1804,14 +1804,21 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyConstructorRefIds: seq[int] = @[]
       var indexedFamilyConstructorNames: seq[string] = @[]
       var indexedFamilyArgumentCounts: seq[int] = @[]
+      var indexedFamilyNatArgumentPositions: seq[seq[int]] = @[]
+      var indexedFamilyNatArgumentBinderNames: seq[seq[string]] = @[]
       var indexedFamilyIndexArgumentPositions: seq[int] = @[]
+      var indexedFamilyResultIndices: seq[RuntimeNatIndexExpr] = @[]
       var indexedFamilyIndexBinderNames: seq[string] = @[]
       var indexedFamilyFixedIndices: seq[int] = @[]
       var indexedFamilyPayloadArgumentPositions: seq[seq[int]] = @[]
       var indexedFamilyPayloadTypes: seq[seq[NimNode]] = @[]
       var indexedFamilyPayloadEponymTypes: seq[seq[NimNode]] = @[]
       var indexedFamilyRecursiveArgumentPositions: seq[seq[int]] = @[]
+      var indexedFamilyRecursiveArgumentIndices: seq[seq[RuntimeNatIndexExpr]] = @[]
       var indexedFamilyVectorPayloadArguments: seq[seq[int]] = @[]
+      var indexedFamilyVectorPayloadIndices: seq[seq[RuntimeNatIndexExpr]] = @[]
+      var indexedFamilyMatrixPayloadArguments: seq[seq[int]] = @[]
+      var indexedFamilyMatrixPayloadIndices: seq[seq[seq[RuntimeNatIndexExpr]]] = @[]
       var indexedFamilyMaxChildren = 0
       var indexedFamilyLayout: NimNode
       var indexedNatCtorName = ""
@@ -1981,14 +1988,16 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             indexedFamilyConstructorRefIds.add(ctor.refId)
             indexedFamilyConstructorNames.add(ctor.name)
             indexedFamilyArgumentCounts.add(ctor.argumentCount)
+            indexedFamilyNatArgumentPositions.add(ctor.natArgumentPositions)
+            indexedFamilyNatArgumentBinderNames.add(
+              ctor.natArgumentBinderNames)
             indexedFamilyIndexArgumentPositions.add(
               ctor.indexArgumentPosition)
+            indexedFamilyResultIndices.add(ctor.resultIndex)
             let indexBinderName = if ctor.indexArgumentPosition >= 0 and
-                checkedGlobals[ctor.name].ty.scope.adv.len > 0 and
-                checkedGlobals[ctor.name].ty.scope.adv != "_":
-              checkedGlobals[ctor.name].ty.scope.adv
-            elif ctor.indexArgumentPosition >= 0:
-              "runtimeIndexedArg0"
+                ctor.indexArgumentPosition <
+                  ctor.natArgumentBinderNames.len:
+              ctor.natArgumentBinderNames[ctor.indexArgumentPosition]
             else:
               ""
             indexedFamilyIndexBinderNames.add(indexBinderName)
@@ -1997,8 +2006,15 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               ctor.payloadArgumentPositions)
             indexedFamilyRecursiveArgumentPositions.add(
               ctor.recursiveArgumentPositions)
+            indexedFamilyRecursiveArgumentIndices.add(
+              ctor.recursiveArgumentIndices)
             indexedFamilyVectorPayloadArguments.add(
               ctor.vectorPayloadArguments)
+            indexedFamilyVectorPayloadIndices.add(
+              ctor.vectorPayloadIndices)
+            indexedFamilyMatrixPayloadArguments.add(
+              ctor.matrixPayloadArguments)
+            indexedFamilyMatrixPayloadIndices.add(ctor.matrixPayloadIndices)
             var product = newNimNode(nnkTupleTy)
             var payloadHostTypes: seq[NimNode] = @[]
             var payloadEponymTypes: seq[NimNode] = @[]
@@ -2112,8 +2128,13 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         runtimeIndexedFamilyConstructorRefIds: indexedFamilyConstructorRefIds,
         runtimeIndexedFamilyConstructorNames: indexedFamilyConstructorNames,
         runtimeIndexedFamilyArgumentCounts: indexedFamilyArgumentCounts,
+        runtimeIndexedFamilyNatArgumentPositions:
+          indexedFamilyNatArgumentPositions,
+        runtimeIndexedFamilyNatArgumentBinderNames:
+          indexedFamilyNatArgumentBinderNames,
         runtimeIndexedFamilyIndexArgumentPositions:
           indexedFamilyIndexArgumentPositions,
+        runtimeIndexedFamilyResultIndices: indexedFamilyResultIndices,
         runtimeIndexedFamilyIndexBinderNames:
           indexedFamilyIndexBinderNames,
         runtimeIndexedFamilyFixedIndices: indexedFamilyFixedIndices,
@@ -2124,8 +2145,16 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyPayloadEponymTypes,
         runtimeIndexedFamilyRecursiveArgumentPositions:
           indexedFamilyRecursiveArgumentPositions,
+        runtimeIndexedFamilyRecursiveArgumentIndices:
+          indexedFamilyRecursiveArgumentIndices,
         runtimeIndexedFamilyVectorPayloadArguments:
           indexedFamilyVectorPayloadArguments,
+        runtimeIndexedFamilyVectorPayloadIndices:
+          indexedFamilyVectorPayloadIndices,
+        runtimeIndexedFamilyMatrixPayloadArguments:
+          indexedFamilyMatrixPayloadArguments,
+        runtimeIndexedFamilyMatrixPayloadIndices:
+          indexedFamilyMatrixPayloadIndices,
         runtimeIndexedFamilyMaxChildren: indexedFamilyMaxChildren,
         runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
@@ -2794,6 +2823,13 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           result = newDotExpr(result, ident"b")
         if ctorIndex < constructorCount - 1:
           result = newDotExpr(result, ident"a")
+      proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr): NimNode =
+        case expr.kind
+        of rnieLiteral:
+          newLit(expr.literal)
+        of rnieArgument:
+          newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
+            newLit(expr.argumentPosition))
 
       let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
@@ -2822,19 +2858,42 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           let field = newDotExpr(copyNimTree(payload),
             ident("field" & $fieldIndex))
           let wrongLength = newTree(nnkInfix, ident"!=",
-            newDotExpr(field, ident"len"), expectedSym)
+            newDotExpr(field, ident"len"), storedIndex(nodeSym,
+              mapping.runtimeIndexedFamilyVectorPayloadIndices[ctorIndex][
+                mapping.runtimeIndexedFamilyVectorPayloadArguments[
+                  ctorIndex].find(position)]))
           branch.add(newTree(nnkIfStmt,
             newTree(nnkElifBranch, wrongLength, newStmtList(
               newTree(nnkRaiseStmt, newCall(bindSym"newException",
                 ident"ValueError", newLit(
                   "runtime indexed-family Vec payload length does not match its index")))))))
+        for matrixIx, position in
+            mapping.runtimeIndexedFamilyMatrixPayloadArguments[ctorIndex]:
+          let fieldIndex = payloadPositions.find(position)
+          if fieldIndex < 0: return nil
+          let field = newDotExpr(copyNimTree(payload),
+            ident("field" & $fieldIndex))
+          let dims = mapping.runtimeIndexedFamilyMatrixPayloadIndices[
+            ctorIndex][matrixIx]
+          let rows = storedIndex(nodeSym, dims[0])
+          let columns = storedIndex(nodeSym, dims[1])
+          let mismatch = newTree(nnkPrefix, ident"not",
+            newCall(bindSym"runtimeMatrixDimensionsMatch", field,
+              rows, columns))
+          branch.add(newTree(nnkIfStmt,
+            newTree(nnkElifBranch, mismatch, newStmtList(
+              newTree(nnkRaiseStmt, newCall(bindSym"newException",
+                ident"ValueError", newLit(
+                  "runtime indexed-family Mat payload dimensions do not match its indices")))))))
         if validateChildren:
           for childIndex in 0 ..< childCounts[ctorIndex]:
             let childSym = genSym(nskLet, "indexedFamilyBoundaryChild")
             branch.add(newLetStmt(childSym,
               newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
                 newLit(childIndex))))
-            branch.add(newCall(validateName, childSym, expectedSym))
+            branch.add(newCall(validateName, childSym,
+              newCall(bindSym"runtimeIndexedFamilyChildExpectedIndex",
+                nodeSym, newLit(childIndex))))
         dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex), branch))
       dispatch.add(newTree(nnkElse, newStmtList()))
       body.add(dispatch)
@@ -2860,6 +2919,14 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
 proc runtimeIndexedNatMatrixArgsAst(n: NimNode,
     familyName: string): seq[NimNode] =
   if n.kind == nnkBracketExpr and n.len >= 2 and
+      n[0].kind in {nnkIdent, nnkSym} and $n[0] == familyName:
+    for i in 1 ..< n.len: result.add(n[i])
+    return
+  # `runtimeTermTypeAst` builds a flat call for multi-argument type
+  # applications, e.g. `Mat(rows, cols)`. Surface command syntax can instead
+  # be nested (`Mat (rows cols)`), which is handled by the recursive path
+  # below.
+  if n.kind in {nnkCall, nnkCommand, nnkObjConstr} and n.len >= 3 and
       n[0].kind in {nnkIdent, nnkSym} and $n[0] == familyName:
     for i in 1 ..< n.len: result.add(n[i])
     return
@@ -3508,6 +3575,15 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
       var fieldOverrides = indexOverrides
       if indexBinder.len > 0:
         fieldOverrides.add((indexBinder, nodeIndex))
+      for argumentPosition in
+          mapping.runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+        let binderName =
+          mapping.runtimeIndexedFamilyNatArgumentBinderNames[ctorIndex][
+            argumentPosition]
+        if binderName.len > 0 and argumentPosition != indexPosition:
+          fieldOverrides.add((binderName,
+            newCall(bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
+              newLit(argumentPosition))))
       for fieldIndex, argPosition in payloadPositions:
         let fieldType =
           mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex]
@@ -3525,8 +3601,9 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
       for childIndex, argPosition in recursivePositions:
         let child = newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
           newLit(childIndex))
-        encodedChildren[argPosition] = newCall(encodeName, child, nodeIndex,
-          globalsSym)
+        encodedChildren[argPosition] = newCall(encodeName, child,
+          newCall(bindSym"runtimeIndexedFamilyChildExpectedIndex", nodeSym,
+            newLit(childIndex)), globalsSym)
       var args = newNimNode(nnkBracket)
       for argumentPosition in 0 ..< argCount:
         if argumentPosition == indexPosition:
@@ -3537,6 +3614,11 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             args.add(convertedPayloads[payloadIndex])
           elif argumentPosition in encodedChildren:
             args.add(encodedChildren[argumentPosition])
+          elif argumentPosition in
+              mapping.runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+            args.add(newCall(bindSym"natToValue",
+              newCall(bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
+                newLit(argumentPosition)), globalsSym))
           else:
             return nil
       let encoded = genSym(nskLet, "indexedFamilyEncoded")
@@ -3617,6 +3699,24 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
             ident"ValueError", newLit(
               "indexed-family constructor has a non-argument spine field")))))))
+    var decodedNatArguments = newSeq[NimNode](argCount)
+    for argumentPosition in
+        mapping.runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+      let decodedNat = genSym(nskLet, "indexedFamilyDecodedNatArgument")
+      branch.add(newLetStmt(decodedNat, newCall(bindSym"valueToNat",
+        newCall(bindSym"whnfSpineArg", valueSym, newLit(argumentPosition)),
+        globalsSym)))
+      decodedNatArguments[argumentPosition] = decodedNat
+    proc decodedIndex(expr: RuntimeNatIndexExpr): NimNode =
+      case expr.kind
+      of rnieLiteral:
+        newLit(expr.literal)
+      of rnieArgument:
+        if expr.argumentPosition < 0 or
+            expr.argumentPosition >= decodedNatArguments.len or
+            decodedNatArguments[expr.argumentPosition].isNil:
+          return nil
+        decodedNatArguments[expr.argumentPosition]
     let nodeIndex = genSym(nskLet, "indexedFamilyDecodedIndex")
     if indexPosition >= 0:
       branch.add(newLetStmt(nodeIndex, newCall(bindSym"valueToNat",
@@ -3634,6 +3734,14 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     var fieldOverrides = indexOverrides
     if indexBinder.len > 0:
       fieldOverrides.add((indexBinder, nodeIndex))
+    for argumentPosition in
+        mapping.runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+      let binderName =
+        mapping.runtimeIndexedFamilyNatArgumentBinderNames[ctorIndex][
+          argumentPosition]
+      if binderName.len > 0 and argumentPosition != indexPosition:
+        fieldOverrides.add((binderName,
+          decodedNatArguments[argumentPosition]))
     var decodedPayloads: seq[NimNode] = @[]
     for fieldIndex, argPosition in payloadPositions:
       let fieldType =
@@ -3651,13 +3759,28 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     let payloadValue = indexedFamilyPayloadValue(mapping, ctorIndex,
       decodedPayloads)
     var decodedChildren: seq[NimNode] = @[]
-    for argPosition in recursivePositions:
+    var childIndicesAst = newNimNode(nnkBracket)
+    for childIx, argPosition in recursivePositions:
+      let expectedChildIndex = decodedIndex(
+        mapping.runtimeIndexedFamilyRecursiveArgumentIndices[ctorIndex][
+          childIx])
+      if expectedChildIndex.isNil: return nil
+      childIndicesAst.add(copyNimTree(expectedChildIndex))
       decodedChildren.add(newCall(decodeName,
-        newCall(bindSym"whnfSpineArg", valueSym, newLit(argPosition)), nodeIndex, globalsSym))
+        newCall(bindSym"whnfSpineArg", valueSym, newLit(argPosition)),
+        expectedChildIndex, globalsSym))
+    var natArgumentsAst = newNimNode(nnkBracket)
+    for position in 0 ..< argCount:
+      if decodedNatArguments[position].isNil:
+        natArgumentsAst.add(newLit(-1))
+      else:
+        natArgumentsAst.add(decodedNatArguments[position])
     var initializer = newTree(nnkBracketExpr,
-      bindSym"initRuntimeIndexedFamily", newLit(mapping.runtimeFamilyKey),
+      bindSym"initRuntimeIndexedFamilyWithChildIndices", newLit(mapping.runtimeFamilyKey),
       mapping.nimType[2], newLit(mapping.runtimeIndexedFamilyMaxChildren))
     var initArgs = @[newLit(ctorIndex), nodeIndex, payloadValue]
+    initArgs.add(newTree(nnkPrefix, ident"@", natArgumentsAst))
+    initArgs.add(newTree(nnkPrefix, ident"@", childIndicesAst))
     initArgs.add(decodedChildren)
     let decodedNode = genSym(nskLet, "indexedFamilyDecodedNode")
     branch.add(newLetStmt(decodedNode, newCall(initializer, initArgs)))
@@ -4002,6 +4125,11 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
           familyMapping.runtimeIndexedNatRecursiveHasMatVec:
         indexedMatPayload = true
         break
+      if familyMapping.isRuntimeIndexedFamily and
+          familyMapping.runtimeIndexedFamilyMatrixPayloadArguments.anyIt(
+            it.len > 0):
+        indexedMatPayload = true
+        break
     if indexedMatPayload:
       for mapping in mappings:
         if mapping.eponymName != "Mat" or mapping.isRuntimeCodec or
@@ -4014,8 +4142,14 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
         let rows = runtimeNatIndexExpr(indices[0], indexOverrides)
         let cols = runtimeNatIndexExpr(indices[1], indexOverrides)
         if rows.isNil or cols.isNil: return nil
+        var typeIndexOverrides = indexOverrides
+        for override in typeIndexOverrides.mitems:
+          # Matrix indices arrive here as host Nat values used for dimension
+          # checks. The Eponym type constructor expects Nat Values instead.
+          override.value = newCall(bindSym"natToValue",
+            copyNimTree(override.value), globals)
         let representedType = runtimeTypeValueExpr(eponymType, globals,
-          indexOverrides)
+          typeIndexOverrides)
         if representedType.isNil: return nil
         if toValue:
           let checkDimensions = newCall(bindSym"validateRuntimeMatrixDimensions",
