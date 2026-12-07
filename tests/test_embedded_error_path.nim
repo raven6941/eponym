@@ -203,6 +203,8 @@ for (path, expected) in [
      "checked successfully, but checking is not code generation"),
     ("tests/fixtures/embedded_err_require_compiled_unit.nim",
      "supported Nim runtime representation exists for a callable Nim proc"),
+    ("tests/fixtures/embedded_err_compiletime_runtime_reference.nim",
+     "compileTimeOnly definition 'identityPoly' is referenced by runtime definition 'useIdentity'"),
     # Issue #688: only the exact same-index Vec callback is admitted; a
     # computed result index remains unsupported by the direct repr backend.
     ("tests/fixtures/embedded_err_compiled_dependent_callback_computed.nim",

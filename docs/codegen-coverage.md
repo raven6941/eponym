@@ -89,7 +89,10 @@ rejected under `requireCompiled` by
 [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).
 Compile-time-only and rejection behavior is covered by
 [`test_embedded_macro_forms.nim`](../tests/test_embedded_macro_forms.nim) and
-[`test_embedded_error_path.nim`](../tests/test_embedded_error_path.nim).
+[`test_embedded_error_path.nim`](../tests/test_embedded_error_path.nim),
+including the rejection of runtime callers of explicitly compile-time-only
+definitions in
+[`embedded_err_compiletime_runtime_reference.nim`](../tests/fixtures/embedded_err_compiletime_runtime_reference.nim).
 Strict Bool elimination is covered by
 [`test_codegen_strict_forms.nim`](../tests/test_codegen_strict_forms.nim), and
 the inline-lambda beta-reduction form by
