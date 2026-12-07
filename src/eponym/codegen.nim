@@ -107,6 +107,7 @@ type
     sigmaFields*: seq[ReprType]  # for repSigma: the component reprs
     funcDom*: ref ReprType  # for repFunc: the domain representation
     funcCod*: ref ReprType  # for repFunc: the codomain representation
+    checkedDependentVecCallback*: bool  # wrapper validates each invocation
 
   InternalIndexedVecCallbackSpec = object
     ## Narrow internal-only shape used by a Vec eliminator fold. This is
@@ -1654,6 +1655,46 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
     if t.qty == q0:
       raise newException(CgUnsupported,
         "quantity-0 function domain has no host representation")
+    # Phase 2 can represent this one dependent closure shape because each
+    # generated direct-repr procedure wraps it with a validating adapter.
+    # Keep the exception exact; ordinary function codomains remain fail-closed.
+    if t.qty != q0 and not t.dom.isNil and t.dom.kind == tR and
+        t.dom.refId in ctx.refs and ctx.refs[t.dom.refId].name == "Nat" and
+        not t.scope.bdy.isNil and t.scope.bdy.kind == tPi and
+        t.scope.bdy.qty != q0:
+      let inner = t.scope.bdy
+      proc spine(x: Term): tuple[head: Term, args: seq[Term]] =
+        result.head = x
+        while not result.head.isNil and result.head.kind == tApp:
+          result.args.add(result.head.arg)
+          result.head = result.head.fn
+        result.args.reverse()
+      let (inputHead, inputArgs) = spine(inner.dom)
+      let (outputHead, outputArgs) = spine(inner.scope.bdy)
+      let exactIndex = inputArgs.len == 2 and outputArgs.len == 2 and
+        not inputArgs[0].isNil and not inputArgs[1].isNil and
+        not outputArgs[0].isNil and not outputArgs[1].isNil and
+        inputArgs[1].kind == tV and inputArgs[1].idx == 0 and
+        outputArgs[1].kind == tV and outputArgs[1].idx == 1
+      if exactIndex and not inputHead.isNil and not outputHead.isNil and
+          inputHead.kind == tR and outputHead.kind == tR and
+          inputHead.refId == outputHead.refId and
+          inputHead.refId in ctx.reps and
+          ctx.reps[inputHead.refId].isRuntimeVector and
+          inputArgs[0].kind == tR and outputArgs[0].kind == tR and
+          inputArgs[0].refId == outputArgs[0].refId and
+          inputArgs[0].refId in ctx.refs and
+          ctx.refs[inputArgs[0].refId].name == "Int":
+        let domRt = ctx.reprTypeOf(inner.dom, typeVars = typeVars)
+        let codRt = ctx.reprTypeOf(inner.scope.bdy, typeVars = typeVars)
+        if domRt.kind == repSeq and domRt.isVector and
+            codRt.kind == repSeq and codRt.isVector and
+            domRt.elem[].kind == repInt and codRt.elem[].kind == repInt:
+          let natRt = ctx.reprTypeOf(t.dom, typeVars = typeVars)
+          return ReprType(kind: repFunc, checkedDependentVecCallback: true,
+            funcDom: boxRepr(natRt),
+            funcCod: boxRepr(ReprType(kind: repFunc,
+              funcDom: boxRepr(domRt), funcCod: boxRepr(codRt))))
     let domRt = ctx.reprTypeOf(t.dom, typeVars = typeVars)
     let marker = Term(kind: tR, refId: sigmaMarkerRefId)
     let opened = subst(t.scope.bdy, 0, marker)
@@ -2548,7 +2589,8 @@ proc sameReprType(a, b: ReprType): bool =
       toSeq(0 ..< a.sigmaFields.len).allIt(
         sameReprType(a.sigmaFields[it], b.sigmaFields[it]))
   of repFunc:
-    sameReprType(a.funcDom[], b.funcDom[]) and
+    a.checkedDependentVecCallback == b.checkedDependentVecCallback and
+      sameReprType(a.funcDom[], b.funcDom[]) and
       sameReprType(a.funcCod[], b.funcCod[])
 
 proc termAppSpine(t: Term): tuple[head: Term, args: seq[Term]] =
@@ -5135,7 +5177,9 @@ proc reprTypeHasLiveVector(rt: ReprType): bool =
   of repSeq: rt.isVector
   of repSigma: rt.sigmaFields.anyIt(reprTypeHasLiveVector(it))
   of repFunc:
-    reprTypeHasLiveVector(rt.funcDom[]) or reprTypeHasLiveVector(rt.funcCod[])
+    not rt.checkedDependentVecCallback and
+      (reprTypeHasLiveVector(rt.funcDom[]) or
+        reprTypeHasLiveVector(rt.funcCod[]))
   else: false
 
 proc reprTupleFieldCount(n: NimNode): int =
@@ -5229,6 +5273,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var paramQtys: seq[Quantity] = @[]
   var paramRts: seq[ReprType] = @[]
   var envOuterToInner: seq[NimNode] = @[]
+  var callbackAdapters = newStmtList()
   var qtyOuterToInner: seq[Quantity] = @[]
   # (paramSym, indexTerm, preceding binder quantities innermost-first,
   # preceding binder env innermost-first) for Vec entry checks.
@@ -5353,6 +5398,45 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       paramTypes.add(nimReprType(rt))
       paramQtys.add(ty.qty)
       paramRts.add(rt)
+      var envSym = psym
+      if rt.kind == repFunc and rt.checkedDependentVecCallback:
+        let nSym = genSym(nskParam, "cgCallbackN")
+        let xsSym = genSym(nskParam, "cgCallbackXs")
+        let ysSym = genSym(nskLet, "cgCallbackYs")
+        let checkedSym = genSym(nskLet, "cgCheckedCallback")
+        let intType = ident"int"
+        let vectorType = newTree(nnkBracketExpr, ident"seq", ident"int")
+        let callbackBody = newStmtList(
+          newTree(nnkIfStmt,
+            newTree(nnkElifBranch,
+              newTree(nnkInfix, ident"<", nSym, newLit(0)),
+              newStmtList(newTree(nnkRaiseStmt,
+                newCall(ident"newException", ident"ValueError",
+                  newLit("runtime Nat cannot be negative")))))),
+          newTree(nnkIfStmt,
+            newTree(nnkElifBranch,
+              newTree(nnkInfix, ident"!=",
+                newCall(bindSym"len", xsSym), nSym),
+              newStmtList(newTree(nnkRaiseStmt,
+                newCall(ident"newException", ident"ValueError",
+                  newLit("runtime callback Vec input length does not match n")))))),
+          newLetStmt(ysSym, newCall(psym, nSym, xsSym)),
+          newTree(nnkIfStmt,
+            newTree(nnkElifBranch,
+              newTree(nnkInfix, ident"!=",
+                newCall(bindSym"len", ysSym), nSym),
+              newStmtList(newTree(nnkRaiseStmt,
+                newCall(ident"newException", ident"ValueError",
+                  newLit("runtime callback Vec output length does not match n")))))),
+          newTree(nnkReturnStmt, ysSym))
+        let checkedProc = newProc(
+          params = @[copyNimTree(vectorType),
+            newIdentDefs(nSym, intType, newEmptyNode()),
+            newIdentDefs(xsSym, copyNimTree(vectorType), newEmptyNode())],
+          pragmas = newTree(nnkPragma, ident"closure"),
+          body = callbackBody)
+        callbackAdapters.add(newLetStmt(checkedSym, checkedProc))
+        envSym = checkedSym
       if rt.kind == repSeq and rt.isVector:
         var preQtys: seq[Quantity] = @[]
         var preEnv: seq[NimNode] = @[]
@@ -5360,7 +5444,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           preQtys.add(qtyOuterToInner[i])
           preEnv.add(envOuterToInner[i])
         vecChecks.add((psym, rt, preQtys, preEnv))
-      envOuterToInner.add(psym)
+      envOuterToInner.add(envSym)
       qtyOuterToInner.add(ty.qty)
       reprTypeVars = @[NimNode(nil)] & reprTypeVars
     body = body.scope.bdy
@@ -5377,6 +5461,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   for i in countdown(codegenEnv.high, 0):
     env.add(codegenEnv[i])
   var prologue = newStmtList()
+  for adapter in callbackAdapters:
+    prologue.add(adapter)
   proc appendVecShapeChecks(ctx: var CodegenCtx, rt: ReprType,
       value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
       prologue: NimNode,

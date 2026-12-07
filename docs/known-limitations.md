@@ -316,10 +316,13 @@ definition's boundary shape and use of its length:
   checks validate the outer length and each nested row length before the
   compiled body runs. Other composite collection elements remain outside the
   representation tier.
-- Nested function and callback positions do not use fixed arrays. A callback
-  whose type contains a length-indexed `Vec` currently has no supported
-  closure-entry point for checking that length, so codegen rejects it with a
-  boundary-preview reason instead of emitting an unchecked callback type.
+- Nested function and callback positions do not use fixed arrays. The exact
+  runtime callback shape `Pi(n: Nat, Pi(xs: Vec[Int,n], Vec[Int,n]))` is
+  supported as a flattened Nim closure over `int` and `seq[int]`; each call
+  checks nonnegative `n`, input length, and output length in the generated
+  Phase 2 procedure. Those checks establish shape only; the Nim callback's
+  semantics and purity remain trusted. Other dependent callback shapes remain
+  fail-closed.
   `vecElim` results are also sequence-based, including when the surrounding
   type has a literal length. These paths do not get implicit array/sequence
   coercions.

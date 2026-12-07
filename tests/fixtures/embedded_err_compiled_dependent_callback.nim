@@ -8,9 +8,8 @@ eponymBlock:
   runtimeType(Int, int)
   runtimeVector(Vec)
 
-  # This dependent callback crosses the eponymBlock boundary as a Nim value.
-  # The direct representation backend has no callback adapter that carries
-  # and validates both Vec indices, so strict codegen must reject this wrapper.
+  # The exact same-index Nat/Vec callback has a flattened closure ABI and a
+  # per-invocation adapter in the generated Phase 2 procedure.
   proc applyIndexedCallback(
       callback: Pi(n: Nat, Pi(xs: Vec[Int, n], Vec[Int, n])),
       n: Nat, xs: Vec[Int, n]): Vec[Int, n] = callback n xs

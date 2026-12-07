@@ -197,10 +197,9 @@ for (path, expected) in [
      "opaque quaternary adapter requires postulate 'hostFourPostulate'"),
     ("tests/fixtures/embedded_err_require_compiled_unsupported.nim",
      "checked successfully, but checking is not code generation"),
-    # Issue #669: compiler-generated indexed callbacks are internal to the
-    # checked Vec fold; boundary callbacks remain fail-closed without an
-    # adapter that validates their dependent Vec lengths.
-    ("tests/fixtures/embedded_err_compiled_dependent_callback.nim",
+    # Issue #688: only the exact same-index Vec callback is admitted; a
+    # computed result index remains unsupported by the direct repr backend.
+    ("tests/fixtures/embedded_err_compiled_dependent_callback_computed.nim",
      "function codomain mentions the bound value in a live index position"),
     ("tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim",
      "only appears in Vec length positions, so it compiled as a static parameter"),
