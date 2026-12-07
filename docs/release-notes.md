@@ -114,10 +114,11 @@ both matrix dimensions through constructors, wrappers, and Value conversions.
 The opaque Mat mapping alone does not prove matrix shape. Eliminator lowering
 and additional CExpr constructors remain unsupported.
 
-`runtimeCExprLogSum(CExpr,VExpr)` supports one unindexed outer constructor,
-`vLogSum(n:Nat,VExpr[n]):CExpr`, on top of the typed recursive VExpr mapping.
-It provides direct construction and checked Value conversion for that shape;
-it does not implement the full logistic AST/demo or eliminators.
+`runtimeCExpr(CExpr,VExpr)` supports the unindexed `vLogSum` leaf and an
+optional recursive `cAdd(CExpr,CExpr)` node on top of the typed recursive
+VExpr mapping. Direct construction, checked Value conversion, and a saturated
+atomic-result fold validate constructor tags and recursive children. The old
+`runtimeCExprLogSum` spelling remains a one-constructor compatibility alias.
 
 See [known-limitations.md](known-limitations.md) for the current
 boundary: which definitions get wrappers, which shapes the representation

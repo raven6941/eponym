@@ -1491,10 +1491,10 @@ proc blockToEponymInternal(body: NimNode, sourceDir: string,
         # Opt-in typed representation for a same-index recursive family.
         if st.len != 2 or st[1].kind != nnkIdent:
           error("runtimeIndexedNatRecursive expects (IndexedFamily)", st)
-      elif head == "runtimeCExprLogSum":
-        # Typed outer wrapper for one unindexed constructor over recursive VExpr.
+      elif head == "runtimeCExpr" or head == "runtimeCExprLogSum":
+        # Direct recursive CExpr wrapper over a typed indexed VExpr child.
         if st.len != 3 or st[1].kind != nnkIdent or st[2].kind != nnkIdent:
-          error("runtimeCExprLogSum expects (CExpr, IndexedVExpr)", st)
+          error("runtimeCExpr expects (CExpr, IndexedVExpr)", st)
       elif head == "runtimeDerive":
         # Representation mapping derived from the checked type structure
         # (issue #402); consumed by the wrapper generator, never
@@ -1642,7 +1642,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
     if st.kind == nnkCall and st.len > 0 and st[0].kind == nnkIdent and
         $st[0] in ["runtimeType", "runtimeVector", "runtimeList",
                    "runtimeOption", "runtimeVariant", "runtimeIndexedNat",
-                   "runtimeIndexedNatRecursive", "runtimeCExprLogSum",
+                   "runtimeIndexedNatRecursive", "runtimeCExpr",
+                   "runtimeCExprLogSum",
                    "runtimeCodec", "runtimeDerive"]:
       let head = $st[0]
       let isVector = head == "runtimeVector"
@@ -1651,7 +1652,9 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       let isVariant = head == "runtimeVariant"
       let isIndexedNat = head == "runtimeIndexedNat"
       let isIndexedNatRecursive = head == "runtimeIndexedNatRecursive"
-      let isCExprLogSum = head == "runtimeCExprLogSum"
+      let isCExpr = head == "runtimeCExpr" or
+        head == "runtimeCExprLogSum"
+      let isCExprLogSumAlias = head == "runtimeCExprLogSum"
       let isCodec = head == "runtimeCodec"
       let isDerive = head == "runtimeDerive"
       if isDerive:
@@ -1662,14 +1665,14 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       elif ((isVector or isList or isOption or isVariant or isIndexedNat or
           isIndexedNatRecursive) and
           (st.len != 2 or st[1].kind != nnkIdent)) or
-          (isCExprLogSum and (st.len != 3 or st[1].kind != nnkIdent or
+          (isCExpr and (st.len != 3 or st[1].kind != nnkIdent or
             st[2].kind != nnkIdent)) or
           (isCodec and (st.len != 5 or st[1].kind != nnkIdent or
             st[3].kind notin {nnkIdent, nnkSym} or
             st[4].kind notin {nnkIdent, nnkSym})) or
           (not isVector and not isList and not isOption and not isVariant and
             not isIndexedNat and not isIndexedNatRecursive and
-            not isCExprLogSum and not isCodec and
+            not isCExpr and not isCodec and
             (st.len != 3 or st[1].kind != nnkIdent)):
         error(if isVector: "runtimeVector expects (VecFamily)"
           elif isList: "runtimeList expects (ListFamily)"
@@ -1678,8 +1681,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           elif isIndexedNat: "runtimeIndexedNat expects (IndexedFamily)"
           elif isIndexedNatRecursive:
             "runtimeIndexedNatRecursive expects (IndexedFamily)"
-          elif isCExprLogSum:
-            "runtimeCExprLogSum expects (CExpr, IndexedVExpr)"
+          elif isCExpr:
+            "runtimeCExpr expects (CExpr, IndexedVExpr)"
           elif isCodec: "runtimeCodec expects (EponymType, NimType, encoder, decoder)"
           else: "runtimeType expects (EponymType, NimType)", st)
       let name = $st[1]
@@ -1798,24 +1801,32 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var recursiveMinusName = ""
       var recursiveMatVecName = ""
       var recursiveHasMatVec = false
+      var cexprConstructorNames: seq[string] = @[]
       var cexprLogSumConstructorName = ""
+      var cexprAddConstructorName = ""
       var cexprFamilyName = ""
       var cexprFamilyKey = ""
-      if isCExprLogSum:
+      if isCExpr:
         cexprFamilyName = $st[2]
         if name notin checkedGlobals or cexprFamilyName notin checkedGlobals:
-          error("runtimeCExprLogSum requires declared CExpr and VExpr", st)
+          error("runtimeCExpr requires declared CExpr and VExpr", st)
         if checkedGlobals[cexprFamilyName].tm.refId notin reps or
             not reps[checkedGlobals[cexprFamilyName].tm.refId].isRuntimeIndexedNatRecursive:
-          error("runtimeCExprLogSum requires runtimeIndexedNatRecursive(" &
+          error("runtimeCExpr requires runtimeIndexedNatRecursive(" &
             cexprFamilyName & ") first", st)
         let childMapping = reps[checkedGlobals[cexprFamilyName].tm.refId]
         cexprFamilyKey = childMapping.runtimeFamilyKey
         try:
-          cexprLogSumConstructorName = runtimeCExprLogSumShape(
-            checkedGlobals, name, cexprFamilyName)
+          let shape = runtimeCExprShape(checkedGlobals, name,
+            cexprFamilyName)
+          cexprConstructorNames = shape.constructorNames
+          cexprLogSumConstructorName = shape.logSumConstructorName
+          cexprAddConstructorName = shape.addConstructorName
+          if isCExprLogSumAlias and cexprAddConstructorName.len > 0:
+            error("runtimeCExprLogSum supports one constructor; " &
+              "use runtimeCExpr for recursive CExpr families", st)
         except ValueError as e:
-          error("runtimeCExprLogSum(" & name & "): " & e.msg, st)
+          error("runtimeCExpr(" & name & "): " & e.msg, st)
       elif isIndexedNatRecursive:
         if name notin checkedGlobals:
           error("runtimeIndexedNatRecursive family '" & name &
@@ -1933,20 +1944,22 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         bindSym"RuntimeIndexedNatVariant"
       let manual = HostRuntimeType(eponymName: name,
         nimType: if isVector or isList: ident"seq"
-          elif isCExprLogSum: newTree(nnkBracketExpr,
-            bindSym"RuntimeCExprLogSum", newLit(cexprFamilyKey))
+          elif isCExpr: newTree(nnkBracketExpr,
+            bindSym"RuntimeCExpr", newLit(cexprFamilyKey))
           elif isVariant: bindSym"RuntimeVariant"
           elif isIndexedNat or isIndexedNatRecursive: newTree(nnkBracketExpr,
             indexedNatTypeSym, newLit(indexedNatFamilyKey))
           elif isOption: ident"Option" else: st[2],
         isRuntimeVector: isVector, isRuntimeList: isList,
         isRuntimeOption: isOption, isRuntimeVariant: isVariant,
-        isRuntimeCExprLogSum: isCExprLogSum,
+        isRuntimeCExpr: isCExpr,
+        runtimeCExprConstructorNames: cexprConstructorNames,
         runtimeCExprLogSumConstructorName: cexprLogSumConstructorName,
+        runtimeCExprAddConstructorName: cexprAddConstructorName,
         runtimeCExprFamilyName: cexprFamilyName,
         isRuntimeIndexedNat: isIndexedNat or isIndexedNatRecursive,
         isRuntimeIndexedNatRecursive: isIndexedNatRecursive,
-        runtimeFamilyKey: if isCExprLogSum: cexprFamilyKey
+        runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
         runtimeConstructorName: indexedNatCtorName,
         runtimeFixedConstructorName: indexedNatFixedCtorName,
@@ -2638,13 +2651,13 @@ proc runtimeIndexedNatMatrixGuardExpr(eponymType, value: NimNode,
   if rows.isNil or cols.isNil: return nil
   newCall(bindSym"validateRuntimeMatrixDimensions", value, rows, cols)
 
-proc runtimeCExprLogSumGuardExpr(eponymType, value: NimNode,
+proc runtimeCExprGuardExpr(eponymType, value: NimNode,
     mappings: seq[HostRuntimeType]): NimNode =
   let head = runtimeTypeHead(eponymType)
   if head.isNil or head.kind notin {nnkIdent, nnkSym}: return nil
   for mapping in mappings:
-    if mapping.isRuntimeCExprLogSum and mapping.eponymName == $head:
-      return newCall(bindSym"validateRuntimeCExprLogSum", value)
+    if mapping.isRuntimeCExpr and mapping.eponymName == $head:
+      return newCall(bindSym"validateRuntimeCExpr", value)
   nil
 
 proc runtimeVectorDataGuardExpr(eponymType, value: NimNode,
@@ -2860,7 +2873,7 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
         return mapping.nimType
       if mapping.isRuntimeVariant and mapping.eponymName == $typeHead:
         return bindSym"RuntimeVariant"
-      if mapping.isRuntimeCExprLogSum and mapping.eponymName == $typeHead:
+      if mapping.isRuntimeCExpr and mapping.eponymName == $typeHead:
         return copyNimTree(mapping.nimType)
       if mapping.isRuntimeIndexedNat and mapping.eponymName == $typeHead:
         if runtimeIndexedNatIndexAst(n, mapping.eponymName).isNil: return nil
@@ -3443,16 +3456,18 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
     return newCall(bindSym"valueToBool", value, globals)
   if not typeHead.isNil and typeHead.kind in {nnkIdent, nnkSym}:
     for mapping in mappings:
-      if mapping.isRuntimeCExprLogSum and mapping.eponymName == $typeHead:
+      if mapping.isRuntimeCExpr and mapping.eponymName == $typeHead:
         if toValue:
-          return newCall(bindSym"runtimeCExprLogSumToValue", value, globals,
+          return newCall(bindSym"runtimeCExprToValue", value, globals,
             newLit(mapping.eponymName),
             newLit(mapping.runtimeCExprLogSumConstructorName),
+            newLit(mapping.runtimeCExprAddConstructorName),
             newLit(mapping.runtimeCExprFamilyName))
         let decode = newTree(nnkBracketExpr,
-          bindSym"valueToRuntimeCExprLogSum", newLit(mapping.runtimeFamilyKey))
+          bindSym"valueToRuntimeCExpr", newLit(mapping.runtimeFamilyKey))
         return newCall(decode, value, globals, newLit(mapping.eponymName),
           newLit(mapping.runtimeCExprLogSumConstructorName),
+          newLit(mapping.runtimeCExprAddConstructorName),
           newLit(mapping.runtimeCExprFamilyName))
   # The opaque Mat mapping selects a host carrier only. The recursive codec
   # separately validates both indices and nested sequence dimensions.
@@ -4773,7 +4788,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           argSym, codecMappings, wrapperIndexOverrides)
         if not vectorDataGuard.isNil:
           reprStatements.add(vectorDataGuard)
-        let cexprGuard = runtimeCExprLogSumGuardExpr(argEponymTypes[i],
+        let cexprGuard = runtimeCExprGuardExpr(argEponymTypes[i],
           argSym, codecMappings)
         if not cexprGuard.isNil: reprStatements.add(cexprGuard)
         let matrixGuard = runtimeIndexedNatMatrixGuardExpr(argEponymTypes[i],
@@ -4791,7 +4806,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         reprResult, codecMappings, wrapperIndexOverrides)
       if not vectorDataResultGuard.isNil:
         reprStatements.add(vectorDataResultGuard)
-      let cexprResultGuard = runtimeCExprLogSumGuardExpr(params[0], reprResult,
+      let cexprResultGuard = runtimeCExprGuardExpr(params[0], reprResult,
         codecMappings)
       if not cexprResultGuard.isNil:
         reprStatements.add(cexprResultGuard)
@@ -6148,12 +6163,14 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           mapping.eponymName)
         validateRuntimeVariantConstructors(checkedGlobals,
           mapping.eponymName, constructors)
-      elif mapping.isRuntimeCExprLogSum:
-        let constructorName = runtimeCExprLogSumShape(checkedGlobals,
+      elif mapping.isRuntimeCExpr:
+        let shape = runtimeCExprShape(checkedGlobals,
           mapping.eponymName, mapping.runtimeCExprFamilyName)
-        if constructorName != mapping.runtimeCExprLogSumConstructorName:
+        if shape.logSumConstructorName !=
+            mapping.runtimeCExprLogSumConstructorName or
+            shape.addConstructorName != mapping.runtimeCExprAddConstructorName:
           raise newException(ValueError,
-            "runtimeCExprLogSum constructor mapping does not match " &
+            "runtimeCExpr constructor mapping does not match " &
             mapping.eponymName)
       elif mapping.isRuntimeIndexedNat:
         if mapping.isRuntimeIndexedNatRecursive:

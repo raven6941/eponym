@@ -16,7 +16,7 @@ eponymBlock:
   runtimeType(VectorData, FVec)
   runtimeVector(Vec)
   runtimeIndexedNatRecursive(VExpr)
-  runtimeCExprLogSum(CExpr, VExpr)
+  runtimeCExpr(CExpr, VExpr)
 
   proc liveCExpr(e: CExpr, proof {.unrestricted.}: Convex[e]): CExpr =
     e

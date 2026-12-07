@@ -3,9 +3,10 @@
 **Status: implemented narrow slices for issue #581.** `runtimeIndexedNat(F)`
 supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`
 supports one exact same-index recursive shape plus an optional fourth
-index-changing matrix-vector constructor. `runtimeCExprLogSum(CExpr,VExpr)`
-adds one checked outer constructor over that representation. These slices do
-not represent the full logistic AST or claim general indexed-family support.
+index-changing matrix-vector constructor. `runtimeCExpr(CExpr,VExpr)` adds a
+checked recursive outer expression form over that representation. These
+slices do not represent the full logistic objective or claim general
+indexed-family support.
 
 ## Accepted family shape
 
@@ -62,35 +63,33 @@ mapping.
 The same-index fixture is `tests/test_runtime_indexed_nat_recursive.nim`; the
 matrix-vector fixture is `tests/test_runtime_indexed_nat_matvec.nim`.
 
-## Single-constructor unindexed wrapper
+## Recursive unindexed wrapper
 
-`runtimeCExprLogSum(CExpr, VExpr)` requires `runtimeIndexedNatRecursive(VExpr)`
-and accepts exactly one CExpr constructor:
+`runtimeCExpr(CExpr, VExpr)` requires `runtimeIndexedNatRecursive(VExpr)` and
+accepts the `vLogSum` leaf, optionally with one recursive `cAdd` node:
 
 ```text
 vLogSum(n: Nat, expr: VExpr[n]): CExpr
+cAdd(left: CExpr, right: CExpr): CExpr
 ```
 
-The host value retains `n` with the typed recursive VExpr node. Direct
-construction, wrapper boundaries, and the bidirectional Value codec validate
-that the child has index `n`. The mapping rejects extra CExpr constructors and
-supports a saturated eliminator with an index-independent mapped atomic
-consume the CExpr wrapper and call checked VExpr and Vec folds. The focused
-fixture `tests/test_runtime_cexpr_logsum.nim` evaluates the logistic residual
-AST and compares its loss against an independent host calculation. Its
-residual fold returns `Vec Float n`, so generated code checks each
-intermediate vector's length against the corresponding index. Variable
-lookup, scalar subtraction, and matrix-vector multiply remain explicit
-`bindPostulate` kernels. The logistic AST's data payload uses `Vec Float n`
-directly, and its softplus traversal and accumulation are
-checked Eponym code; scalar softplus, floating addition, and the zero seed are
-trusted Nim primitives. PR #668 adds generated same-index vector zip with
-checks for both input lengths; its internal indexed callback lowering does
-not enable dependent callbacks to cross a Nim boundary. `runCheckedAstSmall`
-in the logistic example also uses this AST loss
-during LBFGS; its gradient and optimizer remain trusted host code. Other CExpr
-constructors, proof families, and the full logistic optimizer remain outside
-the mapping.
+The tagged host value retains `n` with the typed recursive VExpr node; `cAdd`
+stores two CExpr children. Direct construction, wrapper boundaries, and the
+bidirectional Value codec validate tags, children, and the VExpr index. The
+mapping rejects any other constructor. Its saturated eliminator accepts an
+index-independent mapped atomic result; the `vLogSum` method can invoke the
+VExpr eliminator, and the `cAdd` method receives each child with its induction
+hypothesis. The old `runtimeCExprLogSum(CExpr,VExpr)` spelling remains a
+single-constructor compatibility alias.
+
+The logistic evaluation uses this wrapper to consume a CExpr and call checked
+VExpr and Vec folds. Its residual fold returns `Vec Float n`, so generated
+code checks each intermediate vector's length against the corresponding
+index. Same-index vector subtraction uses checked `vzipWith`; logistic data
+uses `Vec Float n` directly, without a host conversion. Variable lookup,
+scalar subtraction, matrix-vector multiply, softplus, and the zero seed remain
+trusted host operations. The gradient and optimizer also remain host code.
+Other CExpr constructors and proof families remain outside the mapping.
 
 ## Host representation and identity
 

@@ -63,6 +63,9 @@ when isMainModule:
   doAssert runtimeCExprLogSumIndex(checkedProblem) == 4
   doAssert sameVExpr(runtimeCExprLogSumExpression(checkedTerm),
     runtimeCExprLogSumExpression(checkedProblem))
+  let combined = logistic.combineLosses(checkedTerm, checkedTerm)
+  doAssert abs(logistic.checkedLogisticLoss(@[0.25, -0.75], combined) -
+    2.0 * logistic.checkedLogisticLoss(@[0.25, -0.75], checkedTerm)) < 1e-12
 
   # The weights are real Vecs: the identity map runs through the checked
   # `vecElim` definition, and the entry check rejects a wrong length.

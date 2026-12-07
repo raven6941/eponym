@@ -12,4 +12,5 @@ data(VExpr, Nat -> Univ) where
 | vMatVec (m : Nat) (n : Nat) (A : Mat m n) (e : VExpr n) : VExpr m
 
 data(CExpr, Univ) where
+| cAdd (left : CExpr) (right : CExpr) : CExpr
 | vLogSum (n : Nat) (e : VExpr n) : CExpr

@@ -123,15 +123,16 @@ distinct cases:
   node validation checks the output index, input index, and matrix dimensions
   before dispatch. Other constructors, indexed results, and method shapes
   remain unsupported.
-- **Unindexed expression wrapper:** `runtimeCExprLogSum(CExpr,VExpr)` accepts
-  exactly `vLogSum(n:Nat, VExpr[n]):CExpr`, requires the typed recursive VExpr
-  mapping, and provides direct construction, checked Value conversion, and a
-  saturated direct eliminator for this single constructor. The eliminator
-  accepts an index-independent mapped atomic result and its method may call
-  the VExpr eliminator. Other CExpr constructors and proof families remain
-  unsupported; the numeric kernels used by the focused logistic evaluation
-  and its small LBFGS exercise are explicit trusted host bindings, not
-  verified Nim implementations. The gradient and optimizer stay in Nim.
+- **Unindexed expression wrapper:** `runtimeCExpr(CExpr,VExpr)` accepts
+  `vLogSum(n:Nat, VExpr[n]):CExpr` and optionally one recursive binary
+  `cAdd(CExpr,CExpr):CExpr`, and requires the typed recursive VExpr mapping.
+  Its tagged host node supports direct construction, checked Value conversion,
+  and a saturated direct fold with an index-independent mapped atomic result.
+  The vLogSum method may call the VExpr eliminator; cAdd receives each child
+  and its induction hypothesis. Other CExpr constructors and proof families
+  remain unsupported. The numeric kernels used by the focused logistic
+  evaluation and its small LBFGS exercise are explicit trusted host bindings,
+  not verified Nim implementations. The gradient and optimizer stay in Nim.
 
 ## Boundary costs and trust
 
@@ -160,13 +161,13 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    for bodies outside this fragment. This does not establish parity for every
    checked generic definition.
 2. **Indexed data — useful end-to-end slice present:** the typed recursive
-   `VExpr` representation and the single-constructor `CExpr` wrapper can
-   construct, cross checked boundaries, and evaluate the logistic AST used by
-   the runtime example. The example still relies on trusted Nim numeric and
-   vector kernels, and `CExpr` supports only `vLogSum`; it is not yet direct
-   codegen for the complete checked logistic language or optimizer. The next
-   codegen increment is to support additional `CExpr` constructors and their
-   recursive fields while retaining index and shape validation.
+   `VExpr` representation and tagged `CExpr` wrapper can construct, cross
+   checked boundaries, and evaluate the logistic AST used by the runtime
+   example. `CExpr` supports the `vLogSum` leaf and recursive binary `cAdd`,
+   but other constructor shapes remain unsupported. The example still relies
+   on trusted Nim numeric and vector kernels, and does not directly compile
+   the complete logistic objective or optimizer. The next increment is to
+   extend the supported constructors while preserving index and shape checks.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked
    definition, strict compilation must either emit the direct backend or
