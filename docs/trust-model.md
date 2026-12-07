@@ -338,9 +338,12 @@ serialization format.
 representation. The checked declaration determines declaration-order tags,
 field layouts, and the one retained Nat index. Generated constructor code
 checks Vec payload lengths and same-index recursive children before creating
-the typed node. Typed wrappers check the retained index, tag/layout
-agreement, and recursive child indices before checked code consumes a value.
-The fixed child array has capacity equal to the largest
+the typed node. The current wrapper guard checks the expected dynamic index,
+tag/layout agreement, and indices of present children. It does not validate
+fixed-index/tag compatibility, exact recursive child arity, or Vec length
+after host mutation. The initializer is exported, so arbitrary host-supplied
+or mutated values are not yet safe for checked consumption; #708 must complete
+these checks. The fixed child array has capacity equal to the largest
 recursive arity in the family; unused slots remain nil. Scalar and opaque
 payload types rely on their `runtimeType` mappings as trusted Nim/Eponym
 correspondence assertions. This constructor-only slice does not yet provide a

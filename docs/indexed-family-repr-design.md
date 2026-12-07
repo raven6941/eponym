@@ -8,8 +8,13 @@ scalar or opaque mapped fields, `Vec A n` payloads, and same-index recursive
 fields. Payload products use a declaration-ordered nested `RuntimeEither`;
 recursive children occupy a fixed-size array on the common typed node, which
 avoids per-node child-sequence allocation and preserves cross-module type
-identity. Generated constructors validate Vec lengths and child indices.
-This slice does not add Value codecs or generic eliminators.
+identity. Generated constructors check Vec lengths and child indices. The
+current wrapper guard checks the expected dynamic index, tag/layout agreement,
+and indices of present recursive children. It does not verify fixed-index/tag
+compatibility, exact child arity, or Vec lengths after a host mutation. Since
+the initializer is exported, do not trust arbitrary host-supplied or mutated
+values at checked boundaries until #708 adds complete validation. This slice
+does not add Value codecs or generic eliminators.
 
 `runtimeIndexedNat(F)`
 supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`
