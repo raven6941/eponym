@@ -66,20 +66,24 @@ matrix-vector fixture is `tests/test_runtime_indexed_nat_matvec.nim`.
 ## Recursive unindexed wrapper
 
 `runtimeCExpr(CExpr, VExpr)` requires `runtimeIndexedNatRecursive(VExpr)` and
-accepts the `vLogSum` leaf, optionally with one recursive `cAdd` node:
+accepts the `vLogSum` leaf, optionally with one recursive `cAdd` node and one
+scalar `cConst` leaf:
 
 ```text
 vLogSum(n: Nat, expr: VExpr[n]): CExpr
 cAdd(left: CExpr, right: CExpr): CExpr
+cConst(value: Float): CExpr
 ```
 
 The tagged host value retains `n` with the typed recursive VExpr node; `cAdd`
-stores two CExpr children. Direct construction, wrapper boundaries, and the
+stores two CExpr children and `cConst` stores its Float value. Direct
+construction, wrapper boundaries, and the
 bidirectional Value codec validate tags, children, and the VExpr index. The
 mapping rejects any other constructor. Its saturated eliminator accepts an
 index-independent mapped atomic result; the `vLogSum` method can invoke the
 VExpr eliminator, and the `cAdd` method receives each child with its induction
-hypothesis. The old `runtimeCExprLogSum(CExpr,VExpr)` spelling remains a
+hypothesis; `cConst` evaluates its stored scalar. Other constructor forms
+remain unsupported. The old `runtimeCExprLogSum(CExpr,VExpr)` spelling remains a
 single-constructor compatibility alias.
 
 The logistic evaluation uses this wrapper to consume a CExpr and call checked

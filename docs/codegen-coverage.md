@@ -126,15 +126,17 @@ distinct cases:
   generated recursive fold then checks each node shallowly as it visits it,
   rather than rescanning every descendant at every fold step.
 - **Unindexed expression wrapper:** `runtimeCExpr(CExpr,VExpr)` accepts
-  `vLogSum(n:Nat, VExpr[n]):CExpr` and optionally one recursive binary
-  `cAdd(CExpr,CExpr):CExpr`, and requires the typed recursive VExpr mapping.
+  `vLogSum(n:Nat, VExpr[n]):CExpr`, optionally one recursive binary
+  `cAdd(CExpr,CExpr):CExpr`, and optionally one scalar `cConst(Float):CExpr`,
+  and requires the typed recursive VExpr mapping.
   Its tagged host node supports direct construction, checked Value conversion,
   and a saturated direct fold with an index-independent mapped atomic result.
   The vLogSum method may call the VExpr eliminator; cAdd receives each child
-  and its induction hypothesis. Other CExpr constructors and proof families
-  remain unsupported. The numeric kernels used by the focused logistic
-  evaluation and its small LBFGS exercise are explicit trusted host bindings,
-  not verified Nim implementations. The gradient and optimizer stay in Nim.
+  and its induction hypothesis; cConst receives its Float value. Other CExpr
+  constructors and proof families remain unsupported. The numeric kernels
+  used by the focused logistic evaluation and its small LBFGS exercise are
+  explicit trusted host bindings, not verified Nim implementations. The
+  gradient and optimizer stay in Nim.
 
 ## Boundary costs and trust
 
@@ -165,7 +167,8 @@ logic, but it does not turn an arbitrary host implementation into a proof.
 2. **Indexed data — useful end-to-end slice present:** the typed recursive
    `VExpr` representation and tagged `CExpr` wrapper can construct, cross
    checked boundaries, and evaluate the logistic AST used by the runtime
-   example. `CExpr` supports the `vLogSum` leaf and recursive binary `cAdd`,
+   example. `CExpr` supports the `vLogSum` and `cConst` leaves and recursive
+   binary `cAdd`,
    but other constructor shapes remain unsupported. The example still relies
    on trusted Nim numeric and vector kernels, and does not directly compile
    the complete logistic objective or optimizer. The next increment is to

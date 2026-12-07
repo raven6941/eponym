@@ -113,13 +113,15 @@ same-index constructors. The Vec payload requires `runtimeVector(Vec)` and
 mapping requirement. The matrix constructor requires nested `seq[seq[float64]]`
 storage and validates
 both matrix dimensions through constructors, wrappers, and Value conversions.
-The opaque Mat mapping alone does not prove matrix shape. Eliminator lowering
-and additional CExpr constructors remain unsupported.
+The opaque Mat mapping alone does not prove matrix shape. The recursive
+eliminator and CExpr support remain limited to the documented constructor
+shapes.
 
-`runtimeCExpr(CExpr,VExpr)` supports the unindexed `vLogSum` leaf and an
-optional recursive `cAdd(CExpr,CExpr)` node on top of the typed recursive
-VExpr mapping. Direct construction, checked Value conversion, and a saturated
-atomic-result fold validate constructor tags and recursive children. The old
+`runtimeCExpr(CExpr,VExpr)` supports the unindexed `vLogSum` leaf, an
+optional recursive `cAdd(CExpr,CExpr)` node, and an optional scalar
+`cConst(Float)` leaf on top of the typed recursive VExpr mapping. Direct
+construction, checked Value conversion, and a saturated atomic-result fold
+validate constructor tags and recursive children. The old
 `runtimeCExprLogSum` spelling remains a one-constructor compatibility alias.
 
 See [known-limitations.md](known-limitations.md) for the current

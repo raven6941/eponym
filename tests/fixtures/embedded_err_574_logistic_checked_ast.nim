@@ -61,17 +61,19 @@ eponymBlock:
 
   proc lrTerm(m: Nat, n: Nat, a: Mat[m, n], b: VectorData[m]): CExpr =
     vLogSum[m](vMinus[m](vMatVec[m, n](a, vVar[n]()), vData[m](b)))
+  proc constantExpression(value: Float): CExpr = cConst(value)
   proc combineExpressions(left, right: CExpr): CExpr = cAdd(left, right)
   proc executeChecked(m: Nat, n: Nat, a: Mat[m, n],
       b: VectorData[m]): CExpr = lrTerm(m, n, a, b)
   proc evalResidual(n: Nat, environment: EvalEnv,
       expression: VExpr[n]): Vec[Float, n] = vExprElim (lam(i: Nat) => lam(e: VExpr[i]) => Vec Float[i]) (lam(i: Nat) => lookupVar(i, environment)) (lam(i: Nat) => lam(values: VectorData[i]) => dataToVector(i, values)) (lam(i: Nat) => lam(left: VExpr[i]) => lam(leftValue: Vec Float[i]) => lam(right: VExpr[i]) => lam(rightValue: Vec Float[i]) => subVectors(i, leftValue, rightValue)) (lam(m: Nat) => lam(n: Nat) => lam(matrix: Mat[m, n]) => lam(child: VExpr[n]) => lam(childValue: Vec Float[n]) => evalMatVec(m, n, matrix, childValue)) n expression
   proc checkedLogisticLoss(environment: EvalEnv,
-      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(left: CExpr) => lam(leftValue: Float) => lam(right: CExpr) => lam(rightValue: Float) => addFloat(leftValue, rightValue)) (lam(rows: Nat) => lam(ast: VExpr[rows]) => softplusSum(rows, evalResidual(rows, environment, ast))) expression
+      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(left: CExpr) => lam(leftValue: Float) => lam(right: CExpr) => lam(rightValue: Float) => addFloat(leftValue, rightValue)) (lam(rows: Nat) => lam(ast: VExpr[rows]) => softplusSum(rows, evalResidual(rows, environment, ast))) (lam(value: Float) => value) expression
 
 static:
   doAssert declared(eponymCompiledRepr_lrTerm)
   doAssert declared(eponymCompiledRepr_executeChecked)
+  doAssert declared(eponymCompiledRepr_constantExpression)
   doAssert declared(eponymCompiledRepr_evalResidual)
   doAssert declared(eponymCompiledRepr_checkedLogisticLoss)
   doAssert declared(eponymCompiledRepr_subVectors)
@@ -88,8 +90,12 @@ for i, row in matrix:
   for j, x in row: z += x * weights[j]
   hostLoss += (if z > 0: z + ln(1.0 + exp(-z)) else: ln(1.0 + exp(z)))
 doAssert abs(checkedLoss - hostLoss) < 1e-12
+let constant = constantExpression(2.5)
+doAssert checkedLogisticLoss(weights, constant) == 2.5
 let combined = combineExpressions(checked, checked)
 doAssert abs(checkedLogisticLoss(weights, combined) - 2.0 * checkedLoss) < 1e-12
+let shifted = combineExpressions(checked, constant)
+doAssert abs(checkedLogisticLoss(weights, shifted) - (checkedLoss + 2.5)) < 1e-12
 doAssert subVectors(3, @[1.0, 2.0, 3.0], @[0.5, 2.5, 1.0]) ==
   @[0.5, -0.5, 2.0]
 doAssert subVectors(0, @[], @[]) == @[]
@@ -125,9 +131,11 @@ doAssert shallowIndexRejected
 let globals = getGlobalsDir(parentDir(currentSourcePath()),
   "import \"runtime_cexpr_logsum.ep\"")
 let encoded = runtimeCExprToValue(checked, globals, "CExpr", "vLogSum",
-  "cAdd", "VExpr")
+  "cAdd", "VExpr", "cConst")
 let combinedEncoded = runtimeCExprToValue(combined, globals, "CExpr",
-  "vLogSum", "cAdd", "VExpr")
+  "vLogSum", "cAdd", "VExpr", "cConst")
+let constantEncoded = runtimeCExprToValue(constant, globals, "CExpr",
+  "vLogSum", "cAdd", "VExpr", "cConst")
 const familyKey = normalizedPath(parentDir(currentSourcePath()) /
   "runtime_cexpr_logsum.ep") & "#VExpr"
 var rejectedNilAddChild = false
@@ -149,12 +157,15 @@ except ValueError:
   rejected = true
 doAssert rejected
 let decoded = valueToRuntimeCExpr[familyKey](encoded, globals, "CExpr",
-  "vLogSum", "cAdd", "VExpr")
+  "vLogSum", "cAdd", "VExpr", "cConst")
 doAssert runtimeCExprLogSumIndex(decoded) == 2
 doAssert runtimeIndexedNatConstructor(runtimeCExprLogSumExpression(decoded)) == 2
 let combinedDecoded = valueToRuntimeCExpr[familyKey](combinedEncoded, globals,
-  "CExpr", "vLogSum", "cAdd", "VExpr")
+  "CExpr", "vLogSum", "cAdd", "VExpr", "cConst")
 doAssert abs(checkedLogisticLoss(weights, combinedDecoded) - 2.0 * checkedLoss) < 1e-12
+let constantDecoded = valueToRuntimeCExpr[familyKey](constantEncoded, globals,
+  "CExpr", "vLogSum", "cAdd", "VExpr", "cConst")
+doAssert checkedLogisticLoss(weights, constantDecoded) == 2.5
 
 let wrongChild = callRuntimeValue(eval(globals["vVar"].tm, @[]),
   @[natToValue(3, globals)])
@@ -163,7 +174,7 @@ let wrongIndexValue = callRuntimeValue(eval(globals["vLogSum"].tm, @[]), @[
 rejected = false
 try:
   discard valueToRuntimeCExpr[familyKey](wrongIndexValue, globals,
-    "CExpr", "vLogSum", "cAdd", "VExpr")
+    "CExpr", "vLogSum", "cAdd", "VExpr", "cConst")
 except ValueError:
   rejected = true
 doAssert rejected

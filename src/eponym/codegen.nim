@@ -3893,7 +3893,7 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
   let ctorNames = mapping.runtimeCExprConstructorNames
   let constructorCount = ctorNames.len
   let expectedNargs = constructorCount + 2
-  if constructorCount notin {1, 2} or r.nParams != 0 or
+  if constructorCount notin {1, 2, 3} or r.nParams != 0 or
       r.nargs != expectedNargs or appArgs.len != expectedNargs or
       r.cases.len != constructorCount:
     raise newException(CgUnsupported,
@@ -3906,14 +3906,19 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
       "runtimeCExpr motive must return an index-independent atomic type")
   let resultRt = ctx.reprTypeOf(motive.scope.bdy,
     typeVars = ctx.reprTypeVars)
-  var methodOrdinals = @[ctorNames.find(mapping.runtimeCExprLogSumConstructorName)]
-  if mapping.runtimeCExprAddConstructorName.len > 0:
-    methodOrdinals.add(ctorNames.find(mapping.runtimeCExprAddConstructorName))
-  if methodOrdinals.anyIt(it < 0) or
-      methodOrdinals.toHashSet.len != constructorCount:
+  let methodOrdinals = @[
+    ctorNames.find(mapping.runtimeCExprLogSumConstructorName),
+    if mapping.runtimeCExprAddConstructorName.len > 0:
+      ctorNames.find(mapping.runtimeCExprAddConstructorName) else: -1,
+    if mapping.runtimeCExprConstantConstructorName.len > 0:
+      ctorNames.find(mapping.runtimeCExprConstantConstructorName) else: -1]
+  if methodOrdinals[0] < 0 or
+      methodOrdinals.filterIt(it >= 0).toHashSet.len != constructorCount:
     raise newException(CgUnsupported,
       "runtimeCExpr constructor order does not match its mapping")
-  let methodArities = if constructorCount == 2: @[2, 4] else: @[2]
+  let methodArities = @[2, 4, 1]
+  let fieldPositions = @[@[0, 1], @[0, 2], @[0]]
+  let constructorArities = @[2, 2, 1]
   var seen = newSeq[bool](constructorCount)
   for ctorId, candidate in r.cases.pairs:
     if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
@@ -3921,12 +3926,12 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
         "runtimeCExpr eliminator has an unknown constructor")
     let name = ctx.refs[ctorId].name
     let ordinal = ctorNames.find(name)
-    if ordinal < 0 or ordinal >= constructorCount or seen[ordinal] or
-        candidate.ctorArity != 2:
+    if ordinal < 0 or ordinal >= constructorCount or seen[ordinal]:
       raise newException(CgUnsupported,
         "runtimeCExpr eliminator has an unsupported constructor shape")
     let tag = if name == mapping.runtimeCExprLogSumConstructorName: 0
       elif name == mapping.runtimeCExprAddConstructorName: 1
+      elif name == mapping.runtimeCExprConstantConstructorName: 2
       else: -1
     if tag < 0:
       raise newException(CgUnsupported,
@@ -3939,6 +3944,9 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
       branchArgs.add(head.arg)
       head = head.fn
     branchArgs.reverse()
+    if candidate.ctorArity != constructorArities[tag]:
+      raise newException(CgUnsupported,
+        "runtimeCExpr constructor has an unsupported field count")
     let expectedMethodArity = methodArities[tag]
     if head.isNil or head.kind != tV or head.idx != methodSlot or
         branchArgs.len != expectedMethodArity:
@@ -3948,8 +3956,7 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
       raise newException(CgUnsupported,
         "runtimeCExpr case must apply its method to the supported fields " &
         "and induction hypotheses (" & name & ": " & $argShape & ")")
-    let fieldPositions = if tag == 0: @[0, 1] else: @[0, 2]
-    for j, fieldPos in fieldPositions:
+    for j, fieldPos in fieldPositions[tag]:
       if branchArgs[fieldPos].isNil or branchArgs[fieldPos].kind != tV or
           branchArgs[fieldPos].idx != candidate.ctorArity - 1 - j:
         raise newException(CgUnsupported,
@@ -3984,7 +3991,9 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
       "runtimeCExpr eliminator is missing a mapped constructor case")
 
   var methods = newSeq[Term](constructorCount)
+  methods.setLen(3)
   for tag, ordinal in methodOrdinals:
+    if ordinal < 0: continue
     methods[tag] = appArgs[1 + ordinal]
     var methodTerm = methods[tag]
     for _ in 0 ..< methodArities[tag]:
@@ -3997,7 +4006,8 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
       methodTerm = methodTerm.scope.bdy
 
   let logSumMethod = methods[0]
-  let addMethod = if constructorCount == 2: methods[1] else: nil
+  let addMethod = methods[1]
+  let constantMethod = methods[2]
   let valueSym = genSym(nskLet, "runtimeCExprValue")
   let foldSym = genSym(nskProc, "runtimeCExprFold")
   let nodeSym = genSym(nskParam, "runtimeCExprNode")
@@ -4017,7 +4027,7 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
   dispatch.add(newCall(bindSym"runtimeCExprTag", nodeSym))
   dispatch.add(newTree(nnkOfBranch, newLit(0), logSumBranch))
   var foldBody = newStmtList()
-  if constructorCount == 2:
+  if addMethod != nil:
     let addFieldsSym = genSym(nskLet, "runtimeCExprAddFields")
     let leftSym = genSym(nskLet, "runtimeCExprLeft")
     let leftIhSym = genSym(nskLet, "runtimeCExprLeftIh")
@@ -4035,6 +4045,16 @@ proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
       newLetStmt(rightIhSym, newCall(foldSym, rightSym)),
       newTree(nnkReturnStmt, addBody))
     dispatch.add(newTree(nnkOfBranch, newLit(1), addBranch))
+  if constantMethod != nil:
+    let scalarSym = genSym(nskLet, "runtimeCExprConstant")
+    let constantBody = cgRepr(ctx,
+      constantMethod.scope.bdy,
+      @[scalarSym] & env)
+    let constantBranch = newStmtList(
+      newLetStmt(scalarSym,
+        newCall(bindSym"runtimeCExprConstantValueShallow", nodeSym)),
+      newTree(nnkReturnStmt, constantBody))
+    dispatch.add(newTree(nnkOfBranch, newLit(2), constantBranch))
   dispatch.add(newTree(nnkElse,
     newCall(bindSym"raiseInvalidRuntimeCExpr")))
   foldBody.add(dispatch)
@@ -4626,8 +4646,16 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       let initProc = newTree(nnkBracketExpr, bindSym"initRuntimeCExprAdd",
         newLit(m.runtimeFamilyKey))
       return newCall(initProc, left, right)
+    if m.runtimeCExprConstantConstructorName.len > 0 and
+        r.name == m.runtimeCExprConstantConstructorName and
+        appArgs.len == 1:
+      let value = cgRepr(ctx, appArgs[0], env)
+      let initProc = newTree(nnkBracketExpr,
+        bindSym"initRuntimeCExprConstant", newLit(m.runtimeFamilyKey))
+      return newCall(initProc, value)
     raise newException(CgUnsupported,
-      "runtimeCExpr constructor is outside the mapped vLogSum/cAdd fragment")
+      "runtimeCExpr constructor is outside the mapped vLogSum/cAdd/cConst " &
+      "fragment")
   if m.isRuntimeIndexedNat:
     if m.isRuntimeIndexedNatRecursive:
       let initProc = newTree(nnkBracketExpr,
