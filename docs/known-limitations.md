@@ -262,6 +262,17 @@ the output/input indices and matrix dimensions first. The boundary fully
 validates the host tree, then the generated fold uses local node checks while
 visiting it so it does not recursively recheck every descendant at each fold
 step. Other constructors remain unsupported.
+`runtimeIndexedFamily(F)` adds a declaration-derived typed constructor
+representation for a parameter-free `F : Nat -> Univ` family. It supports
+nullary literal-index constructors and constructors with a first Nat index,
+scalar or opaque mapped payloads, `Vec A n` payloads, and same-index
+recursive fields. Constructor tags follow declaration order. Payloads use a
+structural nested `RuntimeEither` sum-of-products; recursive children use a
+fixed-size array on the common node. Generated constructors check Vec lengths
+and recursive child indices. Unsupported payload or index forms fail closed
+with the constructor named in the diagnostic. This initial path lowers
+constructors only; it does not yet provide Value codecs or generic indexed
+eliminators.
 `runtimeCExpr(CExpr,VExpr)` supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf,
 an optional recursive `cAdd(CExpr,CExpr):CExpr` node, an optional scalar
 `cConst(Float):CExpr` leaf, and an optional mixed

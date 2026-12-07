@@ -176,6 +176,7 @@ type
 
   CgRef* = object
     name*: string
+    refId*: int
     case kind*: CgRefKind
     of cgkElim:
       nargs*: int
@@ -448,19 +449,20 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
         if ctorName in globals and globals[ctorName].ty != nil:
           arity = countPiBinders(globals[ctorName].ty) - rule.nParams
         cases[ctorId] = CgElimCase(contractum: tmpl, ctorArity: arity)
-      result.refs[refId] = CgRef(name: name, kind: cgkElim,
+      result.refs[refId] = CgRef(name: name, refId: refId, kind: cgkElim,
         nargs: rule.nargs, nParams: rule.nParams, cases: cases,
         elimQuantities: piQuantities(e.ty))
     elif e.isDataConstructor:
       var fam = -1
       if name in globals and globals[name].ty != nil:
         fam = familyRefIdOf(globals[name].ty)
-      result.refs[refId] = CgRef(name: name, kind: cgkCtor, famRefId: fam)
+      result.refs[refId] = CgRef(name: name, refId: refId, kind: cgkCtor,
+        famRefId: fam)
     elif e.tm.refIsDefn:
-      result.refs[refId] = CgRef(name: name, kind: cgkDefn,
+      result.refs[refId] = CgRef(name: name, refId: refId, kind: cgkDefn,
         compiledProc: "", piQuantities: piQuantities(e.ty))
     else:
-      result.refs[refId] = CgRef(name: name, kind: cgkPostulate)
+      result.refs[refId] = CgRef(name: name, refId: refId, kind: cgkPostulate)
   for d in definitions:
     if d.name in globals and not globals[d.name].tm.isNil and
         globals[d.name].tm.kind == tR and result.isInlineGenericDef(d):
@@ -1534,6 +1536,8 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
     return repOption
   if m.isRuntimeIndexedNat:
     return repIndexedNat
+  if m.isRuntimeIndexedFamily:
+    return repIndexedNat
   if m.isRuntimeCExpr:
     return repOpaque
   if m.isRuntimeVariant:
@@ -1767,6 +1771,19 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
           "Option application has " & $appArgs.len & " args, needs 1")
       let elem = ctx.collectionElemRepr(appArgs[0], "Option", typeVars)
       return ReprType(kind: repOption, elem: boxRepr(elem))
+    if m.isRuntimeIndexedFamily:
+      let isZeroNat = appArgs.len == 1 and appArgs[0].kind == tR and
+        appArgs[0].refId in ctx.refs and
+        ctx.refs[appArgs[0].refId].kind == cgkCtor and
+        ctx.refs[appArgs[0].refId].name == "zero" and
+        ctx.refs[appArgs[0].refId].famRefId in ctx.reps and
+        ctx.reps[ctx.refs[appArgs[0].refId].famRefId].eponymName == "Nat"
+      if appArgs.len != 1 or
+          (appArgs[0].kind notin {tV, tNatLit} and not isZeroNat):
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily requires one variable or literal Nat index")
+      return ReprType(kind: repIndexedNat, index: appArgs[0],
+        hostType: copyNimTree(m.nimType))
     if m.isRuntimeIndexedNat:
       let isZeroNat = appArgs.len == 1 and appArgs[0].kind == tR and
         appArgs[0].refId in ctx.refs and
@@ -1846,6 +1863,10 @@ proc nimTypeName*(n: NimNode): string =
   if n.isNil: return "?"
   case n.kind
   of nnkIdent, nnkSym: $n
+  of nnkIntLit, nnkInt8Lit, nnkInt16Lit, nnkInt32Lit, nnkInt64Lit,
+      nnkUIntLit, nnkUInt8Lit, nnkUInt16Lit, nnkUInt32Lit, nnkUInt64Lit:
+    $n.intVal
+  of nnkStrLit: "\"" & n.strVal & "\""
   of nnkBracketExpr:
     if n.len == 0: return "?"
     nimTypeName(n[0]) & "[" &
@@ -4726,6 +4747,84 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     raise newException(CgUnsupported, "constructor '" & r.name &
       "' of a type without a runtime representation mapping")
   let m = ctx.reps[r.famRefId]
+  if m.isRuntimeIndexedFamily:
+    let ctorIndex = m.runtimeIndexedFamilyConstructorRefIds.find(r.refId)
+    if ctorIndex < 0 or ctorIndex >=
+        m.runtimeIndexedFamilyArgumentCounts.len:
+      raise newException(CgUnsupported,
+        "runtimeIndexedFamily constructor is absent from its checked descriptor")
+    let expectedArgs = m.runtimeIndexedFamilyArgumentCounts[ctorIndex]
+    if appArgs.len != expectedArgs:
+      raise newException(CgUnsupported,
+        "runtimeIndexedFamily constructor application has an unsupported arity")
+    let indexPosition =
+      m.runtimeIndexedFamilyIndexArgumentPositions[ctorIndex]
+    let fixedIndex = m.runtimeIndexedFamilyFixedIndices[ctorIndex]
+    let indexSym = genSym(nskLet, "indexedFamilyIndex")
+    let payloadSyms = m.runtimeIndexedFamilyPayloadArgumentPositions[
+      ctorIndex].mapIt(genSym(nskLet, "indexedFamilyPayload"))
+    let childSyms = m.runtimeIndexedFamilyRecursiveArgumentPositions[
+      ctorIndex].mapIt(genSym(nskLet, "indexedFamilyChild"))
+    var body = newStmtList()
+    let indexExpr = if indexPosition >= 0:
+      newCall(bindSym"natIndexAdd", cgRepr(ctx, appArgs[indexPosition], env),
+        newLit(0))
+    else:
+      newLit(fixedIndex)
+    body.add(newLetStmt(indexSym, indexExpr))
+    let payloadPositions =
+      m.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
+    for i, position in payloadPositions:
+      body.add(newLetStmt(payloadSyms[i], cgRepr(ctx, appArgs[position], env)))
+    let vectorPositions =
+      m.runtimeIndexedFamilyVectorPayloadArguments[ctorIndex]
+    for i, position in vectorPositions:
+      let fieldPos = payloadPositions.find(position)
+      if fieldPos < 0:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily Vec descriptor is inconsistent")
+      let length = newDotExpr(payloadSyms[fieldPos], ident"len")
+      let mismatch = newTree(nnkInfix, ident"!=", length, indexSym)
+      let message = "runtimeIndexedFamily Vec payload length does not match index"
+      body.add(newTree(nnkIfStmt,
+        newTree(nnkElifBranch, mismatch, newStmtList(newTree(nnkRaiseStmt,
+          newCall(bindSym"newException", ident"ValueError",
+            newLit(message)))))))
+    for i, position in m.runtimeIndexedFamilyRecursiveArgumentPositions[
+        ctorIndex]:
+      body.add(newLetStmt(childSyms[i], cgRepr(ctx, appArgs[position], env)))
+
+    var tupleExpr = newNimNode(nnkTupleConstr)
+    for sym in payloadSyms: tupleExpr.add(sym)
+    var layoutTypes: seq[NimNode] = @[]
+    var layoutType = m.nimType[2]
+    while layoutType.kind == nnkBracketExpr and layoutType.len == 3 and
+        layoutType[0].kind in {nnkIdent, nnkSym} and
+        $layoutType[0] == "RuntimeEither":
+      layoutTypes.add(layoutType)
+      layoutType = layoutType[2]
+    if ctorIndex >= layoutTypes.len and ctorIndex !=
+        m.runtimeIndexedFamilyConstructorRefIds.high:
+      raise newException(CgUnsupported,
+        "runtimeIndexedFamily generated layout does not match its constructors")
+    var payloadExpr = tupleExpr
+    if ctorIndex < layoutTypes.len:
+      let eitherType = layoutTypes[ctorIndex]
+      payloadExpr = newTree(nnkObjConstr, eitherType,
+        newTree(nnkExprColonExpr, ident"isA", newLit(true)),
+        newTree(nnkExprColonExpr, ident"a", tupleExpr))
+    for layer in countdown(ctorIndex - 1, 0):
+      let eitherType = layoutTypes[layer]
+      payloadExpr = newTree(nnkObjConstr, eitherType,
+        newTree(nnkExprColonExpr, ident"isA", newLit(false)),
+        newTree(nnkExprColonExpr, ident"b", payloadExpr))
+    let initProc = newTree(nnkBracketExpr,
+      bindSym"initRuntimeIndexedFamily", newLit(m.runtimeFamilyKey),
+      m.nimType[2], newLit(m.runtimeIndexedFamilyMaxChildren))
+    var initArgs = @[newLit(ctorIndex), indexSym, payloadExpr]
+    for childSym in childSyms: initArgs.add(childSym)
+    body.add(newCall(initProc, initArgs))
+    return newTree(nnkBlockExpr, newEmptyNode(), body)
   if m.isRuntimeCExpr:
     if r.name == m.runtimeCExprLogSumConstructorName and appArgs.len == 2:
       let index = cgRepr(ctx, appArgs[0], env)

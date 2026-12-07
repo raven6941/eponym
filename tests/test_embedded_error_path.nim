@@ -144,6 +144,10 @@ for (path, expected) in [
   if not checkFixture(path, expected):
     inc failed
 
+if not checkFixture("tests/fixtures/embedded_err_indexed_family_payload.nim",
+    "runtimeIndexedFamily constructor `badFunction` has unsupported payload field shape"):
+  inc failed
+
 if not checkFixture("tests/fixtures/embedded_err_source_map.nim",
     "embedded_err_source_map.nim(8,"):
   inc failed

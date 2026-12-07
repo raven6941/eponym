@@ -1491,6 +1491,10 @@ proc blockToEponymInternal(body: NimNode, sourceDir: string,
         # Opt-in typed representation for a same-index recursive family.
         if st.len != 2 or st[1].kind != nnkIdent:
           error("runtimeIndexedNatRecursive expects (IndexedFamily)", st)
+      elif head == "runtimeIndexedFamily":
+        # Declaration-derived typed representation for indexed constructors.
+        if st.len != 2 or st[1].kind != nnkIdent:
+          error("runtimeIndexedFamily expects (IndexedFamily)", st)
       elif head == "runtimeCExpr" or head == "runtimeCExprLogSum":
         # Direct recursive CExpr wrapper over a typed indexed VExpr child.
         if st.len != 3 or st[1].kind != nnkIdent or st[2].kind != nnkIdent:
@@ -1640,9 +1644,9 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
   var reps = initTable[int, HostRuntimeType]()
   for st in body:
     if st.kind == nnkCall and st.len > 0 and st[0].kind == nnkIdent and
-        $st[0] in ["runtimeType", "runtimeVector", "runtimeList",
+      $st[0] in ["runtimeType", "runtimeVector", "runtimeList",
                    "runtimeOption", "runtimeVariant", "runtimeIndexedNat",
-                   "runtimeIndexedNatRecursive", "runtimeCExpr",
+                   "runtimeIndexedNatRecursive", "runtimeIndexedFamily", "runtimeCExpr",
                    "runtimeCExprLogSum",
                    "runtimeCodec", "runtimeDerive"]:
       let head = $st[0]
@@ -1652,6 +1656,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       let isVariant = head == "runtimeVariant"
       let isIndexedNat = head == "runtimeIndexedNat"
       let isIndexedNatRecursive = head == "runtimeIndexedNatRecursive"
+      let isIndexedFamily = head == "runtimeIndexedFamily"
       let isCExpr = head == "runtimeCExpr" or
         head == "runtimeCExprLogSum"
       let isCExprLogSumAlias = head == "runtimeCExprLogSum"
@@ -1663,7 +1668,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           error("runtimeDerive expects (EponymType) or " &
             "(EponymType, HostType)", st)
       elif ((isVector or isList or isOption or isVariant or isIndexedNat or
-          isIndexedNatRecursive) and
+          isIndexedNatRecursive or isIndexedFamily) and
           (st.len != 2 or st[1].kind != nnkIdent)) or
           (isCExpr and (st.len != 3 or st[1].kind != nnkIdent or
             st[2].kind != nnkIdent)) or
@@ -1672,6 +1677,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             st[4].kind notin {nnkIdent, nnkSym})) or
           (not isVector and not isList and not isOption and not isVariant and
             not isIndexedNat and not isIndexedNatRecursive and
+            not isIndexedFamily and
             not isCExpr and not isCodec and
             (st.len != 3 or st[1].kind != nnkIdent)):
         error(if isVector: "runtimeVector expects (VecFamily)"
@@ -1681,6 +1687,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           elif isIndexedNat: "runtimeIndexedNat expects (IndexedFamily)"
           elif isIndexedNatRecursive:
             "runtimeIndexedNatRecursive expects (IndexedFamily)"
+          elif isIndexedFamily:
+            "runtimeIndexedFamily expects (IndexedFamily)"
           elif isCExpr:
             "runtimeCExpr expects (CExpr, IndexedVExpr)"
           elif isCodec: "runtimeCodec expects (EponymType, NimType, encoder, decoder)"
@@ -1694,7 +1702,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       # trust boundary visible at the declaration, but keep structural
       # mappings (and non-indexed opaque types) quiet.
       if (not isVector and not isList and not isOption and not isVariant and
-          not isIndexedNat and not isIndexedNatRecursive and
+          not isIndexedNat and not isIndexedNatRecursive and not isIndexedFamily and
           not isCodec and name in checkedGlobals and
           not checkedGlobals[name].ty.isNil and
           checkedGlobals[name].ty.kind == tPi and
@@ -1791,6 +1799,17 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         genericTypeWitnessable = not checkedType.isNil and
           checkedType.kind == tType and checkedType.lvl == 0
       var indexedNatFamilyKey = ""
+      var indexedFamilyConstructorRefIds: seq[int] = @[]
+      var indexedFamilyConstructorNames: seq[string] = @[]
+      var indexedFamilyArgumentCounts: seq[int] = @[]
+      var indexedFamilyIndexArgumentPositions: seq[int] = @[]
+      var indexedFamilyFixedIndices: seq[int] = @[]
+      var indexedFamilyPayloadArgumentPositions: seq[seq[int]] = @[]
+      var indexedFamilyPayloadTypes: seq[seq[NimNode]] = @[]
+      var indexedFamilyRecursiveArgumentPositions: seq[seq[int]] = @[]
+      var indexedFamilyVectorPayloadArguments: seq[seq[int]] = @[]
+      var indexedFamilyMaxChildren = 0
+      var indexedFamilyLayout: NimNode
       var indexedNatCtorName = ""
       var indexedNatFixedCtorName = ""
       var indexedNatCtorNames: seq[string] = @[]
@@ -1943,7 +1962,80 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         let definingSource = if checkedGlobals[name].loc.source.len > 0:
           checkedGlobals[name].loc.source else: sourcePath
         indexedNatFamilyKey = normalizedPath(definingSource) & "#" & name
-      let indexedNatTypeSym = if isIndexedNatRecursive:
+      elif isIndexedFamily:
+        if name notin checkedGlobals:
+          error("runtimeIndexedFamily '" & name & "' is not declared", st)
+        var constructorProducts: seq[NimNode] = @[]
+        try:
+          let shape = runtimeIndexedFamilyShape(checkedGlobals, name)
+          indexedFamilyMaxChildren = shape.maxChildren
+          for ctor in shape.constructors:
+            indexedFamilyConstructorRefIds.add(ctor.refId)
+            indexedFamilyConstructorNames.add(ctor.name)
+            indexedFamilyArgumentCounts.add(ctor.argumentCount)
+            indexedFamilyIndexArgumentPositions.add(
+              ctor.indexArgumentPosition)
+            indexedFamilyFixedIndices.add(ctor.fixedIndex)
+            indexedFamilyPayloadArgumentPositions.add(
+              ctor.payloadArgumentPositions)
+            indexedFamilyRecursiveArgumentPositions.add(
+              ctor.recursiveArgumentPositions)
+            indexedFamilyVectorPayloadArguments.add(
+              ctor.vectorPayloadArguments)
+            var product = newNimNode(nnkTupleTy)
+            var payloadHostTypes: seq[NimNode] = @[]
+            for payloadIx, payloadPosition in
+                ctor.payloadArgumentPositions:
+              let fieldTerm = ctor.payloadTypes[payloadIx]
+              var hostFieldType: NimNode
+              if fieldTerm.kind == tR and fieldTerm.refId in reps:
+                hostFieldType = copyNimTree(reps[fieldTerm.refId].nimType)
+              elif fieldTerm.kind == tApp:
+                var appArgs: seq[Term] = @[]
+                var head = fieldTerm
+                while head.kind == tApp:
+                  appArgs.add(head.arg)
+                  head = head.fn
+                appArgs.reverse()
+                if head.kind == tR and head.refId in reps and
+                    reps[head.refId].isRuntimeVector and appArgs.len == 2 and
+                    appArgs[0].kind == tR and appArgs[0].refId in reps:
+                  hostFieldType = newTree(nnkBracketExpr, ident"seq",
+                    copyNimTree(reps[appArgs[0].refId].nimType))
+                elif head.kind == tR and head.refId in reps and
+                    not reps[head.refId].isRuntimeIndexedNat and
+                    not reps[head.refId].isRuntimeIndexedNatRecursive and
+                    not reps[head.refId].isRuntimeVector:
+                  hostFieldType = copyNimTree(reps[head.refId].nimType)
+                else:
+                  error("runtimeIndexedFamily constructor `" & ctor.name &
+                    "` has unsupported payload field shape", st)
+              else:
+                error("runtimeIndexedFamily constructor `" & ctor.name &
+                  "` has unsupported payload field shape", st)
+              let fieldName = ident("field" & $payloadIx)
+              product.add(newIdentDefs(fieldName, hostFieldType,
+                newEmptyNode()))
+              payloadHostTypes.add(hostFieldType)
+            indexedFamilyPayloadTypes.add(payloadHostTypes)
+            constructorProducts.add(product)
+        except ValueError as e:
+          error("runtimeIndexedFamily(" & name & "): " & e.msg, st)
+        # Layout is RuntimeEither[product0, RuntimeEither[product1, ...]]
+        # and is intentionally structural so separately compiled producer
+        # and consumer blocks agree on the same checked declaration.
+        indexedFamilyLayout = constructorProducts[^1]
+        if constructorProducts.len > 1:
+          for i in countdown(constructorProducts.high - 1, 0):
+            indexedFamilyLayout = newTree(nnkBracketExpr,
+              bindSym"RuntimeEither", constructorProducts[i],
+              indexedFamilyLayout)
+        let definingSource = if checkedGlobals[name].loc.source.len > 0:
+          checkedGlobals[name].loc.source else: sourcePath
+        indexedNatFamilyKey = normalizedPath(definingSource) & "#" & name
+      let indexedNatTypeSym = if isIndexedFamily:
+        bindSym"RuntimeIndexedFamily"
+      elif isIndexedNatRecursive:
         bindSym"RuntimeIndexedNatRecursiveVariant"
       elif indexedNatHasVecPayload:
         bindSym"RuntimeIndexedNatVecVariant"
@@ -1954,6 +2046,9 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           elif isCExpr: newTree(nnkBracketExpr,
             bindSym"RuntimeCExpr", newLit(cexprFamilyKey))
           elif isVariant: bindSym"RuntimeVariant"
+          elif isIndexedFamily: newTree(nnkBracketExpr, indexedNatTypeSym,
+            newLit(indexedNatFamilyKey), indexedFamilyLayout,
+            newLit(indexedFamilyMaxChildren))
           elif isIndexedNat or isIndexedNatRecursive: newTree(nnkBracketExpr,
             indexedNatTypeSym, newLit(indexedNatFamilyKey))
           elif isOption: ident"Option" else: st[2],
@@ -1968,6 +2063,21 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         runtimeCExprFamilyName: cexprFamilyName,
         isRuntimeIndexedNat: isIndexedNat or isIndexedNatRecursive,
         isRuntimeIndexedNatRecursive: isIndexedNatRecursive,
+        isRuntimeIndexedFamily: isIndexedFamily,
+        runtimeIndexedFamilyConstructorRefIds: indexedFamilyConstructorRefIds,
+        runtimeIndexedFamilyConstructorNames: indexedFamilyConstructorNames,
+        runtimeIndexedFamilyArgumentCounts: indexedFamilyArgumentCounts,
+        runtimeIndexedFamilyIndexArgumentPositions:
+          indexedFamilyIndexArgumentPositions,
+        runtimeIndexedFamilyFixedIndices: indexedFamilyFixedIndices,
+        runtimeIndexedFamilyPayloadArgumentPositions:
+          indexedFamilyPayloadArgumentPositions,
+        runtimeIndexedFamilyPayloadTypes: indexedFamilyPayloadTypes,
+        runtimeIndexedFamilyRecursiveArgumentPositions:
+          indexedFamilyRecursiveArgumentPositions,
+        runtimeIndexedFamilyVectorPayloadArguments:
+          indexedFamilyVectorPayloadArguments,
+        runtimeIndexedFamilyMaxChildren: indexedFamilyMaxChildren,
         runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
         runtimeConstructorName: indexedNatCtorName,
@@ -2885,6 +2995,9 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
       if mapping.isRuntimeCExpr and mapping.eponymName == $typeHead:
         return copyNimTree(mapping.nimType)
       if mapping.isRuntimeIndexedNat and mapping.eponymName == $typeHead:
+        if runtimeIndexedNatIndexAst(n, mapping.eponymName).isNil: return nil
+        return copyNimTree(mapping.nimType)
+      if mapping.isRuntimeIndexedFamily and mapping.eponymName == $typeHead:
         if runtimeIndexedNatIndexAst(n, mapping.eponymName).isNil: return nil
         return copyNimTree(mapping.nimType)
   for mapping in mappings:
@@ -6280,6 +6393,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           validateRuntimeIndexedNatShape(checkedGlobals, mapping.eponymName,
             mapping.runtimeConstructorName,
             mapping.runtimeFixedConstructorName)
+      elif mapping.isRuntimeIndexedFamily:
+        discard runtimeIndexedFamilyShape(checkedGlobals, mapping.eponymName)
       elif mapping.isRuntimeCodec:
         validateHostRuntimeCodecType(checkedGlobals, mapping.eponymName)
       else:

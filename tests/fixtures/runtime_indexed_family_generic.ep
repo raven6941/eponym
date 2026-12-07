@@ -1,0 +1,12 @@
+import "../../lib/nat.ep"
+import "../../lib/float.ep"
+import "../../lib/vec.ep"
+
+postulate(HostTokenType, Univ)
+
+data(GenericIndexed, Nat -> Univ) where
+| genericEmpty : GenericIndexed zero
+| genericScalar (n : Nat) (value : Float) : GenericIndexed n
+| genericVector (n : Nat) (values : Vec Float n) : GenericIndexed n
+| genericOpaque (n : Nat) (token : HostTokenType) : GenericIndexed n
+| genericPair (n : Nat) (left : GenericIndexed n) (right : GenericIndexed n) : GenericIndexed n

@@ -48,6 +48,17 @@ type
     isRuntimeVariant*: bool
     isRuntimeIndexedNat*: bool
     isRuntimeIndexedNatRecursive*: bool
+    isRuntimeIndexedFamily*: bool
+    runtimeIndexedFamilyConstructorRefIds*: seq[int]
+    runtimeIndexedFamilyConstructorNames*: seq[string]
+    runtimeIndexedFamilyArgumentCounts*: seq[int]
+    runtimeIndexedFamilyIndexArgumentPositions*: seq[int]
+    runtimeIndexedFamilyFixedIndices*: seq[int]
+    runtimeIndexedFamilyPayloadArgumentPositions*: seq[seq[int]]
+    runtimeIndexedFamilyPayloadTypes*: seq[seq[NimNode]]
+    runtimeIndexedFamilyRecursiveArgumentPositions*: seq[seq[int]]
+    runtimeIndexedFamilyVectorPayloadArguments*: seq[seq[int]]
+    runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
     runtimeFixedConstructorName*: string
@@ -1254,6 +1265,71 @@ type RuntimeVariant* = object
   constructor*: string
   arguments*: seq[Value]
 
+type
+  RuntimeEither*[A, B] = object
+    ## Structural sum used by generated indexed-family layouts. The exact
+    ## nested type is derived from constructor declaration order.
+    case isA*: bool
+    of true:
+      a*: A
+    of false:
+      b*: B
+
+  RuntimeIndexedFamily*[familyKey: static[string], Layout;
+      maxChildren: static[int]] = ref object
+    ## Family-neutral direct representation. Constructor payloads use a
+    ## structural nested sum-of-products `Layout`; recursive same-index
+    ## children occupy a fixed-size array and retain their own indices.
+    constructor: int
+    index: int
+    payload: Layout
+    children: array[maxChildren,
+      RuntimeIndexedFamily[familyKey, Layout, maxChildren]]
+
+proc initRuntimeIndexedFamily*[familyKey: static[string], Layout;
+    maxChildren: static[int]](constructor, index: int, payload: Layout,
+    children: varargs[RuntimeIndexedFamily[familyKey, Layout, maxChildren]]):
+    RuntimeIndexedFamily[familyKey, Layout, maxChildren] =
+  if constructor < 0 or index < 0 or children.len > maxChildren:
+    raise newException(ValueError,
+      "invalid generated indexed-family constructor or index")
+  result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
+    constructor: constructor, index: index, payload: payload)
+  for i, child in children:
+    if child.isNil or child.index != index:
+      raise newException(ValueError,
+        "generated indexed-family recursive child has the wrong index")
+    result.children[i] = child
+
+proc runtimeIndexedFamilyConstructor*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int =
+  if value.isNil:
+    raise newException(ValueError, "nil indexed-family value")
+  value.constructor
+
+proc runtimeIndexedFamilyIndex*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int =
+  if value.isNil:
+    raise newException(ValueError, "nil indexed-family value")
+  value.index
+
+proc runtimeIndexedFamilyPayload*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): Layout =
+  if value.isNil:
+    raise newException(ValueError, "nil indexed-family value")
+  value.payload
+
+proc runtimeIndexedFamilyChild*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+    child: int): RuntimeIndexedFamily[familyKey, Layout, maxChildren] =
+  if value.isNil or child < 0 or child >= maxChildren:
+    raise newException(ValueError, "indexed-family child is out of range")
+  value.children[child]
+
 type RuntimeIndexedNatVariant*[familyKey: static[string]] = object
   ## A transparent two-constructor indexed family value. Callers cannot
   ## mutate fields directly; generated boundaries still validate all facts.
@@ -1594,6 +1670,138 @@ type RuntimeIndexedNatShape* = object
   fixedConstructorName*: string # `base(): F[zero]`
   dynamicHasVecPayload*: bool
   dynamicHasVectorDataPayload*: bool
+
+type RuntimeIndexedFamilyConstructorShape* = object
+  name*: string
+  refId*: int
+  argumentCount*: int
+  indexArgumentPosition*: int
+  fixedIndex*: int
+  payloadArgumentPositions*: seq[int]
+  recursiveArgumentPositions*: seq[int]
+  vectorPayloadArguments*: seq[int]
+  payloadTypes*: seq[Term]
+
+type RuntimeIndexedFamilyShape* = object
+  constructors*: seq[RuntimeIndexedFamilyConstructorShape]
+  maxChildren*: int
+
+proc runtimeIndexedFamilyShape*(globals: Globals,
+    familyName: string): RuntimeIndexedFamilyShape =
+  ## Describe a parameter-free Nat-indexed family with literal/variable
+  ## result indices, scalar/Vec/opaque payloads, and same-index recursive
+  ## fields. This is the checked declaration descriptor used by the generic
+  ## constructor representation.
+  if familyName notin globals or "Nat" notin globals:
+    raise newException(ValueError,
+      "runtimeIndexedFamily requires family and Nat declarations")
+  let family = globals[familyName]
+  let natId = globals["Nat"].tm.refId
+  if family.tm.isNil or family.tm.kind != tR or family.tm.refIsDefn or
+      family.ty.isNil or family.ty.kind != tPi or
+      family.ty.dom.isNil or family.ty.dom.kind != tR or
+      family.ty.dom.refId != natId or family.ty.scope.bdy.isNil or
+      family.ty.scope.bdy.kind != tType or family.ty.qty == q0 or
+      family.ty.impl:
+    raise newException(ValueError,
+      "runtimeIndexedFamily supports a parameter-free Nat -> Univ family")
+
+  proc args(term: Term): seq[Term] =
+    if term.isNil: return
+    if term.kind == tApp:
+      result = args(term.fn)
+      result.add(term.arg)
+  proc familyAppliedTo(term: Term, expectedHead: int): seq[Term] =
+    if term.isNil or opaqueTypeHeadId(term) != expectedHead: return @[]
+    args(term)
+  proc isNat(term: Term): bool =
+    not term.isNil and term.kind == tR and term.refId == natId
+  proc isZero(term: Term): bool =
+    "zero" in globals and not globals["zero"].tm.isNil and
+      term.kind == tR and term.refId == globals["zero"].tm.refId
+
+  var ctors: seq[tuple[name: string, refId: int, entry: GEntry]] = @[]
+  for name, entry in globals.pairs:
+    if not entry.isDataConstructor or entry.ty.isNil: continue
+    var ret = entry.ty
+    while not ret.isNil and ret.kind == tPi: ret = ret.scope.bdy
+    if not ret.isNil and opaqueTypeHeadId(ret) == family.tm.refId:
+      ctors.add((name: name, refId: entry.tm.refId, entry: entry))
+  ctors.sort(proc(a, b: tuple[name: string, refId: int,
+      entry: GEntry]): int = cmp(a.refId, b.refId))
+  if ctors.len == 0:
+    raise newException(ValueError,
+      "runtimeIndexedFamily declaration has no data constructors")
+
+  for (name, refId, entry) in ctors:
+    var binders: seq[Term] = @[]
+    var ret = entry.ty
+    while not ret.isNil and ret.kind == tPi:
+      binders.add(ret)
+      ret = ret.scope.bdy
+    let resultArgs = familyAppliedTo(ret, family.tm.refId)
+    if resultArgs.len != 1:
+      raise newException(ValueError,
+        "runtimeIndexedFamily constructor `" & name &
+        "` must return exactly one Nat-indexed family application")
+    for binder in binders:
+      if binder.qty == q0 or binder.impl or binder.dom.isNil:
+        raise newException(ValueError,
+          "runtimeIndexedFamily constructor `" & name &
+          "` has an erased or unsupported field")
+    var ctor = RuntimeIndexedFamilyConstructorShape(name: name,
+      refId: refId, argumentCount: binders.len, indexArgumentPosition: -1,
+      fixedIndex: -1)
+    let resultIndex = resultArgs[0]
+    if resultIndex.kind == tV:
+      if binders.len == 0 or not isNat(binders[0].dom) or
+          resultIndex.idx != binders.len - 1:
+        raise newException(ValueError,
+          "runtimeIndexedFamily constructor `" & name &
+          "` result index must be its first Nat argument")
+      ctor.indexArgumentPosition = 0
+      for position in 1 ..< binders.len:
+        let dom = binders[position].dom
+        let recursiveArgs = familyAppliedTo(dom, family.tm.refId)
+        if recursiveArgs.len > 0:
+          if recursiveArgs.len != 1 or recursiveArgs[0].kind != tV or
+              recursiveArgs[0].idx != position - 1:
+            raise newException(ValueError,
+              "runtimeIndexedFamily constructor `" & name &
+              "` recursive fields must have the result index")
+          ctor.recursiveArgumentPositions.add(position)
+          continue
+        let vectorArgs = if "Vec" in globals and
+            not globals["Vec"].tm.isNil:
+          familyAppliedTo(dom, globals["Vec"].tm.refId) else: @[]
+        if vectorArgs.len > 0:
+          if vectorArgs.len != 2 or vectorArgs[1].kind != tV or
+              vectorArgs[1].idx != position - 1:
+            raise newException(ValueError,
+              "runtimeIndexedFamily constructor `" & name &
+              "` Vec payload must use the result index")
+          ctor.vectorPayloadArguments.add(position)
+        ctor.payloadArgumentPositions.add(position)
+        ctor.payloadTypes.add(dom)
+      result.maxChildren = max(result.maxChildren,
+        ctor.recursiveArgumentPositions.len)
+    elif isZero(resultIndex):
+      if binders.len != 0:
+        raise newException(ValueError,
+          "runtimeIndexedFamily constructor `" & name &
+          "` with a fixed zero index must be nullary")
+      ctor.fixedIndex = 0
+    elif resultIndex.kind == tNatLit:
+      if binders.len != 0:
+        raise newException(ValueError,
+          "runtimeIndexedFamily constructor `" & name &
+          "` with a literal index must be nullary")
+      ctor.fixedIndex = resultIndex.natLitVal
+    else:
+      raise newException(ValueError,
+        "runtimeIndexedFamily constructor `" & name &
+        "` uses an unsupported result index shape")
+    result.constructors.add(ctor)
 
 type RuntimeCExprShape* = object
   constructorNames*: seq[string]
