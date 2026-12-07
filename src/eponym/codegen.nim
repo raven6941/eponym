@@ -63,6 +63,7 @@ import usage_check  # countVarUses for the #413 chain-lift linearity check
 type
   ReprKind* = enum
     repInt  # Eponym type mapped to Nim `int` via plain runtimeType
+    repBool # canonical Eponym Bool mapped to Nim `bool`
     repSeq  # `Vec`/`List` family mapped to Nim `seq[element]`
     repArray  # fixed/symbolic-length `Vec` family mapped to Nim `array[n, element]`
     repOption  # `Option` family mapped to Nim `Option[element]`
@@ -869,6 +870,20 @@ proc isPlainIntMapping*(m: HostRuntimeType): bool =
     not m.isRuntimeCodec and
     m.nimType.kind in {nnkIdent, nnkSym} and $m.nimType == "int"
 
+proc isNativeBoolMapping(m: HostRuntimeType): bool =
+  ## Canonical Bool has a direct native representation only when explicitly
+  ## mapped to Nim bool. Bool mapped to int keeps its established encoding.
+  not m.isRuntimeVector and not m.isRuntimeList and
+    not m.isRuntimeOption and not m.isRuntimeVariant and
+    not m.isRuntimeIndexedNat and not m.isRuntimeCExpr and
+    not m.isRuntimeCodec and m.eponymName == "Bool" and
+    m.nimType.kind in {nnkIdent, nnkSym} and $m.nimType == "bool"
+
+proc hasNativeBoolMapping(ctx: CodegenCtx): bool =
+  for _, m in ctx.reps.pairs:
+    if m.isNativeBoolMapping: return true
+  false
+
 proc isBuiltinIntMapping*(m: HostRuntimeType): bool =
   ## True when the mapping is a built-in type (`Nat`/`Int`/`Bool`) with a
   ## plain `int` representation. Issue #551: a user-defined opaque type
@@ -1486,8 +1501,9 @@ proc compileDefProc*(d: ElabDef, ctx: var CodegenCtx,
 #
 # v1 closed fragment: Eponym types mapped to Nim `int` via plain
 # `runtimeType` (covers `Int` and its `tPrim` arithmetic).
-# v2 adds `Nat` and `Bool` as `int`: `tNatLit` literals, the canonical
-# constructors (`zero`/`suc`, `true`/`false`) as int literals/arithmetic,
+# v2 adds `Nat` and `Bool`: `tNatLit` literals, canonical constructors
+# (`zero`/`suc` as ints; `true`/`false` as ints or native bools according
+# to the Bool mapping),
 # and match-compiled eliminators (`natElim` as an iterative fold,
 # `boolElim` as a conditional).
 # v3 adds `Vec`/`List` as `seq[element]` and `Option` as `Option[element]`:
@@ -1510,6 +1526,8 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
   let m = ctx.reps[refId]
   if m.isPlainIntMapping:
     return repInt
+  if m.isNativeBoolMapping:
+    return repBool
   if m.isRuntimeVector or m.isRuntimeList:
     return repSeq
   if m.isRuntimeOption:
@@ -1542,8 +1560,8 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
       what & " element type outside the representation fragment")
   result = ctx.reprTypeOf(t, typeVars = typeVars)
   let nestedScalarVec = result.kind == repSeq and result.isVector and
-    not result.elem.isNil and result.elem.kind in {repInt, repOpaque}
-  if result.kind notin {repInt, repOpaque} and not nestedScalarVec:
+    not result.elem.isNil and result.elem.kind in {repInt, repBool, repOpaque}
+  if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 
@@ -1626,10 +1644,10 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
     if k == repOpaque:
       return ReprType(kind: repOpaque,
                       hostType: copyNimTree(ctx.reps[t.refId].nimType))
-    if k != repInt:
+    if k notin {repInt, repBool}:
       raise newException(CgUnsupported,
         "unapplied family outside the representation fragment")
-    return ReprType(kind: repInt)
+    return ReprType(kind: k)
   if t.kind == tSi:
     # Issue #401: `Sig(x: A, B)` maps to the host tuple of the component
     # representations. The codomain is opened with the bound variable
@@ -1693,8 +1711,8 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
         let codRt = ctx.reprTypeOf(inner.scope.bdy, typeVars = typeVars)
         if domRt.kind == repSeq and domRt.isVector and
             codRt.kind == repSeq and codRt.isVector and
-            domRt.elem[].kind in {repInt, repOpaque} and
-            codRt.elem[].kind in {repInt, repOpaque}:
+            domRt.elem[].kind in {repInt, repBool, repOpaque} and
+            codRt.elem[].kind in {repInt, repBool, repOpaque}:
           let natRt = ctx.reprTypeOf(t.dom, typeVars = typeVars)
           return ReprType(kind: repFunc, checkedDependentVecCallback: true,
             funcDom: boxRepr(natRt),
@@ -1785,6 +1803,7 @@ proc nimReprType*(rt: ReprType): NimNode =
   ## The Nim type AST for one representation-typed signature position.
   case rt.kind
   of repInt: ident"int"
+  of repBool: ident"bool"
   of repSeq: newTree(nnkBracketExpr, ident"seq", nimReprType(rt.elem[]))
   of repArray: newTree(nnkBracketExpr, ident"array",
                        if rt.arrayLen >= 0: newLit(rt.arrayLen)
@@ -1848,6 +1867,7 @@ proc reprTypeName*(rt: ReprType): string =
   ## tuple.
   case rt.kind
   of repInt: "int"
+  of repBool: "bool"
   of repSeq: "seq[" & reprTypeName(rt.elem[]) & "]"
   of repArray:
     "array[" & (if rt.arrayLen >= 0: $rt.arrayLen else: rt.arrayLenName) &
@@ -1914,6 +1934,8 @@ proc nimTypeMatchesRepr*(n: NimNode, rt: ReprType): bool =
   case rt.kind
   of repInt:
     n.kind in {nnkIdent, nnkSym} and $n == "int"
+  of repBool:
+    n.kind in {nnkIdent, nnkSym} and $n == "bool"
   of repSeq:
     n.kind == nnkBracketExpr and n.len == 2 and
       n[0].kind in {nnkIdent, nnkSym} and $n[0] == "seq" and
@@ -2583,7 +2605,7 @@ proc sameReprType(a, b: ReprType): bool =
   ## so only the vector flag is compared.
   if a.kind != b.kind: return false
   case a.kind
-  of repInt: true
+  of repInt, repBool: true
   of repSeq: a.isVector == b.isVector and sameReprType(a.elem[], b.elem[])
   of repArray: a.arrayLen == b.arrayLen and sameReprType(a.elem[], b.elem[])
   of repOption: sameReprType(a.elem[], b.elem[])
@@ -3842,8 +3864,7 @@ proc cgReprNatElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
 
 proc cgReprBoolElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                     env: seq[NimNode]): NimNode =
-  ## `boolElim motive t f b` over the int representation (`true` = 1,
-  ## `false` = 0): `if b != 0: t else: f`. Both branches are evaluated
+  ## `boolElim motive t f b` over the selected Bool representation. Both branches are evaluated
   ## before the test, matching the interpreter's strict argument
   ## evaluation (a diverging branch diverges the eliminator on both
   ## sides). The motive is skipped, as for `natElim`.
@@ -3858,9 +3879,11 @@ proc cgReprBoolElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   stmts.add(newLetStmt(tSym, tCode))
   stmts.add(newLetStmt(fSym, fCode))
   stmts.add(newLetStmt(bSym, bCode))
+  let test = if ctx.hasNativeBoolMapping: bSym
+    else: newTree(nnkInfix, ident"!=", bSym, newLit(0))
   stmts.add(newTree(nnkIfStmt,
     newTree(nnkElifBranch,
-      newTree(nnkInfix, ident"!=", bSym, newLit(0)), tSym),
+      test, tSym),
     newTree(nnkElse, fSym)))
   var blk = newNimNode(nnkBlockStmt)
   blk.add(newEmptyNode())
@@ -4550,7 +4573,7 @@ proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   ## application is always a prefix, so the missing arguments are a
   ## suffix):
   ##   natElim:    [motive, z: int, s: double-lambda, n: int]
-  ##   boolElim:   [motive, t: int, f: int, b: int]
+  ##   boolElim:   [motive, t: Bool repr, f: Bool repr, b: Bool repr]
   ##   optionElim: [A, motive, noneC: int, someC: single-lambda, o: Option[int]]
   ##   listElim:   [A, motive, nilC: seq[int], consC: triple-lambda, xs: seq[int]]
   ##   vecElim:    [A, motive, nilC: seq[int], consC: quad-lambda, n: index, xs: seq[int]]
@@ -4569,8 +4592,9 @@ proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     paramTypes[1] = ident"int"; paramTypes[3] = ident"int"
   of "boolElim":
     skipIdx = {0u8}; synIdx = {}; motiveIdx = 0; minProvided = 1
-    paramTypes[1] = ident"int"; paramTypes[2] = ident"int"
-    paramTypes[3] = ident"int"
+    let boolType = if ctx.hasNativeBoolMapping: ident"bool" else: ident"int"
+    paramTypes[1] = boolType; paramTypes[2] = boolType
+    paramTypes[3] = boolType
   of "optionElim":
     skipIdx = {0u8, 1u8}; synIdx = {3u8}; motiveIdx = 1; minProvided = 4
     missingCaseName = "some case"
@@ -4839,6 +4863,19 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     else:
       raise newException(CgUnsupported, "constructor '" & r.name &
         "' of '" & famName & "' outside the representation fragment")
+  elif m.isNativeBoolMapping:
+    case r.name
+    of "true":
+      if appArgs.len != 0:
+        raise newException(CgUnsupported, "true applied to arguments")
+      newLit(true)
+    of "false":
+      if appArgs.len != 0:
+        raise newException(CgUnsupported, "false applied to arguments")
+      newLit(false)
+    else:
+      raise newException(CgUnsupported, "Bool constructor '" & r.name &
+        "' outside the representation fragment")
   elif m.isRuntimeVector or m.isRuntimeList:
     # `Vec` and `List` share the `nil`/`cons` names; the mapping (not the
     # family name) disambiguates the constructor arities.
