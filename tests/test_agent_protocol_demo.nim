@@ -18,6 +18,7 @@ import strutils
 import tables
 import lsp
 import shed_state_dag
+import sha256
 
 const RepoRoot = parentDir(parentDir(currentSourcePath()))
 
@@ -170,6 +171,27 @@ check("result" in committed and committed["result"]["committed"].getBool(),
   "fully checked, adopted successor can be committed")
 check(committed["result"]["documentText"].getStr() == successor["documentText"].getStr(),
   "commit acknowledges the exact adopted source text without writing it")
+let receipt = committed["result"]["receipt"]
+check(receipt["schema"].getStr() == "eponym.checked-state-receipt/v1" and
+      receipt["stateId"].getStr() == successorRoot,
+  "commit receipt identifies the committed root")
+check(receipt["assurance"].getStr() == "server-checked-state-only" and
+      not receipt["strictArtifactVerified"].getBool(),
+  "commit receipt does not claim independent artifact verification")
+var documentDigestMatches = false
+var generatedSourceDigests = 0
+for source in receipt["sourceDigests"]:
+  if source["role"].getStr() == "document":
+    documentDigestMatches = source["uri"].getStr() == uri and
+      source["sha256"].getStr() == sha256Hex(successor["documentText"].getStr())
+  elif source["role"].getStr() == "generated-eponym-source":
+    inc generatedSourceDigests
+    check(source["sha256"].getStr().len == 64,
+      "generated source receipt uses SHA-256")
+check(documentDigestMatches,
+  "commit receipt hashes the exact adopted document")
+check(generatedSourceDigests > 0,
+  "commit receipt includes checked generated Eponym sources")
 check(server.committedShedStates.len == 1 and
       server.committedShedStates[0].stateId == successorRoot,
   "server records the accepted root for this document")

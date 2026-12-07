@@ -166,11 +166,16 @@ the root, requires it to have no remaining goals, checks every retained
 generated Eponym source for errors and open holes, and requires its source
 text to match the currently synchronized document. Only after all checks pass
 does it record `stateId` as the document's current accepted root and return
-`{"committed":true,"stateId":"…","documentText":"…"}`. A failed proposal
-does not replace the previously accepted root. Commit is an in-memory server
-acknowledgment: it does not write the file or emit a refinement artifact, and
-its accepted-root record is lost when the server exits. The strict refinement
-artifact verifier is a separate consumer-facing path.
+the adopted text plus an `eponym.checked-state-receipt/v1`. The receipt binds
+the state ID to SHA-256 digests of the document and retained generated Eponym
+sources. Its `assurance` is `server-checked-state-only` and
+`strictArtifactVerified` is false: the receipt records which source the LSP
+checked, but does not prove a refinement claim or apply a trust policy. A
+failed proposal does not replace the previously accepted root. Commit remains
+an in-memory server acknowledgment: it does not write the file or emit a
+refinement artifact, and its accepted-root record is lost when the server
+exits. The strict refinement artifact verifier is a separate
+consumer-facing path.
 
 ## Decisions
 
