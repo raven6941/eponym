@@ -7,6 +7,10 @@ describe what is in the tree.
 
 ### Added
 
+- Direct codegen supports one nested `Vec` layer over scalar values for
+  dynamic dimensions, with recursive input-length checks. The embedded
+  matrix-vector example uses checked vector folds; only scalar float
+  operations and the zero seed remain host-bound.
 - `lib/vec.ep` now provides checked `vzipWith` for same-index vectors and
   `vzipWithAny` for truncating to the shorter length. The generated runtime
   boundary checks both input sequence lengths; the logistic example uses it

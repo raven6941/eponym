@@ -225,6 +225,12 @@ expressions support a static Nat index, `zero`, `suc`,
 `add`, and `mul`. The codec requires the canonical `nil` and `cons` shape from
 `lib/vec.ep`; other indexed data families need their own codecs.
 
+The direct codegen representation tier supports one nested `Vec` layer over
+scalar `Int` or opaque host values as `seq[seq[T]]` when dimensions are
+runtime values. The generated entry checks validate every nested length.
+`tests/test_checked_nested_vec_matvec.nim` demonstrates this with a checked
+matrix-vector fold.
+
 The standard unindexed `List[A]` family has a matching sequence codec:
 
 ```nim

@@ -124,15 +124,18 @@ eponymBlock:
   (`Int`/`Nat`/`Bool` as `int`, runtime-length `Vec` and `List` as
   sequences, fixed-length `Vec` at supported first-order boundaries as Nim
   arrays, and `Option` as `Option[int]`, with destination-passing folds for
-  sequence eliminators). `runtimeIndexedNat(F)` also supports a narrow
-  `F : Nat -> Univ` family with `at(n): F[n]` or
+  sequence eliminators). One nested `Vec` layer over scalar values maps to
+  nested sequences for runtime dimensions, with recursive entry checks; see
+  `tests/test_checked_nested_vec_matvec.nim`. `runtimeIndexedNat(F)` also
+  supports a narrow `F : Nat -> Univ` family with `at(n): F[n]` or
   `atVec(n, xs: Vec Float n): F[n]`, plus `base(): F[zero]`, retaining and
   checking its constructor tag and index. The Vec payload form requires
-  `runtimeVector(Vec)` and `runtimeType(Float, float64)`. A typed Nim wrapper for a definition needs a runtime
-  representation mapping or codec for its type: without one, strict
-  codegen rejects the wrapper instead of silently falling back to the
-  interpreter (the checked logistic AST is the standing example — see
-  `tests/fixtures/embedded_err_574_logistic_checked_ast.nim`).
+  `runtimeVector(Vec)` and `runtimeType(Float, float64)`. A typed Nim wrapper
+  for a definition needs a runtime representation mapping or codec for its
+  type: without one, strict codegen rejects the wrapper instead of silently
+  falling back to the interpreter. The logistic AST is an example of a
+  checked structure that uses explicit host numerical primitives; see
+  `tests/fixtures/embedded_err_574_logistic_checked_ast.nim`.
   `compileTimeOnly(name)` is the explicit opt-out for a checked
   definition with no runtime API.
   `requireCompiled()` remains accepted as a redundant compatibility marker.

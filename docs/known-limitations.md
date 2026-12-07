@@ -311,6 +311,11 @@ definition's boundary shape and use of its length:
 - If the length binder is used as a runtime value, it remains an `int`
   parameter and the vector crosses as `seq[float]`. The generated entry
   check verifies that the sequence length matches the binder.
+- One nested `Vec` layer over scalar `Int` or opaque host elements is
+  supported as `seq[seq[T]]` when its dimensions are runtime values. Entry
+  checks validate the outer length and each nested row length before the
+  compiled body runs. Other composite collection elements remain outside the
+  representation tier.
 - Nested function and callback positions do not use fixed arrays. A callback
   whose type contains a length-indexed `Vec` currently has no supported
   closure-entry point for checking that length, so codegen rejects it with a
@@ -334,8 +339,9 @@ sequence/array conversions at any boundary.
 and cannot cross as arrays. A standalone `nil` at a literal Vec type is not
 supported (the polymorphic `nil` has no length information); direct `cons`
 with index zero is supported because it never indexes its tail. Nested
-function types/callbacks remain seq-based. Other composite collection
-elements remain outside this representation tier.
+function types/callbacks remain seq-based. Collection elements other than
+one nested `Vec` of scalar `Int` or opaque host elements remain outside this
+representation tier.
 
 Variable-length `Vec` construction inside a compiled body (cons chains,
 `vecElim` cons branches, and folds that produce a variable-length result) is
