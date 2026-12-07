@@ -1,0 +1,4 @@
+import "../../lib/nat.ep"
+
+data(BadIndexed, Nat -> Univ) where
+| badFunction (n : Nat) (f : Nat -> Nat) : BadIndexed n

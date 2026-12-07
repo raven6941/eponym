@@ -82,6 +82,8 @@ acceptance path is exercised by
 strict public-wrapper paths for `List` and `Option` eliminators are covered by
 [`test_codegen_strict_list.nim`](../tests/test_codegen_strict_list.nim) and
 [`test_codegen_strict_option.nim`](../tests/test_codegen_strict_option.nim);
+generic indexed constructor layouts and cross-module type reuse are exercised
+by [`test_runtime_indexed_family_generic.nim`](../tests/test_runtime_indexed_family_generic.nim);
 unit constants remain explicitly unsupported as runtime values and are
 rejected under `requireCompiled` by
 [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).
@@ -180,6 +182,27 @@ distinct cases:
   recursive eliminator subset below. `RuntimeVariant`
   continues to provide the checked Value boundary, but not
   direct repr codegen.
+- **Declaration-derived indexed constructors:** `runtimeIndexedFamily(F)` is
+  the first generic representation slice. It accepts a parameter-free
+  `F : Nat -> Univ` declaration with nullary constructors at literal indices,
+  constructors whose first field is the result Nat index, scalar/opaque and
+  `Vec A n` payload fields, and same-index recursive fields. Constructor tags
+  follow checked declaration order. Payloads use a structural nested
+  sum-of-products `RuntimeEither` layout; recursive children use a fixed-size
+  array on the common typed node, so independently compiled producer and
+  consumer blocks derive the same Nim type without `Value` payloads. Generated
+  constructors reject mismatched Vec lengths and recursive child indices.
+  The current typed-wrapper guard checks the expected dynamic index,
+  tag/layout agreement, and indices of present children, but it is partial: it
+  does not verify fixed-index/tag compatibility or exact recursive child
+  arity, and it does not recheck Vec lengths after host mutation. #708 must
+  complete this boundary before arbitrary host-supplied or mutated values can
+  be trusted by checked code.
+  Unsupported result-index or payload shapes fail during macro expansion with
+  the constructor identified in the diagnostic. This path currently lowers
+  constructors only: it does not supply generic Value codecs or generic
+  indexed eliminators; the existing VExpr/CExpr mappings keep their current
+  representation until their migration work.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
   same-index constructors, optionally followed by an index-changing
   matrix-vector constructor: a nullary `F[n]`, `F[n]` with one `Vec Float n`

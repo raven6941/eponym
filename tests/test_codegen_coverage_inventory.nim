@@ -27,6 +27,7 @@ const focusedFixtures = [
   "tests/test_codegen_pi_result.nim",
   "tests/test_codegen_dependent_callback.nim",
   "tests/test_require_compiled_paxos.nim",
+  "tests/test_runtime_indexed_family_generic.nim",
   "tests/test_embedded_macro_forms.nim",
   "tests/test_embedded_error_path.nim",
 ]
