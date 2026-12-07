@@ -4,12 +4,12 @@
 
   Eponym aims to:
   - make dependent types useful and predictable for Nim programmers, with a
-    principle of least surprise and support for verifying application-relevant
-    properties;
-  - provide a modern, applied testbed for ideas from Epigram; and
-  - support agent-assisted or agent-driven development where dependent types,
-    proofs, and interactive proving tools help agents construct correct code
-    and establish important properties of completed code.
+    learnable, least-surprise tool, a clear pure Nim subset in Eponym blocks,
+    and support for properties that matter in applications;
+  - test ideas from Epigram in a modern, applied programming context; and
+  - make agent-assisted or agent-driven development an application of that
+    foundation: interactive proving tools help agents construct correct code,
+    while types and proofs establish important properties of completed code.
 
 * Format
 
