@@ -2,7 +2,7 @@
 
 This roadmap records the ordering, dependencies, and decision gates for the
 verified-calculation issues (#583–#593) and their follow-ups. Status reflects
-the public issue states and merged work through 2026-12-06.
+the public issue states and merged work through 2026-12-07.
 
 ## Current status
 
@@ -10,8 +10,8 @@ the public issue states and merged work through 2026-12-06.
 | --- | --- | --- |
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifacts and v1.1 projection emitter landed in PRs #607 and #610. |
-| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, an in-memory accepted-root commit (#644), and an end-to-end stdio define-to-commit flow (#659). Broader protocol capabilities remain open. |
-| #586 | Open | Strict verification covers pinned reversal v1.1/v1.2 and one concrete fold-fusion v1.1 profile (#662); #665 pins checker source and Nim-version identity in every profile. General artifact policy, adapters, and host-semantics enforcement remain open. |
+| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, an in-memory accepted-root commit (#644), an end-to-end stdio define-to-commit flow (#659), and a checked-source receipt that binds the committed root to source hashes (#692). The receipt is not an artifact-verification result; broader protocol capabilities remain open. |
+| #586 | Open | Strict verification covers pinned reversal v1.1/v1.2 and one concrete fold-fusion v1.1 profile (#662); #665 pins checker source and Nim-version identity in every profile. #692 adds a checked-source receipt but does not connect commits to the strict verifier. General artifact policy, adapters, and host-semantics enforcement remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Comparison protocol and machine-side rehearsal are in `docs/calculation-comparison.md`; paired model runs and human review remain pending. |
 | #589 | Open | Short-circuit semantics for translated Nim `and`/`or` landed in #643; the broader verified pure Nim subset remains an investigation coordinated with #581. |
@@ -20,7 +20,7 @@ the public issue states and merged work through 2026-12-06.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. The logistic data constructor now uses `Vec Float n` directly, removing a host identity conversion. Scalar Float subtraction, softplus, addition, zero seed, lookup, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. PRs #689/#691 add checked same-index dependent Nim callback boundaries with dynamic length checks for matching scalar representations. Follow-up #693 extends that boundary to different mapped scalar representations. The logistic data constructor now uses `Vec Float n` directly, removing a host identity conversion. Scalar Float subtraction, softplus, addition, zero seed, lookup, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
@@ -43,7 +43,10 @@ needs general artifact, host-adapter, and host-semantics coverage.
    trusted Nim bindings; scalar softplus, float addition, scalar
    subtraction, and the zero seed are host primitives, while vector traversal,
    softplus traversal, and accumulation are checked. PR #668 adds generated
-   same-index zip with runtime checks for both input lengths. The data AST
+   same-index zip with runtime checks for both input lengths. PRs #689/#691
+   add exact dependent callback boundaries; follow-up #693 permits distinct direct
+   scalar input/output representations while retaining length checks. Callback
+   semantics and purity remain trusted. The data AST
    constructor directly stores `Vec Float n`, removing the host identity
    conversion. Its narrow
    internal indexed-callback lowering does not add general support for
@@ -51,10 +54,12 @@ needs general artifact, host-adapter, and host-semantics coverage.
    eliminators remain unsupported, and LBFGS remains host-driven. Continue
    shrinking the remaining host kernels while retaining independent result
    checks.
-2. **Finish #585's protocol integration.** The server can now record a fully
-   checked, client-adopted root and leave the prior root intact on rejection.
-   Complete the remaining integration and use the accepted root as the entry
-   point for policy-enforced verification.
+2. **Connect #585 commits to independent acceptance.** The server can record
+   a fully checked, client-adopted root and leave the prior root intact on
+   rejection. PR #692 returns a content receipt for the adopted document and
+   generated sources, but it is not persistent and does not invoke the strict
+   artifact verifier. Bind the exact committed source and claim to a
+   caller-pinned policy before reporting independent acceptance.
 3. **Broaden #586 beyond fixed profiles.** The strict verifier now covers
    three fixed claims. Add a data-driven policy mechanism only after multiple
    profiles establish the common contract; keep host-adapter and

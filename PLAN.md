@@ -96,10 +96,14 @@ coverage, fallback behavior, and compile-time-only examples.
 ```
 
 The checker and direct representation code generator still accept different
-runtime fragments. Issue #581 defines the parity target and staged path; the
-indexed-family slices now cover simple Nat-indexed constructors and a narrow
-recursive same-index family with dependent Vec payload checks, while broader
-family support remains open. See
+runtime fragments. Issue #581 defines the parity target and staged path. The
+current indexed-family slices include parameter-free Nat-indexed constructors,
+a bounded same-index recursive family with an optional matrix-vector node, and
+the `VExpr`/`CExpr` subset used by the checked logistic evaluation. Dependent
+Nim callbacks also support `Pi(n: Nat, Vec[A,n] -> Vec[B,n])` when both scalar
+elements have direct runtime representations; adapters retain runtime length
+checks, while callback behavior remains trusted. These are bounded slices,
+not general indexed-family or checker/codegen parity. See
 [`docs/codegen-coverage.md`](docs/codegen-coverage.md).
 
 Design rule: the core never learns pattern matching, coverage, or
