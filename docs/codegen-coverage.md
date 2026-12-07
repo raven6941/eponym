@@ -201,8 +201,14 @@ preserve the `array[n, T]` boundary; the static length is inferred from the
 array type, with no sequence/array conversion. Identity projections and
 generic callback application such as `f x` are also supported; callbacks
 cross as Nim closures when their argument and result types have direct
-representations. Definitions explicitly requested with `runtimeValue(name)`
-keep their typed wrapper on the existing Value-backed, sequence-based path.
+representations. The exact dependent callback shape
+`Pi(n: Nat, Pi(xs: Vec[Int,n], Vec[Int,n]))` also crosses as a flattened
+`proc(n: int, xs: seq[int]): seq[int] {.closure.}`; each generated direct-repr
+procedure checks the callback's Nat and both Vec lengths on every invocation.
+These checks enforce only the runtime shape; Nim callback semantics and purity
+remain trusted. Other dependent callback shapes remain unsupported. Definitions
+explicitly requested with `runtimeValue(name)` keep their typed wrapper on the
+existing Value-backed, sequence-based path.
 Other generic definitions keep call-site specialization
 when their body cannot be lowered parametrically. Complex indexed families
 remain outside the shipped slice; broader indexed-family and parity work
