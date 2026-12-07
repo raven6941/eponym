@@ -89,7 +89,9 @@ rejected under `requireCompiled` by
 Compile-time-only and rejection behavior is covered by
 [`test_embedded_macro_forms.nim`](../tests/test_embedded_macro_forms.nim) and
 [`test_embedded_error_path.nim`](../tests/test_embedded_error_path.nim).
-The inline-lambda beta-reduction form has a strict source-language fixture in
+Strict Bool elimination is covered by
+[`test_codegen_strict_forms.nim`](../tests/test_codegen_strict_forms.nim), and
+the inline-lambda beta-reduction form by
 [`test_codegen_strict_beta_red.nim`](../tests/test_codegen_strict_beta_red.nim).
 
 The Value-level compiled backend has a separate term inventory and must not be
