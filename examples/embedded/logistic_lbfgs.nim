@@ -87,6 +87,7 @@ eponymBlock:
   data(CExpr, Univ):
     proc cAdd(left, right: CExpr): CExpr
     proc vLogSum(n: Nat, e: VExpr[n]): CExpr
+    proc cConst(value: Float): CExpr
   data(VAffine, [n: Nat], VExpr[n] -> Univ):
     proc vafVar(): VAffine[n, vVar[n]()]
     proc vafData(values: Vec[Float, n]): VAffine[n, vData[n](values)]
@@ -160,8 +161,9 @@ eponymBlock:
         lam(ih: Float) => addFloat(softplusAtom(x), ih), n, values)
 
   proc combineLosses(left, right: CExpr): CExpr = cAdd(left, right)
+  proc constantLoss(value: Float): CExpr = cConst(value)
   proc checkedLogisticLoss(environment: EvalEnv,
-      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(left: CExpr) => lam(leftValue: Float) => lam(right: CExpr) => lam(rightValue: Float) => addFloat(leftValue, rightValue)) (lam(rows: Nat) => lam(ast: VExpr[rows]) => checkedSoftplusSum(rows, evalResidual(rows, environment, ast))) expression
+      expression: CExpr): Float = cExprElim (lam(c: CExpr) => Float) (lam(left: CExpr) => lam(leftValue: Float) => lam(right: CExpr) => lam(rightValue: Float) => addFloat(leftValue, rightValue)) (lam(rows: Nat) => lam(ast: VExpr[rows]) => checkedSoftplusSum(rows, evalResidual(rows, environment, ast))) (lam(value: Float) => value) expression
 
   # Mapping the identity over a vector is the identity; the checked AST uses
   # this same Vec representation for its data constructor.

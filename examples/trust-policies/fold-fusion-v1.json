@@ -20,7 +20,7 @@
     "verifierSha256": "7ce563c4d0c512fabb53462f1200935e73417429616c13ddc70e5297f67e412e",
     "emitterSha256": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
     "elabSha256": "cfc0b34361c88dd706a8d4158f4be511731557b714576329db10c03128a68d3f",
-    "codegenSha256": "948836dc34f0f947d682f5e76aefd64a917e41cd330d10441fb3d598d8911c12",
+    "codegenSha256": "70d380c32e919e6b55c35191c9ee7bd9521718d074c3148dd018f8829d1e2348",
     "kernelSha256": "f09154b839c9f674076683f526fcf737742a2848eb8aee239a37508ef61bb868",
     "nimVersion": "2.4.0"
   },
@@ -32,7 +32,9 @@
     "projectionWitness": {
       "file": "examples/refinement-fold-fusion.ep",
       "proc": "mapThenLengthProof",
-      "args": ["xs"],
+      "args": [
+        "xs"
+      ],
       "direction": "fwd"
     }
   },
@@ -44,5 +46,14 @@
     "lib/nat.ep": "7b5d47e3a8f10ef682b56707174b2313c332fa55ce7d44eaf9fc9538e51c3d5e",
     "lib/schemes.ep": "3e0fb962e023b0807dca08edee4cab761d144b0b350712b1ee19dacf0b9fb665"
   },
-  "allowedAssumptions": ["Eq", "List", "Nat", "cons", "nil", "refl", "suc", "zero"]
+  "allowedAssumptions": [
+    "Eq",
+    "List",
+    "Nat",
+    "cons",
+    "nil",
+    "refl",
+    "suc",
+    "zero"
+  ]
 }
