@@ -4217,8 +4217,11 @@ proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
   let nodeSym = genSym(nskParam, "indexedNatRecursiveNode")
   let expectedSym = genSym(nskParam, "indexedNatRecursiveExpected")
   let nodeIndex = newCall(bindSym"runtimeIndexedNatIndex", nodeSym)
-  let validate = newCall(bindSym"validateRuntimeIndexedNatValue", nodeSym,
-    expectedSym)
+  # The wrapper validates the complete input at the external boundary. Each
+  # recursive fold step checks only this node; recursing through the complete
+  # subtree here would revalidate every descendant once for every ancestor.
+  let validate = newCall(bindSym"validateRuntimeIndexedNatValueShallow",
+    nodeSym, expectedSym)
   let varMethod = methods[0]
   let dataMethod = methods[1]
   let minusMethod = methods[2]

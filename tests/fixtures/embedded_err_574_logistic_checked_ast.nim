@@ -114,6 +114,13 @@ doAssert rejectedWrongEnvironmentLength
 let ast = runtimeCExprLogSumExpression(checked)
 doAssert runtimeIndexedNatConstructor(ast) == 2
 doAssert runtimeIndexedNatIndex(ast) == 2
+validateRuntimeIndexedNatValueShallow(ast, 2)
+var shallowIndexRejected = false
+try:
+  validateRuntimeIndexedNatValueShallow(ast, 3)
+except ValueError:
+  shallowIndexRejected = true
+doAssert shallowIndexRejected
 
 let globals = getGlobalsDir(parentDir(currentSourcePath()),
   "import \"runtime_cexpr_logsum.ep\"")
