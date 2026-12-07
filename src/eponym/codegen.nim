@@ -1532,14 +1532,16 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
 
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
-  ## Collection elements may be scalar int or opaque host values. Composite
-  ## elements remain outside the repr tier until their codecs and operations
-  ## are audited end to end.
+  ## Collection elements may be scalar int or opaque host values, or a Vec
+  ## of scalar values. Nested vectors are represented as nested seqs; their
+  ## dependent lengths are checked recursively at the callable boundary.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
   result = ctx.reprTypeOf(t, typeVars = typeVars)
-  if result.kind notin {repInt, repOpaque}:
+  let nestedScalarVec = result.kind == repSeq and result.isVector and
+    not result.elem.isNil and result.elem.kind in {repInt, repOpaque}
+  if result.kind notin {repInt, repOpaque} and not nestedScalarVec:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 
@@ -3001,9 +3003,8 @@ proc checkElimCases(r: CgRef, elimName: string, arities: openArray[int],
     remaining.del(i)
 
 proc checkSeqElemArg(ctx: CodegenCtx, appArgs: seq[Term], elimName: string): ReprType =
-  ## The eliminator's family parameter is a scalar repr element. Composite
-  ## elements stay on the Value backend until their full loop surface is
-  ## supported.
+  ## The eliminator's family parameter is a scalar repr element or one Vec
+  ## of scalar values. Other composite elements remain outside this slice.
   if appArgs.len == 0:
     raise newException(CgUnsupported, "eliminator '" & elimName &
       "' has no element type")
@@ -3195,7 +3196,7 @@ proc dpsFilterShape(ctx: CodegenCtx, body: Term):
     return
   result = (cond, head)
 
-proc cgDpsFoldBlock(xsCode, nilCode, headCode, elemType: NimNode,
+proc cgDpsFoldBlock(xsCode, nilCode, headCode, resultElemType: NimNode,
                     kSym, xSym, iSym: NimNode): NimNode =
   ## #331 destination-passing fold over `xsCode` (a `seq[int]` expression):
   ## allocate one destination of `xs.len + acc0.len`, copy the initial
@@ -3215,7 +3216,7 @@ proc cgDpsFoldBlock(xsCode, nilCode, headCode, elemType: NimNode,
   stmts.add(newLetStmt(mSym, newCall(bindSym"len", xsSym)))
   stmts.add(newVarStmt(dstSym,
       newTree(nnkCall,
-      newTree(nnkBracketExpr, ident"newSeq", elemType),
+      newTree(nnkBracketExpr, ident"newSeq", resultElemType),
       newTree(nnkInfix, ident"+", mSym,
         newCall(bindSym"len", acc0Sym)))))
   var copyBody = newStmtList()
@@ -3444,12 +3445,13 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let xSym = genSym(nskLet, "cgListX")
   let tlSym = genSym(nskLet, "cgListTl")
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
-  if not dpsHead.isNil:
+  if not dpsHead.isNil and resultRt.kind == repSeq:
     # #331 destination-passing fold: de Bruijn V0 = ih, V1 = tl are absent
     # by the shape check (the empty nodes are never referenced), V2 = x.
     let headCode = cgRepr(ctx, dpsHead,
       @[newEmptyNode(), newEmptyNode(), xSym] & env)
-    cgDpsFoldBlock(xsCode, nilCode, headCode, elemType, kSym, xSym, nil)
+    cgDpsFoldBlock(xsCode, nilCode, headCode,
+      nimReprType(resultRt.elem[]), kSym, xSym, nil)
   else:
     let (filtCond, filtHead) = dpsFilterShape(ctx, ihLam.scope.bdy)
     if not filtHead.isNil:
@@ -3605,13 +3607,14 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let xSym = genSym(nskLet, "cgVecX")
   let tlSym = genSym(nskLet, "cgVecTl")
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
-  if not dpsHead.isNil:
+  if not dpsHead.isNil and resultRt.kind == repSeq:
     # #331 destination-passing fold: de Bruijn V0 = ih, V1 = xs2 are
     # absent by the shape check (the empty nodes are never referenced),
     # V2 = x, V3 = i.
     let headCode = cgRepr(ctx, dpsHead,
       @[newEmptyNode(), newEmptyNode(), xSym, iSym] & env)
-    cgDpsFoldBlock(xsCode, nilCode, headCode, elemType, kSym, xSym, iSym)
+    cgDpsFoldBlock(xsCode, nilCode, headCode,
+      nimReprType(resultRt.elem[]), kSym, xSym, iSym)
   else:
     let (filtCond, filtHead) = dpsFilterShape(ctx, ihLam.scope.bdy)
     if not filtHead.isNil:
@@ -5229,7 +5232,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var qtyOuterToInner: seq[Quantity] = @[]
   # (paramSym, indexTerm, preceding binder quantities innermost-first,
   # preceding binder env innermost-first) for Vec entry checks.
-  var vecChecks: seq[tuple[psym: NimNode, index: Term,
+  var vecChecks: seq[tuple[psym: NimNode, repr: ReprType,
                            preQtys: seq[Quantity],
                            preEnv: seq[NimNode]]] = @[]
   var reprTypeVars: seq[NimNode] = @[]
@@ -5297,7 +5300,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           for i in countdown(qtyOuterToInner.high, 0):
             preQtys.add(qtyOuterToInner[i])
             preEnv.add(envOuterToInner[i])
-          vecChecks.add((psym, rt.index, preQtys, preEnv))
+          vecChecks.add((psym, rt, preQtys, preEnv))
         etaParams.add(psym)
         envOuterToInner.add(psym)
         qtyOuterToInner.add(etaTy.qty)
@@ -5356,7 +5359,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         for i in countdown(qtyOuterToInner.high, 0):
           preQtys.add(qtyOuterToInner[i])
           preEnv.add(envOuterToInner[i])
-        vecChecks.add((psym, rt.index, preQtys, preEnv))
+        vecChecks.add((psym, rt, preQtys, preEnv))
       envOuterToInner.add(psym)
       qtyOuterToInner.add(ty.qty)
       reprTypeVars = @[NimNode(nil)] & reprTypeVars
@@ -5374,9 +5377,52 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   for i in countdown(codegenEnv.high, 0):
     env.add(codegenEnv[i])
   var prologue = newStmtList()
+  proc appendVecShapeChecks(ctx: var CodegenCtx, rt: ReprType,
+      value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
+      prologue: NimNode,
+      failureReason: var string) =
+    if rt.kind != repSeq or not rt.isVector:
+      return
+    var idxVars = initTable[int, bool]()
+    collectTVarIndices(rt.index, idxVars)
+    for j in idxVars.keys:
+      if j < 0 or j >= env.len or j >= preQtys.len:
+        failureReason = "Vec length index outside the representation fragment"
+        return
+      if preQtys[j] == q0:
+        failureReason = "Vec length index mentions an erased binder"
+        return
+    let expected = try:
+      cgRepr(ctx, rt.index, env)
+    except CgUnsupported:
+      failureReason = "Vec length index outside the representation fragment"
+      return
+    let expectedSym = genSym(nskLet, "cgVecLen")
+    prologue.add(newLetStmt(expectedSym, expected))
+    let message = newTree(nnkInfix, ident"&",
+      newTree(nnkInfix, ident"&",
+        newLit("repr Vec length mismatch: expected "),
+        newCall(ident"$", expectedSym)),
+      newTree(nnkInfix, ident"&",
+        newLit(", got "),
+        newCall(ident"$", newCall(bindSym"len", value))))
+    prologue.add(newTree(nnkIfStmt,
+      newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"!=", newCall(bindSym"len", value),
+          expectedSym),
+        newStmtList(newTree(nnkRaiseStmt,
+          newCall(ident"newException", ident"ValueError", message))))))
+    if rt.elem[].kind == repSeq and rt.elem[].isVector:
+      let item = genSym(nskForVar, "cgNestedVec")
+      let nestedChecks = newStmtList()
+      appendVecShapeChecks(ctx, rt.elem[], item, env, preQtys,
+        nestedChecks, failureReason)
+      if failureReason.len > 0:
+        return
+      prologue.add(newTree(nnkForStmt, item, value, nestedChecks))
   for vc in vecChecks:
     var idxVars = initTable[int, bool]()
-    collectTVarIndices(vc.index, idxVars)
+    collectTVarIndices(vc.repr.index, idxVars)
     for j in idxVars.keys:
       if j < 0 or j >= vc.preQtys.len:
         failureReason = "Vec length index outside the representation fragment"
@@ -5387,25 +5433,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         # compare against the q0 placeholder.
         failureReason = "Vec length index mentions an erased binder"
         return nil
-    let nCode =
-      try: cgRepr(ctx, vc.index, vc.preEnv)
-      except CgUnsupported:
-        failureReason = "Vec length index outside the representation fragment"
-        return nil
-    let nSym = genSym(nskLet, "cgVecLen")
-    prologue.add(newLetStmt(nSym, nCode))
-    let msg = newTree(nnkInfix, ident"&",
-      newTree(nnkInfix, ident"&",
-        newLit("repr Vec length mismatch: expected "),
-        newCall(ident"$", nSym)),
-      newTree(nnkInfix, ident"&",
-        newLit(", got "),
-        newCall(ident"$", newCall(bindSym"len", vc.psym))))
-    prologue.add(newTree(nnkIfStmt,
-      newTree(nnkElifBranch,
-        newTree(nnkInfix, ident"!=", newCall(bindSym"len", vc.psym), nSym),
-        newStmtList(newTree(nnkRaiseStmt,
-          newCall(ident"newException", ident"ValueError", msg))))))
+    appendVecShapeChecks(ctx, vc.repr, vc.psym, vc.preEnv, vc.preQtys, prologue,
+      failureReason)
+    if failureReason.len > 0: return nil
   let savedTypeVars = ctx.reprTypeVars
   ctx.reprTypeVars = if etaExpanded: bodyReprTypeVars else: reprTypeVars
   var bodyCode: NimNode

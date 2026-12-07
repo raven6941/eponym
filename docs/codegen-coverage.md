@@ -62,6 +62,16 @@ At a callable boundary, classify each Pi binder consistently:
 | Quantity-zero binder | Erased before host type mapping; no runtime formal |
 | Other runtime value | Mapped Nim formal, with a codec only when representations differ |
 
+The direct representation tier supports one nested `Vec` layer over scalar
+`Int` or opaque host elements, for example
+`Vec[Vec[Float, n], m]` as `seq[seq[float]]` for runtime dimensions. Entry
+checks validate each vector length recursively. The embedded
+`tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector
+products with checked vector folds; its only host bindings are scalar float
+addition, multiplication, and the zero seed. The fold's destination-passing
+lowering allocates the result element type, which can differ from the input
+row type.
+
 Emit standalone Nim generic procedures where the checked body supports them.
 Keep call-site specialization as a fallback for generic shapes that cannot be
 expressed safely as a Nim generic proc. The generated signature and call
