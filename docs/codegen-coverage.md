@@ -35,6 +35,13 @@ backend uses `int` (`true = 1`, `false = 0`). With `runtimeType(Bool, int)`, the
 direct wrapper converts at the call and result boundary; it does not encode or
 decode an Eponym `Value`.
 
+For `Vec[Bool,n]`, a typed wrapper with `runtimeType(Bool, bool)` exposes
+`seq[bool]` while the direct representation procedure keeps `seq[int]`.
+Crossing that boundary converts each element and allocates a new sequence in
+each direction, so the conversion cost is O(n). A `seq[int]` wrapper remains
+the identity path. The dynamic vector length check is retained. End-to-end
+coverage is in `tests/test_codegen_phase2_vec_e2e.nim`.
+
 ## Target contract
 
 For every checked definition reachable from a runtime entry point, either:
