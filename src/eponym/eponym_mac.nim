@@ -4408,54 +4408,6 @@ proc boolIntBoundaryMatch(eponymType, surfaceType: NimNode,
   eponymHead.kind in {nnkIdent, nnkSym} and $eponymHead == "Bool" and
     surfaceType.kind in {nnkIdent, nnkSym} and $surfaceType == "bool"
 
-proc boolVectorBoundaryMatch(eponymType, surfaceType: NimNode,
-    reprType: ReprType): bool =
-  ## The repr backend stores Vec Bool as seq[int]. Permit an explicit typed
-  ## Nim seq[bool] boundary while keeping the internal representation intact.
-  if reprType.kind != repSeq or not reprType.isVector or
-      reprType.elem[].kind != repInt or eponymType.isNil or
-      surfaceType.isNil:
-    return false
-  let vector = runtimeVectorComponents(eponymType, "Vec")
-  let vectorHead = runtimeTypeHead(eponymType)
-  if vector.elementType.isNil or vectorHead.isNil or
-      vectorHead.kind notin {nnkIdent, nnkSym} or $vectorHead != "Vec":
-    return false
-  let elementHead = runtimeTypeHead(vector.elementType)
-  runtimeTypeHead(eponymType).kind in {nnkIdent, nnkSym} and
-    elementHead.kind in {nnkIdent, nnkSym} and $elementHead == "Bool" and
-    surfaceType.kind == nnkBracketExpr and surfaceType.len == 2 and
-    runtimeTypeHead(surfaceType).kind in {nnkIdent, nnkSym} and
-    $runtimeTypeHead(surfaceType) == "seq" and
-    surfaceType[1].kind in {nnkIdent, nnkSym} and $surfaceType[1] == "bool"
-
-proc boolToIntRepr(value: NimNode): NimNode
-proc intReprToBool(value: NimNode): NimNode
-
-proc boolVectorToIntRepr(value: NimNode): NimNode =
-  let converted = genSym(nskVar, "boolVecRepr")
-  let index = genSym(nskForVar, "boolVecIndex")
-  let element = genSym(nskForVar, "boolVecElement")
-  let newSeqInt = newTree(nnkBracketExpr, ident"newSeq", ident"int")
-  let init = newCall(newSeqInt, newCall(ident"len", value))
-  let target = newTree(nnkBracketExpr, converted, index)
-  let loop = newTree(nnkForStmt, index, element, value,
-    newStmtList(newAssignment(target, boolToIntRepr(element))))
-  newTree(nnkBlockExpr, newEmptyNode(),
-    newStmtList(newVarStmt(converted, init), loop, converted))
-
-proc intVectorToBoolRepr(value: NimNode): NimNode =
-  let converted = genSym(nskVar, "boolVecValue")
-  let index = genSym(nskForVar, "boolVecIndex")
-  let element = genSym(nskForVar, "boolVecElement")
-  let newSeqBool = newTree(nnkBracketExpr, ident"newSeq", ident"bool")
-  let init = newCall(newSeqBool, newCall(ident"len", value))
-  let target = newTree(nnkBracketExpr, converted, index)
-  let loop = newTree(nnkForStmt, index, element, value,
-    newStmtList(newAssignment(target, intReprToBool(element))))
-  newTree(nnkBlockExpr, newEmptyNode(),
-    newStmtList(newVarStmt(converted, init), loop, converted))
-
 proc boolToIntRepr(value: NimNode): NimNode =
   newTree(nnkIfExpr,
     newTree(nnkElifBranch, value, newStmtList(newLit(1))),
@@ -4463,6 +4415,58 @@ proc boolToIntRepr(value: NimNode): NimNode =
 
 proc intReprToBool(value: NimNode): NimNode =
   newTree(nnkInfix, ident"!=", value, newLit(0))
+
+proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
+    reprType: ReprType, toRepr: bool): NimNode =
+  ## Build a composable boundary adapter. Identity representations pass
+  ## through; element adapters can be lifted through a Vec/seq without
+  ## changing the generated collection representation.
+  if value.isNil or eponymType.isNil or surfaceType.isNil:
+    return nil
+  if nimTypeMatchesRepr(surfaceType, reprType):
+    return copyNimTree(value)
+  if boolIntBoundaryMatch(eponymType, surfaceType, reprType):
+    return if toRepr: boolToIntRepr(value) else: intReprToBool(value)
+
+  if reprType.kind != repSeq or not reprType.isVector or
+      reprType.elem.isNil:
+    return nil
+  let eponymHead = runtimeTypeHead(eponymType)
+  let surfaceHead = runtimeTypeHead(surfaceType)
+  let vector = runtimeVectorComponents(eponymType, "Vec")
+  if eponymHead.isNil or eponymHead.kind notin {nnkIdent, nnkSym} or
+      $eponymHead != "Vec" or vector.elementType.isNil or
+      surfaceHead.isNil or surfaceHead.kind notin {nnkIdent, nnkSym} or
+      $surfaceHead != "seq" or surfaceType.kind != nnkBracketExpr or
+      surfaceType.len != 2:
+    return nil
+
+  let surfaceElementType = surfaceType[1]
+  let reprElementType = reprType.elem[]
+  let element = genSym(nskForVar, "boundaryElement")
+  let convertedElement = boundaryAdapterExpr(element,
+    vector.elementType, surfaceElementType, reprElementType, toRepr)
+  if convertedElement.isNil: return nil
+
+  let index = genSym(nskForVar, "boundaryIndex")
+  let converted = genSym(nskVar, "boundarySequence")
+  let outputElementType = if toRepr:
+    parseExpr(reprTypeName(reprElementType))
+  else:
+    copyNimTree(surfaceElementType)
+  let newSeqType = newTree(nnkBracketExpr, ident"newSeq", outputElementType)
+  let init = newCall(newSeqType, newCall(ident"len", value))
+  let target = newTree(nnkBracketExpr, converted, index)
+  let loop = newTree(nnkForStmt, index, element, value,
+    newStmtList(newAssignment(target, convertedElement)))
+  newTree(nnkBlockExpr, newEmptyNode(),
+    newStmtList(newVarStmt(converted, init), loop, converted))
+
+proc boundaryAdapterSupported(eponymType, surfaceType: NimNode,
+    reprType: ReprType, toRepr: bool): bool =
+  let probe = genSym(nskParam, "boundaryProbe")
+  not boundaryAdapterExpr(probe, eponymType, surfaceType, reprType,
+    toRepr).isNil
 
 proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          bindings: seq[HostPostulateBinding],
@@ -4677,10 +4681,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         let slot = generic.genericNames.len + i
         if slot >= piRuntimeSlots.len or not piRuntimeSlots[slot]: continue
         if not nimTypeMatchesRepr(reprArgNimTypes[i], wantTypes[wantArg]) and
-            (partialFunctionResult or not boolIntBoundaryMatch(
-              argEponymTypes[i], reprArgNimTypes[i], wantTypes[wantArg]) and
-              not boolVectorBoundaryMatch(argEponymTypes[i],
-                reprArgNimTypes[i], wantTypes[wantArg])):
+            (partialFunctionResult or not boundaryAdapterSupported(
+              argEponymTypes[i], reprArgNimTypes[i], wantTypes[wantArg],
+              toRepr = true)):
           useRepr = false
           break
         inc wantArg
@@ -4695,10 +4698,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if useRepr and not nimTypeMatchesRepr(reprResultType, wantTypes[^1]):
         let resultEponymType = if partialFunctionResult:
           returnedPi.resultType else: params[0]
-        if partialFunctionResult or not boolIntBoundaryMatch(resultEponymType,
-            reprResultType, wantTypes[^1]) and
-            not boolVectorBoundaryMatch(resultEponymType, reprResultType,
-              wantTypes[^1]):
+        if partialFunctionResult or not boundaryAdapterSupported(
+            resultEponymType, reprResultType, wantTypes[^1],
+            toRepr = false):
           useRepr = false
   if requireCompiled and not useRepr:
     # Issue #515: a `[n: Nat]`-style static binder used as a runtime value is
@@ -4835,15 +4837,10 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       let slot = generic.genericNames.len + i
       if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
         if not partialFunctionResult and
-            reprArgIndex < directReprTypes.len - 1 and
-            boolIntBoundaryMatch(argEponymTypes[i], reprArgNimTypes[i],
-              directReprTypes[reprArgIndex]):
-          reprCall.add(boolToIntRepr(argSym))
-        elif not partialFunctionResult and
-            reprArgIndex < directReprTypes.len - 1 and
-            boolVectorBoundaryMatch(argEponymTypes[i], reprArgNimTypes[i],
-              directReprTypes[reprArgIndex]):
-          reprCall.add(boolVectorToIntRepr(argSym))
+            reprArgIndex < directReprTypes.len - 1:
+          let adaptedArg = boundaryAdapterExpr(argSym, argEponymTypes[i],
+            reprArgNimTypes[i], directReprTypes[reprArgIndex], toRepr = true)
+          reprCall.add(if adaptedArg.isNil: argSym else: adaptedArg)
         else:
           reprCall.add(argSym)
         inc reprArgIndex
@@ -4866,12 +4863,6 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         if not matrixGuard.isNil: reprStatements.add(matrixGuard)
       let reprResult = genSym(nskLet, "checkedIndexedResult")
       reprStatements.add(newLetStmt(reprResult, reprCall))
-      let boolResultNeedsBridge = not partialFunctionResult and
-        directReprTypes.len > 0 and boolIntBoundaryMatch(params[0],
-          reprFormal[0], directReprTypes[^1])
-      let boolVectorResultNeedsBridge = not partialFunctionResult and
-        directReprTypes.len > 0 and boolVectorBoundaryMatch(params[0],
-          reprFormal[0], directReprTypes[^1])
       let resultGuard = runtimeIndexedNatGuardExpr(params[0], reprResult,
         codecMappings, wrapperIndexOverrides)
       if not resultGuard.isNil: reprStatements.add(resultGuard)
@@ -4887,11 +4878,13 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         reprResult, codecMappings, wrapperIndexOverrides)
       if not matrixResultGuard.isNil:
         reprStatements.add(matrixResultGuard)
-      reprStatements.add(if boolResultNeedsBridge:
-        intReprToBool(reprResult)
-        elif boolVectorResultNeedsBridge:
-          intVectorToBoolRepr(reprResult)
-        else: reprResult)
+      let adaptedResult = if not partialFunctionResult and
+          directReprTypes.len > 0:
+        boundaryAdapterExpr(reprResult, params[0], reprFormal[0],
+          directReprTypes[^1], toRepr = false)
+      else:
+        nil
+      reprStatements.add(if adaptedResult.isNil: reprResult else: adaptedResult)
       var guardedReprBody = newTree(nnkBlockExpr, newEmptyNode(),
         reprStatements)
       result = newNimNode(nnkProcDef)
