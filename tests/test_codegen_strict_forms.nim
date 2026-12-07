@@ -1,6 +1,6 @@
 ## Focused strict-codegen coverage for scalar terms, calls, lets, and Sigma
-## pairs. These runtime forms are also exercised individually by the Phase 2
-## repr differential tests; this fixture checks the public requireCompiled
+## pairs. These runtime forms are also exercised individually by repr
+## differential tests; this fixture checks the public requireCompiled
 ## contract over them together.
 import eponym_mac
 

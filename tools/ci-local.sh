@@ -297,6 +297,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_checked_nested_vec_matvec.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_float64_add_semantics.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_beta_red.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_list.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_option.nim"
 # Paxos under requireCompiled: opaque/index-erased families + dependent Sigma (issue #401)
