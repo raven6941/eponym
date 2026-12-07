@@ -33,6 +33,18 @@ type
   RuntimeValueResult* = tuple[value: RuntimeValue, globals: RuntimeGlobals]
 
 type
+  RuntimeNatIndexExprKind* = enum
+    rnieArgument, rnieLiteral
+
+  RuntimeNatIndexExpr* = object
+    ## Small checked descriptor expression. Argument positions refer to the
+    ## constructor's explicit telescope.
+    case kind*: RuntimeNatIndexExprKind
+    of rnieArgument:
+      argumentPosition*: int
+    of rnieLiteral:
+      literal*: int
+
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeVector`/`runtimeList`/`runtimeOption`/
     ## `runtimeVariant`/`runtimeIndexedNat`/`runtimeCodec` declaration from an `eponymBlock` body:
@@ -52,14 +64,21 @@ type
     runtimeIndexedFamilyConstructorRefIds*: seq[int]
     runtimeIndexedFamilyConstructorNames*: seq[string]
     runtimeIndexedFamilyArgumentCounts*: seq[int]
+    runtimeIndexedFamilyNatArgumentPositions*: seq[seq[int]]
+    runtimeIndexedFamilyNatArgumentBinderNames*: seq[seq[string]]
     runtimeIndexedFamilyIndexArgumentPositions*: seq[int]
+    runtimeIndexedFamilyResultIndices*: seq[RuntimeNatIndexExpr]
     runtimeIndexedFamilyIndexBinderNames*: seq[string]
     runtimeIndexedFamilyFixedIndices*: seq[int]
     runtimeIndexedFamilyPayloadArgumentPositions*: seq[seq[int]]
     runtimeIndexedFamilyPayloadTypes*: seq[seq[NimNode]]
     runtimeIndexedFamilyPayloadEponymTypes*: seq[seq[NimNode]]
     runtimeIndexedFamilyRecursiveArgumentPositions*: seq[seq[int]]
+    runtimeIndexedFamilyRecursiveArgumentIndices*: seq[seq[RuntimeNatIndexExpr]]
     runtimeIndexedFamilyVectorPayloadArguments*: seq[seq[int]]
+    runtimeIndexedFamilyVectorPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
+    runtimeIndexedFamilyMatrixPayloadArguments*: seq[seq[int]]
+    runtimeIndexedFamilyMatrixPayloadIndices*: seq[seq[seq[RuntimeNatIndexExpr]]]
     runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
@@ -1286,6 +1305,8 @@ type
     constructor: int
     index: int
     payload: Layout
+    constructorNatArguments: seq[int]
+    childExpectedIndices: array[maxChildren, int]
     children: array[maxChildren,
       RuntimeIndexedFamily[familyKey, Layout, maxChildren]]
 
@@ -1298,12 +1319,33 @@ proc initRuntimeIndexedFamily*[familyKey: static[string], Layout;
       "invalid generated indexed-family constructor or index")
   result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
     familyIdentity: familyKey, constructor: constructor, index: index,
-    payload: payload)
+    payload: payload, constructorNatArguments: @[index])
   for i, child in children:
     if child.isNil or child.index != index:
       raise newException(ValueError,
         "generated indexed-family recursive child has the wrong index")
     result.children[i] = child
+    result.childExpectedIndices[i] = index
+
+proc initRuntimeIndexedFamilyWithChildIndices*[familyKey: static[string], Layout;
+    maxChildren: static[int]](constructor, index: int, payload: Layout,
+    natArguments: openArray[int],
+    childIndices: openArray[int],
+    children: varargs[RuntimeIndexedFamily[familyKey, Layout, maxChildren]]):
+    RuntimeIndexedFamily[familyKey, Layout, maxChildren] =
+  if constructor < 0 or index < 0 or children.len > maxChildren or
+      children.len != childIndices.len:
+    raise newException(ValueError,
+      "invalid generated indexed-family constructor, index, or child indices")
+  result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
+    familyIdentity: familyKey, constructor: constructor, index: index,
+    payload: payload, constructorNatArguments: @natArguments)
+  for i, child in children:
+    if child.isNil or child.index != childIndices[i] or childIndices[i] < 0:
+      raise newException(ValueError,
+        "generated indexed-family recursive child has the wrong index")
+    result.children[i] = child
+    result.childExpectedIndices[i] = childIndices[i]
 
 proc runtimeIndexedFamilyConstructor*[familyKey: static[string], Layout;
     maxChildren: static[int]](
@@ -1333,6 +1375,31 @@ proc runtimeIndexedFamilyChild*[familyKey: static[string], Layout;
   if value.isNil or child < 0 or child >= maxChildren:
     raise newException(ValueError, "indexed-family child is out of range")
   value.children[child]
+
+proc runtimeIndexedFamilyChildExpectedIndex*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+    child: int): int =
+  if value.isNil or child < 0 or child >= maxChildren:
+    raise newException(ValueError, "indexed-family child is out of range")
+  value.childExpectedIndices[child]
+
+proc runtimeIndexedFamilyNatArgument*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+    argument: int): int =
+  if value.isNil or argument < 0 or
+      argument >= value.constructorNatArguments.len or
+      value.constructorNatArguments[argument] < 0:
+    raise newException(ValueError,
+      "indexed-family constructor has no Nat argument at that position")
+  value.constructorNatArguments[argument]
+
+proc runtimeMatrixDimensionsMatch*[T](matrix: seq[seq[T]], rows, columns: int): bool =
+  if rows < 0 or columns < 0 or matrix.len != rows: return false
+  for row in matrix:
+    if row.len != columns: return false
+  true
 
 proc runtimeIndexedFamilyLayoutTag[Layout](payload: Layout): int =
   ## Read the ordinal encoded by the structural sum. The tuple product at
@@ -1374,7 +1441,9 @@ proc validateRuntimeIndexedFamilyValueShallow*[familyKey: static[string],
       if child.isNil:
         raise newException(ValueError,
           "runtime indexed-family constructor is missing a recursive child")
-      if child.familyIdentity != familyKey or child.index != value.index:
+      if child.familyIdentity != familyKey or
+          child.index != value.childExpectedIndices[i] or
+          value.childExpectedIndices[i] < 0:
         raise newException(ValueError,
           "runtime indexed-family recursive child has the wrong family or index")
     elif not child.isNil:
@@ -1518,7 +1587,7 @@ proc raiseInvalidRuntimeIndexedNat*() {.noReturn.} =
   raise newException(ValueError,
     "runtime indexed Nat value has an invalid constructor tag")
 
-proc validateRuntimeMatrixDimensions*(matrix: seq[seq[float64]],
+proc validateRuntimeMatrixDimensions*[T](matrix: seq[seq[T]],
     expectedRows, expectedCols: int) =
   if expectedRows < 0 or expectedCols < 0 or matrix.len != expectedRows:
     raise newException(ValueError,
@@ -1774,11 +1843,18 @@ type RuntimeIndexedFamilyConstructorShape* = object
   name*: string
   refId*: int
   argumentCount*: int
+  natArgumentPositions*: seq[int]
+  natArgumentBinderNames*: seq[string]
   indexArgumentPosition*: int
+  resultIndex*: RuntimeNatIndexExpr
   fixedIndex*: int
   payloadArgumentPositions*: seq[int]
   recursiveArgumentPositions*: seq[int]
+  recursiveArgumentIndices*: seq[RuntimeNatIndexExpr]
   vectorPayloadArguments*: seq[int]
+  vectorPayloadIndices*: seq[RuntimeNatIndexExpr]
+  matrixPayloadArguments*: seq[int]
+  matrixPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
   payloadTypes*: seq[Term]
 
 type RuntimeIndexedFamilyShape* = object
@@ -1818,6 +1894,23 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc isZero(term: Term): bool =
     "zero" in globals and not globals["zero"].tm.isNil and
       term.kind == tR and term.refId == globals["zero"].tm.refId
+  proc indexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr =
+    if term.isNil:
+      raise newException(ValueError, "runtimeIndexedFamily has a missing Nat index")
+    if term.kind == tV:
+      let position = bindersInScope - 1 - int(term.idx)
+      if position < 0 or position >= bindersInScope:
+        raise newException(ValueError,
+          "runtimeIndexedFamily Nat index references a non-constructor argument")
+      return RuntimeNatIndexExpr(kind: rnieArgument,
+        argumentPosition: position)
+    if isZero(term):
+      return RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
+    if term.kind == tNatLit:
+      return RuntimeNatIndexExpr(kind: rnieLiteral,
+        literal: int(term.natLitVal))
+    raise newException(ValueError,
+      "runtimeIndexedFamily supports only literal or direct Nat argument indices")
 
   var ctors: seq[tuple[name: string, refId: int, entry: GEntry]] = @[]
   for name, entry in globals.pairs:
@@ -1851,35 +1944,52 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     var ctor = RuntimeIndexedFamilyConstructorShape(name: name,
       refId: refId, argumentCount: binders.len, indexArgumentPosition: -1,
       fixedIndex: -1)
+    for position, binder in binders:
+      if isNat(binder.dom):
+        ctor.natArgumentPositions.add(position)
+        ctor.natArgumentBinderNames.add(
+          if binder.scope.adv.len > 0 and binder.scope.adv != "_":
+            binder.scope.adv else: "runtimeIndexedArg" & $position)
+      else:
+        ctor.natArgumentBinderNames.add("")
     let resultIndex = resultArgs[0]
     if resultIndex.kind == tV:
-      if binders.len == 0 or not isNat(binders[0].dom) or
-          resultIndex.idx != binders.len - 1:
+      ctor.resultIndex = indexExpr(resultIndex, binders.len)
+      ctor.indexArgumentPosition = ctor.resultIndex.argumentPosition
+      if not isNat(binders[ctor.indexArgumentPosition].dom):
         raise newException(ValueError,
-          "runtimeIndexedFamily constructor `" & name &
-          "` result index must be its first Nat argument")
-      ctor.indexArgumentPosition = 0
-      for position in 1 ..< binders.len:
+          "runtimeIndexedFamily result index argument must have type Nat")
+      for position in 0 ..< binders.len:
+        if position == ctor.indexArgumentPosition: continue
         let dom = binders[position].dom
         let recursiveArgs = familyAppliedTo(dom, family.tm.refId)
         if recursiveArgs.len > 0:
-          if recursiveArgs.len != 1 or recursiveArgs[0].kind != tV or
-              recursiveArgs[0].idx != position - 1:
+          if recursiveArgs.len != 1:
             raise newException(ValueError,
               "runtimeIndexedFamily constructor `" & name &
-              "` recursive fields must have the result index")
+              "` recursive field must have one Nat index")
           ctor.recursiveArgumentPositions.add(position)
+          ctor.recursiveArgumentIndices.add(indexExpr(recursiveArgs[0], position))
           continue
         let vectorArgs = if "Vec" in globals and
             not globals["Vec"].tm.isNil:
           familyAppliedTo(dom, globals["Vec"].tm.refId) else: @[]
         if vectorArgs.len > 0:
-          if vectorArgs.len != 2 or vectorArgs[1].kind != tV or
-              vectorArgs[1].idx != position - 1:
+          if vectorArgs.len != 2:
             raise newException(ValueError,
               "runtimeIndexedFamily constructor `" & name &
-              "` Vec payload must use the result index")
+              "` Vec payload must have a Nat index")
           ctor.vectorPayloadArguments.add(position)
+          ctor.vectorPayloadIndices.add(indexExpr(vectorArgs[1], position))
+        let matrixArgs = if "Mat" in globals and not globals["Mat"].tm.isNil:
+          familyAppliedTo(dom, globals["Mat"].tm.refId) else: @[]
+        if matrixArgs.len > 0:
+          if matrixArgs.len != 2:
+            raise newException(ValueError,
+              "runtimeIndexedFamily Mat payload must have two Nat indices")
+          ctor.matrixPayloadArguments.add(position)
+          ctor.matrixPayloadIndices.add(@[indexExpr(matrixArgs[0], position),
+            indexExpr(matrixArgs[1], position)])
         ctor.payloadArgumentPositions.add(position)
         ctor.payloadTypes.add(dom)
       result.maxChildren = max(result.maxChildren,
@@ -1890,12 +2000,15 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           "runtimeIndexedFamily constructor `" & name &
           "` with a fixed zero index must be nullary")
       ctor.fixedIndex = 0
+      ctor.resultIndex = RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
     elif resultIndex.kind == tNatLit:
       if binders.len != 0:
         raise newException(ValueError,
           "runtimeIndexedFamily constructor `" & name &
           "` with a literal index must be nullary")
       ctor.fixedIndex = resultIndex.natLitVal
+      ctor.resultIndex = RuntimeNatIndexExpr(kind: rnieLiteral,
+        literal: int(resultIndex.natLitVal))
     else:
       raise newException(ValueError,
         "runtimeIndexedFamily constructor `" & name &

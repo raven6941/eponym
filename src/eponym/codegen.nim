@@ -4757,21 +4757,25 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     if appArgs.len != expectedArgs:
       raise newException(CgUnsupported,
         "runtimeIndexedFamily constructor application has an unsupported arity")
-    let indexPosition =
-      m.runtimeIndexedFamilyIndexArgumentPositions[ctorIndex]
-    let fixedIndex = m.runtimeIndexedFamilyFixedIndices[ctorIndex]
     let indexSym = genSym(nskLet, "indexedFamilyIndex")
     let payloadSyms = m.runtimeIndexedFamilyPayloadArgumentPositions[
       ctorIndex].mapIt(genSym(nskLet, "indexedFamilyPayload"))
     let childSyms = m.runtimeIndexedFamilyRecursiveArgumentPositions[
       ctorIndex].mapIt(genSym(nskLet, "indexedFamilyChild"))
+    proc indexExprCode(context: var CodegenCtx,
+        expr: RuntimeNatIndexExpr): NimNode =
+      case expr.kind
+      of rnieLiteral:
+        newLit(expr.literal)
+      of rnieArgument:
+        if expr.argumentPosition < 0 or expr.argumentPosition >= appArgs.len:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily index descriptor has an invalid argument")
+        newCall(bindSym"natIndexAdd",
+          cgRepr(context, appArgs[expr.argumentPosition], env), newLit(0))
     var body = newStmtList()
-    let indexExpr = if indexPosition >= 0:
-      newCall(bindSym"natIndexAdd", cgRepr(ctx, appArgs[indexPosition], env),
-        newLit(0))
-    else:
-      newLit(fixedIndex)
-    body.add(newLetStmt(indexSym, indexExpr))
+    body.add(newLetStmt(indexSym,
+      indexExprCode(ctx, m.runtimeIndexedFamilyResultIndices[ctorIndex])))
     let payloadPositions =
       m.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
     for i, position in payloadPositions:
@@ -4784,12 +4788,33 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         raise newException(CgUnsupported,
           "runtimeIndexedFamily Vec descriptor is inconsistent")
       let length = newDotExpr(payloadSyms[fieldPos], ident"len")
-      let mismatch = newTree(nnkInfix, ident"!=", length, indexSym)
+      let expectedVectorIndex = indexExprCode(ctx,
+        m.runtimeIndexedFamilyVectorPayloadIndices[ctorIndex][i])
+      let mismatch = newTree(nnkInfix, ident"!=", length,
+        expectedVectorIndex)
       let message = "runtimeIndexedFamily Vec payload length does not match index"
       body.add(newTree(nnkIfStmt,
         newTree(nnkElifBranch, mismatch, newStmtList(newTree(nnkRaiseStmt,
           newCall(bindSym"newException", ident"ValueError",
             newLit(message)))))))
+    for i, position in m.runtimeIndexedFamilyMatrixPayloadArguments[
+        ctorIndex]:
+      let fieldPos = payloadPositions.find(position)
+      if fieldPos < 0:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily Mat descriptor is inconsistent")
+      let rows = indexExprCode(ctx,
+        m.runtimeIndexedFamilyMatrixPayloadIndices[ctorIndex][i][0])
+      let columns = indexExprCode(ctx,
+        m.runtimeIndexedFamilyMatrixPayloadIndices[ctorIndex][i][1])
+      let matches = newCall(bindSym"runtimeMatrixDimensionsMatch",
+        payloadSyms[fieldPos], rows, columns)
+      let message = "runtimeIndexedFamily Mat payload dimensions do not match indices"
+      body.add(newTree(nnkIfStmt,
+        newTree(nnkElifBranch, newTree(nnkPrefix, ident"not", matches),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(bindSym"newException", ident"ValueError",
+              newLit(message)))))))
     for i, position in m.runtimeIndexedFamilyRecursiveArgumentPositions[
         ctorIndex]:
       body.add(newLetStmt(childSyms[i], cgRepr(ctx, appArgs[position], env)))
@@ -4820,12 +4845,26 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       payloadExpr = newTree(nnkObjConstr, eitherType,
         newTree(nnkExprColonExpr, ident"isA", newLit(false)),
         newTree(nnkExprColonExpr, ident"b", payloadExpr))
-    let initProc = newTree(nnkBracketExpr,
-      bindSym"initRuntimeIndexedFamily", newLit(m.runtimeFamilyKey),
-      m.nimType[2], newLit(m.runtimeIndexedFamilyMaxChildren))
     var initArgs = @[newLit(ctorIndex), indexSym, payloadExpr]
+    var natArguments = newNimNode(nnkBracket)
+    for position in 0 ..< expectedArgs:
+      if position in m.runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+        natArguments.add(newCall(bindSym"natIndexAdd",
+          cgRepr(ctx, appArgs[position], env), newLit(0)))
+      else:
+        natArguments.add(newLit(-1))
+    initArgs.add(newTree(nnkPrefix, ident"@", natArguments))
+    var childIndices = newNimNode(nnkBracket)
+    for expectedChildIndex in
+        m.runtimeIndexedFamilyRecursiveArgumentIndices[ctorIndex]:
+      childIndices.add(indexExprCode(ctx, expectedChildIndex))
+    initArgs.add(newTree(nnkPrefix, ident"@", childIndices))
     for childSym in childSyms: initArgs.add(childSym)
-    body.add(newCall(initProc, initArgs))
+    let relationInitProc = newTree(nnkBracketExpr,
+      bindSym"initRuntimeIndexedFamilyWithChildIndices",
+      newLit(m.runtimeFamilyKey), m.nimType[2],
+      newLit(m.runtimeIndexedFamilyMaxChildren))
+    body.add(newCall(relationInitProc, initArgs))
     return newTree(nnkBlockExpr, newEmptyNode(), body)
   if m.isRuntimeCExpr:
     if r.name == m.runtimeCExprLogSumConstructorName and appArgs.len == 2:

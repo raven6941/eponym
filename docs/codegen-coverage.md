@@ -185,13 +185,17 @@ distinct cases:
 - **Declaration-derived indexed constructors:** `runtimeIndexedFamily(F)` is
   the first generic representation slice. It accepts a parameter-free
   `F : Nat -> Univ` declaration with nullary constructors at literal indices,
-  constructors whose first field is the result Nat index, scalar/opaque and
-  `Vec A n` payload fields, and same-index recursive fields. Constructor tags
+  constructors with Nat arguments and scalar/opaque or `Vec A n` payload
+  fields, and recursive fields. Constructor tags
   follow checked declaration order. Payloads use a structural nested
   sum-of-products `RuntimeEither` layout; recursive children use a fixed-size
   array on the common typed node, so independently compiled producer and
   consumer blocks derive the same Nim type without `Value` payloads. Generated
   constructors reject mismatched Vec lengths and recursive child indices.
+  Index-changing constructors can express result, recursive-child, Vec, and
+  Mat indices as direct constructor Nat arguments or non-negative literals;
+  child indices and Mat row/column dimensions are stored and checked from the
+  same descriptor.
   Descriptor-driven wrapper validation checks expected and fixed indices,
   tag/layout agreement, exact child arity, child family/index, and Vec lengths
   recursively, including after host mutation. Explicit Value encode/decode
@@ -199,8 +203,9 @@ distinct cases:
   boundary representation, while typed nodes retain their structural payload
   layout and fixed-size child array.
   Unsupported result-index or payload shapes fail during macro expansion with
-  the constructor identified in the diagnostic. This path currently lowers
-  constructors and Value codecs for this same-index shape, but not generic
+  the constructor identified in the diagnostic. Arithmetic indices,
+  cross-family recursive fields, and generic indexed eliminators are not
+  supported. This path currently lowers constructors and Value codecs, but not generic
   indexed eliminators; the existing VExpr/CExpr mappings keep their current
   representation until their migration work.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
