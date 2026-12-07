@@ -15,3 +15,4 @@ data(CExpr, Univ) where
 | cAdd (left : CExpr) (right : CExpr) : CExpr
 | vLogSum (n : Nat) (e : VExpr n) : CExpr
 | cConst (value : Float) : CExpr
+| cScale (factor : Float) (expression : CExpr) : CExpr

@@ -127,12 +127,14 @@ distinct cases:
   rather than rescanning every descendant at every fold step.
 - **Unindexed expression wrapper:** `runtimeCExpr(CExpr,VExpr)` accepts
   `vLogSum(n:Nat, VExpr[n]):CExpr`, optionally one recursive binary
-  `cAdd(CExpr,CExpr):CExpr`, and optionally one scalar `cConst(Float):CExpr`,
+  `cAdd(CExpr,CExpr):CExpr`, optionally one scalar `cConst(Float):CExpr`,
+  and optionally one mixed `cScale(Float,CExpr):CExpr` node,
   and requires the typed recursive VExpr mapping.
   Its tagged host node supports direct construction, checked Value conversion,
   and a saturated direct fold with an index-independent mapped atomic result.
   The vLogSum method may call the VExpr eliminator; cAdd receives each child
-  and its induction hypothesis; cConst receives its Float value. Other CExpr
+  and its induction hypothesis; cConst receives its Float value; cScale
+  receives its Float factor, child, and folded child value. Other CExpr
   constructors and proof families remain unsupported. The numeric kernels
   used by the focused logistic evaluation and its small LBFGS exercise are
   explicit trusted host bindings, not verified Nim implementations. The

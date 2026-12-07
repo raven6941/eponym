@@ -118,8 +118,9 @@ eliminator and CExpr support remain limited to the documented constructor
 shapes.
 
 `runtimeCExpr(CExpr,VExpr)` supports the unindexed `vLogSum` leaf, an
-optional recursive `cAdd(CExpr,CExpr)` node, and an optional scalar
-`cConst(Float)` leaf on top of the typed recursive VExpr mapping. Direct
+optional recursive `cAdd(CExpr,CExpr)` node, an optional scalar
+`cConst(Float)` leaf, and an optional mixed `cScale(Float,CExpr)` node on top
+of the typed recursive VExpr mapping. Direct
 construction, checked Value conversion, and a saturated atomic-result fold
 validate constructor tags and recursive children. The old
 `runtimeCExprLogSum` spelling remains a one-constructor compatibility alias.
