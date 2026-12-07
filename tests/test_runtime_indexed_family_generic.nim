@@ -14,6 +14,8 @@ when defined(eponymRuntimeBridgeTests):
     "import \"fixtures/runtime_indexed_family_generic.ep\"")
   let relationCodecGlobals = getGlobalsDir(parentDir(currentSourcePath()),
     "import \"fixtures/runtime_indexed_relation.ep\"")
+  let crossFamilyGlobals = getGlobalsDir(parentDir(currentSourcePath()),
+    "import \"fixtures/runtime_indexed_cross_family.ep\"")
   let relationShape = runtimeIndexedFamilyShape(relationCodecGlobals,
     "IndexedRelation")
   let relationNode = relationShape.constructors[1]
@@ -22,6 +24,18 @@ when defined(eponymRuntimeBridgeTests):
   doAssert relationNode.recursiveArgumentIndices[0].kind == rnieArgument
   doAssert relationNode.recursiveArgumentIndices[0].argumentPosition == 0
   doAssert relationNode.vectorPayloadIndices[0].argumentPosition == 0
+  let crossFamilyShape = runtimeIndexedFamilyShape(crossFamilyGlobals, "CExpr")
+  doAssert not crossFamilyShape.hasIndex
+  doAssert crossFamilyShape.maxChildren == 2
+  let addShape = crossFamilyShape.constructors[1]
+  doAssert addShape.recursiveArgumentPositions == @[0, 1]
+  let logSumShape = crossFamilyShape.constructors[2]
+  doAssert logSumShape.payloadArgumentPositions == @[1]
+  doAssert logSumShape.externalIndexedFamilyArguments == @[1]
+  doAssert logSumShape.externalIndexedFamilyNames == @["VExpr"]
+  doAssert logSumShape.externalIndexedFamilyIndices.len == 1
+  doAssert logSumShape.externalIndexedFamilyIndices[0].kind == tV
+  doAssert int(logSumShape.externalIndexedFamilyIndices[0].idx) == 0
   let expectedGenericIndexed2 = callRuntimeValue(
     runtimeGlobalValue(codecGlobals, "GenericIndexed"),
     @[natToValue(2, codecGlobals)])

@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+
+data(VExpr, Nat -> Univ) where
+| vLeaf (n : Nat) : VExpr n
+
+data(CExpr, Univ) where
+| cZero : CExpr
+| cAdd (left : CExpr) (right : CExpr) : CExpr
+| vLogSum (n : Nat) (expression : VExpr n) : CExpr

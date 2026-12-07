@@ -1856,30 +1856,43 @@ type RuntimeIndexedFamilyConstructorShape* = object
   matrixPayloadArguments*: seq[int]
   matrixPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
   payloadTypes*: seq[Term]
+  ## Payloads whose checked type is another declared indexed family. They
+  ## remain payload fields (rather than same-family recursive children), but
+  ## recording their family and index lets consumers validate the boundary.
+  externalIndexedFamilyArguments*: seq[int]
+  externalIndexedFamilyNames*: seq[string]
+  externalIndexedFamilyIndices*: seq[Term]
 
 type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
   maxChildren*: int
+  hasIndex*: bool
 
 proc runtimeIndexedFamilyShape*(globals: Globals,
     familyName: string): RuntimeIndexedFamilyShape =
-  ## Describe a parameter-free Nat-indexed family with literal/variable
-  ## result indices, scalar/Vec/opaque payloads, and same-index recursive
-  ## fields. This is the checked declaration descriptor used by the generic
-  ## constructor representation.
+  ## Describe a parameter-free unindexed or Nat-indexed family with
+  ## literal/variable result indices, scalar/Vec/opaque payloads, cross-family
+  ## indexed payloads, and same-family recursive fields.
   if familyName notin globals or "Nat" notin globals:
     raise newException(ValueError,
       "runtimeIndexedFamily requires family and Nat declarations")
   let family = globals[familyName]
   let natId = globals["Nat"].tm.refId
   if family.tm.isNil or family.tm.kind != tR or family.tm.refIsDefn or
-      family.ty.isNil or family.ty.kind != tPi or
-      family.ty.dom.isNil or family.ty.dom.kind != tR or
-      family.ty.dom.refId != natId or family.ty.scope.bdy.isNil or
-      family.ty.scope.bdy.kind != tType or family.ty.qty == q0 or
-      family.ty.impl:
+      family.ty.isNil:
     raise newException(ValueError,
-      "runtimeIndexedFamily supports a parameter-free Nat -> Univ family")
+      "runtimeIndexedFamily supports parameter-free data families only")
+  let indexed = family.ty.kind == tPi and not family.ty.dom.isNil and
+    family.ty.dom.kind == tR and family.ty.dom.refId == natId and
+    not family.ty.scope.bdy.isNil and family.ty.scope.bdy.kind == tType
+  let unindexed = family.ty.kind == tType
+  if indexed and (family.ty.qty == q0 or family.ty.impl):
+    raise newException(ValueError,
+      "runtimeIndexedFamily does not support erased or implemented families")
+  if not indexed and not unindexed:
+    raise newException(ValueError,
+      "runtimeIndexedFamily supports unindexed or Nat -> Univ families")
+  result.hasIndex = indexed
 
   proc args(term: Term): seq[Term] =
     if term.isNil: return
@@ -1889,6 +1902,32 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc familyAppliedTo(term: Term, expectedHead: int): seq[Term] =
     if term.isNil or opaqueTypeHeadId(term) != expectedHead: return @[]
     args(term)
+  proc isPlainFamily(term: Term): bool =
+    not term.isNil and term.kind == tR and term.refId == family.tm.refId
+  proc globalNameForRef(refId: int): string =
+    for candidateName, candidateEntry in globals.pairs:
+      if not candidateEntry.tm.isNil and candidateEntry.tm.kind == tR and
+          candidateEntry.tm.refId == refId:
+        return candidateName
+  proc recordExternalIndexedFamily(ctor: var RuntimeIndexedFamilyConstructorShape,
+      position: int, dom: Term) =
+    var payloadHead = dom
+    var payloadArgs: seq[Term] = @[]
+    while not payloadHead.isNil and payloadHead.kind == tApp:
+      payloadArgs.add(payloadHead.arg)
+      payloadHead = payloadHead.fn
+    if payloadHead.isNil or payloadHead.kind != tR or
+        payloadHead.refId == family.tm.refId or payloadArgs.len != 1:
+      return
+    let payloadName = globalNameForRef(payloadHead.refId)
+    if payloadName.len == 0: return
+    let payloadEntry = globals[payloadName]
+    if not payloadEntry.ty.isNil and payloadEntry.ty.kind == tPi and
+        not payloadEntry.ty.dom.isNil and payloadEntry.ty.dom.kind == tR and
+        payloadEntry.ty.dom.refId == natId:
+      ctor.externalIndexedFamilyArguments.add(position)
+      ctor.externalIndexedFamilyNames.add(payloadName)
+      ctor.externalIndexedFamilyIndices.add(payloadArgs[0])
   proc isNat(term: Term): bool =
     not term.isNil and term.kind == tR and term.refId == natId
   proc isZero(term: Term): bool =
@@ -1932,10 +1971,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       binders.add(ret)
       ret = ret.scope.bdy
     let resultArgs = familyAppliedTo(ret, family.tm.refId)
-    if resultArgs.len != 1:
+    if indexed and resultArgs.len != 1 or
+        unindexed and not isPlainFamily(ret):
       raise newException(ValueError,
         "runtimeIndexedFamily constructor `" & name &
-        "` must return exactly one Nat-indexed family application")
+        "` must return the declared family at its supported index shape")
     for binder in binders:
       if binder.qty == q0 or binder.impl or binder.dom.isNil:
         raise newException(ValueError,
@@ -1952,6 +1992,31 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             binder.scope.adv else: "runtimeIndexedArg" & $position)
       else:
         ctor.natArgumentBinderNames.add("")
+    if unindexed:
+      ctor.resultIndex = RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
+      ctor.fixedIndex = 0
+      for position in 0 ..< binders.len:
+        let dom = binders[position].dom
+        if isNat(dom):
+          ctor.natArgumentPositions.add(position)
+          ctor.natArgumentBinderNames.add(
+            if binders[position].scope.adv.len > 0 and
+                binders[position].scope.adv != "_":
+              binders[position].scope.adv else: "runtimeIndexedArg" & $position)
+          continue
+        ctor.natArgumentBinderNames.add("")
+        if isPlainFamily(dom):
+          ctor.recursiveArgumentPositions.add(position)
+          ctor.recursiveArgumentIndices.add(RuntimeNatIndexExpr(
+            kind: rnieLiteral, literal: 0))
+        else:
+          ctor.payloadArgumentPositions.add(position)
+          ctor.payloadTypes.add(dom)
+          recordExternalIndexedFamily(ctor, position, dom)
+      result.maxChildren = max(result.maxChildren,
+        ctor.recursiveArgumentPositions.len)
+      result.constructors.add(ctor)
+      continue
     let resultIndex = resultArgs[0]
     if resultIndex.kind == tV:
       ctor.resultIndex = indexExpr(resultIndex, binders.len)
@@ -1971,6 +2036,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           ctor.recursiveArgumentPositions.add(position)
           ctor.recursiveArgumentIndices.add(indexExpr(recursiveArgs[0], position))
           continue
+        if isPlainFamily(dom):
+          raise newException(ValueError,
+            "runtimeIndexedFamily constructor `" & name &
+            "` has an unindexed recursive field in an indexed family")
         let vectorArgs = if "Vec" in globals and
             not globals["Vec"].tm.isNil:
           familyAppliedTo(dom, globals["Vec"].tm.refId) else: @[]
@@ -1992,6 +2061,9 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             indexExpr(matrixArgs[1], position)])
         ctor.payloadArgumentPositions.add(position)
         ctor.payloadTypes.add(dom)
+        # Record indexed-family payload metadata without treating a different
+        # family's value as a recursive child of this family.
+        recordExternalIndexedFamily(ctor, position, dom)
       result.maxChildren = max(result.maxChildren,
         ctor.recursiveArgumentPositions.len)
     elif isZero(resultIndex):
