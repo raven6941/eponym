@@ -41,8 +41,36 @@ the direct `seq[T]` path, and a supported element conversion is lifted through
 `runtimeType(Bool, bool)`, the wrapper exposes `Vec[Bool,n]` as `seq[bool]`
 while generated code keeps `seq[int]`. Crossing that boundary converts each
 element and allocates a new sequence in each direction, so its cost is O(n).
-The dynamic vector length check is retained. End-to-end coverage is in
+The dynamic vector length is checked before conversion at both argument and
+result boundaries. End-to-end coverage is in
 `tests/test_codegen_phase2_vec_e2e.nim`.
+
+## Core term-kind inventory for direct representation codegen
+
+This inventory distinguishes a core term constructor from its supported
+runtime shapes. “Supported” does not mean every checked term of that kind is
+representable: the enclosing signature, mapping, quantity, and type-directed
+guards still apply. New core term kinds and new runtime forms must update this
+table and add a strict-codegen fixture (issue #699).
+
+| Core term kind | Direct representation tier |
+| --- | --- |
+| `tV` | Supported when the bound slot has a selected representation. |
+| `tR` | Supported for a mapped runtime value, emitted definition/postulate forwarder, or recognized constructor/eliminator. Bare eliminators without a result motive and unmapped references fail with named diagnostics. |
+| `tInt`, `tNatLit` | Integer and natural literals lower to Nim `int` literals when the expected representation is `repInt`. |
+| `tPrim` | `addInt`, `subInt`, and `mulInt` lower to Nim arithmetic when fully applied to `repInt` operands. |
+| `tPair`, `tFst`, `tSnd` | Supported as Nim tuples/projections for representable Sigma components; live dependent vector indices inside an unchecked tuple are rejected. |
+| `tLet` | Supported when the bound value and body are representable. Linear straight-line `int`/non-Vec sequence chains may use the destination-passing optimization; other lets keep ordinary bindings. |
+| `tApp` | Supported for representable direct calls, primitive applications, beta-reduced lambdas, and eliminators whose exact representation/motive/method shape has a lowering. Other applications fail closed. |
+| `tLam` | Supported only when a closure representation is known or the lambda is immediately applied. An untyped lambda argument without an expected closure type is rejected. |
+| `tC`, `tAbsurd` | Not general runtime values in this tier; no direct lowering is currently defined. |
+| `tPi`, `tSi`, `tNatSing`, `tType` | Used in checked types and indices, not emitted as ordinary runtime values. A restricted `Pi`-valued closure is a value only when its flattened signature is representable. |
+| `tMeta` | Never a valid post-elaboration runtime term; unresolved metavariables fail closed. |
+
+The Value-level compiled backend has a separate term inventory and must not be
+used to imply that a term has a direct Nim representation. This table is the
+starting census, not the completion proof: #699 requires fixtures to exercise
+each listed runtime form and the strict-mode boundary.
 
 ## Target contract
 
