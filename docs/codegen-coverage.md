@@ -77,6 +77,12 @@ closures are in [`test_codegen_pi_result.nim`](../tests/test_codegen_pi_result.n
 and [`test_codegen_dependent_callback.nim`](../tests/test_codegen_dependent_callback.nim);
 Sigma tuples and dependent boundary checks are in
 [`test_require_compiled_paxos.nim`](../tests/test_require_compiled_paxos.nim).
+The strict-mode scalar, direct-call, closure, and nondependent Sigma
+acceptance path is exercised by
+[`test_codegen_strict_forms.nim`](../tests/test_codegen_strict_forms.nim);
+unit constants remain explicitly unsupported as runtime values and are
+rejected under `requireCompiled` by
+[`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).
 Compile-time-only and rejection behavior is covered by
 [`test_embedded_macro_forms.nim`](../tests/test_embedded_macro_forms.nim) and
 [`test_embedded_error_path.nim`](../tests/test_embedded_error_path.nim).

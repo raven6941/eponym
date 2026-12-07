@@ -197,6 +197,8 @@ for (path, expected) in [
      "opaque quaternary adapter requires postulate 'hostFourPostulate'"),
     ("tests/fixtures/embedded_err_require_compiled_unsupported.nim",
      "checked successfully, but checking is not code generation"),
+    ("tests/fixtures/embedded_err_require_compiled_unit.nim",
+     "supported Nim runtime representation exists for a callable Nim proc"),
     # Issue #688: only the exact same-index Vec callback is admitted; a
     # computed result index remains unsupported by the direct repr backend.
     ("tests/fixtures/embedded_err_compiled_dependent_callback_computed.nim",
