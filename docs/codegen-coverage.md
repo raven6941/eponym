@@ -80,6 +80,9 @@ Sigma tuples and dependent boundary checks are in
 The strict-mode scalar, direct-call, closure, and nondependent Sigma
 acceptance path is exercised by
 [`test_codegen_strict_forms.nim`](../tests/test_codegen_strict_forms.nim);
+strict public-wrapper paths for `List` and `Option` eliminators are covered by
+[`test_codegen_strict_list.nim`](../tests/test_codegen_strict_list.nim) and
+[`test_codegen_strict_option.nim`](../tests/test_codegen_strict_option.nim);
 unit constants remain explicitly unsupported as runtime values and are
 rejected under `requireCompiled` by
 [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).
