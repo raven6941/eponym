@@ -62,6 +62,8 @@ eponymBlock:
       vecnil[Bool](),
       lam(i: Nat) => lam(x: Bool) => lam(xs2: Vec[Bool, i]) =>
         lam(ih: Vec[Bool, i]) => cons[Bool, i](x, ih), n, xs)
+  proc wBoolNot(b: Bool): Bool =
+    boolElim(lam(u: Bool) => Bool, false, true, b)
   postulate(floatZero, Int -> Float)
   bindPostulate(floatZero, hostFloatZero, Int, Float)
   postulate(floatAdd, Float -> Float -> Float)
@@ -110,6 +112,8 @@ when isMainModule:
   doAssert declared(eponymCompiledRepr_genericVecId)
   doAssert declared(eponymCompiledRepr_genericVecDouble)
   doAssert declared(eponymCompiledRepr_genericTypedVecId)
+  doAssert declared(eponymCompiledRepr_wBoolVec)
+  doAssert declared(eponymCompiledRepr_wBoolNot)
   expect(eponymCompiledRepr_genericVecId[2]([1.25, 2.75]) ==
       [1.25, 2.75],
     "direct generic repr accepts a static-length array")
@@ -126,6 +130,8 @@ when isMainModule:
     expect(wVMapDouble(xs.len, xs) == xs.mapIt(it * 2),
       "e2e wrapper wVMapDouble on " & $xs)
   for xs in [newSeq[bool](), @[true], @[false, true, false]]:
+    expect(eponymCompiledRepr_wBoolVec(xs.len, xs) == xs,
+      "direct Vec Bool representation is seq[bool]")
     expect(wBoolVec(xs.len, xs) == xs,
       "checked Vec Bool crosses as seq[bool] on " & $xs)
   var boolLengthRejected = false
@@ -135,6 +141,9 @@ when isMainModule:
     boolLengthRejected = true
   expect(boolLengthRejected,
     "typed Vec Bool boundary preserves the entry length guard")
+  expect(eponymCompiledRepr_wBoolNot(true) == false and
+      eponymCompiledRepr_wBoolNot(false) == true,
+    "direct boolElim uses native bool")
   var raised = false
   try:
     discard wVMapDouble(2, @[1, 2, 3])
