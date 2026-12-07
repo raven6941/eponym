@@ -19,6 +19,7 @@ let sameVector: proc(n: int, xs: seq[int]): seq[int] {.closure.} =
 let wrongLength: proc(n: int, xs: seq[int]): seq[int] {.closure.} =
   proc(n: int, xs: seq[int]): seq[int] = @[]
 
+doAssert applyIndexedCallback(sameVector, 0, @[]) == @[]
 doAssert applyIndexedCallback(sameVector, 3, @[4, 5, 6]) == @[4, 5, 6]
 
 var badOutputRejected = false
