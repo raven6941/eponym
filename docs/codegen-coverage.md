@@ -35,6 +35,15 @@ backend uses `int` (`true = 1`, `false = 0`). With `runtimeType(Bool, int)`, the
 direct wrapper converts at the call and result boundary; it does not encode or
 decode an Eponym `Value`.
 
+Typed boundary adapters are compositional: identity-mapped element types keep
+the direct `seq[T]` path, and a supported element conversion is lifted through
+`Vec` while retaining its direct representation. For example, with
+`runtimeType(Bool, bool)`, the wrapper exposes `Vec[Bool,n]` as `seq[bool]`
+while generated code keeps `seq[int]`. Crossing that boundary converts each
+element and allocates a new sequence in each direction, so its cost is O(n).
+The dynamic vector length check is retained. End-to-end coverage is in
+`tests/test_codegen_phase2_vec_e2e.nim`.
+
 ## Target contract
 
 For every checked definition reachable from a runtime entry point, either:

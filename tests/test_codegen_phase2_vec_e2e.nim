@@ -37,10 +37,12 @@ proc hostGenericGrad(a: FMat, b, w: seq[float]): seq[float] =
 eponymBlock:
   import "../lib/nat.ep"
   import "../lib/vec.ep"
+  import "../lib/bool.ep"
   import "../lib/float.ep"
   postulate(Int, Univ)
   runtimeType(Float, float)
   runtimeType(Int, int)
+  runtimeType(Bool, bool)
   runtimeType(Nat, int)
   runtimeVector(Vec)
   proc literalVec3(a: Int, b: Int, c: Int): Vec[Int, 3] =
@@ -55,6 +57,11 @@ eponymBlock:
   proc wAddQ(a: Vec[Int, 3], b: Vec[Int, 3]): Vec[Int, 3] =
     addQ(a, b)
   proc wVMapDouble(n: Nat, xs: Vec[Int, n]): Vec[Int, n] = vecElim[Int](lam(i: Nat) => lam(v: Vec[Int, i]) => Vec[Int, i], vecnil[Int](), lam(i: Nat) => lam(x: Int) => lam(xs2: Vec[Int, i]) => lam(ih: Vec[Int, i]) => cons[Int, i](addInt(x, x), ih), n, xs)
+  proc wBoolVec(n: Nat, xs: Vec[Bool, n]): Vec[Bool, n] =
+    vecElim[Bool](lam(i: Nat) => lam(v: Vec[Bool, i]) => Vec[Bool, i],
+      vecnil[Bool](),
+      lam(i: Nat) => lam(x: Bool) => lam(xs2: Vec[Bool, i]) =>
+        lam(ih: Vec[Bool, i]) => cons[Bool, i](x, ih), n, xs)
   postulate(floatZero, Int -> Float)
   bindPostulate(floatZero, hostFloatZero, Int, Float)
   postulate(floatAdd, Float -> Float -> Float)
@@ -118,6 +125,16 @@ when isMainModule:
   for xs in [@[], @[5], @[1, 2, 3, 4]]:
     expect(wVMapDouble(xs.len, xs) == xs.mapIt(it * 2),
       "e2e wrapper wVMapDouble on " & $xs)
+  for xs in [newSeq[bool](), @[true], @[false, true, false]]:
+    expect(wBoolVec(xs.len, xs) == xs,
+      "checked Vec Bool crosses as seq[bool] on " & $xs)
+  var boolLengthRejected = false
+  try:
+    discard wBoolVec(2, @[true])
+  except ValueError:
+    boolLengthRejected = true
+  expect(boolLengthRejected,
+    "typed Vec Bool boundary preserves the entry length guard")
   var raised = false
   try:
     discard wVMapDouble(2, @[1, 2, 3])
