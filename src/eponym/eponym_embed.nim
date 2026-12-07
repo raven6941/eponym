@@ -64,6 +64,7 @@ type
     runtimeCExprLogSumConstructorName*: string
     runtimeCExprAddConstructorName*: string
     runtimeCExprConstantConstructorName*: string
+    runtimeCExprScaleConstructorName*: string
     runtimeCExprFamilyName*: string
     isRuntimeCodec*: bool
     hasRecordCodec*: bool  ## Issue #401: the Eponym type also has a
@@ -1368,7 +1369,7 @@ proc validateRuntimeIndexedNatValue*[key: static[string]](
 type RuntimeCExpr*[familyKey: static[string]] = ref object
   ## Direct tagged representation for the supported recursive CExpr fragment.
   ## Tag 0 is vLogSum(index, VExpr[index]); tag 1 is cAdd(left, right);
-  ## tag 2 is cConst(value).
+  ## tag 2 is cConst(value); tag 3 is cScale(factor, child).
   tag: int
   index: int
   scalar: float64
@@ -1378,7 +1379,7 @@ type RuntimeCExpr*[familyKey: static[string]] = ref object
 type RuntimeCExprLogSum*[familyKey: static[string]] = RuntimeCExpr[familyKey]
 
 proc runtimeCExprTag*[key: static[string]](value: RuntimeCExpr[key]): int =
-  if value.isNil or value.tag notin {0, 1, 2}:
+  if value.isNil or value.tag notin {0, 1, 2, 3}:
     raise newException(ValueError, "invalid runtime CExpr constructor tag")
   case value.tag
   of 0:
@@ -1393,6 +1394,10 @@ proc runtimeCExprTag*[key: static[string]](value: RuntimeCExpr[key]): int =
     if value.index != -1 or not value.expression.isNil or
         not value.left.isNil or not value.right.isNil:
       raise newException(ValueError, "invalid runtime CExpr constant node")
+  of 3:
+    if value.index != -1 or not value.expression.isNil or
+        value.left.isNil or not value.right.isNil:
+      raise newException(ValueError, "invalid runtime CExpr scale node")
   else: discard
   value.tag
 
@@ -1413,6 +1418,11 @@ proc initRuntimeCExprConstant*[key: static[string]](value: float64):
     RuntimeCExpr[key] =
   RuntimeCExpr[key](tag: 2, index: -1, scalar: value)
 
+proc initRuntimeCExprScale*[key: static[string]](factor: float64,
+    child: RuntimeCExpr[key]): RuntimeCExpr[key] =
+  discard runtimeCExprTag(child)
+  RuntimeCExpr[key](tag: 3, index: -1, scalar: factor, left: child)
+
 proc runtimeCExprConstantValueShallow*[key: static[string]](
     value: RuntimeCExpr[key]): float64 =
   if runtimeCExprTag(value) != 2:
@@ -1432,6 +1442,13 @@ proc runtimeCExprAddFieldsShallow*[key: static[string]](
     raise newException(ValueError, "runtime CExpr node is not cAdd")
   (value.left, value.right)
 
+proc runtimeCExprScaleFieldsShallow*[key: static[string]](
+    value: RuntimeCExpr[key]): tuple[factor: float64,
+      child: RuntimeCExpr[key]] =
+  if runtimeCExprTag(value) != 3:
+    raise newException(ValueError, "runtime CExpr node is not cScale")
+  (value.scalar, value.left)
+
 proc validateRuntimeCExpr*[key: static[string]](value: RuntimeCExpr[key])
 
 proc validateRuntimeCExpr*[key: static[string]](value: RuntimeCExpr[key]) =
@@ -1441,6 +1458,8 @@ proc validateRuntimeCExpr*[key: static[string]](value: RuntimeCExpr[key]) =
   of 1:
     validateRuntimeCExpr(value.left)
     validateRuntimeCExpr(value.right)
+  of 3:
+    validateRuntimeCExpr(value.left)
   else: discard
 
 proc raiseInvalidRuntimeCExpr*() {.noinline.} =
@@ -1581,6 +1600,7 @@ type RuntimeCExprShape* = object
   logSumConstructorName*: string
   addConstructorName*: string
   constantConstructorName*: string
+  scaleConstructorName*: string
 
 proc runtimeIndexedNatRecursiveShape*(globals: Globals,
     familyName: string): RuntimeIndexedNatRecursiveShape =
@@ -1724,8 +1744,8 @@ proc runtimeIndexedNatRecursiveShape*(globals: Globals,
 
 proc runtimeCExprShape*(globals: Globals, cexprName,
     vexprName: string): RuntimeCExprShape =
-  ## Accept a log-sum leaf, an optional recursive binary addition node, and
-  ## an optional scalar Float constant leaf.
+  ## Accept a log-sum leaf, optional recursive addition/scale nodes, and an
+  ## optional scalar Float constant leaf.
   if cexprName notin globals or vexprName notin globals or
       "Nat" notin globals:
     raise newException(ValueError,
@@ -1748,9 +1768,9 @@ proc runtimeCExprShape*(globals: Globals, cexprName,
       constructors.add(candidate)
   constructors.sort(proc(a, b: string): int =
     cmp(globals[a].tm.refId, globals[b].tm.refId))
-  if constructors.len notin {1, 2, 3}:
+  if constructors.len notin {1, 2, 3, 4}:
     raise newException(ValueError,
-      "runtimeCExpr supports vLogSum, optional cAdd, and optional " &
+      "runtimeCExpr supports vLogSum, optional cAdd/cScale, and optional " &
       "Float constant constructors only")
   proc args(term: Term): seq[Term] =
     var current = term
@@ -1791,16 +1811,23 @@ proc runtimeCExprShape*(globals: Globals, cexprName,
         binders[0].dom.refId == globals["Float"].tm.refId and
         result.constantConstructorName.len == 0:
       result.constantConstructorName = constructorName
+    elif binders.len == 2 and "Float" in globals and
+        not globals["Float"].tm.isNil and binders[0].dom.kind == tR and
+        binders[0].dom.refId == globals["Float"].tm.refId and
+        opaqueTypeHeadId(binders[1].dom) == cexpr.tm.refId and
+        result.scaleConstructorName.len == 0:
+      result.scaleConstructorName = constructorName
     else:
       raise newException(ValueError,
         "runtimeCExpr constructors must be vLogSum(n, VExpr[n]) or " &
-        "cAdd(CExpr, CExpr) or cConst(Float)")
+        "cAdd(CExpr, CExpr) or cConst(Float) or cScale(Float, CExpr)")
   result.constructorNames = constructors
   if result.logSumConstructorName.len == 0 or
       constructors.len != 1 + (if result.addConstructorName.len == 0: 0 else: 1) +
-        (if result.constantConstructorName.len == 0: 0 else: 1):
+        (if result.constantConstructorName.len == 0: 0 else: 1) +
+        (if result.scaleConstructorName.len == 0: 0 else: 1):
     raise newException(ValueError,
-      "runtimeCExpr requires vLogSum and at most one cAdd and cConst constructor")
+      "runtimeCExpr requires vLogSum and at most one cAdd, cConst, and cScale")
 
 proc runtimeCExprLogSumShape*(globals: Globals, cexprName,
     vexprName: string): string =
@@ -2075,11 +2102,12 @@ proc runtimeCExprToValue*[key: static[string]](
     value: RuntimeCExpr[key], globals: Globals, familyName,
     logSumConstructorName, addConstructorName,
     indexedFamilyName: string,
-    constantConstructorName = ""): Value =
+    constantConstructorName = "", scaleConstructorName = ""): Value =
   let shape = runtimeCExprShape(globals, familyName, indexedFamilyName)
   if shape.logSumConstructorName != logSumConstructorName or
       shape.addConstructorName != addConstructorName or
-      shape.constantConstructorName != constantConstructorName:
+      shape.constantConstructorName != constantConstructorName or
+      shape.scaleConstructorName != scaleConstructorName:
     raise newException(ValueError,
       "runtime CExpr constructor mapping does not match " & familyName)
   validateRuntimeCExpr(value)
@@ -2105,6 +2133,14 @@ proc runtimeCExprToValue*[key: static[string]](
           "runtime CExpr constant constructor is not mapped")
       callRuntimeValue(eval(globals[constantConstructorName].tm, @[]),
         @[toHostValueWithType(node.scalar, eval(globals["Float"].tm, @[]))])
+    of 3:
+      if scaleConstructorName.len == 0:
+        raise newException(ValueError,
+          "runtime CExpr scale constructor is not mapped")
+      let fields = runtimeCExprScaleFieldsShallow(node)
+      callRuntimeValue(eval(globals[scaleConstructorName].tm, @[]), @[
+        toHostValueWithType(fields.factor, eval(globals["Float"].tm, @[])),
+        encode(fields.child)])
     else:
       raise newException(ValueError, "invalid runtime CExpr constructor tag")
   result = encode(value)
@@ -2115,11 +2151,13 @@ proc valueToRuntimeCExpr*[key: static[string]](value: Value,
     globals: Globals, familyName, logSumConstructorName,
     addConstructorName,
     indexedFamilyName: string,
-    constantConstructorName = ""): RuntimeCExpr[key] =
+    constantConstructorName = "", scaleConstructorName = ""):
+    RuntimeCExpr[key] =
   let shape = runtimeCExprShape(globals, familyName, indexedFamilyName)
   if shape.logSumConstructorName != logSumConstructorName or
       shape.addConstructorName != addConstructorName or
-      shape.constantConstructorName != constantConstructorName:
+      shape.constantConstructorName != constantConstructorName or
+      shape.scaleConstructorName != scaleConstructorName:
     raise newException(ValueError,
       "runtime CExpr constructor mapping does not match " & familyName)
   validateRuntimeValueAgainstType(value, eval(globals[familyName].tm, @[]),
@@ -2148,6 +2186,14 @@ proc valueToRuntimeCExpr*[key: static[string]](value: Value,
         raise newException(ValueError, "malformed runtime CExpr cConst")
       return initRuntimeCExprConstant[key](
         valueToHost[float64](node.whnfSpineArg(0)))
+    if scaleConstructorName.len > 0 and
+        node.whnfRefId == globals[scaleConstructorName].tm.refId:
+      if node.whnfSpineLen != 2 or node.whnfSpineKind(0) != eApp or
+          node.whnfSpineKind(1) != eApp:
+        raise newException(ValueError, "malformed runtime CExpr cScale")
+      return initRuntimeCExprScale[key](
+        valueToHost[float64](node.whnfSpineArg(0)),
+        decode(node.whnfSpineArg(1)))
     raise newException(ValueError, "runtime value has an unsupported CExpr tag")
   decode(value)
 

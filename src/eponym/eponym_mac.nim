@@ -1805,6 +1805,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var cexprLogSumConstructorName = ""
       var cexprAddConstructorName = ""
       var cexprConstantConstructorName = ""
+      var cexprScaleConstructorName = ""
       var cexprFamilyName = ""
       var cexprFamilyKey = ""
       if isCExpr:
@@ -1824,7 +1825,11 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           cexprLogSumConstructorName = shape.logSumConstructorName
           cexprAddConstructorName = shape.addConstructorName
           cexprConstantConstructorName = shape.constantConstructorName
-          if isCExprLogSumAlias and cexprAddConstructorName.len > 0:
+          cexprScaleConstructorName = shape.scaleConstructorName
+          if isCExprLogSumAlias and
+              (cexprAddConstructorName.len > 0 or
+                cexprConstantConstructorName.len > 0 or
+                cexprScaleConstructorName.len > 0):
             error("runtimeCExprLogSum supports one constructor; " &
               "use runtimeCExpr for recursive CExpr families", st)
         except ValueError as e:
@@ -1959,6 +1964,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         runtimeCExprLogSumConstructorName: cexprLogSumConstructorName,
         runtimeCExprAddConstructorName: cexprAddConstructorName,
         runtimeCExprConstantConstructorName: cexprConstantConstructorName,
+        runtimeCExprScaleConstructorName: cexprScaleConstructorName,
         runtimeCExprFamilyName: cexprFamilyName,
         isRuntimeIndexedNat: isIndexedNat or isIndexedNatRecursive,
         isRuntimeIndexedNatRecursive: isIndexedNatRecursive,
@@ -3466,14 +3472,16 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
             newLit(mapping.runtimeCExprLogSumConstructorName),
             newLit(mapping.runtimeCExprAddConstructorName),
             newLit(mapping.runtimeCExprFamilyName),
-            newLit(mapping.runtimeCExprConstantConstructorName))
+            newLit(mapping.runtimeCExprConstantConstructorName),
+            newLit(mapping.runtimeCExprScaleConstructorName))
         let decode = newTree(nnkBracketExpr,
           bindSym"valueToRuntimeCExpr", newLit(mapping.runtimeFamilyKey))
         return newCall(decode, value, globals, newLit(mapping.eponymName),
           newLit(mapping.runtimeCExprLogSumConstructorName),
           newLit(mapping.runtimeCExprAddConstructorName),
           newLit(mapping.runtimeCExprFamilyName),
-          newLit(mapping.runtimeCExprConstantConstructorName))
+          newLit(mapping.runtimeCExprConstantConstructorName),
+          newLit(mapping.runtimeCExprScaleConstructorName))
   # The opaque Mat mapping selects a host carrier only. The recursive codec
   # separately validates both indices and nested sequence dimensions.
   if not typeHead.isNil and typeHead.kind in {nnkIdent, nnkSym} and
@@ -6175,7 +6183,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             mapping.runtimeCExprLogSumConstructorName or
             shape.addConstructorName != mapping.runtimeCExprAddConstructorName or
             shape.constantConstructorName !=
-              mapping.runtimeCExprConstantConstructorName:
+              mapping.runtimeCExprConstantConstructorName or
+            shape.scaleConstructorName != mapping.runtimeCExprScaleConstructorName:
           raise newException(ValueError,
             "runtimeCExpr constructor mapping does not match " &
             mapping.eponymName)

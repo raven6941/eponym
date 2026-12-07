@@ -263,14 +263,15 @@ validates the host tree, then the generated fold uses local node checks while
 visiting it so it does not recursively recheck every descendant at each fold
 step. Other constructors remain unsupported.
 `runtimeCExpr(CExpr,VExpr)` supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf,
-an optional recursive `cAdd(CExpr,CExpr):CExpr` node, and an optional scalar
-`cConst(Float):CExpr` leaf, using the recursive VExpr host type. Direct
+an optional recursive `cAdd(CExpr,CExpr):CExpr` node, an optional scalar
+`cConst(Float):CExpr` leaf, and an optional mixed
+`cScale(Float,CExpr):CExpr` node, using the recursive VExpr host type. Direct
 construction, checked Value conversion, and its saturated index-independent
 atomic-result fold validate tags, recursive children, and VExpr indices.
 The logistic residual fold returns `Vec Float n`,
 with each result checked against its index. Variable lookup, scalar Float
-subtraction, matrix-vector multiplication, softplus, and optimizer behavior
-remain explicitly trusted Nim operations. Checked
+subtraction and multiplication, matrix-vector multiplication, softplus, and
+optimizer behavior remain explicitly trusted Nim operations. Checked
 same-index `vzipWith` now handles the paired vector traversal in generated
 code, checking both sequence lengths before applying its element callback.
 The logistic AST stores data as `Vec Float n`, using the same checked indexed
