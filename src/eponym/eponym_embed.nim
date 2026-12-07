@@ -61,6 +61,7 @@ type
     isRuntimeIndexedNat*: bool
     isRuntimeIndexedNatRecursive*: bool
     isRuntimeIndexedFamily*: bool
+    runtimeIndexedFamilyHasIndex*: bool
     runtimeIndexedFamilyConstructorRefIds*: seq[int]
     runtimeIndexedFamilyConstructorNames*: seq[string]
     runtimeIndexedFamilyArgumentCounts*: seq[int]
@@ -1485,6 +1486,18 @@ when defined(eponymRuntimeBridgeTests):
       position: int, child: RuntimeIndexedFamily[familyKey, Layout,
         maxChildren]) =
     value.children[position] = child
+
+  proc testSetRuntimeIndexedFamilyChildExpectedIndex*[
+      familyKey: static[string], Layout; maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      position, expectedIndex: int) =
+    value.childExpectedIndices[position] = expectedIndex
+
+  proc testSetRuntimeIndexedFamilyIndex*[familyKey: static[string], Layout;
+      maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      index: int) =
+    value.index = index
 
   proc testClearRuntimeIndexedFamilyChild*[familyKey: static[string], Layout;
       maxChildren: static[int]](

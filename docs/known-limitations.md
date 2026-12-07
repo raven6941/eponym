@@ -277,10 +277,14 @@ child arity, child family/index, Vec lengths, and Mat dimensions recursively.
 Explicit Value encode/decode boundaries use that same validator while keeping typed node
 storage internally. The initializer remains exported, so arbitrary host
 construction is possible, but wrappers and codecs validate before checked
-consumption. Arithmetic index expressions, cross-family recursive fields, and
-generic indexed eliminators are not supported. Unsupported payload or index
-forms fail closed with the constructor named in the diagnostic.
-`runtimeCExpr(CExpr,VExpr)` supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf,
+consumption. Arithmetic index expressions and cross-family recursive fields are not supported.
+Cross-family indexed payloads are supported, including unindexed CExpr fields
+that contain `VExpr[n]`. Descriptor-driven folds support the accepted
+constructor/method shapes; recursive IH child indices must refer directly to
+a constructor Nat binder. Literal child-index IH applications fail closed.
+Unsupported payload or index forms fail with the constructor named in the
+diagnostic. The logistic expression mapping uses `runtimeIndexedFamily`; the
+legacy `runtimeCExpr(CExpr,VExpr)` form supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf,
 an optional recursive `cAdd(CExpr,CExpr):CExpr` node, an optional scalar
 `cConst(Float):CExpr` leaf, and an optional mixed
 `cScale(Float,CExpr):CExpr` node, using the recursive VExpr host type. Direct

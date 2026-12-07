@@ -3,33 +3,6 @@ import std/math
 import ../examples/embedded/logistic_lbfgs as logistic
 import ../src/eponym/eponym_embed
 
-proc sameVExpr[key: static[string]](a, b:
-    RuntimeIndexedNatRecursiveVariant[key]): bool =
-  let constructor = runtimeIndexedNatConstructor(a)
-  if constructor != runtimeIndexedNatConstructor(b) or
-      runtimeIndexedNatIndex(a) != runtimeIndexedNatIndex(b):
-    return false
-  case constructor
-  of 0:
-    true
-  of 1:
-    runtimeIndexedNatRecursivePayload(a) ==
-      runtimeIndexedNatRecursivePayload(b)
-  of 2:
-    sameVExpr(runtimeIndexedNatRecursiveLeft(a),
-      runtimeIndexedNatRecursiveLeft(b)) and
-      sameVExpr(runtimeIndexedNatRecursiveRight(a),
-        runtimeIndexedNatRecursiveRight(b))
-  of 3:
-    runtimeIndexedNatRecursiveInputIndex(a) ==
-      runtimeIndexedNatRecursiveInputIndex(b) and
-      runtimeIndexedNatRecursiveMatrix(a) ==
-        runtimeIndexedNatRecursiveMatrix(b) and
-      sameVExpr(runtimeIndexedNatRecursiveLeft(a),
-        runtimeIndexedNatRecursiveLeft(b))
-  else:
-    false
-
 static:
   # Positive control for the negative below: the same call with a
   # 2-vector DOES compile, so the failure is the size, not the shape.
@@ -59,10 +32,11 @@ when isMainModule:
   let checkedTerm = logistic.lrTerm(4, 2, logistic.smallA, logistic.smallB)
   let checkedProblem = logistic.lrProb(4, 2, logistic.smallA, logistic.smallB)
   doAssert logistic.minimize(checkedTerm) == checkedTerm
-  doAssert runtimeCExprLogSumIndex(checkedTerm) == 4
-  doAssert runtimeCExprLogSumIndex(checkedProblem) == 4
-  doAssert sameVExpr(runtimeCExprLogSumExpression(checkedTerm),
-    runtimeCExprLogSumExpression(checkedProblem))
+  doAssert runtimeIndexedFamilyIndex(checkedTerm) == 0
+  doAssert runtimeIndexedFamilyConstructor(checkedTerm) ==
+    runtimeIndexedFamilyConstructor(checkedProblem)
+  doAssert logistic.checkedLogisticLoss(@[0.25, -0.75], checkedTerm) ==
+    logistic.checkedLogisticLoss(@[0.25, -0.75], checkedProblem)
   let combined = logistic.combineLosses(checkedTerm, checkedTerm)
   doAssert abs(logistic.checkedLogisticLoss(@[0.25, -0.75], combined) -
     2.0 * logistic.checkedLogisticLoss(@[0.25, -0.75], checkedTerm)) < 1e-12

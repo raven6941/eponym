@@ -116,8 +116,8 @@ eponymBlock:
   runtimeType(Float, float)
   runtimeType(Mat, FMat)
   runtimeVector(Vec)
-  runtimeIndexedNatRecursive(VExpr)
-  runtimeCExpr(CExpr, VExpr)
+  runtimeIndexedFamily(VExpr)
+  runtimeIndexedFamily(CExpr)
 
   postulate(evalMatVec, Pi(m: Nat, n: Nat,
     Mat[m, n] -> Vec[Float, n] -> Vec[Float, m]))

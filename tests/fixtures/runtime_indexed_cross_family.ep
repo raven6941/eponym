@@ -1,7 +1,13 @@
 import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+postulate(Mat, Nat -> Nat -> Univ)
 
 data(VExpr, Nat -> Univ) where
-| vLeaf (n : Nat) : VExpr n
+| vVar (n : Nat) : VExpr n
+| vData (n : Nat) (values : Vec Nat n) : VExpr n
+| vMinus (n : Nat) (left : VExpr n) (right : VExpr n) : VExpr n
+| vMatVec (m : Nat) (n : Nat) (matrix : Mat m n)
+    (expression : VExpr n) : VExpr m
 
 data(CExpr, Univ) where
 | cZero : CExpr

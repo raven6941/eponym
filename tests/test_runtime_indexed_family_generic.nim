@@ -181,6 +181,7 @@ doAssert runtimeIndexedFamilyChildExpectedIndex(relationRoot, 0) == 1
 doAssert runtimeIndexedFamilyIndex(
   runtimeIndexedFamilyChild(relationRoot, 0)) == 1
 doAssert validateRelation(4, relationRoot) == relationRoot
+doAssert relationSize(4, relationRoot) == 2
 rejected = false
 try:
   discard makeRelationNode(1, 4, relationMiddle, @[])
@@ -193,6 +194,7 @@ let matrixRelation = makeRelationMatVec(1, 3,
 doAssert runtimeIndexedFamilyIndex(matrixRelation) == 3
 doAssert runtimeIndexedFamilyChildExpectedIndex(matrixRelation, 0) == 1
 doAssert validateRelation(3, matrixRelation) == matrixRelation
+doAssert relationSize(3, matrixRelation) == 2
 when defined(eponymRuntimeBridgeTests):
   let encodedRelationRoot = relationCodecRoundTrip(4, relationRoot)
   doAssert runtimeIndexedFamilyIndex(encodedRelationRoot) == 4
@@ -202,6 +204,36 @@ when defined(eponymRuntimeBridgeTests):
   doAssert runtimeIndexedFamilyIndex(encodedMatrixRelation) == 3
   doAssert runtimeIndexedFamilyIndex(
     runtimeIndexedFamilyChild(encodedMatrixRelation, 0)) == 1
+  # Exported init helpers can forge metadata unless each node's result and
+  # child indices are checked against the checked constructor descriptor.
+  let forgedResultIndex = makeRelationNode(1, 4, relationMiddle, @[42])
+  testSetRuntimeIndexedFamilyIndex(forgedResultIndex, 5)
+  for useCodec in [false, true]:
+    rejected = false
+    try:
+      if useCodec:
+        discard relationCodecRoundTrip(5, forgedResultIndex)
+      else:
+        discard validateRelation(5, forgedResultIndex)
+    except ValueError:
+      rejected = true
+    doAssert rejected # stored index must match constructor resultIndex
+
+  let forgedChildIndex = makeRelationNode(1, 4, relationMiddle, @[42])
+  let alternateChild = makeRelationNode(0, 2, relationEmpty, @[])
+  testSetRuntimeIndexedFamilyChild(forgedChildIndex, 0, alternateChild)
+  testSetRuntimeIndexedFamilyChildExpectedIndex(forgedChildIndex, 0, 2)
+  for useCodec in [false, true]:
+    rejected = false
+    try:
+      if useCodec:
+        discard relationCodecRoundTrip(4, forgedChildIndex)
+      else:
+        discard validateRelation(4, forgedChildIndex)
+    except ValueError:
+      rejected = true
+    doAssert rejected # stored child index must match childIndex argument
+
   # Malformed host mutation after construction must still fail at both typed
   # and Value boundaries.
   var malformedMatrixPayload = runtimeIndexedFamilyPayload(matrixRelation)

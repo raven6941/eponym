@@ -203,11 +203,12 @@ distinct cases:
   boundary representation, while typed nodes retain their structural payload
   layout and fixed-size child array.
   Unsupported result-index or payload shapes fail during macro expansion with
-  the constructor identified in the diagnostic. Arithmetic indices,
-  cross-family recursive fields, and generic indexed eliminators are not
-  supported. This path currently lowers constructors and Value codecs, but not generic
-  indexed eliminators; the existing VExpr/CExpr mappings keep their current
-  representation until their migration work.
+  the constructor identified in the diagnostic. Arithmetic indices and
+  cross-family recursive fields remain unsupported. The generic descriptor
+  path supports unindexed families and cross-family indexed payload fields,
+  as well as descriptor-driven folds for the accepted method shapes. Recursive
+  induction hypotheses whose child index is a constructor Nat binder are
+  supported; literal child-index IH applications are explicitly rejected.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
   same-index constructors, optionally followed by an index-changing
   matrix-vector constructor: a nullary `F[n]`, `F[n]` with one `Vec Float n`
@@ -229,7 +230,17 @@ distinct cases:
   remain unsupported. The typed boundary fully validates the host tree; the
   generated recursive fold then checks each node shallowly as it visits it,
   rather than rescanning every descendant at every fold step.
-- **Unindexed expression wrapper:** `runtimeCExpr(CExpr,VExpr)` accepts
+- **Generic unindexed and cross-family families:** `runtimeIndexedFamily(F)`
+  supports unindexed `F : Univ` families as well as indexed families. An
+  unindexed family may contain an indexed payload from another mapped family;
+  for example, unindexed `CExpr` can contain `VExpr[n]`. Their host layouts
+  remain distinct and descriptor-derived. Boundary validation checks the
+  node's stored result index against the constructor's declared result-index
+  expression, and checks each child's stored expected index against the
+  descriptor-derived child index before recursively validating it. The
+  descriptor-driven fold is constructor-name-agnostic and reconstructs method
+  arguments and recursive hypotheses from declaration metadata.
+- **Unindexed expression family:** `runtimeIndexedFamily(CExpr)` accepts
   `vLogSum(n:Nat, VExpr[n]):CExpr`, optionally one recursive binary
   `cAdd(CExpr,CExpr):CExpr`, optionally one scalar `cConst(Float):CExpr`,
   and optionally one mixed `cScale(Float,CExpr):CExpr` node,
@@ -239,7 +250,10 @@ distinct cases:
   The vLogSum method may call the VExpr eliminator; cAdd receives each child
   and its induction hypothesis; cConst receives its Float value; cScale
   receives its Float factor, child, and folded child value. Other CExpr
-  constructors and proof families remain unsupported. The numeric kernels
+  constructors and proof families remain unsupported. Recursive IH lowering
+  currently accepts child-index expressions that refer directly to a
+  constructor Nat binder; literal child-index IHs fail closed with a specific
+  unsupported diagnostic. The numeric kernels
   used by the focused logistic evaluation and its small LBFGS exercise are
   explicit trusted host bindings, not verified Nim implementations. The
   gradient and optimizer stay in Nim.
@@ -270,8 +284,9 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    reusable proc preserves it. Call-site specialization remains the fallback
    for bodies outside this fragment. This does not establish parity for every
    checked generic definition.
-2. **Indexed data — useful end-to-end slice present:** the typed recursive
-   `VExpr` representation and tagged `CExpr` wrapper can construct, cross
+2. **Indexed data — useful end-to-end slice present:** the generic descriptor
+   mapping provides typed recursive `VExpr` values and an unindexed `CExpr`
+   value with a cross-family `VExpr[n]` payload. Both can construct, cross
    checked boundaries, and evaluate the logistic AST used by the runtime
    example. `CExpr` supports the `vLogSum` and `cConst` leaves, recursive
    binary `cAdd`, and mixed scalar/recursive `cScale` nodes. Other constructor

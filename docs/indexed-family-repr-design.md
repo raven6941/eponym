@@ -1,7 +1,8 @@
 # First representation for transparent indexed data
 
-**Status: implemented narrow slices for issue #581 and the generic
-same-index/index-changing representation from #707/#708/#710.**
+**Status: implemented narrow slices for issue #581 plus generic
+same-index/index-changing representation, cross-family indexed payloads, and
+metadata-driven folds from #707/#708/#710/#711/#701.**
 `runtimeIndexedFamily(F)` derives a tagged host
 representation from checked family and constructor declarations. It supports
 nullary literal-index constructors and first-Nat-index constructors with
@@ -17,16 +18,19 @@ arbitrary values; checked wrappers and codecs validate before consumption.
 Index-changing constructors record each Nat argument, the result index, and
 the expected indices of recursive and Vec/Mat fields. Indices may be a
 constructor Nat argument or a non-negative literal; arithmetic index
-expressions and cross-family recursive fields remain unsupported. This slice
-still does not add generic indexed eliminators.
+expressions and cross-family recursive fields remain unsupported. Generic
+descriptor-driven folds reconstruct method arguments and recursive hypotheses
+from constructor metadata. Recursive IH lowering supports child indices that
+refer directly to constructor Nat binders; literal child-index IH applications
+fail closed with a specific unsupported diagnostic.
 
 `runtimeIndexedNat(F)`
 supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`
 supports one exact same-index recursive shape plus an optional fourth
-index-changing matrix-vector constructor. `runtimeCExpr(CExpr,VExpr)` adds a
-checked recursive outer expression form over that representation. These
-slices do not represent the full logistic objective or claim general
-indexed-family support.
+index-changing matrix-vector constructor. The logistic expression families
+now use `runtimeIndexedFamily` descriptors; the specialized mappings remain
+compatibility paths. These accepted slices do not represent arbitrary
+indexed-family programs.
 
 ## Accepted family shape
 
@@ -94,11 +98,17 @@ deep validators, and Value codecs all consume the same descriptor, checking
 child indices, vector lengths, and both matrix dimensions. Nat index
 expressions are limited to direct constructor arguments and non-negative
 literals. Same-family recursion is supported; cross-family recursive fields
-and generic eliminator lowering remain separate work in #711/#701.
+remain unsupported. Non-recursive indexed payloads from another mapped family
+are supported, including unindexed CExpr containing `VExpr[n]`. Boundary
+guards compare stored node result indices and child expected indices with
+descriptor-derived expressions before recursive validation.
 
-## Recursive unindexed wrapper
+## Recursive unindexed family
 
-`runtimeCExpr(CExpr, VExpr)` requires `runtimeIndexedNatRecursive(VExpr)` and
+The logistic example maps `VExpr` and `CExpr` through generic
+`runtimeIndexedFamily` descriptors. Their generated layouts are distinct, and
+unindexed CExpr retains the index on its cross-family `VExpr[n]` payload. Its
+supported shape includes
 accepts the `vLogSum` leaf, optionally with one recursive `cAdd` node, one
 scalar `cConst` leaf, and one mixed `cScale` node:
 
@@ -118,18 +128,26 @@ mapping rejects any other constructor. Its saturated eliminator accepts an
 index-independent mapped atomic result; the `vLogSum` method can invoke the
 VExpr eliminator, and the `cAdd` method receives each child with its induction
 hypothesis; `cConst` evaluates its stored scalar; `cScale` receives the factor,
-child, and folded child value. Other constructor forms
-remain unsupported. The old `runtimeCExprLogSum(CExpr,VExpr)` spelling remains a
-single-constructor compatibility alias.
+child, and folded child value. Other constructor forms remain unsupported. The old
+`runtimeCExprLogSum(CExpr,VExpr)` spelling remains a single-constructor
+compatibility alias.
 
-The logistic evaluation uses this wrapper to consume a CExpr and call checked
+The generic fold reads constructor and recursive-field positions from
+descriptor metadata. It validates the node result index and each child
+expected index against constructor arguments before folding. Recursive IH
+lowering currently accepts child-index expressions that refer directly to a
+constructor Nat binder; literal child-index IH applications remain
+unsupported.
+
+The logistic evaluation uses these mappings to consume a CExpr and call checked
 VExpr and Vec folds. Its residual fold returns `Vec Float n`, so generated
 code checks each intermediate vector's length against the corresponding
 index. Same-index vector subtraction uses checked `vzipWith`; logistic data
 uses `Vec Float n` directly, without a host conversion. Variable lookup,
 scalar subtraction, matrix-vector multiply, softplus, and the zero seed remain
 trusted host operations. The gradient and optimizer also remain host code.
-Other CExpr constructors and proof families remain outside the mapping.
+The complete logistic objective and optimizer are not generated from Eponym;
+the gradient, optimizer, and listed numeric host primitives remain trusted Nim.
 
 ## Host representation and identity
 
@@ -197,8 +215,8 @@ same defining source path use the same Nim instantiation.
 
 ## Explicit exclusions
 
-- constructors other than this dynamic-at-plus-fixed-base pair, including
-  larger or logistic AST families;
+- constructor and method shapes outside the descriptor-driven subset documented
+  above;
 - family parameters, multiple indices, and computed result indices;
 - constructor payloads other than the sole Nat index and one accepted
   `Vec Float n` or `VectorData[n]` dynamic payload;
@@ -206,6 +224,6 @@ same defining source path use the same Nim instantiation.
   motive results;
 - opaque `runtimeType` mappings and `RuntimeVariant` mappings.
 
-The full logistic objective remains unsupported by direct codegen after this
-slice. Extending beyond `vLogSum` and this VExpr subset requires additional
-constructors, payloads, and broader eliminator support.
+The checked logistic AST structure and evaluator folds now use the generic
+descriptor path. Its numerical primitives, gradient, and optimizer remain Nim
+trust-boundary code, and other AST constructor shapes remain unsupported.
