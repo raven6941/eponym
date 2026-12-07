@@ -67,6 +67,20 @@ table and add a strict-codegen fixture (issue #699).
 | `tPi`, `tSi`, `tNatSing`, `tType` | Used in checked types and indices, not emitted as ordinary runtime values. A restricted `Pi`-valued closure is a value only when its flattened signature is representable. |
 | `tMeta` | Never a valid post-elaboration runtime term; unresolved metavariables fail closed. |
 
+Representative fixtures: scalar terms and eliminators are in
+[`test_codegen_phase2.nim`](../tests/test_codegen_phase2.nim); collection
+representations are in [`test_codegen_phase2_vec.nim`](../tests/test_codegen_phase2_vec.nim),
+[`test_codegen_phase2_list.nim`](../tests/test_codegen_phase2_list.nim),
+[`test_codegen_phase2_option.nim`](../tests/test_codegen_phase2_option.nim), and
+[`test_codegen_phase2_vec_e2e.nim`](../tests/test_codegen_phase2_vec_e2e.nim);
+closures are in [`test_codegen_pi_result.nim`](../tests/test_codegen_pi_result.nim)
+and [`test_codegen_dependent_callback.nim`](../tests/test_codegen_dependent_callback.nim);
+Sigma tuples and dependent boundary checks are in
+[`test_require_compiled_paxos.nim`](../tests/test_require_compiled_paxos.nim).
+Compile-time-only and rejection behavior is covered by
+[`test_embedded_macro_forms.nim`](../tests/test_embedded_macro_forms.nim) and
+[`test_embedded_error_path.nim`](../tests/test_embedded_error_path.nim).
+
 The Value-level compiled backend has a separate term inventory and must not be
 used to imply that a term has a direct Nim representation. This table is the
 starting census, not the completion proof: #699 requires fixtures to exercise
