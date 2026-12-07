@@ -21,6 +21,7 @@ const focusedFixtures = [
   "tests/test_codegen_phase2_option.nim",
   "tests/test_codegen_phase2_vec_e2e.nim",
   "tests/test_codegen_strict_forms.nim",
+  "tests/test_codegen_strict_beta_red.nim",
   "tests/test_codegen_strict_list.nim",
   "tests/test_codegen_strict_option.nim",
   "tests/test_codegen_pi_result.nim",

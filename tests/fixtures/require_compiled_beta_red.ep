@@ -1,0 +1,2 @@
+postulate(Int, Univ)
+proc betaRed (value : Int) : Int = (lam(item: Int) => addInt item item) value
