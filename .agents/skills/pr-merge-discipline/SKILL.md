@@ -21,6 +21,17 @@ description: Use when claiming an issue, opening or reviewing a pull request, or
   always `main`; each experiment branch gets its own worktree) rather
   than switching branches in one checkout.
 
+## Issue references in PR descriptions
+
+- Use GitHub's `Closes`/`Fixes`/`Resolves` keywords only when the PR
+  completes that issue's acceptance criteria. GitHub does not understand
+  negation around these keywords. A sentence saying that a partial PR does
+  not complete an issue can still close it when merged. For partial work,
+  use neutral wording such as `Part of #586; broader trust-policy work
+  remains open`, then confirm the issue state after merge. PR #692's
+  negated completion sentence was interpreted as a close signal and required
+  #586 to be reopened.
+
 ## The CI gate
 
 - The CI matrix lives in `tools/ci-local.sh` — the single source of
