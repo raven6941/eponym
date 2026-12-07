@@ -82,6 +82,8 @@ acceptance path is exercised by
 strict public-wrapper paths for `List` and `Option` eliminators are covered by
 [`test_codegen_strict_list.nim`](../tests/test_codegen_strict_list.nim) and
 [`test_codegen_strict_option.nim`](../tests/test_codegen_strict_option.nim);
+generic indexed constructor layouts and cross-module type reuse are exercised
+by [`test_runtime_indexed_family_generic.nim`](../tests/test_runtime_indexed_family_generic.nim);
 unit constants remain explicitly unsupported as runtime values and are
 rejected under `requireCompiled` by
 [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).
@@ -186,7 +188,9 @@ distinct cases:
   sum-of-products `RuntimeEither` layout; recursive children use a fixed-size
   array on the common typed node, so independently compiled producer and
   consumer blocks derive the same Nim type without `Value` payloads. Generated
-  constructors reject mismatched Vec lengths and recursive child indices.
+  constructors reject mismatched Vec lengths and recursive child indices;
+  typed wrapper boundaries check the retained index, tag/layout agreement,
+  and recursive child indices.
   Unsupported result-index or payload shapes fail during macro expansion with
   the constructor identified in the diagnostic. This path currently lowers
   constructors only: it does not supply generic Value codecs or generic

@@ -334,6 +334,19 @@ The static family key uses the normalized defining Eponym source path and
 family name; it is a same-source compilation identity, not a portable
 serialization format.
 
+`runtimeIndexedFamily(F)` is the initial declaration-derived constructor
+representation. The checked declaration determines declaration-order tags,
+field layouts, and the one retained Nat index. Generated constructor code
+checks Vec payload lengths and same-index recursive children before creating
+the typed node. Typed wrappers check the retained index, tag/layout
+agreement, and recursive child indices before checked code consumes a value.
+The fixed child array has capacity equal to the largest
+recursive arity in the family; unused slots remain nil. Scalar and opaque
+payload types rely on their `runtimeType` mappings as trusted Nim/Eponym
+correspondence assertions. This constructor-only slice does not yet provide a
+Value codec or a generic eliminator; direct calls to the exported initializer
+are not a checked boundary, so callers should use generated constructors.
+
 The runtime units example uses this rule for a nominal indexed family
 `Qty : Vec Int 3 -> Univ`, mapped to `float64` for every dimension. Eponym
 still checks dimension equality in `Qty d`; the runtime mapping erases `d`.

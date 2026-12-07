@@ -4796,6 +4796,8 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
 
     var tupleExpr = newNimNode(nnkTupleConstr)
     for sym in payloadSyms: tupleExpr.add(sym)
+    # The bracket node is [head, key, Layout, maxChildren]; the payload
+    # Layout is child 2 because child 0 is the generic type constructor.
     var layoutTypes: seq[NimNode] = @[]
     var layoutType = m.nimType[2]
     while layoutType.kind == nnkBracketExpr and layoutType.len == 3 and

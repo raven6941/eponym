@@ -20,6 +20,12 @@ doAssert runtimeIndexedFamilyConstructor(vector) == 2
 let vectorPayload = runtimeIndexedFamilyPayload(vector)
 doAssert vectorPayload.b.b.isA
 doAssert vectorPayload.b.b.a.field0 == @[1.0, 3.0]
+var rejected = false
+try:
+  discard makeVector(2, @[1.0])
+except ValueError:
+  rejected = true
+doAssert rejected
 
 let opaque = makeOpaque(2, HostToken(id: 17))
 let opaquePayload = runtimeIndexedFamilyPayload(opaque)
@@ -32,5 +38,17 @@ doAssert runtimeIndexedFamilyIndex(pair) == 2
 doAssert runtimeIndexedFamilyChild(pair, 0) == scalar
 doAssert runtimeIndexedFamilyChild(pair, 1) == vector
 doAssert runtimeIndexedFamilyChild(passThrough(2, pair), 1) == vector
+rejected = false
+try:
+  discard passThrough(3, pair)
+except ValueError:
+  rejected = true
+doAssert rejected
+rejected = false
+try:
+  discard makePair(2, makeScalar(1, 2.0), vector)
+except ValueError:
+  rejected = true
+doAssert rejected
 
 echo "test_runtime_indexed_family_generic: generic typed representation passed"

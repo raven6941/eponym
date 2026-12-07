@@ -1330,6 +1330,30 @@ proc runtimeIndexedFamilyChild*[familyKey: static[string], Layout;
     raise newException(ValueError, "indexed-family child is out of range")
   value.children[child]
 
+proc runtimeIndexedFamilyLayoutTag[Layout](payload: Layout): int =
+  ## Read the ordinal encoded by the structural sum. The tuple product at
+  ## the final branch has no `isA` field, so it terminates at ordinal zero.
+  when compiles(payload.isA):
+    if payload.isA: 0
+    else: 1 + runtimeIndexedFamilyLayoutTag(payload.b)
+  else:
+    0
+
+proc validateRuntimeIndexedFamilyValue*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+    expectedIndex: int) =
+  ## A host boundary check for the index, declaration-derived tag, and every
+  ## same-index recursive child. Payload field lengths are checked by the
+  ## generated constructor; the node keeps its payload private.
+  if value.isNil or expectedIndex < 0 or value.index != expectedIndex or
+      value.constructor != runtimeIndexedFamilyLayoutTag(value.payload):
+    raise newException(ValueError,
+      "runtime indexed-family value has the wrong tag or index")
+  for child in value.children:
+    if not child.isNil:
+      validateRuntimeIndexedFamilyValue(child, expectedIndex)
+
 type RuntimeIndexedNatVariant*[familyKey: static[string]] = object
   ## A transparent two-constructor indexed family value. Callers cannot
   ## mutate fields directly; generated boundaries still validate all facts.

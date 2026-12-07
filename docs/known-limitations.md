@@ -269,10 +269,11 @@ scalar or opaque mapped payloads, `Vec A n` payloads, and same-index
 recursive fields. Constructor tags follow declaration order. Payloads use a
 structural nested `RuntimeEither` sum-of-products; recursive children use a
 fixed-size array on the common node. Generated constructors check Vec lengths
-and recursive child indices. Unsupported payload or index forms fail closed
-with the constructor named in the diagnostic. This initial path lowers
-constructors only; it does not yet provide Value codecs or generic indexed
-eliminators.
+and recursive child indices; typed wrappers check the retained index, layout
+tag, and recursive child indices before checked code consumes a host value.
+Unsupported payload or index forms fail closed with the constructor named in
+the diagnostic. This initial path lowers constructors only; it does not yet
+provide Value codecs or generic indexed eliminators.
 `runtimeCExpr(CExpr,VExpr)` supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf,
 an optional recursive `cAdd(CExpr,CExpr):CExpr` node, an optional scalar
 `cConst(Float):CExpr` leaf, and an optional mixed

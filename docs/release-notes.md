@@ -5,6 +5,13 @@
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 
+- Added `runtimeIndexedFamily(F)` for declaration-derived direct constructor
+  representations of a bounded Nat-indexed fragment. Generated nodes keep
+  declaration-order tags, the Nat index, typed scalar/opaque/Vec payloads,
+  and same-index recursive children. Its fixed-size child array avoids a
+  sequence allocation per node. Generic Value codecs and eliminators remain
+  unsupported in this first slice.
+
 ### Added
 
 - Direct codegen supports one nested `Vec` layer over scalar values for

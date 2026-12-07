@@ -2725,13 +2725,18 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
   let head = runtimeTypeHead(eponymType)
   if head.isNil or head.kind notin {nnkIdent, nnkSym}: return nil
   for mapping in mappings:
-    if not mapping.isRuntimeIndexedNat or mapping.eponymName != $head:
+    if (not mapping.isRuntimeIndexedNat and
+        not mapping.isRuntimeIndexedFamily) or mapping.eponymName != $head:
       continue
     let indexAst = runtimeIndexedNatIndexAst(eponymType, mapping.eponymName)
     if indexAst.isNil: return nil
     let expected = runtimeNatIndexExpr(indexAst, overrides)
     if expected.isNil: return nil
-    return newCall(bindSym"validateRuntimeIndexedNatValue", value, expected)
+    let validator = if mapping.isRuntimeIndexedFamily:
+      bindSym"validateRuntimeIndexedFamilyValue"
+    else:
+      bindSym"validateRuntimeIndexedNatValue"
+    return newCall(validator, value, expected)
   nil
 
 proc runtimeIndexedNatMatrixArgsAst(n: NimNode,
