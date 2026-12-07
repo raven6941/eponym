@@ -169,12 +169,12 @@ logic, but it does not turn an arbitrary host implementation into a proof.
 2. **Indexed data — useful end-to-end slice present:** the typed recursive
    `VExpr` representation and tagged `CExpr` wrapper can construct, cross
    checked boundaries, and evaluate the logistic AST used by the runtime
-   example. `CExpr` supports the `vLogSum` and `cConst` leaves and recursive
-   binary `cAdd`,
-   but other constructor shapes remain unsupported. The example still relies
-   on trusted Nim numeric and vector kernels, and does not directly compile
-   the complete logistic objective or optimizer. The next increment is to
-   extend the supported constructors while preserving index and shape checks.
+   example. `CExpr` supports the `vLogSum` and `cConst` leaves, recursive
+   binary `cAdd`, and mixed scalar/recursive `cScale` nodes. Other constructor
+   shapes remain unsupported. The example still relies on trusted Nim numeric
+   and vector kernels, and does not directly compile the complete logistic
+   objective or optimizer. Further CExpr extensions should be driven by a
+   concrete checked program shape; broader runtime-family parity remains open.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked
    definition, strict compilation must either emit the direct backend or
