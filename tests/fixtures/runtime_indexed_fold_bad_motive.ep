@@ -1,0 +1,7 @@
+import "../../lib/nat.ep"
+
+data(Tagged, Nat -> Univ) where
+| tag (n : Nat) : Tagged n
+
+data(TaggedFamily, Nat -> Univ) where
+| taggedValue (n : Nat) (value : Tagged n) : TaggedFamily n
