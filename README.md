@@ -139,6 +139,11 @@ eponymBlock:
   Mutually recursive indexed families can opt into
   `runtimeIndexedFamilyGroup(F, G, ...)` for a shared typed node layout,
   checked host boundaries, and direct folds for the supported bounded shape.
+  For direct `Nat` and `Bool` payload fields mapped to `int`, group boundaries
+  also reject host-mutated negative Nats and Bool integers outside `0`/`1`;
+  nested scalar payload validation is tracked in
+  [#732](https://github.com/raven6941/eponym/issues/732), while opaque/custom
+  codecs remain explicit trust boundaries.
   `compileTimeOnly(name)` is the explicit opt-out for a checked
   definition with no runtime API.
   `requireCompiled()` remains accepted as a redundant compatibility marker.

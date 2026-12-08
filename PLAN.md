@@ -106,12 +106,13 @@ checks, while callback behavior remains trusted. These are bounded slices,
 not general indexed-family or checker/codegen parity. See
 [`docs/codegen-coverage.md`](docs/codegen-coverage.md).
 
-Checked mutual Nat-indexed data declarations and their family-specific
-eliminators have landed (#724/#725). The active follow-up #721 adds one shared
-typed representation and boundary codec for an explicitly mapped family group;
-#722 adds direct generated mutual folds for a bounded common-result fragment;
-the #581 parity audit in #723 follows. Unmapped families remain unavailable at
-the host boundary, and broader dependent motive shapes remain outside codegen.
+Checked mutual Nat-indexed data declarations, family-specific eliminators,
+shared typed representations/codecs, and bounded direct mutual folds have
+landed (#724/#725, #721/#722). Direct scalar payload-domain checks for mapped
+`Nat` and `Bool` fields have also landed (#728). The final #581 parity audit
+is tracked in #723. Deeper scalar validation through nested containers and
+records is tracked in #732. Unmapped families remain unavailable at the host
+boundary, and broader dependent motive shapes remain outside codegen.
 
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator
