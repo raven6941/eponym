@@ -180,10 +180,10 @@ after host mutation. Direct `Nat` and `Bool` payload fields mapped to `int` are
 also checked at the same boundary (non-negative Nat; Bool encoded as 0 or 1).
 These checks establish runtime shape relative to the checked descriptor;
 supported `Vec`, `List`, and `Option` contents are recursively checked for
-mapped scalar domains (#734). Opaque/custom codec semantics and supported
-record fields not yet covered by #735 still rely on the host mapping. Direct
-mutual folds use the checked eliminator rules and descriptor-derived recursive
-family/index tags;
+mapped scalar domains (#734). Structurally mapped record and Sigma fields also
+recurse through those checks (#735); recursive mapped records fail closed.
+Opaque/custom codec semantics still rely on the host mapping. Direct mutual
+folds use the checked eliminator rules and descriptor-derived recursive family/index tags;
 the bounded codegen fragment requires a common index-independent mapped result
 representation (#722).
 

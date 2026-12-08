@@ -141,9 +141,8 @@ eponymBlock:
   checked host boundaries, and direct folds for the supported bounded shape.
   For `Nat` and `Bool` mapped to `int`, group boundaries reject host-mutated
   invalid values directly and inside supported `Vec`, `List`, and `Option`
-  payloads ([#734](https://github.com/raven6941/eponym/issues/734)). Validation
-  of mapped record fields is tracked in
-  [#735](https://github.com/raven6941/eponym/issues/735);
+  payloads ([#734](https://github.com/raven6941/eponym/issues/734)) and
+  structurally mapped record/Sigma fields ([#735](https://github.com/raven6941/eponym/issues/735));
   opaque/custom codecs remain explicit trust boundaries.
   `compileTimeOnly(name)` is the explicit opt-out for a checked
   definition with no runtime API.

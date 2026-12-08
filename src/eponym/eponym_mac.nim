@@ -2833,7 +2833,8 @@ proc runtimeTypeHead(n: NimNode): NimNode =
     result = result[0]
 
 proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
-    mappings: seq[HostRuntimeType]): NimNode =
+    mappings: seq[HostRuntimeType], records: seq[HostRecord],
+    visitedRecords: seq[string] = @[]): NimNode =
   ## Emit scalar-domain checks through the built-in structural containers
   ## whose host representation is inspectable. Opaque/custom mappings remain
   ## trust boundaries unless they expose a validator of their own.
@@ -2872,7 +2873,7 @@ proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
     of "sequence":
       let element = genSym(nskForVar, "nestedScalarValue")
       let childValidation = runtimeScalarDomainValidationExpr(
-        elementType, element, mappings)
+        elementType, element, mappings, records, visitedRecords)
       if childValidation.isNil: return nil
       return newTree(nnkForStmt, element, copyNimTree(value),
         newStmtList(childValidation))
@@ -2880,12 +2881,50 @@ proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
       let present = newCall(bindSym"isSome", copyNimTree(value))
       let content = newCall(bindSym"get", copyNimTree(value))
       let nestedValidation = runtimeScalarDomainValidationExpr(
-        elementType, content, mappings)
+        elementType, content, mappings, records, visitedRecords)
       if nestedValidation.isNil: return nil
       return newTree(nnkIfStmt,
         newTree(nnkElifBranch, present, newStmtList(nestedValidation)))
     else:
       discard
+
+  let sigma = runtimeSigmaComponents(eponymType, allowDependent = true)
+  if not sigma.first.isNil:
+    let firstValidation = runtimeScalarDomainValidationExpr(sigma.first,
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(0)), mappings,
+      records, visitedRecords)
+    let secondValidation = runtimeScalarDomainValidationExpr(sigma.second,
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(1)), mappings,
+      records, visitedRecords)
+    if firstValidation.isNil and secondValidation.isNil: return nil
+    result = newStmtList()
+    if not firstValidation.isNil: result.add(firstValidation)
+    if not secondValidation.isNil: result.add(secondValidation)
+    return
+
+  let recordIndex = findHostRecord(records, family)
+  if recordIndex >= 0:
+    let record = records[recordIndex]
+    if record.isVariant: return nil
+    var structurallyMapped = false
+    for mapping in mappings:
+      if mapping.eponymName == family and not mapping.isRuntimeCodec and
+          not mapping.isRuntimeVariant:
+        structurallyMapped = true
+        break
+    if not structurallyMapped: return nil
+    if family in visitedRecords:
+      error("nested scalar validation does not support recursive mapped " &
+        "record `" & family & "`", eponymType)
+    result = newStmtList()
+    let nextVisited = visitedRecords & @[family]
+    for field in record.fields:
+      let fieldValue = newDotExpr(copyNimTree(value), ident(field.name))
+      let fieldValidation = runtimeScalarDomainValidationExpr(
+        field.eponymType, fieldValue, mappings, records, nextVisited)
+      if not fieldValidation.isNil: result.add(fieldValidation)
+    if result.len == 0: return nil
+    return
   nil
 
 proc runtimeBoolIndexExpr(n: NimNode,
@@ -2981,6 +3020,7 @@ proc runtimeNatIndexExpr(n: NimNode,
 
 proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
     mappings: seq[HostRuntimeType],
+    records: seq[HostRecord],
     overrides: seq[tuple[name: string, value: NimNode]],
     validateChildren = true): NimNode =
   let head = runtimeTypeHead(eponymType)
@@ -3075,7 +3115,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           let field = newDotExpr(copyNimTree(payload),
             ident("field" & $fieldIndex))
           let scalarValidation = runtimeScalarDomainValidationExpr(
-            fieldType, field, mappings)
+            fieldType, field, mappings, records)
           if not scalarValidation.isNil:
             branch.add(scalarValidation)
         let payloadPositions =
@@ -3827,7 +3867,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         if not found: return nil
         let localType = newCall(ident(familyMember), expectedSym)
         let nodeGuard = runtimeIndexedNatGuardExpr(localType, nodeSym,
-          mappings, @[("runtimeIndexedFamilyIndex", expectedSym)],
+          mappings, records, @[("runtimeIndexedFamilyIndex", expectedSym)],
           validateChildren = false)
         if nodeGuard.isNil: return nil
         groupGuard.add(newTree(nnkOfBranch, newLit(familyTag),
@@ -3841,7 +3881,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           newCall(ident(mapping.eponymName), expectedSym)
         else: ident(mapping.eponymName)
       let nodeGuard = runtimeIndexedNatGuardExpr(localType, nodeSym, mappings,
-        @[("runtimeIndexedFamilyIndex", expectedSym)],
+        records, @[("runtimeIndexedFamilyIndex", expectedSym)],
         validateChildren = false)
       if nodeGuard.isNil: return nil
       body.add(nodeGuard)
@@ -4162,7 +4202,8 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         newCall(ident(constructorFamilyName), nodeIndex)
       else: ident(constructorFamilyName)
     let nodeGuard = runtimeIndexedNatGuardExpr(nodeTypeAst, decodedNode,
-      mappings, @[(indexBinder, nodeIndex)], validateChildren = false)
+      mappings, records, @[(indexBinder, nodeIndex)],
+      validateChildren = false)
     if not nodeGuard.isNil:
       branch.add(nodeGuard)
     branch.add(newTree(nnkReturnStmt, decodedNode))
@@ -5901,7 +5942,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       for i, argSym in argSyms:
         if argSym.isNil: continue
         let guard = runtimeIndexedNatGuardExpr(argEponymTypes[i], argSym,
-          codecMappings, wrapperIndexOverrides)
+          codecMappings, records, wrapperIndexOverrides)
         if not guard.isNil: reprStatements.add(guard)
         let vectorDataGuard = runtimeVectorDataGuardExpr(argEponymTypes[i],
           argSym, codecMappings, wrapperIndexOverrides)
@@ -5916,7 +5957,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       let reprResult = genSym(nskLet, "checkedIndexedResult")
       reprStatements.add(newLetStmt(reprResult, reprCall))
       let resultGuard = runtimeIndexedNatGuardExpr(params[0], reprResult,
-        codecMappings, wrapperIndexOverrides)
+        codecMappings, records, wrapperIndexOverrides)
       if not resultGuard.isNil: reprStatements.add(resultGuard)
       let vectorDataResultGuard = runtimeVectorDataGuardExpr(params[0],
         reprResult, codecMappings, wrapperIndexOverrides)
