@@ -36,6 +36,12 @@ and convert at the call and result boundary. With `runtimeType(Bool, bool)`,
 the direct backend uses native Nim `bool`, including for constructors and
 `boolElim`.
 
+Direct typed wrappers validate plain-`int` `Nat` arguments and results.
+Exported `eponymCompiledRepr_*` procedures validate `Nat` and Bool-as-`int`
+arguments and results, including calls that bypass ordinary typed wrappers.
+`Int` remains unrestricted. Focused embedded coverage is in
+[`test_runtime_direct_scalar_boundary.nim`](../tests/test_runtime_direct_scalar_boundary.nim).
+
 Typed boundary adapters are compositional: identity-mapped element types keep
 the direct `seq[T]` path, and a supported element conversion is lifted through
 `Vec` while retaining its direct representation. For example, with
@@ -252,9 +258,9 @@ distinct cases:
   constructor methods. Nested, higher-order, indirect, or constructor-index group occurrences
   remain rejected. Direct `Nat` and `Bool` payload fields mapped to `int` are
   also checked at the external boundary after host mutation (`Nat >= 0`,
-  Bool is `0` or `1`) during that same traversal. Nested container/record
-  scalar contents remain a host trust boundary pending #732; opaque/custom
-  codec semantics remain trusted.
+  Bool is `0` or `1`) during that same traversal. Nested container and
+  structurally mapped record scalar contents are also checked (#732, #734,
+  #735); opaque/custom codec semantics remain trusted.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
   same-index constructors, optionally followed by an index-changing
   matrix-vector constructor: a nullary `F[n]`, `F[n]` with one `Vec Float n`
