@@ -3329,7 +3329,8 @@ proc bootstrapShedState(server: var LspServer, uri: string):
 proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
                          actionId: string, arguments, nodeParams: JsonNode,
                          additionalProofName = "",
-                         additionalProofType: Term = nil):
+                         additionalProofType: Term = nil,
+                         recordedArguments: JsonNode = nil):
     tuple[ok: bool, why: string, result: JsonNode] =
   let root = NodeId(stateId)
   let imported = handleStateNodes(server, nodeParams, root)
@@ -3424,7 +3425,9 @@ proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
     if not server.stateNodeCache.contains(id): changedNodes.add((id, node))
     server.stateNodeCache.put(id, node)
   let transitionNode = transition(root, kind, goalId,
-    stableActionArguments(arguments), successors.id, "eponym-checker-v1")
+    stableActionArguments(if recordedArguments.isNil: arguments
+                          else: recordedArguments),
+    successors.id, "eponym-checker-v1")
   let transitionId = nodeId(transitionNode)
   if not server.stateNodeCache.contains(transitionId):
     changedNodes.add((transitionId, transitionNode))
@@ -3462,7 +3465,10 @@ proc applyLemmaShed(server: var LspServer, uri, stateId, goalId: string,
   if lemma["file"].getStr().len == 0:
     return (false, "applyLemma lemma file is empty", nil)
   evaluateStateAction(server, uri, stateId, goalId, "refine",
-                      %*{"term": procName}, nodeParams)
+                      %*{"term": procName}, nodeParams,
+                      recordedArguments = %*{"term": procName,
+                        "lemma": {"file": lemma["file"].getStr(),
+                                  "proc": procName}})
 
 proc namedEqualityType(uri: string, state: ShedProofState, goalId,
                        procName: string): tuple[ok: bool, why: string,
