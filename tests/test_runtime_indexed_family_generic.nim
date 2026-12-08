@@ -24,6 +24,13 @@ when defined(eponymRuntimeBridgeTests):
   doAssert relationNode.recursiveArgumentIndices[0].kind == rnieArgument
   doAssert relationNode.recursiveArgumentIndices[0].argumentPosition == 0
   doAssert relationNode.vectorPayloadIndices[0].argumentPosition == 0
+  let relationSumShape = relationShape.constructors[3]
+  doAssert relationSumShape.resultIndex.kind == rnieAdd
+  doAssert relationSumShape.resultIndex.left[].argumentPosition == 0
+  doAssert relationSumShape.resultIndex.right[].argumentPosition == 1
+  let relationWithSumChildShape = relationShape.constructors[4]
+  doAssert relationWithSumChildShape.recursiveArgumentIndices[0].kind == rnieAdd
+  doAssert relationWithSumChildShape.vectorPayloadIndices[0].kind == rnieAdd
   let crossFamilyShape = runtimeIndexedFamilyShape(crossFamilyGlobals, "CExpr")
   doAssert not crossFamilyShape.hasIndex
   doAssert crossFamilyShape.maxChildren == 2
@@ -195,7 +202,65 @@ doAssert runtimeIndexedFamilyIndex(matrixRelation) == 3
 doAssert runtimeIndexedFamilyChildExpectedIndex(matrixRelation, 0) == 1
 doAssert validateRelation(3, matrixRelation) == matrixRelation
 doAssert relationSize(3, matrixRelation) == 2
+let relationLeft = makeRelationNode(0, 2, relationEmpty, @[])
+let relationRight = makeRelationNode(0, 3, relationEmpty, @[])
+let relationCombined = makeRelationSum(2, 3, relationLeft, relationRight)
+doAssert runtimeIndexedFamilyIndex(relationCombined) == 5
+doAssert validateRelation(5, relationCombined) == relationCombined
+doAssert relationSize(5, relationCombined) == 2
+let relationWithChild = makeRelationWithSumChild(2, 3, 7,
+  relationCombined, @[10, 20, 30, 40, 50])
+doAssert runtimeIndexedFamilyIndex(relationWithChild) == 7
+doAssert runtimeIndexedFamilyChildExpectedIndex(relationWithChild, 0) == 5
+doAssert validateRelation(7, relationWithChild) == relationWithChild
+doAssert relationSize(7, relationWithChild) == 3
+rejected = false
+try:
+  discard validateRelation(4, relationCombined)
+except ValueError:
+  rejected = true
+doAssert rejected
+rejected = false
+try:
+  discard makeRelationWithSumChild(2, 3, 7, relationCombined, @[1])
+except ValueError:
+  rejected = true
+doAssert rejected
+let relationLargest = makeRelationNode(0, high(int), relationEmpty, @[])
+let relationOne = makeRelationNode(0, 1, relationEmpty, @[])
+rejected = false
+try:
+  discard makeRelationSum(high(int), 1, relationLargest, relationOne)
+except ValueError:
+  rejected = true
+doAssert rejected
 when defined(eponymRuntimeBridgeTests):
+  let encodedRelationCombined = relationCodecRoundTrip(5, relationCombined)
+  doAssert runtimeIndexedFamilyIndex(encodedRelationCombined) == 5
+  let encodedRelationWithChild = relationCodecRoundTrip(7, relationWithChild)
+  doAssert runtimeIndexedFamilyChildExpectedIndex(
+    encodedRelationWithChild, 0) == 5
+  doAssert relationSize(7, encodedRelationWithChild) == 3
+  rejected = false
+  try:
+    discard relationCodecRoundTrip(4, relationCombined)
+  except ValueError:
+    rejected = true
+  doAssert rejected
+
+  let forgedSumIndex = makeRelationSum(2, 3, relationLeft, relationRight)
+  testSetRuntimeIndexedFamilyIndex(forgedSumIndex, 6)
+  for useCodec in [false, true]:
+    rejected = false
+    try:
+      if useCodec:
+        discard relationCodecRoundTrip(6, forgedSumIndex)
+      else:
+        discard validateRelation(6, forgedSumIndex)
+    except ValueError:
+      rejected = true
+    doAssert rejected
+
   let encodedRelationRoot = relationCodecRoundTrip(4, relationRoot)
   doAssert runtimeIndexedFamilyIndex(encodedRelationRoot) == 4
   doAssert runtimeIndexedFamilyIndex(
@@ -237,7 +302,7 @@ when defined(eponymRuntimeBridgeTests):
   # Malformed host mutation after construction must still fail at both typed
   # and Value boundaries.
   var malformedMatrixPayload = runtimeIndexedFamilyPayload(matrixRelation)
-  malformedMatrixPayload.b.b.field1[0].setLen(0)
+  malformedMatrixPayload.b.b.a.field1[0].setLen(0)
   testSetRuntimeIndexedFamilyPayload(matrixRelation,
     malformedMatrixPayload)
   for useCodec in [false, true]:

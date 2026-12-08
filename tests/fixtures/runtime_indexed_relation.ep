@@ -10,3 +10,12 @@ data(IndexedRelation, Nat -> Univ) where
 | relationMatVec (inputIndex : Nat) (resultIndex : Nat)
     (matrix : Mat resultIndex inputIndex)
     (child : IndexedRelation inputIndex) : IndexedRelation resultIndex
+| relationSum (leftIndex : Nat) (rightIndex : Nat)
+    (left : IndexedRelation leftIndex)
+    (right : IndexedRelation rightIndex) :
+    IndexedRelation (add(leftIndex, rightIndex))
+| relationWithSumChild (leftIndex : Nat) (rightIndex : Nat)
+    (resultIndex : Nat)
+    (child : IndexedRelation (add(leftIndex, rightIndex)))
+    (payload : Vec Nat (add(leftIndex, rightIndex))) :
+    IndexedRelation resultIndex

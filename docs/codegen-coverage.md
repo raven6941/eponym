@@ -203,8 +203,10 @@ distinct cases:
   boundary representation, while typed nodes retain their structural payload
   layout and fixed-size child array.
   Unsupported result-index or payload shapes fail during macro expansion with
-  the constructor identified in the diagnostic. Arithmetic indices and
-  cross-family recursive fields remain unsupported. The generic descriptor
+  the constructor identified in the diagnostic. Addition over constructor Nat
+  arguments and non-negative literals is supported in result, recursive-child,
+  Vec, and Mat indices; other computed index forms and cross-family recursive
+  fields remain unsupported. The generic descriptor
   path supports unindexed families and cross-family indexed payload fields,
   as well as descriptor-driven folds for the accepted method shapes. Recursive
   induction hypotheses whose child index is a constructor Nat binder are
@@ -329,10 +331,11 @@ Other generic definitions keep call-site specialization when their body
 cannot be lowered parametrically. The declaration-derived
 `runtimeIndexedFamily` path supports a bounded fragment that includes
 index-changing constructors, cross-family indexed payloads, and supported
-descriptor-driven folds. Arithmetic index expressions and mutually recursive
-cross-family children remain unsupported; #717 and #718 track those
-follow-ups. Broader checker/backend parity and final #581 acceptance remain
-open.
+descriptor-driven folds. Addition over constructor Nat arguments and
+non-negative literals is supported in result, recursive-child, Vec, and Mat
+indices. Other computed index forms and mutually recursive cross-family
+children remain unsupported; #718 tracks the latter. Broader checker/backend
+parity and final #581 acceptance remain open.
 
 The embedded regression `tests/test_codegen_generic_apply.nim` checks this
 capability separately from the public wrapper: it asserts the generated
