@@ -1551,29 +1551,44 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
   raise newException(CgUnsupported,
     "runtime representation outside the fragment")
 
+const sigmaMarkerRefId = -401
+  ## Impossible refId used as the Sigma-bound-variable marker when opening
+  ## a `tSi` codomain for representation selection (issue #401). `subst`
+  ## leaves `tR` nodes alone, so the marker is never shifted or dropped.
+
 proc reprScalarBoundaryGuard(ctx: CodegenCtx, eponymType: Term,
     value: NimNode): NimNode =
   ## Plain-int Nat and Bool representations need domain checks at exported
-  ## repr-proc boundaries. Int is intentionally unrestricted.
-  if eponymType.isNil or eponymType.kind != tR or
-      eponymType.refId notin ctx.reps:
+  ## repr-proc boundaries, including scalar fields inside structural Sigma
+  ## tuples. Int is intentionally unrestricted.
+  if eponymType.isNil: return nil
+  case eponymType.kind
+  of tR:
+    if eponymType.refId notin ctx.reps: return nil
+    let mapping = ctx.reps[eponymType.refId]
+    if not mapping.isPlainIntMapping: return nil
+    case mapping.eponymName
+    of "Nat": return newCall(bindSym"validateRuntimeNatPayload", value)
+    of "Bool": return newCall(bindSym"validateRuntimeBoolIntPayload", value)
+    else: return nil
+  of tSi:
+    let firstValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(0))
+    let firstGuard = reprScalarBoundaryGuard(ctx, eponymType.dom, firstValue)
+    let secondType = subst(eponymType.scope.bdy, 0,
+      Term(kind: tR, refId: sigmaMarkerRefId))
+    let secondValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(1))
+    let secondGuard = reprScalarBoundaryGuard(ctx, secondType, secondValue)
+    if firstGuard.isNil and secondGuard.isNil: return nil
+    result = newStmtList()
+    if not firstGuard.isNil: result.add(firstGuard)
+    if not secondGuard.isNil: result.add(secondGuard)
+  else:
     return nil
-  let mapping = ctx.reps[eponymType.refId]
-  if not mapping.isPlainIntMapping: return nil
-  case mapping.eponymName
-  of "Nat": newCall(bindSym"validateRuntimeNatPayload", value)
-  of "Bool": newCall(bindSym"validateRuntimeBoolIntPayload", value)
-  else: nil
 
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[]): ReprType
 proc sameReprType(a, b: ReprType): bool
 proc reprTypeMentionsMarker(t: Term, markerRefId: int): bool
-
-const sigmaMarkerRefId = -401
-  ## Impossible refId used as the Sigma-bound-variable marker when opening
-  ## a `tSi` codomain for representation selection (issue #401). `subst`
-  ## leaves `tR` nodes alone, so the marker is never shifted or dropped.
 
 proc nestedVecScalarRepr(rt: ReprType): bool =
   ## Runtime vectors can be nested to any finite depth when every leaf is a

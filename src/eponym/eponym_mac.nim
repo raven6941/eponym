@@ -2928,15 +2928,32 @@ proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
   nil
 
 proc runtimeDirectScalarDomainValidationExpr(eponymType, value: NimNode,
-    mappings: seq[HostRuntimeType], records: seq[HostRecord]): NimNode =
-  ## Direct scalar checks for typed wrappers. Nested structures continue to
-  ## use the indexed-family boundary walk, which composes these checks.
+    valueType: NimNode, mappings: seq[HostRuntimeType],
+    records: seq[HostRecord]): NimNode =
+  ## Validate built-in scalar domains on value-backed typed wrappers. A
+  ## standalone scalar uses the wrapper's actual Nim type; structural Sigma
+  ## values use the Value-tier Bool representation (native bool), while Nat
+  ## fields still need checks because their host type is int.
   if eponymType.isNil: return nil
   let head = runtimeTypeHead(eponymType)
-  if head.isNil or head.kind notin {nnkIdent, nnkSym} or
-      $head notin ["Nat", "Bool"]:
-    return nil
-  runtimeScalarDomainValidationExpr(eponymType, value, mappings, records)
+  if not head.isNil and head.kind in {nnkIdent, nnkSym} and
+      $head in ["Nat", "Bool"]:
+    if valueType.isNil or valueType.kind notin {nnkIdent, nnkSym} or
+        $valueType != "int":
+      return nil
+    return runtimeScalarDomainValidationExpr(eponymType, value, mappings,
+      records)
+
+  let sigma = runtimeSigmaComponents(eponymType, allowDependent = true)
+  if sigma.first.isNil: return nil
+  var valueMappings: seq[HostRuntimeType] = @[]
+  for mapping in mappings:
+    # Bool uses Nim bool in the value-backed wrapper even when its direct
+    # representation is configured as int. The direct-repr backend validates
+    # the integer form independently.
+    if mapping.eponymName == "Bool" and mapping.isPlainIntMapping: continue
+    valueMappings.add(mapping)
+  runtimeScalarDomainValidationExpr(eponymType, value, valueMappings, records)
 
 proc runtimeBoolIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
@@ -6063,12 +6080,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   # built-in scalar domains before encoding arguments. Representation-backed
   # calls are checked inside their exported direct proc.
   for i, argSym in argSyms:
-    if argSym.isNil or i >= argNimTypes.len or
-        argNimTypes[i].kind notin {nnkIdent, nnkSym} or
-        $argNimTypes[i] != "int":
-      continue
+    if argSym.isNil or i >= argNimTypes.len: continue
     let scalarGuard = runtimeDirectScalarDomainValidationExpr(
-      argEponymTypes[i], argSym, codecMappings, records)
+      argEponymTypes[i], argSym, argNimTypes[i], codecMappings, records)
     if not scalarGuard.isNil: wrapperBody.add(scalarGuard)
   if compiledName.len > 0:
     # Issue #329: the definition has a native Value proc; evaluate through
@@ -6088,19 +6102,15 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     runtimeValue, false, codecMappings, records, globalsSym,
     allowDependentSigma, wrapperIndexOverrides)
   if resultExpr.isNil: return nil
-  if valueResultType.kind in {nnkIdent, nnkSym} and
-      $valueResultType == "int":
-    let checkedResult = genSym(nskLet, "checkedDirectScalarResult")
-    let scalarGuard = runtimeDirectScalarDomainValidationExpr(
-      params[0], checkedResult, codecMappings, records)
-    if scalarGuard.isNil:
-      wrapperBody.add(resultExpr)
-    else:
-      wrapperBody.add(newLetStmt(checkedResult, resultExpr))
-      wrapperBody.add(scalarGuard)
-      wrapperBody.add(checkedResult)
-  else:
+  let checkedResult = genSym(nskLet, "checkedDirectScalarResult")
+  let scalarGuard = runtimeDirectScalarDomainValidationExpr(
+    params[0], checkedResult, valueResultType, codecMappings, records)
+  if scalarGuard.isNil:
     wrapperBody.add(resultExpr)
+  else:
+    wrapperBody.add(newLetStmt(checkedResult, resultExpr))
+    wrapperBody.add(scalarGuard)
+    wrapperBody.add(checkedResult)
 
   result = newNimNode(nnkProcDef)
   result.add(newTree(nnkPostfix, ident("*"), ident(defName)))
