@@ -1655,6 +1655,11 @@ type HostRecord = object
   constructors: seq[string]
   trustDependentFields: bool
 
+proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
+                    records: seq[HostRecord],
+                    allowDependentSigma = false,
+                    allowArray = false): NimNode
+
 proc hostRecords(body: NimNode,
                  trustedDependent: HashSet[string]): seq[HostRecord] =
   for st in body:
@@ -2146,6 +2151,13 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     appArgs[0].kind == tR and appArgs[0].refId in reps:
                   hostFieldType = newTree(nnkBracketExpr, ident"seq",
                     copyNimTree(reps[appArgs[0].refId].nimType))
+                elif head.kind == tR and head.refId in reps and
+                    (reps[head.refId].isRuntimeList or
+                     reps[head.refId].isRuntimeOption):
+                  hostFieldType = runtimeNimType(fieldEponymType, result, @[])
+                  if hostFieldType.isNil:
+                    error("runtimeIndexedFamily constructor `" & ctor.name &
+                      "` container payload has no mapped host representation", st)
                 elif head.kind == tR and head.refId in reps and
                     not reps[head.refId].isRuntimeIndexedNat and
                     not reps[head.refId].isRuntimeIndexedNatRecursive and
@@ -2820,6 +2832,62 @@ proc runtimeTypeHead(n: NimNode): NimNode =
   while result.kind in {nnkCall, nnkCommand, nnkBracketExpr} and result.len > 0:
     result = result[0]
 
+proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
+    mappings: seq[HostRuntimeType]): NimNode =
+  ## Emit scalar-domain checks through the built-in structural containers
+  ## whose host representation is inspectable. Opaque/custom mappings remain
+  ## trust boundaries unless they expose a validator of their own.
+  if eponymType.isNil or value.isNil: return nil
+  let head = runtimeTypeHead(eponymType)
+  if head.isNil or head.kind notin {nnkIdent, nnkSym}: return nil
+  let family = $head
+  if family in ["Nat", "Bool"]:
+    for mapping in mappings:
+      if mapping.eponymName == family and mapping.isPlainIntMapping:
+        return newCall(
+          if family == "Nat": bindSym"validateRuntimeNatPayload"
+          else: bindSym"validateRuntimeBoolIntPayload", value)
+    return nil
+
+  for mapping in mappings:
+    var elementType: NimNode
+    var containerKind = ""
+    if mapping.isRuntimeVector:
+      let components = runtimeVectorComponents(eponymType,
+        mapping.eponymName)
+      if not components.elementType.isNil:
+        elementType = components.elementType
+        containerKind = "sequence"
+    elif mapping.isRuntimeList:
+      elementType = runtimeListElementType(eponymType,
+        mapping.eponymName)
+      if not elementType.isNil: containerKind = "sequence"
+    elif mapping.isRuntimeOption:
+      elementType = runtimeOptionElementType(eponymType,
+        mapping.eponymName)
+      if not elementType.isNil: containerKind = "option"
+    if elementType.isNil: continue
+
+    case containerKind
+    of "sequence":
+      let element = genSym(nskForVar, "nestedScalarValue")
+      let childValidation = runtimeScalarDomainValidationExpr(
+        elementType, element, mappings)
+      if childValidation.isNil: return nil
+      return newTree(nnkForStmt, element, copyNimTree(value),
+        newStmtList(childValidation))
+    of "option":
+      let present = newCall(bindSym"isSome", copyNimTree(value))
+      let content = newCall(bindSym"get", copyNimTree(value))
+      let nestedValidation = runtimeScalarDomainValidationExpr(
+        elementType, content, mappings)
+      if nestedValidation.isNil: return nil
+      return newTree(nnkIfStmt,
+        newTree(nnkElifBranch, present, newStmtList(nestedValidation)))
+    else:
+      discard
+  nil
+
 proc runtimeBoolIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
   ## Lower the Bool subset accepted in runtime conditional Nat indices.
@@ -2999,28 +3067,17 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                 "runtime indexed-family result index does not match its descriptor")))))))
         let payload = payloadBranch(nodeSym, ctorIndex,
           mapping.runtimeIndexedFamilyConstructorNames.len)
-        # Plain Nat/Bool-as-int fields are host-mutable after construction.
-        # Check their scalar domains as part of this existing node walk, so
-        # external-boundary validation still traverses the family tree once.
+        # Nat/Bool-as-int values are host-mutable after construction. Check
+        # scalar domains through supported containers as part of this same
+        # external-boundary walk; opaque/custom payloads stay trusted.
         for fieldIndex, fieldType in
             mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
-          let fieldHead = runtimeTypeHead(fieldType)
-          if fieldHead.isNil or fieldHead.kind notin {nnkIdent, nnkSym}:
-            continue
-          let fieldName = $fieldHead
-          if fieldName notin ["Nat", "Bool"]: continue
-          var plainIntMapping = false
-          for fieldMapping in mappings:
-            if fieldMapping.eponymName == fieldName and
-                fieldMapping.isPlainIntMapping:
-              plainIntMapping = true
-              break
-          if not plainIntMapping: continue
           let field = newDotExpr(copyNimTree(payload),
             ident("field" & $fieldIndex))
-          branch.add(newCall(
-            if fieldName == "Nat": bindSym"validateRuntimeNatPayload"
-            else: bindSym"validateRuntimeBoolIntPayload", field))
+          let scalarValidation = runtimeScalarDomainValidationExpr(
+            fieldType, field, mappings)
+          if not scalarValidation.isNil:
+            branch.add(scalarValidation)
         let payloadPositions =
           mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
         for position in mapping.runtimeIndexedFamilyVectorPayloadArguments[

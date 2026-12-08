@@ -1,0 +1,5 @@
+import "../../lib/nat.ep"
+import "../../lib/list.ep"
+
+data(ScalarListBox, Nat -> Univ) where
+| listBox (n : Nat) (values : List Nat) : ScalarListBox n
