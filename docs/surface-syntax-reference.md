@@ -408,11 +408,16 @@ mutual:
     proc withExpr(n: Nat, e: Expr[n]): Pattern[n]
 ```
 
-The current slice predeclares the family names and checks the group together.
-It rejects group occurrences in constructor indices, nested payloads, and
-Pi domains. Cross-family induction hypotheses and reductions are a separate
-follow-up (#725), so this declaration form is not yet suitable for proofs
-that recurse across the family group.
+The current slice predeclares the family names, checks the group together,
+and generates one family-specific eliminator per member. Each eliminator
+shares the group's motives and constructor methods; a cross-family recursive
+field receives an induction hypothesis from that field's target-family
+eliminator. The generated reductions are checked with the same kernel path as
+single-family data.
+
+This first slice rejects family occurrences in constructor indices, nested
+payloads, and Pi domains. Runtime representation/codegen for these groups is
+tracked separately in #721.
 
 ### `elim` / `red` — manual eliminators and computation rules
 
