@@ -359,8 +359,14 @@ definition's boundary shape and use of its length:
 - Finite nested `Vec` types over scalar `Int`, `Bool`, or opaque host elements
   are supported as nested `seq`s when their dimensions are runtime values.
   Entry checks validate every vector length before the compiled body runs.
-  Other composite collection elements remain outside the representation
-  tier.
+  A `Vec` may also use a non-dependent two-field `Sig` with scalar or opaque
+  fields as its element type; the host shape is `seq[(repr[A], repr[B])]`.
+  Its generated boundary validates the outer length and rechecks `Nat` fields
+  in each tuple. Native `Bool` fields use Nim `bool`, which is canonical by
+  construction. Bool-as-int adaptation within tuple fields, dependent or
+  nested Sigma fields, and other composite collection elements remain
+  unsupported. See `tests/test_checked_vec_sigma.nim` for the checked fold
+  and host-mutation rejection fixture.
 - Nested function and callback positions do not use fixed arrays. The exact
   runtime callback shape `Pi(n: Nat, Pi(xs: Vec[Int,n], Vec[Int,n]))` is
   supported as a flattened Nim closure over `int` and `seq[int]`; each call
@@ -387,9 +393,10 @@ sequence/array conversions at any boundary.
 and cannot cross as arrays. A standalone `nil` at a literal Vec type is not
 supported (the polymorphic `nil` has no length information); direct `cons`
 with index zero is supported because it never indexes its tail. Nested
-function types/callbacks remain seq-based. Collection elements other than
-finite nested `Vec` types over supported scalar or opaque leaves remain
-outside this representation tier.
+function types/callbacks remain seq-based. Collection elements beyond finite
+nested `Vec` types over supported scalar or opaque leaves and the two-field
+non-dependent Sigma slice described above remain outside this representation
+tier.
 
 Variable-length `Vec` construction inside a compiled body (cons chains,
 `vecElim` cons branches, and folds that produce a variable-length result) is

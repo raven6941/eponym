@@ -40,11 +40,13 @@ const focusedFixtures = [
   "tests/fixtures/runtime_nested_record_scalar.ep",
   "tests/test_runtime_direct_scalar_boundary.nim",
   "tests/test_checked_nested_vec_tensor.nim",
+  "tests/test_checked_vec_sigma.nim",
   "tests/test_embedded_macro_forms.nim",
   "tests/test_embedded_error_path.nim",
   "tests/test_sheds.nim",
   "tests/fixtures/embedded_err_require_compiled_unit.nim",
   "tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim",
+  "tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
 ]
 
 for fixture in focusedFixtures:
