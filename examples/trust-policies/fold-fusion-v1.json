@@ -19,7 +19,7 @@
     "implementation": "elab.ModuleDriver -> eponym_init.check",
     "verifierSha256": "e24864d5d6b7bfed98bb1055a400059a71cebbfb4a4e299f37e2d54034cc1f5b",
     "emitterSha256": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
-    "elabSha256": "cfc0b34361c88dd706a8d4158f4be511731557b714576329db10c03128a68d3f",
+    "elabSha256": "64bd4497e3fc2f983870e835a9ad1e35f01eefc9825d3259a1e9b2072bdb6267",
     "codegenSha256": "67ca574d3adbe41aac3de4e379a35134ac4b6983606c22d695dfdb19276108ff",
     "kernelSha256": "f09154b839c9f674076683f526fcf737742a2848eb8aee239a37508ef61bb868",
     "nimVersion": "2.4.0"
