@@ -405,7 +405,8 @@ nested `Vec` types over supported scalar or opaque leaves and the two-field
 non-dependent Sigma slices described above remain outside this representation
 tier. A scalar/opaque two-field Sigma is supported as an element of either a
 dynamic `Vec` or `List`; nested `Vec` fields inside the `Vec` case are also
-supported.
+supported. `Bool -> int` fields are adapted through both aggregate boundaries,
+with an O(n) conversion when crossing a dynamic `List` wrapper.
 
 Variable-length `Vec` construction inside a compiled body (cons chains,
 `vecElim` cons branches, and folds that produce a variable-length result) is
