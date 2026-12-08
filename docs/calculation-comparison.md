@@ -28,12 +28,29 @@ no new postulates. Return the checked source, proof artifact, and executable tes
 Append only the arm-specific process instruction below to these task requests.
 
 The current sources and proofs for both tasks must be hidden from the solver.
-Prepare immutable starter bundles containing each specification and its
-declared dependencies, but omit `revAcc`, `revAccCorrect`, `revAccNil`, and
-`cataMapFusion` bodies. Record each bundle's SHA-256. Make two clean copies
-from the same starter commit for each paired run. The checked-in reversal
-artifact and `lib/schemes.ep` are reference outputs for evaluators, not model
-inputs; otherwise the task leaks its answer.
+The immutable, solution-hidden starter bundles are checked in under
+`experiments/calculation-comparison/starter-bundles/`. Both derive from
+`92d19ce8086adb896ebf963a8106f0e5cea9db3f`; their manifest digests are:
+
+| Task | Bundle SHA-256 |
+|---|---|
+| Reversal | `e41ed147e400db0769f95549d6f4f3e0afe4123f084492a75b8d65e1cb897f9b` |
+| Fold fusion | `5da9017fe43a020de9cf110375cd8d093c733053ad9fbe0fd351c122fab00ad5` |
+
+The bundles contain each task prompt, the specification, and its declared
+source dependencies. The reversal bundle omits `revAcc`, `revAccCorrect`, and
+`revAccNil`; the fold-fusion bundle omits `cataMapFusion`. Run
+`python3 tools/prepare_calculation_comparison.py --check` before a study to
+verify the exact file sets, file hashes, imports, required declarations, and
+absence of those solution definitions. Materialize a fresh solver input with
+`python3 tools/prepare_calculation_comparison.py --materialize reversal
+--destination /tmp/reversal-run-01` (or `fold-fusion`). The destination must
+not already exist. Materialization copies only manifest-listed files and does
+not include Git metadata. Provide the same pinned compiler/tool snapshot to
+both arms separately, without exposing the producer checkout or reference
+solutions. Create two clean copies from the same bundle for each paired run.
+The checked-in reversal artifact and full `lib/schemes.ep` are evaluator
+reference outputs, not model inputs; otherwise the task leaks its answer.
 
 Run both arms with the same pinned model snapshot, system prompt, context
 limit, sampling settings, repository/tool snapshot, and budget. Start each

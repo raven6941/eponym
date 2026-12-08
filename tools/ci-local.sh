@@ -365,6 +365,9 @@ run_step nim c -r $NC --hints:off $P "tests/test_agent_protocol_rewrite.nim"
 # Mutual termination graph tests (issue #42)
 run_step nim c -r $NC --hints:off $P "tests/test_mutual_termination.nim"
 
+# Immutable solution-hidden inputs for the #588 workflow comparison.
+run_step python3 -m unittest tests/test_calculation_comparison_bundles.py
+
 # VSCode extension smoke (issue #136 client path, real lsp binary).
 # Lives in tools/vscode-smoke.sh so the affected-only runner (issue #405)
 # can invoke it as a plain step; behavior is unchanged.

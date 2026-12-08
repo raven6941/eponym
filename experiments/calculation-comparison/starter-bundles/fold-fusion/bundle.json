@@ -1,0 +1,13 @@
+{
+  "schema": "eponym.calculation-comparison-starter/v1",
+  "task": "fold-fusion",
+  "sourceCommit": "92d19ce8086adb896ebf963a8106f0e5cea9db3f",
+  "files": {
+    "lib/eq.ep": "b3e9a225e0c4a624cd30bff385abbd19f62453f91bd4143aab67cc332e7de951",
+    "lib/list.ep": "164b9c1cfcdf4de023afe64153d02f7a82a6de7f49677ee9baac7c046b61fd14",
+    "lib/nat.ep": "7b5d47e3a8f10ef682b56707174b2313c332fa55ce7d44eaf9fc9538e51c3d5e",
+    "lib/schemes.ep": "5feb15cc1acf64be3f85df13fede11186454f264dd0d76503eabcb94147619cb",
+    "task.md": "e557c454dff0fe5047c7895f188a31a0d4661808d61a0497a4ae486f9325c114"
+  },
+  "bundleSha256": "5da9017fe43a020de9cf110375cd8d093c733053ad9fbe0fd351c122fab00ad5"
+}
