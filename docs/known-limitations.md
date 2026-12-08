@@ -277,7 +277,10 @@ child arity, child family/index, Vec lengths, and Mat dimensions recursively.
 Explicit Value encode/decode boundaries use that same validator while keeping typed node
 storage internally. The initializer remains exported, so arbitrary host
 construction is possible, but wrappers and codecs validate before checked
-consumption. Arithmetic index expressions and cross-family recursive fields are not supported.
+consumption. The generic descriptor supports addition over constructor Nat
+arguments and non-negative literals in result, recursive-child, Vec, and Mat
+indices; other computed index forms and cross-family recursive fields are not
+supported.
 Cross-family indexed payloads are supported, including unindexed CExpr fields
 that contain `VExpr[n]`. Descriptor-driven folds support the accepted
 constructor/method shapes; recursive IH child indices must refer directly to

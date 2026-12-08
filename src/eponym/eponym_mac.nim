@@ -2896,6 +2896,10 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         of rnieArgument:
           newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
             newLit(expr.argumentPosition))
+        of rnieAdd:
+          if expr.left.isNil or expr.right.isNil: return nil
+          newCall(bindSym"natIndexAdd", storedIndex(node, expr.left[]),
+            storedIndex(node, expr.right[]))
 
       let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
@@ -3814,12 +3818,21 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             decodedNatArguments[expr.argumentPosition].isNil:
           return nil
         decodedNatArguments[expr.argumentPosition]
+      of rnieAdd:
+        if expr.left.isNil or expr.right.isNil: return nil
+        let left = decodedIndex(expr.left[])
+        let right = decodedIndex(expr.right[])
+        if left.isNil or right.isNil: return nil
+        newCall(bindSym"natIndexAdd", left, right)
     let nodeIndex = genSym(nskLet, "indexedFamilyDecodedIndex")
     if indexPosition >= 0:
       branch.add(newLetStmt(nodeIndex, newCall(bindSym"valueToNat",
         newCall(bindSym"whnfSpineArg", valueSym, newLit(indexPosition)), globalsSym)))
     else:
-      branch.add(newLetStmt(nodeIndex, newLit(fixedIndex)))
+      let computedIndex = decodedIndex(
+        mapping.runtimeIndexedFamilyResultIndices[ctorIndex])
+      if computedIndex.isNil: return nil
+      branch.add(newLetStmt(nodeIndex, computedIndex))
     branch.add(newTree(nnkIfStmt,
       newTree(nnkElifBranch,
         newTree(nnkInfix, ident"!=", nodeIndex, expectedSym),

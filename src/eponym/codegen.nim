@@ -1616,6 +1616,31 @@ proc reprTypeLiveMentionsMarker(rt: ReprType, markerRefId: int): bool =
       reprTypeLiveMentionsMarker(rt.funcCod[], markerRefId)
   else: false
 
+proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
+  ## The indexed-family host layout erases the index, but checked wrappers
+  ## still need a runtime expression for its expected value. Keep that
+  ## expression language deliberately small and bounded.
+  if term.isNil: return false
+  case term.kind
+  of tV, tNatLit:
+    return true
+  of tR:
+    return term.refId in ctx.refs and ctx.refs[term.refId].name == "zero"
+  of tApp:
+    var head = term
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if head.isNil or head.kind != tR or head.refId notin ctx.refs or
+        ctx.refs[head.refId].name != "add" or args.len != 2:
+      return false
+    return ctx.isRuntimeNatIndexTerm(args[0]) and
+      ctx.isRuntimeNatIndexTerm(args[1])
+  else:
+    return false
+
 const sigmaMarkerRefId = -401
   ## Impossible refId used as the Sigma-bound-variable marker when opening
   ## a `tSi` codomain for representation selection (issue #401). `subst`
@@ -1772,16 +1797,10 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
       let elem = ctx.collectionElemRepr(appArgs[0], "Option", typeVars)
       return ReprType(kind: repOption, elem: boxRepr(elem))
     if m.isRuntimeIndexedFamily:
-      let isZeroNat = appArgs.len == 1 and appArgs[0].kind == tR and
-        appArgs[0].refId in ctx.refs and
-        ctx.refs[appArgs[0].refId].kind == cgkCtor and
-        ctx.refs[appArgs[0].refId].name == "zero" and
-        ctx.refs[appArgs[0].refId].famRefId in ctx.reps and
-        ctx.reps[ctx.refs[appArgs[0].refId].famRefId].eponymName == "Nat"
       if appArgs.len != 1 or
-          (appArgs[0].kind notin {tV, tNatLit} and not isZeroNat):
+          not ctx.isRuntimeNatIndexTerm(appArgs[0]):
         raise newException(CgUnsupported,
-          "runtimeIndexedFamily requires one variable or literal Nat index")
+          "runtimeIndexedFamily index is outside the direct/literal/addition fragment")
       return ReprType(kind: repIndexedNat, index: appArgs[0],
         hostType: copyNimTree(m.nimType))
     if m.isRuntimeIndexedNat:
@@ -4282,6 +4301,34 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
   let resultRt = ctx.reprTypeOf(motiveResult,
     typeVars = ctx.reprTypeVars)
 
+  proc matchesIndexTerm(context: CodegenCtx, term: Term,
+      expr: RuntimeNatIndexExpr, constructorArity: int): bool =
+    if term.isNil: return false
+    case expr.kind
+    of rnieArgument:
+      let expectedVar = constructorArity - 1 - expr.argumentPosition
+      term.kind == tV and term.idx == expectedVar
+    of rnieLiteral:
+      if term.kind == tNatLit:
+        term.natLitVal == expr.literal
+      elif expr.literal == 0 and term.kind == tR and
+          term.refId in context.refs:
+        context.refs[term.refId].name == "zero"
+      else:
+        false
+    of rnieAdd:
+      if expr.left.isNil or expr.right.isNil: return false
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg)
+        head = head.fn
+      args.reverse()
+      head.kind == tR and head.refId in context.refs and
+        context.refs[head.refId].name == "add" and args.len == 2 and
+        matchesIndexTerm(context, args[0], expr.left[], constructorArity) and
+        matchesIndexTerm(context, args[1], expr.right[], constructorArity)
+
   var seen = newSeq[bool](constructorCount)
   var methodArities = newSeq[int](constructorCount)
   var recursiveCounts = newSeq[int](constructorCount)
@@ -4345,13 +4392,11 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         for argPos in 0 ..< recArgs.len - 1:
           if mapping.runtimeIndexedFamilyHasIndex and
               argPos == recursiveIndexArgPosition:
-            if recursiveIndex.kind != rnieArgument:
+            if recursiveIndex.kind == rnieLiteral:
               raise newException(CgUnsupported,
                 "runtimeIndexedFamily induction hypothesis with a literal child index is not supported")
-            let expectedIndexVar = branch.ctorArity - 1 -
-              recursiveIndex.argumentPosition
-            if recArgs[argPos].isNil or recArgs[argPos].kind != tV or
-                recArgs[argPos].idx != expectedIndexVar:
+            if not matchesIndexTerm(ctx, recArgs[argPos], recursiveIndex,
+                branch.ctorArity):
               raise newException(CgUnsupported,
                 "runtimeIndexedFamily induction hypothesis uses the wrong descriptor-derived child index")
             continue
@@ -5073,6 +5118,13 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
             "runtimeIndexedFamily index descriptor has an invalid argument")
         newCall(bindSym"natIndexAdd",
           cgRepr(context, appArgs[expr.argumentPosition], env), newLit(0))
+      of rnieAdd:
+        if expr.left.isNil or expr.right.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily addition descriptor is incomplete")
+        newCall(bindSym"natIndexAdd",
+          indexExprCode(context, expr.left[]),
+          indexExprCode(context, expr.right[]))
     var body = newStmtList()
     body.add(newLetStmt(indexSym,
       indexExprCode(ctx, m.runtimeIndexedFamilyResultIndices[ctorIndex])))
