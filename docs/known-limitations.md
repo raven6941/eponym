@@ -286,7 +286,9 @@ descriptor-checked codecs for bounded mutual groups of parameter-free
 Nat-indexed families. Members must come from one checked source, and recursive
 fields must be direct first-order group-family applications. Wrappers and Value
 codecs check family tags, constructor layout, and child family/index after host
-mutation. Direct generated mutual folds remain unsupported (#722); nested,
+mutation. Direct generated mutual folds support bounded parameter-free,
+Nat-indexed groups with index-independent common motive results and matching
+constructor methods; nested,
 higher-order, indirect, and constructor-index group occurrences fail closed.
 Direct runtime boundaries do not yet revalidate all scalar payload-domain
 invariants after host mutation (for example, a negative Nim `int` in a checked

@@ -219,8 +219,9 @@ distinct cases:
   Separate producer and consumer blocks derive the same Nim type. Generated
   constructors and typed wrapper/Value boundaries validate family identity,
   tag/layout agreement, child family, and child index, including after host
-  mutation. Direct generated mutual folds are not yet supported (#722), and
-  nested, higher-order, indirect, or constructor-index group occurrences
+  mutation. Direct generated mutual folds support bounded parameter-free,
+  Nat-indexed groups with a common index-independent mapped result and matching
+  constructor methods. Nested, higher-order, indirect, or constructor-index group occurrences
   remain rejected. Scalar payload-domain revalidation after host mutation is
   tracked separately in #728.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
@@ -346,9 +347,11 @@ index-changing constructors, cross-family indexed payloads, and supported
 descriptor-driven folds. Addition over constructor Nat arguments and
 non-negative literals is supported in result, recursive-child, Vec, and Mat
 indices. Direct mutually recursive group nodes and boundary codecs use
-`runtimeIndexedFamilyGroup(F, G, ...)`; direct generated group folds remain
-unsupported until #722. Broader checker/backend parity and final #581
-acceptance remain open.
+`runtimeIndexedFamilyGroup(F, G, ...)`. Generated mutual folds support
+parameter-free Nat-indexed groups with index-independent motives that share
+one mapped result representation; constructor methods must match the checked
+eliminator rules. Dependent motives and differing result representations fail
+closed. Broader checker/backend parity and final #581 acceptance remain open.
 
 The embedded regression `tests/test_codegen_generic_apply.nim` checks this
 capability separately from the public wrapper: it asserts the generated

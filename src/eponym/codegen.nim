@@ -2631,6 +2631,331 @@ proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
 proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
+proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
+    appArgs: seq[Term], env: seq[NimNode],
+    mapping: HostRuntimeType): NimNode =
+  ## Directly fold a bounded mutual group. All family motives must have the
+  ## same index-independent Nim result representation; a single dispatcher
+  ## can then evaluate each family's method while recursive edges choose the
+  ## target family from the checked descriptor.
+  let members = mapping.runtimeIndexedFamilyMemberNames
+  let constructorCount = mapping.runtimeIndexedFamilyConstructorNames.len
+  let motiveCount = members.len
+  if motiveCount < 2 or constructorCount == 0 or
+      mapping.runtimeIndexedFamilyHasIndex.not or r.nParams != 0 or
+      appArgs.len != motiveCount + constructorCount + 2 or
+      r.nargs != appArgs.len:
+    raise newException(CgUnsupported,
+      "runtimeIndexedFamilyGroup eliminator requires every group motive, " &
+      "constructor method, index, and scrutinee")
+
+  proc dependsOnMotiveValues(t: Term, depth = 0): bool =
+    if t.isNil: return false
+    case t.kind
+    of tV:
+      int(t.idx) == depth or int(t.idx) == depth + 1
+    of tApp:
+      dependsOnMotiveValues(t.fn, depth) or
+        dependsOnMotiveValues(t.arg, depth)
+    of tPi, tSi, tLam:
+      dependsOnMotiveValues(t.dom, depth) or
+        dependsOnMotiveValues(t.scope.bdy, depth + 1)
+    of tLet:
+      dependsOnMotiveValues(t.letTy, depth) or
+        dependsOnMotiveValues(t.letVal, depth) or
+        dependsOnMotiveValues(t.letScope.bdy, depth + 1)
+    of tPair:
+      dependsOnMotiveValues(t.pFst, depth) or
+        dependsOnMotiveValues(t.pSnd, depth) or
+        dependsOnMotiveValues(t.pScope.bdy, depth + 1)
+    of tFst, tSnd, tAbsurd:
+      dependsOnMotiveValues(t.sub, depth)
+    of tMeta:
+      for arg in t.metaSpine:
+        if dependsOnMotiveValues(arg, depth): return true
+      false
+    of tPrim:
+      dependsOnMotiveValues(t.primTy, depth)
+    else:
+      false
+
+  var resultRt: ReprType
+  for motiveIx, motive in appArgs[0 ..< motiveCount]:
+    var resultTy = motive
+    for binder in 0 .. 1:
+      if resultTy.isNil or resultTy.kind != tLam or resultTy.qty == q0 or
+          resultTy.dom.isNil or resultTy.scope.bdy.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup motive " & members[motiveIx] &
+          " must bind its Nat index and family value")
+      resultTy = resultTy.scope.bdy
+    if dependsOnMotiveValues(resultTy):
+      raise newException(CgUnsupported,
+        "runtimeIndexedFamilyGroup motives dependent on the index or value " &
+        "are not in the direct fold subset")
+    let motiveRt = ctx.reprTypeOf(resultTy, typeVars = ctx.reprTypeVars)
+    if motiveIx == 0:
+      resultRt = motiveRt
+    elif not sameReprType(resultRt, motiveRt):
+      raise newException(CgUnsupported,
+        "runtimeIndexedFamilyGroup motives must share one Nim result representation")
+
+  proc indexTermMatches(context: CodegenCtx, term: Term,
+      expr: RuntimeNatIndexExpr, constructorArity: int): bool =
+    if term.isNil: return false
+    case expr.kind
+    of rnieArgument:
+      let expectedVar = constructorArity - 1 - expr.argumentPosition
+      term.kind == tV and int(term.idx) == expectedVar
+    of rnieLiteral:
+      if term.kind == tNatLit:
+        int(term.natLitVal) == expr.literal
+      elif expr.literal == 0 and term.kind == tR and
+          term.refId in context.refs:
+        context.refs[term.refId].name == "zero"
+      else:
+        false
+    of rnieAdd:
+      if expr.left.isNil or expr.right.isNil: return false
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg)
+        head = head.fn
+      args.reverse()
+      head.kind == tR and head.refId in context.refs and
+        context.refs[head.refId].name == "add" and args.len == 2 and
+        indexTermMatches(context, args[0], expr.left[], constructorArity) and
+        indexTermMatches(context, args[1], expr.right[], constructorArity)
+
+  var familyElims = newSeq[CgRef](motiveCount)
+  for familyTag, familyName in members:
+    var elimName = familyName
+    if elimName.len > 0: elimName[0] = elimName[0].toLowerAscii()
+    elimName.add("Elim")
+    var found = false
+    for candidate in ctx.refs.values:
+      if candidate.kind == cgkElim and candidate.name == elimName:
+        familyElims[familyTag] = candidate
+        found = true
+        break
+    if not found or familyElims[familyTag].nParams != 0 or
+        familyElims[familyTag].nargs != appArgs.len:
+      raise newException(CgUnsupported,
+        "runtimeIndexedFamilyGroup is missing a matching family eliminator")
+
+  var methodArities = newSeq[int](constructorCount)
+  var seen = newSeq[bool](constructorCount)
+  for familyTag, familyElim in familyElims:
+    for ctorId, branch in familyElim.cases.pairs:
+      if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup eliminator has an unknown constructor")
+      let ordinal = mapping.runtimeIndexedFamilyConstructorRefIds.find(ctorId)
+      if ordinal < 0 or ordinal >= constructorCount or seen[ordinal] or
+          mapping.runtimeIndexedFamilyConstructorFamilyTags[ordinal] != familyTag or
+          branch.ctorArity !=
+            mapping.runtimeIndexedFamilyArgumentCounts[ordinal]:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup constructor shape disagrees with its descriptor")
+      seen[ordinal] = true
+      let recursivePositions =
+        mapping.runtimeIndexedFamilyRecursiveArgumentPositions[ordinal]
+      let expectedMethodSlot = branch.ctorArity + 1 +
+        (constructorCount - 1 - ordinal)
+      var head = branch.contractum
+      var branchArgs: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        branchArgs.add(head.arg)
+        head = head.fn
+      branchArgs.reverse()
+      if head.isNil or head.kind != tV or int(head.idx) != expectedMethodSlot:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup reduction must apply its constructor method")
+      let expectedMethodArity = branch.ctorArity + recursivePositions.len
+      if branchArgs.len != expectedMethodArity:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup method must receive fields and interleaved induction hypotheses")
+      var methodArg = 0
+      for fieldPosition in 0 ..< branch.ctorArity:
+        let expectedFieldVar = branch.ctorArity - 1 - fieldPosition
+        if branchArgs[methodArg].isNil or
+            branchArgs[methodArg].kind != tV or
+            int(branchArgs[methodArg].idx) != expectedFieldVar:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup method fields are not in constructor order")
+        inc methodArg
+        let childOrdinal = recursivePositions.find(fieldPosition)
+        if childOrdinal < 0: continue
+        var recHead = branchArgs[methodArg]
+        var recArgs: seq[Term] = @[]
+        while not recHead.isNil and recHead.kind == tApp:
+          recArgs.add(recHead.arg)
+          recHead = recHead.fn
+        recArgs.reverse()
+        let childFamily = mapping
+          .runtimeIndexedFamilyRecursiveArgumentFamilies[ordinal][childOrdinal]
+        if childFamily < 0 or childFamily >= members.len:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup has an invalid recursive family tag")
+        var childElimName = members[childFamily]
+        if childElimName.len > 0:
+          childElimName[0] = childElimName[0].toLowerAscii()
+        childElimName.add("Elim")
+        if recHead.isNil or recHead.kind != tR or
+            recHead.refId notin ctx.refs or
+            ctx.refs[recHead.refId].kind != cgkElim or
+            ctx.refs[recHead.refId].name != childElimName or
+            recArgs.len != appArgs.len or recArgs[^1].isNil or
+            recArgs[^1].kind != tV or
+            int(recArgs[^1].idx) != expectedFieldVar:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup induction hypothesis must fold its child with the target-family eliminator")
+        let recursiveIndex = mapping
+          .runtimeIndexedFamilyRecursiveArgumentIndices[ordinal][childOrdinal]
+        let recursiveIndexArgPosition = recArgs.len - 2
+        for argPos in 0 ..< recArgs.len - 1:
+          if argPos == recursiveIndexArgPosition:
+            if recursiveIndex.kind == rnieLiteral or
+                not indexTermMatches(ctx, recArgs[argPos], recursiveIndex,
+                  branch.ctorArity):
+              raise newException(CgUnsupported,
+                "runtimeIndexedFamilyGroup induction hypothesis uses an unsupported child index")
+            continue
+          let expectedVar = branch.ctorArity + recArgs.len - 2 - argPos
+          if recArgs[argPos].isNil or recArgs[argPos].kind != tV or
+              int(recArgs[argPos].idx) != expectedVar:
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamilyGroup induction hypothesis must reuse its motives and methods")
+        inc methodArg
+      methodArities[ordinal] = expectedMethodArity
+  if seen.anyIt(not it):
+    raise newException(CgUnsupported,
+      "runtimeIndexedFamilyGroup is missing a constructor reduction")
+
+  for ordinal in 0 ..< constructorCount:
+    var methodTerm = appArgs[motiveCount + ordinal]
+    for _ in 0 ..< methodArities[ordinal]:
+      if methodTerm.isNil or methodTerm.kind != tLam or
+          methodTerm.qty == q0 or methodTerm.dom.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup methods must bind each field and induction hypothesis")
+      discard ctx.reprTypeOf(methodTerm.dom, typeVars = ctx.reprTypeVars)
+      methodTerm = methodTerm.scope.bdy
+
+  let valueSym = genSym(nskLet, "indexedFamilyGroupElimValue")
+  let foldSym = genSym(nskProc, "indexedFamilyGroupElimFold")
+  let nodeSym = genSym(nskParam, "indexedFamilyGroupElimNode")
+  let familySym = genSym(nskParam, "indexedFamilyGroupElimFamily")
+  let expectedSym = genSym(nskParam, "indexedFamilyGroupElimExpectedIndex")
+  let fixedIndices = newTree(nnkPrefix, ident"@",
+    newTree(nnkBracket, mapping.runtimeIndexedFamilyFixedIndices.mapIt(
+      newLit(it))))
+  let constructorFamilyTags = newTree(nnkPrefix, ident"@",
+    newTree(nnkBracket, mapping.runtimeIndexedFamilyConstructorFamilyTags.mapIt(
+      newLit(it))))
+  var childCountsValues: seq[int] = @[]
+  var childFamilyValues: seq[int] = @[]
+  for positions in mapping.runtimeIndexedFamilyRecursiveArgumentPositions:
+    childCountsValues.add(positions.len)
+  for families in mapping.runtimeIndexedFamilyRecursiveArgumentFamilies:
+    for childIndex in 0 ..< mapping.runtimeIndexedFamilyMaxChildren:
+      childFamilyValues.add(if childIndex < families.len:
+        families[childIndex] else: -1)
+  let childCounts = newTree(nnkPrefix, ident"@",
+    newTree(nnkBracket, childCountsValues.mapIt(newLit(it))))
+  let childFamilies = newTree(nnkPrefix, ident"@",
+    newTree(nnkBracket, childFamilyValues.mapIt(newLit(it))))
+  var foldBody = newStmtList(newCall(
+    bindSym"validateRuntimeIndexedFamilyGroupValueShallow", nodeSym,
+    familySym, expectedSym, constructorFamilyTags, fixedIndices, childCounts,
+    childFamilies))
+  var dispatch = newNimNode(nnkCaseStmt)
+  dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
+  for ordinal in 0 ..< constructorCount:
+    let payloadPositions =
+      mapping.runtimeIndexedFamilyPayloadArgumentPositions[ordinal]
+    let recursivePositions =
+      mapping.runtimeIndexedFamilyRecursiveArgumentPositions[ordinal]
+    var branch = newStmtList()
+    let payload = genSym(nskLet, "indexedFamilyGroupElimPayload")
+    branch.add(newLetStmt(payload,
+      newCall(bindSym"runtimeIndexedFamilyPayload", nodeSym)))
+    var methodArgs: seq[NimNode] = @[]
+    for position in 0 ..< mapping.runtimeIndexedFamilyArgumentCounts[ordinal]:
+      let fieldSym = genSym(nskLet, "indexedFamilyGroupElimField")
+      if position == mapping.runtimeIndexedFamilyIndexArgumentPositions[ordinal]:
+        branch.add(newLetStmt(fieldSym,
+          newCall(bindSym"runtimeIndexedFamilyIndex", nodeSym)))
+      elif position in mapping.runtimeIndexedFamilyNatArgumentPositions[ordinal]:
+        branch.add(newLetStmt(fieldSym,
+          newCall(bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
+            newLit(position))))
+      else:
+        let childOrdinal = recursivePositions.find(position)
+        if childOrdinal >= 0:
+          let childNode = genSym(nskLet, "indexedFamilyGroupElimChild")
+          let childResult = genSym(nskLet, "indexedFamilyGroupElimChildResult")
+          branch.add(newLetStmt(childNode,
+            newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
+              newLit(childOrdinal))))
+          let expectedChildIndex = newCall(
+            bindSym"runtimeIndexedFamilyChildExpectedIndex", nodeSym,
+            newLit(childOrdinal))
+          branch.add(newLetStmt(fieldSym, childNode))
+          branch.add(newLetStmt(childResult, newCall(foldSym, childNode,
+            newLit(mapping.runtimeIndexedFamilyRecursiveArgumentFamilies[
+              ordinal][childOrdinal]), expectedChildIndex)))
+          methodArgs.add(fieldSym)
+          methodArgs.add(childResult)
+          continue
+        let payloadOrdinal = payloadPositions.find(position)
+        if payloadOrdinal < 0:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup constructor has an unmapped payload field")
+        var fieldValue = copyNimTree(payload)
+        for _ in 0 ..< ordinal:
+          fieldValue = newDotExpr(fieldValue, ident"b")
+        if ordinal < constructorCount - 1:
+          fieldValue = newDotExpr(fieldValue, ident"a")
+        fieldValue = newDotExpr(fieldValue, ident("field" & $payloadOrdinal))
+        branch.add(newLetStmt(fieldSym, fieldValue))
+      methodArgs.add(fieldSym)
+    var methodBody = appArgs[motiveCount + ordinal]
+    for _ in 0 ..< methodArities[ordinal]:
+      methodBody = methodBody.scope.bdy
+    var bodyEnv: seq[NimNode] = @[]
+    for arg in methodArgs.reversed:
+      bodyEnv.add(arg)
+    bodyEnv.add(env)
+    branch.add(cgRepr(ctx, methodBody, bodyEnv))
+    dispatch.add(newTree(nnkOfBranch, newLit(ordinal), branch))
+  dispatch.add(newTree(nnkElse, newStmtList(newTree(nnkRaiseStmt,
+    newCall(bindSym"newException", ident"ValueError",
+      newLit("runtimeIndexedFamilyGroup constructor tag is invalid"))))))
+  foldBody.add(dispatch)
+  var foldProc = newNimNode(nnkProcDef)
+  foldProc.add(foldSym)
+  foldProc.add(newEmptyNode())
+  foldProc.add(newEmptyNode())
+  var foldFormal = newNimNode(nnkFormalParams)
+  foldFormal.add(nimReprType(resultRt))
+  foldFormal.add(newIdentDefs(nodeSym, copyNimTree(mapping.nimType),
+    newEmptyNode()))
+  foldFormal.add(newIdentDefs(familySym, ident"int", newEmptyNode()))
+  foldFormal.add(newIdentDefs(expectedSym, ident"int", newEmptyNode()))
+  foldProc.add(foldFormal)
+  foldProc.add(newEmptyNode())
+  foldProc.add(newEmptyNode())
+  foldProc.add(foldBody)
+  let valueCode = cgRepr(ctx, appArgs[^1], env)
+  let indexCode = cgRepr(ctx, appArgs[motiveCount + constructorCount], env)
+  result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
+    foldProc,
+    newLetStmt(valueSym, valueCode),
+    newCall(foldSym, valueSym,
+      newLit(mapping.runtimeIndexedFamilyFamilyTag), indexCode)))
+
 proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
@@ -3991,9 +4316,8 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       return cgReprCExprElim(ctx, r, appArgs, env, familyMapping)
     if familyMapping.isRuntimeIndexedFamily:
       if familyMapping.isRuntimeIndexedFamilyGroup:
-        raise newException(CgUnsupported,
-          "runtimeIndexedFamilyGroup eliminators are not in the direct " &
-          "codegen subset yet")
+        return cgReprIndexedFamilyGroupElim(ctx, r, appArgs, env,
+          familyMapping)
       return cgReprIndexedFamilyElim(ctx, r, appArgs, env, familyMapping)
     if not familyMapping.isRuntimeIndexedNat:
       raise newException(CgUnsupported, "eliminator '" & r.name &
