@@ -5526,6 +5526,44 @@ proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
     result.add(convertedSecond)
     return
 
+  if reprType.kind == repSeq and not reprType.isVector and
+      not reprType.elem.isNil:
+    let eponymHead = runtimeTypeHead(eponymType)
+    let surfaceHead = runtimeTypeHead(surfaceType)
+    let listElementType = if not eponymHead.isNil and
+        eponymHead.kind in {nnkIdent, nnkSym}:
+      runtimeListElementType(eponymType, $eponymHead)
+    else:
+      nil
+    if listElementType.isNil or surfaceHead.isNil or
+        surfaceHead.kind notin {nnkIdent, nnkSym} or
+        $surfaceHead != "seq" or surfaceType.kind != nnkBracketExpr or
+        surfaceType.len != 2:
+      return nil
+
+    let surfaceElementType = surfaceType[1]
+    let reprElementType = reprType.elem[]
+    let element = genSym(nskForVar, "boundaryListElement")
+    let convertedElement = boundaryAdapterExpr(element, listElementType,
+      surfaceElementType, reprElementType, toRepr, overrides)
+    if convertedElement.isNil: return nil
+
+    let index = genSym(nskForVar, "boundaryListIndex")
+    let converted = genSym(nskVar, "boundaryList")
+    let outputElementType = if toRepr:
+      parseExpr(reprTypeName(reprElementType))
+    else:
+      copyNimTree(surfaceElementType)
+    let actualLength = genSym(nskLet, "boundaryListLength")
+    let newSeqType = newTree(nnkBracketExpr, ident"newSeq", outputElementType)
+    let init = newCall(newSeqType, actualLength)
+    let target = newTree(nnkBracketExpr, converted, index)
+    let loop = newTree(nnkForStmt, index, element, value,
+      newStmtList(newAssignment(target, convertedElement)))
+    return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newLetStmt(actualLength, newCall(bindSym"len", value)),
+      newVarStmt(converted, init), loop, converted))
+
   if reprType.kind != repSeq or not reprType.isVector or
       reprType.elem.isNil:
     return nil
