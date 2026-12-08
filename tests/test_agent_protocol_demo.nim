@@ -57,7 +57,8 @@ let nimFile = scratch / "demo_agent.nim"
 let source = "import eponym_mac\n\neponymRuntimeBridgeTestBlock:\n" &
   "  import \"" & RepoRoot / "lib/nat.ep" & "\"\n\n" &
   "  proc zeroLemma(): Nat = 0\n" &
-  "  proc demoTarget(): Nat = ![lemmaGoal]\n"
+  "  proc identityLemma(n: Nat): Nat = n\n" &
+  "  proc demoTarget(n: Nat): Nat = ![lemmaGoal]\n"
 writeFile(nimFile, source)
 let uri = "file://" & nimFile
 
@@ -105,22 +106,24 @@ check("error" in prematureCommit and
 check(server.committedShedStates.len == 0,
       "rejected open-goal commit does not establish an accepted root")
 
-# Act: apply the named lemma proc as the goal's term.
+# Act: instantiate a named lemma with a term from the checked context.
 let applied = handleMessage(server, %*{"jsonrpc": "2.0", "id": 3,
   "method": "eponym/applyLemmaShed",
   "params": {"textDocument": {"uri": uri}, "stateId": root,
              "goalId": goalId,
-             "lemma": {"file": nimFile, "proc": "zeroLemma"},
+             "lemma": {"file": nimFile, "proc": "identityLemma",
+                       "arguments": ["n"]},
              "nodes": boot["nodes"]}})
-check("result" in applied, "applyLemmaShed succeeds")
+check("result" in applied,
+      "applyLemmaShed accepts a checked parameterized lemma")
 let successor = applied["result"]
 let successorRoot = successor["successorStateId"].getStr()
 check(successorRoot.len > 0 and successorRoot != root,
       "applying the lemma yields a distinct successor root")
-check(successor["documentText"].getStr().find("zeroLemma") >= 0,
-      "successor document text applies the lemma")
+check(successor["documentText"].getStr().contains("identityLemma (n)"),
+      "parameterized lemma is applied to the supplied context term")
 check(successor["validation"]["accepted"].getBool(),
-      "successor validates as accepted")
+      "parameterized lemma application is checker-accepted")
 let transitionId = NodeId(successor["transitionId"].getStr())
 check(server.stateNodeCache.contains(transitionId),
       "lemma transition is retained in the DAG")
@@ -129,13 +132,28 @@ let transitionFields = payloadFields(transitionNode.payload)
 check(transitionFields.len == 4 and transitionFields[0] == "refine",
       "lemma citation belongs to the refine transition")
 check(transitionFields[2].contains(nimFile) and
-      transitionFields[2].contains("zeroLemma") and
-      transitionFields[2].contains("lemma"),
-      "transition records the caller-supplied file and proc citation")
+      transitionFields[2].contains("identityLemma") and
+      transitionFields[2].contains("arguments") and
+      transitionFields[2].contains("n"),
+      "transition provenance records the lemma instantiation")
 var goalStillOpen = false
 for goal in successor["goals"]:
   if goal["goalId"].getStr() == goalId: goalStillOpen = true
 check(not goalStillOpen, "the lemma goal leaves the successor open-goal set")
+
+# Ill-typed arguments fail through elaboration without replacing the parent.
+let badArgument = handleMessage(server, %*{"jsonrpc": "2.0", "id": 24,
+  "method": "eponym/applyLemmaShed",
+  "params": {"textDocument": {"uri": uri}, "stateId": root,
+             "goalId": goalId,
+             "lemma": {"file": nimFile, "proc": "identityLemma",
+                       "arguments": ["identityLemma"]},
+             "nodes": boot["nodes"]}})
+check("error" in badArgument and
+      badArgument["error"]["data"]["code"].getStr() == "elab-failed",
+      "ill-typed lemma instance is rejected by the checker")
+check(server.stateNodeCache.contains(NodeId(root)),
+      "rejected lemma instance leaves the parent proof root intact")
 
 # Reject: an unknown lemma is a proposal failure, not a state change.
 let rejected = handleMessage(server, %*{"jsonrpc": "2.0", "id": 4,

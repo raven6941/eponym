@@ -3449,26 +3449,42 @@ proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
 proc applyLemmaShed(server: var LspServer, uri, stateId, goalId: string,
                     lemma: JsonNode, nodeParams: JsonNode):
     tuple[ok: bool, why: string, result: JsonNode] =
-  ## Apply a named lemma proc as the goal's term (0-argument application).
+  ## Apply a named lemma proc to supplied terms, then use that application as
+  ## the goal's term. Every resulting term is still checked by refine.
   ## `lemma.file` is the citation — which file the agent takes the lemma
   ## from, recorded for the derivation — and `lemma.proc` is the proc name
-  ## applied. The checker decides whether the proc fits the goal; no text
+  ## applied. `lemma.arguments` is an optional array of Eponym term strings.
+  ## The checker decides whether the proc and arguments fit the goal; no text
   ## heuristic is consulted. This is NOT an occurrence rewrite: a true
   ## rewrite with a named lemma at a selected occurrence is round 2
   ## (`eponym/rewriteShed`, see docs/agent-protocol.md §3). Persistence
   ## remains the caller's adoption step.
-  if "file" notin lemma or "proc" notin lemma:
+  if lemma.isNil or lemma.kind != JObject or "file" notin lemma or
+     "proc" notin lemma or lemma["file"].kind != JString or
+     lemma["proc"].kind != JString:
     return (false, "applyLemma lemma needs file and proc", nil)
   let procName = lemma["proc"].getStr()
   if procName.len == 0:
     return (false, "applyLemma lemma procedure is empty", nil)
   if lemma["file"].getStr().len == 0:
     return (false, "applyLemma lemma file is empty", nil)
+  var term = procName
+  var argumentTerms = newJArray()
+  if "arguments" in lemma:
+    if lemma["arguments"].kind != JArray:
+      return (false, "applyLemma arguments must be an array of Eponym terms", nil)
+    for argument in lemma["arguments"]:
+      if argument.kind != JString or argument.getStr().strip().len == 0:
+        return (false,
+          "applyLemma arguments must be non-empty Eponym term strings", nil)
+      let argumentTerm = argument.getStr().strip()
+      argumentTerms.add(%argumentTerm)
+      term.add(" (" & argumentTerm & ")")
+  var citation = %*{"file": lemma["file"].getStr(), "proc": procName}
+  if "arguments" in lemma: citation["arguments"] = argumentTerms
   evaluateStateAction(server, uri, stateId, goalId, "refine",
-                      %*{"term": procName}, nodeParams,
-                      recordedArguments = %*{"term": procName,
-                        "lemma": {"file": lemma["file"].getStr(),
-                                  "proc": procName}})
+                      %*{"term": term}, nodeParams,
+                      recordedArguments = %*{"term": term, "lemma": citation})
 
 proc namedEqualityType(uri: string, state: ShedProofState, goalId,
                        procName: string): tuple[ok: bool, why: string,

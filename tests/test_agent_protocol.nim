@@ -56,8 +56,17 @@ let noLemma = handleMessage(server, %*{"jsonrpc":"2.0","id":3,
 check(codeOf(noLemma) == "action-arguments",
       "missing lemma uses action-arguments, got: " & codeOf(noLemma))
 
+# Optional application arguments have a stable shape and must be term strings.
+let malformedLemmaArguments = handleMessage(server, %*{"jsonrpc":"2.0","id":5,
+  "method":"eponym/applyLemmaShed","params":{"textDocument":{"uri":uri},
+  "stateId":"missing","goalId":"missing",
+  "lemma":{"file":"lib/list.ep","proc":"appendNilR",
+           "arguments":[42]}}})
+check(codeOf(malformedLemmaArguments) == "action-arguments",
+      "non-string lemma arguments use action-arguments")
+
 # Unknown method keeps its existing contract.
-let noMethod = handleMessage(server, %*{"jsonrpc":"2.0","id":4,
+let noMethod = handleMessage(server, %*{"jsonrpc":"2.0","id":6,
   "method":"eponym/noSuchMethod","params":{}})
 check(noMethod["error"]["code"].getInt() == -32601, "unknown method stays -32601")
 
