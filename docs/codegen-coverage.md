@@ -203,8 +203,10 @@ distinct cases:
   boundary representation, while typed nodes retain their structural payload
   layout and fixed-size child array.
   Unsupported result-index or payload shapes fail during macro expansion with
-  the constructor identified in the diagnostic. Arithmetic indices and
-  cross-family recursive fields remain unsupported. The generic descriptor
+  the constructor identified in the diagnostic. Addition over constructor Nat
+  arguments and non-negative literals is supported in result, recursive-child,
+  Vec, and Mat indices; other computed index forms and cross-family recursive
+  fields remain unsupported. The generic descriptor
   path supports unindexed families and cross-family indexed payload fields,
   as well as descriptor-driven folds for the accepted method shapes. Recursive
   induction hypotheses whose child index is a constructor Nat binder are

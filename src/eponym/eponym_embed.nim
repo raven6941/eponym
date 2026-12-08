@@ -34,7 +34,7 @@ type
 
 type
   RuntimeNatIndexExprKind* = enum
-    rnieArgument, rnieLiteral
+    rnieArgument, rnieLiteral, rnieAdd
 
   RuntimeNatIndexExpr* = object
     ## Small checked descriptor expression. Argument positions refer to the
@@ -44,6 +44,9 @@ type
       argumentPosition*: int
     of rnieLiteral:
       literal*: int
+    of rnieAdd:
+      left*: ref RuntimeNatIndexExpr
+      right*: ref RuntimeNatIndexExpr
 
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeVector`/`runtimeList`/`runtimeOption`/
@@ -1884,8 +1887,8 @@ type RuntimeIndexedFamilyShape* = object
 proc runtimeIndexedFamilyShape*(globals: Globals,
     familyName: string): RuntimeIndexedFamilyShape =
   ## Describe a parameter-free unindexed or Nat-indexed family with
-  ## literal/variable result indices, scalar/Vec/opaque payloads, cross-family
-  ## indexed payloads, and same-family recursive fields.
+  ## literal/variable/addition result indices, scalar/Vec/opaque payloads,
+  ## cross-family indexed payloads, and same-family recursive fields.
   if familyName notin globals or "Nat" notin globals:
     raise newException(ValueError,
       "runtimeIndexedFamily requires family and Nat declarations")
@@ -1961,8 +1964,28 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     if term.kind == tNatLit:
       return RuntimeNatIndexExpr(kind: rnieLiteral,
         literal: int(term.natLitVal))
+    if "add" in globals and not globals["add"].tm.isNil:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg)
+        head = head.fn
+      args.reverse()
+      if not head.isNil and head.kind == tR and
+          head.refId == globals["add"].tm.refId and args.len == 2:
+        let leftExpr = indexExpr(args[0], bindersInScope)
+        let rightExpr = indexExpr(args[1], bindersInScope)
+        return RuntimeNatIndexExpr(kind: rnieAdd,
+          left: (block:
+            var value = new RuntimeNatIndexExpr
+            value[] = leftExpr
+            value),
+          right: (block:
+            var value = new RuntimeNatIndexExpr
+            value[] = rightExpr
+            value))
     raise newException(ValueError,
-      "runtimeIndexedFamily supports only literal or direct Nat argument indices")
+      "runtimeIndexedFamily supports only literal, direct Nat argument, or addition indices")
 
   var ctors: seq[tuple[name: string, refId: int, entry: GEntry]] = @[]
   for name, entry in globals.pairs:
@@ -2031,12 +2054,35 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       result.constructors.add(ctor)
       continue
     let resultIndex = resultArgs[0]
-    if resultIndex.kind == tV:
-      ctor.resultIndex = indexExpr(resultIndex, binders.len)
-      ctor.indexArgumentPosition = ctor.resultIndex.argumentPosition
-      if not isNat(binders[ctor.indexArgumentPosition].dom):
+    let resultDescriptor = indexExpr(resultIndex, binders.len)
+    if resultDescriptor.kind == rnieLiteral:
+      if binders.len != 0:
         raise newException(ValueError,
-          "runtimeIndexedFamily result index argument must have type Nat")
+          "runtimeIndexedFamily constructor `" & name &
+          "` with a fixed index must be nullary")
+      ctor.fixedIndex = resultDescriptor.literal
+      ctor.resultIndex = resultDescriptor
+    else:
+      proc checkNatArguments(expr: RuntimeNatIndexExpr) =
+        case expr.kind
+        of rnieLiteral:
+          discard
+        of rnieArgument:
+          if expr.argumentPosition < 0 or
+              expr.argumentPosition >= binders.len or
+              not isNat(binders[expr.argumentPosition].dom):
+            raise newException(ValueError,
+              "runtimeIndexedFamily result index arguments must have type Nat")
+        of rnieAdd:
+          if expr.left.isNil or expr.right.isNil:
+            raise newException(ValueError,
+              "runtimeIndexedFamily has an incomplete addition index")
+          checkNatArguments(expr.left[])
+          checkNatArguments(expr.right[])
+      checkNatArguments(resultDescriptor)
+      ctor.resultIndex = resultDescriptor
+      if resultDescriptor.kind == rnieArgument:
+        ctor.indexArgumentPosition = resultDescriptor.argumentPosition
       for position in 0 ..< binders.len:
         if position == ctor.indexArgumentPosition: continue
         let dom = binders[position].dom
@@ -2079,25 +2125,6 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         recordExternalIndexedFamily(ctor, position, dom)
       result.maxChildren = max(result.maxChildren,
         ctor.recursiveArgumentPositions.len)
-    elif isZero(resultIndex):
-      if binders.len != 0:
-        raise newException(ValueError,
-          "runtimeIndexedFamily constructor `" & name &
-          "` with a fixed zero index must be nullary")
-      ctor.fixedIndex = 0
-      ctor.resultIndex = RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
-    elif resultIndex.kind == tNatLit:
-      if binders.len != 0:
-        raise newException(ValueError,
-          "runtimeIndexedFamily constructor `" & name &
-          "` with a literal index must be nullary")
-      ctor.fixedIndex = resultIndex.natLitVal
-      ctor.resultIndex = RuntimeNatIndexExpr(kind: rnieLiteral,
-        literal: int(resultIndex.natLitVal))
-    else:
-      raise newException(ValueError,
-        "runtimeIndexedFamily constructor `" & name &
-        "` uses an unsupported result index shape")
     result.constructors.add(ctor)
 
 type RuntimeCExprShape* = object

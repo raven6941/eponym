@@ -304,6 +304,10 @@ if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_family_fold_bad_motive.nim",
     "expected VectorData[index] or Vec A index"):
   inc failed
+if not checkFixture(
+    "tests/fixtures/embedded_err_runtime_indexed_family_bad_arithmetic.nim",
+    "addition indices"):
+  inc failed
 
 if failed > 0:
   echo failed, " error-path fixture(s) misbehaved"
