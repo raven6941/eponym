@@ -288,11 +288,14 @@ fields must be direct first-order group-family applications. Wrappers and Value
 codecs check family tags, constructor layout, and child family/index after host
 mutation. Direct generated mutual folds remain unsupported (#722); nested,
 higher-order, indirect, and constructor-index group occurrences fail closed.
-Direct runtime boundaries do not yet revalidate all scalar payload-domain
-invariants after host mutation (for example, a negative Nim `int` in a checked
-`Nat` group payload); #728 tracks this gap. The group guards described above
-validate family structure and indices, while mapped payload semantics remain
-the host boundary's responsibility until that follow-up lands.
+Direct runtime boundaries revalidate direct `Nat` and `Bool` payload fields
+when those types use the plain `int` mapping: `Nat` must be non-negative and
+Bool must be encoded as `0` or `1`. This check is part of the existing group
+tree traversal, so it does not add another recursive pass. A native Nim `bool`
+is constrained by its host type; direct `Int` has no additional value-domain
+restriction. Nested containers and record payload contents are not recursively
+scanned for scalar domains, and opaque/custom codec semantics remain trusted.
+Those deeper payload invariants need a separate boundary design if required.
 Cross-family indexed payloads are supported, including unindexed CExpr fields
 that contain `VExpr[n]`. Descriptor-driven folds support the accepted
 constructor/method shapes; recursive IH child indices must refer directly to
