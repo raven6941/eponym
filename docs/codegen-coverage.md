@@ -387,10 +387,18 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    checked boundaries, and evaluate the logistic AST used by the runtime
    example. `CExpr` supports the `vLogSum` and `cConst` leaves, recursive
    binary `cAdd`, and mixed scalar/recursive `cScale` nodes. Other constructor
-   shapes remain unsupported. The example still relies on trusted Nim numeric
-   and vector kernels, and does not directly compile the complete logistic
-   objective or optimizer. Further CExpr extensions should be driven by a
-   concrete checked program shape; broader runtime-family parity remains open.
+   shapes remain unsupported. The checked `evalResidual` and
+   `checkedLogisticLoss` definitions compile over this AST and provide the
+   objective path used by the runtime example (see
+   [`logistic_lbfgs.nim`](../examples/embedded/logistic_lbfgs.nim) and
+   [`embedded_err_574_logistic_checked_ast.nim`](../tests/fixtures/embedded_err_574_logistic_checked_ast.nim)).
+   Their numerical primitives
+   remain explicit trusted Nim bindings for variable lookup, matrix-vector
+   multiplication, subtraction, softplus, and scalar arithmetic; the gradient
+   and L-BFGS optimizer also remain Nim implementations. This demonstrates a
+   generated checked-expression path while leaving those host semantics as
+   trust points. Further CExpr extensions should be driven by a concrete
+   checked program shape; broader runtime-family parity remains open.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked
    definition, strict compilation must either emit the direct backend or
