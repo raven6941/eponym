@@ -61,11 +61,16 @@ arithmetic wrappers with Nim for bounded values; Boolean conditionals and the
 right operands of `and`/`or` are checked for selected-branch evaluation.
 
 [`examples/embedded/pure_nim_subset.nim`](../examples/embedded/pure_nim_subset.nim)
-is a runnable end-to-end example: Nim-shaped `not (not flag)` lowers to
-checked Eponym, `notNot` proves it equal to `flag`, and the generated Bool
-wrapper is exercised for both inputs. This is deliberately a small example;
-it demonstrates the checked translation and proof path without suggesting
-that arbitrary Nim expressions or a broad Nim fragment are supported.
+is a runnable end-to-end example: Nim-shaped Boolean expressions lower to
+checked Eponym, `notNot` proves `not (not flag)` equal to `flag`, and
+Boolean elimination proves the access-policy refactoring
+`enabled and (admin or owner)` = `(enabled and admin) or (enabled and owner)`.
+For that executable policy, local `boolAnd`/`boolOr` helpers use the existing
+`Bool` eliminator's direct runtime lowering; generated wrappers are exercised
+over the full truth table. The example deliberately stays within existing
+Bool semantics; it demonstrates a checked translation and proof path without
+suggesting that arbitrary Nim expressions or a broad Nim fragment are
+supported.
 
 Continue with additional pure syntax only when the matching Eponym term and
 runtime behavior already exist or can be added with separate soundness review.
