@@ -1,5 +1,5 @@
-## Issue #721: separate producer and consumer blocks derive one compatible
-## runtime node type and validate cross-family children at typed boundaries.
+## Issue #728: host-mutated Nat and Bool-as-int payloads are rejected at the
+## external boundary during the existing mutual-family tree traversal.
 
 import runtime_scalar_boundary_group_producer
 import runtime_scalar_boundary_group_consumer

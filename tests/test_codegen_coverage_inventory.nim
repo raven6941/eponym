@@ -20,6 +20,8 @@ const focusedFixtures = [
   "tests/test_codegen_phase2_list.nim",
   "tests/test_codegen_phase2_option.nim",
   "tests/test_codegen_phase2_vec_e2e.nim",
+  "tests/test_codegen_q1_inplace_scalar.nim",
+  "tests/test_codegen_generic_apply.nim",
   "tests/test_codegen_strict_forms.nim",
   "tests/test_codegen_strict_beta_red.nim",
   "tests/test_codegen_strict_list.nim",
@@ -27,9 +29,16 @@ const focusedFixtures = [
   "tests/test_codegen_pi_result.nim",
   "tests/test_codegen_dependent_callback.nim",
   "tests/test_require_compiled_paxos.nim",
+  "tests/test_require_compiled.nim",
   "tests/test_runtime_indexed_family_generic.nim",
+  "tests/test_runtime_mutual_family_group.nim",
+  "tests/test_runtime_scalar_boundary_group.nim",
+  "tests/test_runtime_mutual_family_group_rejects_bad_motive.sh",
   "tests/test_embedded_macro_forms.nim",
   "tests/test_embedded_error_path.nim",
+  "tests/test_sheds.nim",
+  "tests/fixtures/embedded_err_require_compiled_unit.nim",
+  "tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim",
 ]
 
 for fixture in focusedFixtures:

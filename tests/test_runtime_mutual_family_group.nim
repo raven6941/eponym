@@ -1,5 +1,5 @@
-## Issue #721: separate producer and consumer blocks derive one compatible
-## runtime node type and validate cross-family children at typed boundaries.
+## Issues #721/#722: separate producer and consumer blocks share a typed
+## boundary representation, and compiled mutual folds use matching methods.
 
 import runtime_mutual_family_group_producer
 import runtime_mutual_family_group_consumer

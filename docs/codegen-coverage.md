@@ -84,6 +84,11 @@ strict public-wrapper paths for `List` and `Option` eliminators are covered by
 [`test_codegen_strict_option.nim`](../tests/test_codegen_strict_option.nim);
 generic indexed constructor layouts and cross-module type reuse are exercised
 by [`test_runtime_indexed_family_generic.nim`](../tests/test_runtime_indexed_family_generic.nim);
+mutual-family boundaries and folds, including host-mutated scalar payloads,
+are covered by [`test_runtime_mutual_family_group.nim`](../tests/test_runtime_mutual_family_group.nim),
+[`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim),
+and the negative motive fixture
+[`test_runtime_mutual_family_group_rejects_bad_motive.sh`](../tests/test_runtime_mutual_family_group_rejects_bad_motive.sh);
 unit constants remain explicitly unsupported as runtime values and are
 rejected under `requireCompiled` by
 [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).
@@ -97,6 +102,20 @@ Strict Bool elimination is covered by
 [`test_codegen_strict_forms.nim`](../tests/test_codegen_strict_forms.nim), and
 the inline-lambda beta-reduction form by
 [`test_codegen_strict_beta_red.nim`](../tests/test_codegen_strict_beta_red.nim).
+
+The direct-representation inventory rows map to their executable or
+intentional-rejection evidence as follows:
+
+| Inventory row | Fixture evidence |
+| --- | --- |
+| `tV`, `tR`, `tInt`, `tNatLit`, `tPrim` | [`test_codegen_phase2.nim`](../tests/test_codegen_phase2.nim), [`test_require_compiled.nim`](../tests/test_require_compiled.nim) |
+| `tPair`, `tFst`, `tSnd` | [`test_codegen_strict_forms.nim`](../tests/test_codegen_strict_forms.nim), [`test_require_compiled_paxos.nim`](../tests/test_require_compiled_paxos.nim) |
+| `tLet` | [`test_codegen_phase2.nim`](../tests/test_codegen_phase2.nim), [`test_codegen_q1_inplace_scalar.nim`](../tests/test_codegen_q1_inplace_scalar.nim) |
+| `tApp` | [`test_codegen_generic_apply.nim`](../tests/test_codegen_generic_apply.nim), [`test_codegen_strict_list.nim`](../tests/test_codegen_strict_list.nim), [`test_codegen_strict_option.nim`](../tests/test_codegen_strict_option.nim) |
+| `tLam` | [`test_codegen_strict_beta_red.nim`](../tests/test_codegen_strict_beta_red.nim), [`test_codegen_pi_result.nim`](../tests/test_codegen_pi_result.nim), [`test_codegen_dependent_callback.nim`](../tests/test_codegen_dependent_callback.nim) |
+| `tC`, `tAbsurd` | [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim) rejects a unit constant as a runtime value; [`test_embedded_macro_forms.nim`](../tests/test_embedded_macro_forms.nim) keeps an absurd definition compile-time-only. |
+| `tPi`, `tSi`, `tNatSing`, `tType` | [`test_codegen_strict_forms.nim`](../tests/test_codegen_strict_forms.nim), [`test_require_compiled_paxos.nim`](../tests/test_require_compiled_paxos.nim), [`embedded_err_require_compiled_erased_vec_index.nim`](../tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim) |
+| `tMeta` | Metavariables are not post-elaboration runtime terms; [`test_sheds.nim`](../tests/test_sheds.nim) covers their editor-facing state, and incomplete runtime definitions are gated in [`test_embedded_error_path.nim`](../tests/test_embedded_error_path.nim). |
 
 The Value-level compiled backend has a separate term inventory and must not be
 used to imply that a term has a direct Nim representation. This table is the
@@ -222,8 +241,11 @@ distinct cases:
   mutation. Direct generated mutual folds support bounded parameter-free,
   Nat-indexed groups with a common index-independent mapped result and matching
   constructor methods. Nested, higher-order, indirect, or constructor-index group occurrences
-  remain rejected. Scalar payload-domain revalidation after host mutation is
-  tracked separately in #728.
+  remain rejected. Direct `Nat` and `Bool` payload fields mapped to `int` are
+  also checked at the external boundary after host mutation (`Nat >= 0`,
+  Bool is `0` or `1`) during that same traversal. Nested container/record
+  scalar contents remain a host trust boundary pending #732; opaque/custom
+  codec semantics remain trusted.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
   same-index constructors, optionally followed by an index-changing
   matrix-vector constructor: a nullary `F[n]`, `F[n]` with one `Vec Float n`

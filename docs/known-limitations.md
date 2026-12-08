@@ -296,8 +296,8 @@ Bool must be encoded as `0` or `1`. This check is part of the existing group
 tree traversal, so it does not add another recursive pass. A native Nim `bool`
 is constrained by its host type; direct `Int` has no additional value-domain
 restriction. Nested containers and record payload contents are not recursively
-scanned for scalar domains, and opaque/custom codec semantics remain trusted.
-Those deeper payload invariants need a separate boundary design if required.
+scanned for scalar domains (#732), and opaque/custom codec semantics remain
+trusted.
 Cross-family indexed payloads are supported, including unindexed CExpr fields
 that contain `VExpr[n]`. Descriptor-driven folds support the accepted
 constructor/method shapes; recursive IH child indices must refer directly to
