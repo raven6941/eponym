@@ -211,6 +211,8 @@ for (path, expected) in [
      "function codomain mentions the bound value in a live index position"),
     ("tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim",
      "only appears in Vec length positions, so it compiled as a static parameter"),
+    ("tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
+     "Sigma codomain mentions the bound value in a live index position"),
     ("tests/fixtures/embedded_err_require_compiled_dynamic.nim",
      "eponymBlock requireCompiled does not emit runtimeValue wrappers"),
     ("tests/fixtures/embedded_err_staged_type_staging.nim",

@@ -159,7 +159,19 @@ The direct representation tier supports finite nested `Vec` types over
 scalar `Int`, `Bool`, or opaque host elements, for example
 `Vec[Vec[Vec[Float, k], n], m]` as `seq[seq[seq[float]]]` for runtime
 dimensions. Entry checks validate each vector length recursively. Other
-composite collection elements remain outside this representation tier. The embedded
+composite collection elements remain outside this representation tier except
+for a non-dependent two-field `Sig` pair with scalar or opaque fields as a
+`Vec` element. That shape maps to `seq[(repr[A], repr[B])]`; generated entry
+checks validate the outer vector length and revalidate `Nat` fields inside
+each pair. Native `Bool` fields use Nim `bool`, so their host values are
+canonical. Bool-as-int adaptation inside these tuple elements, dependent or
+nested Sigma fields, and other structural collection elements remain
+unsupported. [`tests/test_checked_vec_sigma.nim`](../tests/test_checked_vec_sigma.nim)
+demonstrates a checked fold over `Vec[Sig(Nat, Bool), n]` and rejects an
+invalid host-mutated `Nat` field. A dependent-Sigma element remains a named
+compile-time rejection in
+[`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim).
+The embedded
 `tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector
 products with checked vector folds; its only host bindings are scalar float
 addition, multiplication, and the zero seed. The higher-rank fixture

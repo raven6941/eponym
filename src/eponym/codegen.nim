@@ -1512,7 +1512,8 @@ proc compileDefProc*(d: ElabDef, ctx: var CodegenCtx,
 # the canonical constructors (`nil`/`cons`, `none`/`some`) build host
 # collections, and match-compiled eliminators (`vecElim`/`listElim` as
 # folds, `optionElim` as a conditional) consume them. Scalar int and opaque
-# host elements are supported; composite elements fall back to Phase 1.
+# host elements are supported, as are nested Vecs and one non-dependent
+# two-field Sigma layer over scalar/opaque leaves.
 # ---------------------------------------------------------------------------
 
 proc cgReprName*(defName: string): string =
@@ -1567,6 +1568,12 @@ proc reprScalarBoundaryGuard(ctx: CodegenCtx, eponymType: Term,
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[]): ReprType
 proc sameReprType(a, b: ReprType): bool
+proc reprTypeMentionsMarker(t: Term, markerRefId: int): bool
+
+const sigmaMarkerRefId = -401
+  ## Impossible refId used as the Sigma-bound-variable marker when opening
+  ## a `tSi` codomain for representation selection (issue #401). `subst`
+  ## leaves `tR` nodes alone, so the marker is never shifted or dropped.
 
 proc nestedVecScalarRepr(rt: ReprType): bool =
   ## Runtime vectors can be nested to any finite depth when every leaf is a
@@ -1579,11 +1586,24 @@ proc nestedVecScalarRepr(rt: ReprType): bool =
   else:
     false
 
+proc vecSigmaScalarRepr(rt: ReprType, ty: Term): bool =
+  ## The first compositional Sigma slice is a non-dependent pair whose
+  ## fields are each direct scalar or opaque values. Other composites still
+  ## require their own collection-element acceptance slice.
+  if rt.kind != repSigma or rt.sigmaFields.len != 2 or ty.isNil or
+      ty.kind != tSi:
+    return false
+  let secondType = subst(ty.scope.bdy, 0,
+    Term(kind: tR, refId: sigmaMarkerRefId))
+  not reprTypeMentionsMarker(secondType, sigmaMarkerRefId) and
+    rt.sigmaFields.allIt(it.kind in {repInt, repBool, repOpaque})
+
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
   ## Collection elements may be directly represented scalars, opaque host
-  ## values, or nested Vecs ending in those leaves. Nested vectors are
-  ## represented as nested seqs; their dependent lengths are checked
+  ## values, nested Vecs ending in those leaves, or (for Vec and vecElim) a
+  ## non-dependent two-field Sigma over scalar/opaque leaves. Nested vectors
+  ## are represented as nested seqs; their dependent lengths are checked
   ## recursively at the callable boundary.
   if t.isNil:
     raise newException(CgUnsupported,
@@ -1595,7 +1615,16 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
     not result.elem.isNil and
     (if recursiveVecElements: nestedVecScalarRepr(result)
      else: result.elem.kind in {repInt, repBool, repOpaque})
-  if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec:
+  let scalarSigma = recursiveVecElements and vecSigmaScalarRepr(result, t)
+  if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
+      not scalarSigma and
+      reprTypeMentionsMarker(subst(t.scope.bdy, 0,
+        Term(kind: tR, refId: sigmaMarkerRefId)), sigmaMarkerRefId):
+    raise newException(CgUnsupported,
+      what & " element Sigma depends on its first field; direct collection " &
+      "codegen requires a non-dependent pair of scalar or opaque values")
+  if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec and
+      not scalarSigma:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 
@@ -1671,10 +1700,38 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
   else:
     return false
 
-const sigmaMarkerRefId = -401
-  ## Impossible refId used as the Sigma-bound-variable marker when opening
-  ## a `tSi` codomain for representation selection (issue #401). `subst`
-  ## leaves `tR` nodes alone, so the marker is never shifted or dropped.
+proc appendVecSigmaScalarChecks(ctx: CodegenCtx, eponymType: Term,
+                                value: NimNode, checks: NimNode) =
+  ## Emit boundary checks for scalar domains inside a Vec of non-dependent
+  ## Sigma pairs. The surrounding Vec shape checker validates each length;
+  ## this walk adds the Nat/Bool-as-int invariants for tuple fields.
+  if eponymType.isNil: return
+  case eponymType.kind
+  of tR:
+    let guard = reprScalarBoundaryGuard(ctx, eponymType, value)
+    if not guard.isNil: checks.add(guard)
+  of tSi:
+    let first = newTree(nnkBracketExpr, value, newLit(0))
+    ctx.appendVecSigmaScalarChecks(eponymType.dom, first, checks)
+    let secondType = subst(eponymType.scope.bdy, 0,
+      Term(kind: tR, refId: sigmaMarkerRefId))
+    let second = newTree(nnkBracketExpr, value, newLit(1))
+    ctx.appendVecSigmaScalarChecks(secondType, second, checks)
+  of tApp:
+    var head = eponymType
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if not head.isNil and head.kind == tR and head.refId in ctx.reps and
+        ctx.reps[head.refId].isRuntimeVector and args.len == 2:
+      let item = genSym(nskForVar, "cgVecSigmaItem")
+      let nestedChecks = newStmtList()
+      ctx.appendVecSigmaScalarChecks(args[0], item, nestedChecks)
+      checks.add(newTree(nnkForStmt, item, value, nestedChecks))
+  else:
+    discard
 
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[]): ReprType =
@@ -3470,8 +3527,9 @@ proc checkElimCases(r: CgRef, elimName: string, arities: openArray[int],
     remaining.del(i)
 
 proc checkSeqElemArg(ctx: CodegenCtx, appArgs: seq[Term], elimName: string): ReprType =
-  ## The eliminator's family parameter is a scalar repr element or one Vec
-  ## of scalar values. Other composite elements remain outside this slice.
+  ## The eliminator's family parameter is a scalar repr element, nested Vec,
+  ## or the supported non-dependent Sigma pair. Other composite elements
+  ## remain outside this slice.
   if appArgs.len == 0:
     raise newException(CgUnsupported, "eliminator '" & elimName &
       "' has no element type")
@@ -6182,7 +6240,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var qtyOuterToInner: seq[Quantity] = @[]
   # (paramSym, indexTerm, preceding binder quantities innermost-first,
   # preceding binder env innermost-first) for Vec entry checks.
-  var vecChecks: seq[tuple[psym: NimNode, repr: ReprType,
+  var vecChecks: seq[tuple[psym: NimNode, repr: ReprType, eponymType: Term,
                            preQtys: seq[Quantity],
                            preEnv: seq[NimNode]]] = @[]
   var reprTypeVars: seq[NimNode] = @[]
@@ -6251,7 +6309,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           for i in countdown(qtyOuterToInner.high, 0):
             preQtys.add(qtyOuterToInner[i])
             preEnv.add(envOuterToInner[i])
-          vecChecks.add((psym, rt, preQtys, preEnv))
+          vecChecks.add((psym, rt, etaTy.dom, preQtys, preEnv))
         etaParams.add(psym)
         envOuterToInner.add(psym)
         qtyOuterToInner.add(etaTy.qty)
@@ -6351,7 +6409,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         for i in countdown(qtyOuterToInner.high, 0):
           preQtys.add(qtyOuterToInner[i])
           preEnv.add(envOuterToInner[i])
-        vecChecks.add((psym, rt, preQtys, preEnv))
+        vecChecks.add((psym, rt, ty.dom, preQtys, preEnv))
       envOuterToInner.add(envSym)
       qtyOuterToInner.add(ty.qty)
       reprTypeVars = @[NimNode(nil)] & reprTypeVars
@@ -6435,6 +6493,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     appendVecShapeChecks(ctx, vc.repr, vc.psym, vc.preEnv, vc.preQtys, prologue,
       failureReason)
     if failureReason.len > 0: return nil
+    if vc.repr.elem[].kind == repSigma:
+      appendVecSigmaScalarChecks(ctx, vc.eponymType, vc.psym, prologue)
   let savedTypeVars = ctx.reprTypeVars
   ctx.reprTypeVars = if etaExpanded: bodyReprTypeVars else: reprTypeVars
   var bodyCode: NimNode
