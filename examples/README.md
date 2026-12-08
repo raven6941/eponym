@@ -99,6 +99,9 @@ for verified components inside a larger Nim application.
 - **sensor_fusion.nim** — Verified 3-element vector dot product for sensor
   fusion. The `eponymBlock` elaborates at compile time; the surrounding Nim
   handles IO and orchestration.
+- **pure_nim_subset.nim** — A Nim-shaped `not (not flag)` expression is
+  translated to checked Eponym terms, and `notNot` proves the simplification
+  to `flag`; the example also runs the compiled Bool wrapper for both values.
 - **session_types.nim** — Session-typed channels as an embedded DSL
   (Issue #28): the protocol is stated once as indexed Eponym types, the
   client/server are ordinary-looking Nim, and protocol violations
