@@ -2299,7 +2299,10 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   var cur = ty
   var pos = 0
   while cur != nil and cur.kind == tPi:
-    if cur.qty != q0:
+    # A universe binder is emitted as a Nim generic type parameter. It is
+    # available to representation classification, but is never a runtime
+    # argument even when the source explicitly applies it to an eliminator.
+    if cur.qty != q0 and not ctx.isUniverseDomain(cur.dom):
       # Issue #386: keep the established "non-atomic binder domain"
       # diagnostic (see reprSigOfType).
       try:
@@ -2351,7 +2354,7 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
   var fullIdx = 0
   var binderPos = 0
   while cur != nil and cur.kind == tPi:
-    if cur.qty != q0:
+    if cur.qty != q0 and not result.genericTypePositions[binderPos]:
       demoteNonStaticArrays(full[fullIdx], binderPos,
         result.staticPositions)
       if binderPos >= result.staticPositions.len or
@@ -2507,7 +2510,9 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
     var si = 0
     var binderPos = 0
     while ty.kind == tPi:
-      if ty.qty != q0:
+      if ty.qty != q0 and
+          (binderPos >= genericTypePositions.len or
+           not genericTypePositions[binderPos]):
         if binderPos >= staticPositions.len or
             not staticPositions[binderPos]:
           formal.add((if ty.scope.adv == "_": "arg" & $formal.len else: ty.scope.adv) &
@@ -2536,7 +2541,9 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
     var binderPos = 0
     var prior: Ctx = @[]
     while ty.kind == tPi:
-      if ty.qty != q0:
+      if ty.qty != q0 and
+          (binderPos >= genericTypePositions.len or
+           not genericTypePositions[binderPos]):
         if binderPos >= staticPositions.len or
             not staticPositions[binderPos]:
           let rt = sig[si]
@@ -3563,6 +3570,17 @@ proc motiveCodomain(motive: Term): Term =
   while not result.isNil and result.kind == tLam:
     result = result.scope.bdy
 
+proc motiveTypeVars(ctx: CodegenCtx, motive: Term): seq[NimNode] =
+  ## `motiveCodomain` peels lambda nodes but the returned codomain still
+  ## indexes through those binders. Preserve their slots when classifying
+  ## type variables in a motive such as `lam(xs: List[A]) => List[B]`.
+  var binders = 0
+  var cur = motive
+  while not cur.isNil and cur.kind == tLam:
+    inc binders
+    cur = cur.scope.bdy
+  newSeq[NimNode](binders) & ctx.reprTypeVars
+
 proc checkMotiveKind(ctx: CodegenCtx, r: CgRef, appArgs: seq[Term],
                      motiveIdx: int) =
   ## The eliminator's result must denote a representation in the fragment:
@@ -3572,7 +3590,8 @@ proc checkMotiveKind(ctx: CodegenCtx, r: CgRef, appArgs: seq[Term],
   if cod.isNil:
     raise newException(CgUnsupported, "eliminator '" & r.name &
       "' has no motive codomain")
-  discard ctx.reprTypeOf(cod, typeVars = ctx.reprTypeVars)
+  discard ctx.reprTypeOf(cod, typeVars = ctx.motiveTypeVars(
+    appArgs[motiveIdx]))
 
 proc termUsesInnerBinder(t: Term, nInner: int, depth: int = 0): bool =
   ## Scope-aware variable check for the #331 destination-passing fold:
@@ -3962,7 +3981,7 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let elemType = nimReprType(elemRt)
   ctx.checkMotiveKind(r, appArgs, 1)
   let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[1]),
-    typeVars = ctx.reprTypeVars)
+    typeVars = ctx.motiveTypeVars(appArgs[1]))
   let consLam = appArgs[3]
   if consLam.kind != tLam or consLam.scope.bdy.kind != tLam or
       consLam.scope.bdy.scope.bdy.kind != tLam:
@@ -4117,7 +4136,7 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     callbackSpec.reprType
   else:
     ctx.reprTypeOf(motiveCodomain(appArgs[1]),
-      typeVars = ctx.reprTypeVars)
+      typeVars = ctx.motiveTypeVars(appArgs[1]))
   let consLam = appArgs[3]
   if consLam.kind != tLam or consLam.scope.bdy.kind != tLam or
       consLam.scope.bdy.scope.bdy.kind != tLam or
@@ -5414,7 +5433,7 @@ proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   # noneC parameter is the result value, not the element.
   let resRt =
     try: ctx.reprTypeOf(motiveCodomain(appArgs[motiveIdx]),
-      typeVars = ctx.reprTypeVars)
+                        typeVars = ctx.motiveTypeVars(appArgs[motiveIdx]))
     except CgUnsupported as e:
       raise newException(CgUnsupported, "eliminator '" & r.name &
         "' closure result outside the representation fragment: " & e.msg)
@@ -6341,12 +6360,20 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     if body.qty != ty.qty:
       failureReason = "checked lambda structure does not match its Pi type"
       return nil
+    let isGenericType = binderPos < genericTypePositions.len and
+      genericTypePositions[binderPos]
     if ty.qty == q0:
       envOuterToInner.add(newLit(0))
       qtyOuterToInner.add(q0)
-      reprTypeVars = @[if binderPos < genericTypePositions.len and
-          genericTypePositions[binderPos]: ident(genericTypeNames[binderPos])
+      reprTypeVars = @[if isGenericType: ident(genericTypeNames[binderPos])
         else: nil] & reprTypeVars
+    elif isGenericType:
+      # `Univ` binders are Nim type parameters. Explicit eliminator type
+      # arguments remain available to codegen as metadata, not runtime values.
+      let typeName = ident(genericTypeNames[binderPos])
+      envOuterToInner.add(typeName)
+      qtyOuterToInner.add(ty.qty)
+      reprTypeVars = @[typeName] & reprTypeVars
     else:
       let isStatic = binderPos < staticPositions.len and
         staticPositions[binderPos]
@@ -6619,6 +6646,29 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
   try: info = ctx.compiledReprInfo(d)
   except CgUnsupported: return false
   if not info.genericTypePositions.anyIt(it): return false
+  let refs = collectReferencedRefIds(d.tmTm)
+  var hasRelevantGenericType = false
+  var ty = d.tyTm
+  var binderPos = 0
+  while not ty.isNil and ty.kind == tPi:
+    if binderPos < info.genericTypePositions.len and
+        info.genericTypePositions[binderPos] and ty.qty != q0:
+      hasRelevantGenericType = true
+    ty = ty.scope.bdy
+    inc binderPos
+  # The new relevant-Univ binder route is currently for list folds: their
+  # eliminator consumes A as type metadata and cgReprListElim handles the
+  # sequence representation. Keep other dependent generic procedures on
+  # their established call-site specialization path.
+  if hasRelevantGenericType and not refs.anyIt(
+      it in ctx.refs and ctx.refs[it].name == "listElim"):
+    return false
+  # Generic type binders passed through equality elimination need their
+  # established specialization path for now: the representation-tier J
+  # compiler cannot safely normalize every dependent equality motive.
+  if hasRelevantGenericType and refs.anyIt(
+      it in ctx.refs and ctx.refs[it].name == "eqElim"):
+    return false
   # Pure length binders are represented by static Nim parameters and
   # `array[n, T]` in both the generated proc and the typed wrapper. The
   # wrapper performs the same structural signature check as other direct
