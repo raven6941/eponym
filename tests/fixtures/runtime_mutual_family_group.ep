@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+
+mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| ePattern (n : Nat) (p : Pattern n) : Expr n
+| eValue (n : Nat) (value : Nat) : Expr n
+data(Pattern, Nat -> Univ) where
+| pExpr (n : Nat) (e : Expr n) : Pattern n

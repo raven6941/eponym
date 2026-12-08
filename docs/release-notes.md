@@ -9,8 +9,15 @@ describe what is in the tree.
   representations of a bounded Nat-indexed fragment. Generated nodes keep
   declaration-order tags, the Nat index, typed scalar/opaque/Vec payloads,
   and same-index recursive children. Its fixed-size child array avoids a
-  sequence allocation per node. Generic Value codecs and eliminators remain
-  unsupported in this first slice.
+  sequence allocation per node. Generated constructors, typed boundaries,
+  Value codecs, and the accepted descriptor-driven folds use this layout.
+- Added `runtimeIndexedFamilyGroup(F, G, ...)` for explicitly mapped groups
+  of checked, parameter-free Nat-indexed families. Separate producer and
+  consumer blocks derive one shared typed layout; constructors and Value
+  boundaries validate family tags and each recursive child's family and
+  index. Direct generated mutual folds remain a follow-up. The checked
+  refinement policies now pin the updated codegen source hash; their allowed
+  assumptions and artifact/specification pins are unchanged.
 
 ### Added
 

@@ -106,6 +106,13 @@ checks, while callback behavior remains trusted. These are bounded slices,
 not general indexed-family or checker/codegen parity. See
 [`docs/codegen-coverage.md`](docs/codegen-coverage.md).
 
+Checked mutual Nat-indexed data declarations and their family-specific
+eliminators have landed (#724/#725). The active follow-up #721 adds one shared
+typed representation and boundary codec for an explicitly mapped family group;
+#722 separately covers direct generated mutual folds, followed by the #581
+parity audit in #723. Unmapped families remain unavailable at the host boundary,
+and direct mutual folds are not yet in the codegen subset.
+
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator
 applications and reduction rules. The trusted core stays small; the

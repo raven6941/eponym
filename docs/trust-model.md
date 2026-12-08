@@ -172,8 +172,15 @@ rejected. Each family gets a checked eliminator sharing the group motives and
 methods; recursive fields call the corresponding target-family eliminator.
 The red-rule checker permits those group calls only on direct constructor
 fields, and the independent kernel validates each generated iota rule against
-its eliminator motive. Runtime representation/codegen support remains a
-separate slice (#721).
+its eliminator motive. The explicit `runtimeIndexedFamilyGroup(F, G, ...)`
+mapping (#721) derives a shared typed node layout and boundary codec for a
+listed group from one checked source. Generated boundaries verify member-family
+tags, constructor layout, and each recursive child's family and index, including
+after host mutation. These checks establish runtime shape relative to the
+checked descriptor; scalar/opaque payload correspondences still rely on their
+explicit host mappings, scalar payload-domain checks after host mutation are
+tracked separately in #728, and direct mutual folds remain a separate codegen
+slice (#722).
 
 Combined with propositional equality, negative occurrences could encode
 paradoxes and non-termination; the check closes that hole for the

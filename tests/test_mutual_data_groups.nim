@@ -1,7 +1,43 @@
 ## Issue #724: bounded parsing and positivity validation for mutual data groups.
 
 import strutils
+import sequtils
+import macros
 import ../src/eponym/elab
+import ../src/eponym/eponym_embed
+import ../src/eponym/eponym_mac
+
+macro checkRuntimeGroupMapping(src: static[string]): untyped =
+  let checked = elabCheckStateG(src)
+  var emitted: seq[NimNode] = @[]
+  let mappings = hostRuntimeTypes(newStmtList(
+    newCall(ident"runtimeType", ident"Nat", ident"int"),
+    newCall(ident"runtimeIndexedFamilyGroup", ident"Pattern", ident"Expr")),
+    checked.globals, emitted)
+  let groupMappings = mappings.filterIt(it.isRuntimeIndexedFamilyGroup)
+  doAssert groupMappings.len == 2
+  doAssert groupMappings[0].eponymName == "Expr"
+  doAssert groupMappings[1].eponymName == "Pattern"
+  doAssert groupMappings[0].nimType.toStrLit == groupMappings[1].nimType.toStrLit
+  doAssert groupMappings[0].runtimeIndexedFamilyFamilyTag == 0
+  doAssert groupMappings[1].runtimeIndexedFamilyFamilyTag == 1
+  doAssert groupMappings[0].runtimeIndexedFamilyConstructorFamilyTags == @[0, 0, 0, 1]
+  doAssert groupMappings[0].runtimeIndexedFamilyRecursiveArgumentFamilies ==
+    @[@[], @[1], @[], @[0]]
+  result = newStmtList()
+
+checkRuntimeGroupMapping("""
+data(Nat, Univ) where
+| zero : Nat
+| suc (n : Nat) : Nat
+mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| ePattern (n : Nat) (p : Pattern n) : Expr n
+| eValue (n : Nat) (value : Nat) : Expr n
+data(Pattern, Nat -> Univ) where
+| pExpr (n : Nat) (e : Expr n) : Pattern n
+""")
 
 proc accepts(src: string): bool =
   try:
@@ -49,6 +85,20 @@ proc nestedProof : Eq Nat
     (suc (suc zero)) = refl Nat (suc (suc zero))
 """
 doAssert accepts(mutualFold), "mutual eliminators recurse across both families"
+let mutualGlobals = elabCheckStateG(mutualFold).globals
+let runtimeGroup = runtimeIndexedFamilyGroupShape(mutualGlobals,
+  ["Pattern", "Expr"])
+doAssert runtimeGroup.members == @["Expr", "Pattern"]
+doAssert runtimeGroup.maxChildren == 1
+let exprPatternCtor = runtimeGroup.constructors.filterIt(it.name == "ePattern")[0]
+doAssert exprPatternCtor.familyTag == 0
+doAssert exprPatternCtor.recursiveArgumentPositions == @[1]
+doAssert exprPatternCtor.recursiveArgumentFamilies == @[1]
+doAssert exprPatternCtor.recursiveArgumentIndices[0].kind == rnieArgument
+doAssert exprPatternCtor.recursiveArgumentIndices[0].argumentPosition == 0
+let patternExprCtor = runtimeGroup.constructors.filterIt(it.name == "pExpr")[0]
+doAssert patternExprCtor.familyTag == 1
+doAssert patternExprCtor.recursiveArgumentFamilies == @[0]
 
 let higherOrder = prelude & """
 mutual
