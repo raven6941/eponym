@@ -325,10 +325,14 @@ Nim callback semantics and purity remain trusted. Other dependent callback
 shapes remain unsupported. Definitions explicitly
 requested with `runtimeValue(name)` keep their typed wrapper on the existing
 Value-backed, sequence-based path.
-Other generic definitions keep call-site specialization
-when their body cannot be lowered parametrically. Complex indexed families
-remain outside the shipped slice; broader indexed-family and parity work
-remains required before claiming the full #581 contract.
+Other generic definitions keep call-site specialization when their body
+cannot be lowered parametrically. The declaration-derived
+`runtimeIndexedFamily` path supports a bounded fragment that includes
+index-changing constructors, cross-family indexed payloads, and supported
+descriptor-driven folds. Arithmetic index expressions and mutually recursive
+cross-family children remain unsupported; #717 and #718 track those
+follow-ups. Broader checker/backend parity and final #581 acceptance remain
+open.
 
 The embedded regression `tests/test_codegen_generic_apply.nim` checks this
 capability separately from the public wrapper: it asserts the generated
