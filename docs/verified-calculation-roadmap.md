@@ -10,17 +10,17 @@ the public issue states and merged work through 2026-12-08.
 | --- | --- | --- |
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifacts and v1.1 projection emitter landed in PRs #607 and #610. |
-| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, an in-memory accepted-root commit (#644), an end-to-end stdio define-to-commit flow (#659), and a checked-source receipt that binds the committed root to source hashes (#692). The receipt is not an artifact-verification result; broader protocol capabilities remain open. |
+| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, an in-memory accepted-root commit (#644), an end-to-end stdio define-to-commit flow (#659), a checked-source receipt (#692), and lemma-citation provenance in transition DAGs (#754). The receipt is not an artifact-verification result; broader protocol capabilities remain open. |
 | #586 | Open | Strict verification covers pinned reversal v1.1/v1.2 and one concrete fold-fusion v1.1 profile (#662); #665 pins checker source and Nim-version identity in every profile. #692 adds a checked-source receipt but does not connect commits to the strict verifier. General artifact policy, adapters, and host-semantics enforcement remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
-| #588 | Open | Comparison protocol and machine-side rehearsal are in `docs/calculation-comparison.md`; paired model runs and human review remain pending. |
+| #588 | Open | Comparison protocol, machine-side rehearsal, and hash-pinned solution-hidden starter bundles/materializer (#755) are in `docs/calculation-comparison.md` and `tests/fixtures/calculation-comparison/`; paired model runs and human review remain pending. |
 | #589 | Open | Short-circuit semantics for translated Nim `and`/`or` landed in #643; the broader verified pure Nim subset remains an investigation coordinated with #581. |
 | #590 | Closed | Specification authorship and validation guidance landed. |
 | #591 | Closed | Reversal per-step elaboration profile landed. |
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
-| #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
+| #593 | Open | This is the roadmap spine; linked issues now point back here. The program still awaits #588's empirical gate. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. PRs #689/#691 add checked same-index dependent Nim callback boundaries with dynamic length checks for matching scalar representations. Follow-up #693 extends that boundary to different mapped scalar representations. The logistic data constructor now uses `Vec Float n` directly, removing a host identity conversion. Nested mapped scalar validation landed in #732/#734/#735. The current next slice, #738, adds direct scalar guards for ordinary `Nat` wrappers and exported `Nat`/Bool-as-`int` representation procedures. Scalar Float operations, lookup, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. PRs #689/#691 add checked same-index dependent Nim callback boundaries with dynamic length checks; #693 extends that boundary to different mapped scalar representations. Runtime checks now cover nested indexed payloads (#732/#734/#735), direct scalar boundaries (#739), recursive `Vec` values (#741), and `Vec`/`List` of supported `Sigma` values (#743/#746/#749/#752); generic `List` folds are supported by #753. Follow-up issue #757 tracks scalar-domain validation for ordinary non-indexed `Sigma` boundaries. Scalar Float operations, lookup, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
@@ -102,6 +102,4 @@ program by default.
 
 ## Ticket synchronization
 
-This repository document is local preparation. The #593 acceptance
-criterion also requires each participating issue to link back to this
-roadmap; those GitHub issue updates have not been made.
+The participating issues link back to this roadmap from their descriptions.
