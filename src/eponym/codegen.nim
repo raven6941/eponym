@@ -6656,12 +6656,61 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
       hasRelevantGenericType = true
     ty = ty.scope.bdy
     inc binderPos
-  # The new relevant-Univ binder route is currently for list folds: their
-  # eliminator consumes A as type metadata and cgReprListElim handles the
-  # sequence representation. Keep other dependent generic procedures on
-  # their established call-site specialization path.
-  if hasRelevantGenericType and not refs.anyIt(
-      it in ctx.refs and ctx.refs[it].name == "listElim"):
+  proc signatureUsesGenericList(t: Term, depth = 0): bool =
+    ## Keep the direct generic route limited to definitions whose declared
+    ## interface actually exposes a generic `List[A]`. Merely mentioning
+    ## listElim somewhere in a generic proof/helper body is not enough: that
+    ## can pull unrelated dependent closures into the open-generic probe.
+    if t.isNil: return false
+    case t.kind
+    of tApp:
+      var head = t
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg)
+        head = head.fn
+      args.reverse()
+      if not head.isNil and head.kind == tR and args.len > 0 and
+          head.refId in ctx.refs and ctx.refs[head.refId].name == "List" and
+          args[0].kind == tV:
+        let genericPos = depth - int(args[0].idx) - 1
+        if genericPos >= 0 and genericPos < info.genericTypePositions.len and
+            info.genericTypePositions[genericPos]:
+          return true
+      signatureUsesGenericList(t.fn, depth) or
+        signatureUsesGenericList(t.arg, depth)
+    of tPi, tSi, tLam:
+      signatureUsesGenericList(t.dom, depth) or
+        signatureUsesGenericList(t.scope.bdy, depth + 1)
+    of tPair:
+      signatureUsesGenericList(t.pFst, depth) or
+        signatureUsesGenericList(t.pSnd, depth) or
+        signatureUsesGenericList(t.pScope.bdy, depth + 1)
+    of tFst, tSnd, tAbsurd:
+      signatureUsesGenericList(t.sub, depth)
+    of tLet:
+      signatureUsesGenericList(t.letTy, depth) or
+        signatureUsesGenericList(t.letVal, depth) or
+        signatureUsesGenericList(t.letScope.bdy, depth + 1)
+    of tMeta:
+      for arg in t.metaSpine:
+        if signatureUsesGenericList(arg, depth): return true
+      false
+    of tPrim:
+      signatureUsesGenericList(t.primTy, depth)
+    else:
+      false
+  let hasGenericListInterface = signatureUsesGenericList(d.tyTm)
+  let hasHelperDefinitionCall = refs.anyIt(
+    it in ctx.refs and ctx.refs[it].kind == cgkDefn)
+  # The new relevant-Univ binder route is currently for direct generic List
+  # folds: their eliminator consumes A as type metadata and cgReprListElim
+  # handles the sequence representation. Definitions that call another
+  # checked helper stay on call-site specialization until generic helper
+  # composition is supported by the direct backend.
+  if hasRelevantGenericType and (not hasGenericListInterface or
+      hasHelperDefinitionCall or not refs.anyIt(
+        it in ctx.refs and ctx.refs[it].name == "listElim")):
     return false
   # Generic type binders passed through equality elimination need their
   # established specialization path for now: the representation-tier J

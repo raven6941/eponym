@@ -194,7 +194,9 @@ representation fragment.
 [`tests/test_codegen_generic_list.nim`](../tests/test_codegen_generic_list.nim)
 checks length and append with `int` and tuple elements, plus callback map from
 tuple elements to strings through both the typed wrapper and direct-
-representation entry point.
+representation entry point. This direct generic path currently covers
+definitions whose List fold does not call another checked helper; those
+helper compositions retain the existing call-site specialization path.
 The embedded
 `tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector
 products with checked vector folds; its only host bindings are scalar float
