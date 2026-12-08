@@ -434,6 +434,10 @@ establish no correspondence between the specification and host runtime
 semantics. Those remain separate trust boundaries. Other artifacts and the
 LSP's source-only replay do not receive the strict verifier's result.
 
+The direct mutual-fold codegen update changes the pinned `codegenSha256` and
+the three caller-supplied policy digests. Artifact hashes, specification
+hashes, source closures, and allowed-assumption lists remain unchanged.
+
 ## Summary of the trust boundary
 
 | Checked for you | Your responsibility |
