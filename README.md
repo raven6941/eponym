@@ -137,8 +137,8 @@ eponymBlock:
   checked structure that uses explicit host numerical primitives; see
   `tests/fixtures/embedded_err_574_logistic_checked_ast.nim`.
   Mutually recursive indexed families can opt into
-  `runtimeIndexedFamilyGroup(F, G, ...)` for a shared typed node layout and
-  checked host boundaries; direct generated group folds are still in progress.
+  `runtimeIndexedFamilyGroup(F, G, ...)` for a shared typed node layout,
+  checked host boundaries, and direct folds for the supported bounded shape.
   `compileTimeOnly(name)` is the explicit opt-out for a checked
   definition with no runtime API.
   `requireCompiled()` remains accepted as a redundant compatibility marker.

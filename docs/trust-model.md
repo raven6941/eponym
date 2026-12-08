@@ -179,8 +179,9 @@ tags, constructor layout, and each recursive child's family and index, including
 after host mutation. These checks establish runtime shape relative to the
 checked descriptor; scalar/opaque payload correspondences still rely on their
 explicit host mappings, scalar payload-domain checks after host mutation are
-tracked separately in #728, and direct mutual folds remain a separate codegen
-slice (#722).
+tracked separately in #728. Direct mutual folds use the checked eliminator
+rules and descriptor-derived recursive family/index tags; the bounded codegen
+fragment requires a common index-independent mapped result representation.
 
 Combined with propositional equality, negative occurrences could encode
 paradoxes and non-termination; the check closes that hole for the
@@ -432,6 +433,10 @@ allowed assumptions. These profiles check no Nim wrapper or host adapter and
 establish no correspondence between the specification and host runtime
 semantics. Those remain separate trust boundaries. Other artifacts and the
 LSP's source-only replay do not receive the strict verifier's result.
+
+The direct mutual-fold codegen update changes the pinned `codegenSha256` and
+the three caller-supplied policy digests. Artifact hashes, specification
+hashes, source closures, and allowed-assumption lists remain unchanged.
 
 ## Summary of the trust boundary
 

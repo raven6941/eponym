@@ -25,6 +25,10 @@ doAssert exprValue.runtimeIndexedFamilyFamilyTag == 0
 doAssert exprValue.runtimeIndexedFamilyConstructor == 1
 doAssert exprValue.runtimeIndexedFamilyChildExpectedFamily(0) == 1
 doAssert groupCopyExpr(0, exprValue).runtimeIndexedFamilyConstructor == 1
+doAssert groupExprCount(0, leafValue) == 0
+doAssert groupPatternCount(0, patternValue) == 1
+doAssert groupExprCount(0, exprValue) == 2
+doAssert groupExprCount(0, value) == 1
 
 patternValue.testSetRuntimeIndexedFamilyFamilyTag(0)
 var wrongRootFamilyRejected = false
