@@ -1568,17 +1568,33 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[]): ReprType
 proc sameReprType(a, b: ReprType): bool
 
+proc nestedVecScalarRepr(rt: ReprType): bool =
+  ## Runtime vectors can be nested to any finite depth when every leaf is a
+  ## directly represented scalar or opaque host value.
+  case rt.kind
+  of repInt, repBool, repOpaque:
+    true
+  of repSeq:
+    rt.isVector and not rt.elem.isNil and nestedVecScalarRepr(rt.elem[])
+  else:
+    false
+
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
-  ## Collection elements may be scalar int or opaque host values, or a Vec
-  ## of scalar values. Nested vectors are represented as nested seqs; their
-  ## dependent lengths are checked recursively at the callable boundary.
+  ## Collection elements may be directly represented scalars, opaque host
+  ## values, or nested Vecs ending in those leaves. Nested vectors are
+  ## represented as nested seqs; their dependent lengths are checked
+  ## recursively at the callable boundary.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
   result = ctx.reprTypeOf(t, typeVars = typeVars)
+  let recursiveVecElements = what == "Vec" or
+    what == "eliminator 'vecElim'"
   let nestedScalarVec = result.kind == repSeq and result.isVector and
-    not result.elem.isNil and result.elem.kind in {repInt, repBool, repOpaque}
+    not result.elem.isNil and
+    (if recursiveVecElements: nestedVecScalarRepr(result)
+     else: result.elem.kind in {repInt, repBool, repOpaque})
   if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")

@@ -356,11 +356,11 @@ definition's boundary shape and use of its length:
 - If the length binder is used as a runtime value, it remains an `int`
   parameter and the vector crosses as `seq[float]`. The generated entry
   check verifies that the sequence length matches the binder.
-- One nested `Vec` layer over scalar `Int` or opaque host elements is
-  supported as `seq[seq[T]]` when its dimensions are runtime values. Entry
-  checks validate the outer length and each nested row length before the
-  compiled body runs. Other composite collection elements remain outside the
-  representation tier.
+- Finite nested `Vec` types over scalar `Int`, `Bool`, or opaque host elements
+  are supported as nested `seq`s when their dimensions are runtime values.
+  Entry checks validate every vector length before the compiled body runs.
+  Other composite collection elements remain outside the representation
+  tier.
 - Nested function and callback positions do not use fixed arrays. The exact
   runtime callback shape `Pi(n: Nat, Pi(xs: Vec[Int,n], Vec[Int,n]))` is
   supported as a flattened Nim closure over `int` and `seq[int]`; each call
@@ -388,8 +388,8 @@ and cannot cross as arrays. A standalone `nil` at a literal Vec type is not
 supported (the polymorphic `nil` has no length information); direct `cons`
 with index zero is supported because it never indexes its tail. Nested
 function types/callbacks remain seq-based. Collection elements other than
-one nested `Vec` of scalar `Int` or opaque host elements remain outside this
-representation tier.
+finite nested `Vec` types over supported scalar or opaque leaves remain
+outside this representation tier.
 
 Variable-length `Vec` construction inside a compiled body (cons chains,
 `vecElim` cons branches, and folds that produce a variable-length result) is
@@ -414,8 +414,9 @@ For generic bodies outside that lowerable fragment, call-site specialization
 remains the fallback. Indexed families remain unsupported by this
 representation tier.
 Vectors and lists of mapped opaque scalar values work when their element type
-has a codec. Nested vectors and other composite collection elements remain
-outside the direct representation tier. Dynamic generic value
+has a codec. Lists, options, and other composite collection elements remain
+outside the direct representation tier when their elements are not otherwise
+supported. Dynamic generic value
 binders also support `Vec`, non-dependent `Sig`, `List`, and `Option` when the
 corresponding codecs are registered.
 For a Nat index known at runtime, pass it as an ordinary function argument

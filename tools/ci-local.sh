@@ -305,6 +305,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase2_option.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase2_vec_e2e.nim"
 # Dynamic nested Vec direct codegen and recursive shape checks (#685)
 run_step nim c -r $NC --hints:off $P "tests/test_checked_nested_vec_matvec.nim"
+# Higher-rank nested Vec direct codegen and recursive shape checks (#740)
+run_step nim c -r $NC --hints:off $P "tests/test_checked_nested_vec_tensor.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_float64_add_semantics.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"
