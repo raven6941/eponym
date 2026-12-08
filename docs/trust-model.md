@@ -165,10 +165,20 @@ constructor and the offending argument. The check covers:
   constructor's return-type indices or in the indices of a family-headed
   argument type (also rejected conservatively).
 
+The initial mutual-data slice (#724/#725) accepts parameter-free
+Nat-indexed groups with direct first-order recursive fields. Group family
+occurrences in nested payload types, Pi domains, or constructor indices are
+rejected. Each family gets a checked eliminator sharing the group motives and
+methods; recursive fields call the corresponding target-family eliminator.
+The red-rule checker permits those group calls only on direct constructor
+fields, and the independent kernel validates each generated iota rule against
+its eliminator motive. Runtime representation/codegen support remains a
+separate slice (#721).
+
 Combined with propositional equality, negative occurrences could encode
 paradoxes and non-termination; the check closes that hole for the
 `data` declarations the system itself accepts. (Universe discipline #52
-and mutual-recursion termination #42 remain the author's problem, as
+and termination of clause-style mutual recursion #42 remain the author's problem, as
 documented above.)
 
 ## Universes (#52, implemented 2026-10-15)

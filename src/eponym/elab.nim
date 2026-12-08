@@ -2663,7 +2663,8 @@ proc flattenAppSpine(pre: PreTerm): seq[PreTerm] =
 
 proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
                         smallerVars: seq[string], loc: Loc,
-                        lamBound: seq[string] = @[]) =
+                        lamBound: seq[string] = @[],
+                        mutualElims: seq[string] = @[]) =
   ## Issue #36: syntactic structural recursion check for `red` rules.
   ## Any application of `elimName` in the RHS must take a direct subterm
   ## of the LHS pattern (a variable from `smallerVars`) in the scrutinee
@@ -2681,7 +2682,8 @@ proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
       h = h.c1
     var rspine: seq[PreTerm] = @[]
     for i in countdown(spine.high, 0): rspine.add(spine[i])
-    if h.kind == pkVar and h.name == elimName:
+    if h.kind == pkVar and
+        (h.name == elimName or h.name in mutualElims):
       if rspine.len == nargs:
         let scrutArg = rspine[^1]
         var structOk = scrutArg.kind == pkVar and
@@ -2733,7 +2735,8 @@ proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
 
 proc elabRedDecl(lhs, rhs: PreTerm, loc: Loc,
                  globals: var Globals, supply: var Supply,
-                 ms: var MetaStore) =
+                 ms: var MetaStore,
+                 mutualElimNames: seq[string] = @[]) =
   ## Experiment 4: `red elim v1..v(k-1) scPat = contractum`,
   ## where scPat is `ctor` or `(ctor w1..wm)`, all bare variables.
   ## Elaborates the contractum in the pattern context and registers
@@ -2824,7 +2827,8 @@ proc elabRedDecl(lhs, rhs: PreTerm, loc: Loc,
   # Issue #36: structural recursion check — recursive calls must take
   # direct subterms of the LHS pattern. The ctorVars are exactly the
   # direct subterms of the scrutinee pattern.
-  checkStructuralRec(rhs, elimName, nargs, ctorVars, loc)
+  checkStructuralRec(rhs, elimName, nargs, ctorVars, loc,
+    mutualElims = mutualElimNames)
   # elaborate the contractum (inference mode — the rule is trusted, like
   # an axiom; a production system would check it against the motive)
   let (rhsTm0, _) = inferTm(rhs, ctx, globals, ms, supply, ab)
@@ -2890,6 +2894,9 @@ proc mentionsFam(pre: PreTerm, famName: string): bool =
              mentionsFam(pre.c3, famName)
   of pkAnn: mentionsFam(pre.c1, famName) or mentionsFam(pre.c2, famName)
   else: false
+
+proc mutualRecursiveTarget(fieldTy: PreTerm, names: HashSet[string],
+    ctorName, fieldName: string, loc: Loc): string
 
 proc substPreN(t: PreTerm, subs: seq[(string, PreTerm)],
                fresh: var int): PreTerm
@@ -3093,6 +3100,159 @@ proc genElimTy(d: SurfDecl, loc: Loc): tuple[ty: PreTerm, methodNames: seq[strin
                   d.params[i].impl)
   (elimTy, methodNames)
 
+proc mutualGeneratedNameBase(decls: seq[SurfDecl],
+    globalNames: seq[string] = @[]): HashSet[string] =
+  result = initHashSet[string]()
+  for name in globalNames: result.incl(name)
+  result.incl("Nat")
+  result.incl("Univ")
+  result.incl("v")
+  for d in decls:
+    result.incl(d.dname)
+    for ctor in d.ctors:
+      result.incl(ctor.name)
+      for field in ctor.tele: result.incl(field.name)
+
+proc freshMutualName(base: string, used: var HashSet[string]): string =
+  result = base
+  while result in used: result.add("_")
+  used.incl(result)
+
+proc mutualMotiveNames(decls: seq[SurfDecl],
+    globalNames: seq[string] = @[]): seq[string] =
+  var used = mutualGeneratedNameBase(decls, globalNames)
+  for i in 0 ..< decls.len:
+    result.add(freshMutualName("__eponym_mutual_motive_" & $i, used))
+
+proc mutualMethodNames(decls: seq[SurfDecl],
+    globalNames: seq[string] = @[]): seq[string] =
+  var used = mutualGeneratedNameBase(decls, globalNames)
+  var i = 0
+  for d in decls:
+    for _ in d.ctors:
+      result.add(freshMutualName("__eponym_mutual_method_" & $i, used))
+      inc i
+
+proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
+    loc: Loc, motiveNames, methodNames, globalNames: seq[string]):
+    tuple[ty: PreTerm, methodNames: seq[string]] =
+  ## A family-specific eliminator over the common group motives and methods.
+  ## Every constructor contributes a method; direct group-recursive fields
+  ## contribute an interleaved IH at that field's target family.
+  var familyNames = initHashSet[string]()
+  for d in decls: familyNames.incl(d.dname)
+  var methodTys: seq[PreTerm] = @[]
+  var methodIx = 0
+  for familyIx, d in decls:
+    for ctor in d.ctors:
+      inc methodIx
+      var ctorApp = mkVar(ctor.name, loc)
+      for field in ctor.tele:
+        ctorApp = mkApp(ctorApp, mkVar(field.name, loc), loc)
+      let retIndex = extractIndices(ctor.retTy, d.dname, 0, ctor.cloc)[0]
+      let mRet = mkApp(mkApp(mkVar(motiveNames[familyIx], loc),
+        retIndex, loc), ctorApp, loc)
+      var mTy = mRet
+      var taken = mutualGeneratedNameBase(decls, globalNames)
+      for name in motiveNames & methodNames: taken.incl(name)
+      taken.incl("C")
+      taken.incl("v")
+      var ihCount = 0
+      for fieldIx in countdown(ctor.tele.high, 0):
+        let field = ctor.tele[fieldIx]
+        let target = mutualRecursiveTarget(field.ty, familyNames, ctor.name,
+          field.name, ctor.cloc)
+        if target.len > 0:
+          var targetIx = -1
+          for i, member in decls:
+            if member.dname == target: targetIx = i
+          if targetIx < 0:
+            raise elabErr(ctor.cloc, "unknown mutual family '" & target & "'")
+          let childIndex = flattenAppSpine(field.ty)[1]
+          var ihTy = mkApp(mkApp(mkVar(motiveNames[targetIx], loc),
+            childIndex, loc), mkVar(field.name, loc), loc)
+          let ihName = freshMutualName("__eponym_mutual_ih_" &
+            $familyIx & "_" & $methodIx & "_" & $ihCount, taken)
+          inc ihCount
+          mTy = mkPi(ihName, ihTy, mTy, ctor.cloc)
+        mTy = mkPi(field.name, field.ty, mTy, ctor.cloc)
+      methodTys.add(mTy)
+
+  let family = decls[resultFamily]
+  var usedNames = mutualGeneratedNameBase(decls, globalNames)
+  for name in motiveNames & methodNames: usedNames.incl(name)
+  let indexName = freshMutualName("__eponym_mutual_index_" &
+    $resultFamily, usedNames)
+  let valueName = freshMutualName("__eponym_mutual_value_" &
+    $resultFamily, usedNames)
+  var body = mkApp(mkApp(mkVar(motiveNames[resultFamily], loc),
+    mkVar(indexName, loc), loc), mkVar(valueName, loc), loc)
+  var scrutineeTy = famAppPre(family.dname, family.params,
+    @[mkVar(indexName, loc)], loc)
+  var elimTy = mkPi(valueName, scrutineeTy, body, loc)
+  elimTy = mkPi(indexName, mkVar("Nat", loc), elimTy, loc)
+  for i in countdown(methodNames.high, 0):
+    elimTy = mkPi(methodNames[i], methodTys[i], elimTy, loc)
+  var motiveUsed = mutualGeneratedNameBase(decls, globalNames)
+  for name in motiveNames & methodNames: motiveUsed.incl(name)
+  for i in countdown(motiveNames.high, 0):
+    let motiveName = motiveNames[i]
+    let motiveIndex = freshMutualName(
+      "__eponym_mutual_motive_index_" & $i, motiveUsed)
+    var motiveBody = mkArrow(
+      famAppPre(decls[i].dname, decls[i].params,
+        @[mkVar(motiveIndex, loc)], loc), mkUniv(loc), loc)
+    motiveBody = mkPi(motiveIndex, mkVar("Nat", loc), motiveBody, loc)
+    elimTy = mkPi(motiveName, motiveBody, elimTy, loc)
+  (elimTy, methodNames)
+
+proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
+    loc: Loc, motiveNames, methodNames, globalNames: seq[string]):
+    seq[SurfDecl] =
+  ## Reductions for one group's family-specific eliminator. Recursive children
+  ## call the eliminator belonging to their declared target family.
+  var familyNames = initHashSet[string]()
+  for d in decls: familyNames.incl(d.dname)
+  var methodByCtor = initTable[string, string]()
+  var allCtors: seq[DataCtor] = @[]
+  for d in decls:
+    for ctor in d.ctors: allCtors.add(ctor)
+  for i, ctor in allCtors:
+    methodByCtor[ctor.name] = methodNames[i]
+
+  let family = decls[familyIndex]
+  let elimName = elimNameFor(family.dname)
+  for ctor in family.ctors:
+    var lhs = mkVar(elimName, loc)
+    for name in motiveNames: lhs = mkApp(lhs, mkVar(name, loc), loc)
+    for name in methodNames: lhs = mkApp(lhs, mkVar(name, loc), loc)
+    var usedNames = mutualGeneratedNameBase(decls, globalNames)
+    for name in motiveNames & methodNames: usedNames.incl(name)
+    for field in ctor.tele: usedNames.incl(field.name)
+    let indexName = freshMutualName("__eponym_mutual_red_index", usedNames)
+    lhs = mkApp(lhs, mkVar(indexName, loc), loc)
+    var sc = mkVar(ctor.name, loc)
+    for field in ctor.tele: sc = mkApp(sc, mkVar(field.name, loc), loc)
+    lhs = mkApp(lhs, sc, loc)
+
+    var rhs = mkVar(methodByCtor[ctor.name], loc)
+    for field in ctor.tele:
+      rhs = mkApp(rhs, mkVar(field.name, loc), loc)
+      let target = mutualRecursiveTarget(field.ty, familyNames, ctor.name,
+        field.name, ctor.cloc)
+      if target.len > 0:
+        let targetElim = mkVar(elimNameFor(target), loc)
+        var recursiveCall = targetElim
+        for name in motiveNames:
+          recursiveCall = mkApp(recursiveCall, mkVar(name, loc), loc)
+        for name in methodNames:
+          recursiveCall = mkApp(recursiveCall, mkVar(name, loc), loc)
+        let childIndex = flattenAppSpine(field.ty)[1]
+        recursiveCall = mkApp(recursiveCall, childIndex, loc)
+        recursiveCall = mkApp(recursiveCall, mkVar(field.name, loc), loc)
+        rhs = mkApp(rhs, recursiveCall, loc)
+    result.add(SurfDecl(kind: dkRed, lhs: lhs, rhs: rhs, rloc: ctor.cloc))
+
 proc genRedDecls(d: SurfDecl, elimName: string, methodNames: seq[string],
                  loc: Loc): seq[SurfDecl] =
   ## Generate one `red` per constructor. Index positions are dummy
@@ -3156,7 +3316,13 @@ proc genRedDecls(d: SurfDecl, elimName: string, methodNames: seq[string],
 
 proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
                   ms: var MetaStore, dataInfos: var Table[string, SurfDecl],
-                  typeFormerPredeclared = false) =
+                  typeFormerPredeclared = false,
+                  mutualGroup: seq[SurfDecl] = @[],
+                  deferMutualReds = false,
+                  constructorsPredeclared = false,
+                  groupMotiveNames: seq[string] = @[],
+                  groupMethodNames: seq[string] = @[],
+                  groupGlobalNames: seq[string] = @[]) =
   profilePhase(epData):
       ## Experiment 5: desugar `data` to postulate/elim/red.
       ## Records the SurfDecl in dataInfos for coverage checking (issue #32).
@@ -3187,23 +3353,49 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
         # (not strictly positive; see checkFamIndices).
         checkFamIndices(retIdxs, d.dname, ctor.name,
                         "an index of the return type", ctor.cloc)
-        var fullTele = d.params & ctor.tele
-        elabPostulateDecl(ctor.name, mkPis(fullTele, ctor.retTy, ctor.cloc),
-                          ctor.cloc, globals, supply, ms, false)
+        if not constructorsPredeclared:
+          var fullTele = d.params & ctor.tele
+          elabPostulateDecl(ctor.name, mkPis(fullTele, ctor.retTy, ctor.cloc),
+                            ctor.cloc, globals, supply, ms, false)
         globals[ctor.name].isDataConstructor = true
       # eliminator
       let elimName = elimNameFor(d.dname)
-      let (elimTy, methodNames) = genElimTy(d, loc)
+      var elimTy: PreTerm
+      var methodNames: seq[string]
+      if mutualGroup.len > 0:
+        var familyIndex = -1
+        for i, member in mutualGroup:
+          if member.dname == d.dname: familyIndex = i
+        if familyIndex < 0:
+          raise elabErr(loc, "internal: family missing from mutual group")
+        (elimTy, methodNames) = genMutualElimTy(mutualGroup, familyIndex, loc,
+          groupMotiveNames, groupMethodNames, groupGlobalNames)
+      else:
+        (elimTy, methodNames) = genElimTy(d, loc)
       elabPostulateDecl(elimName, elimTy, loc, globals, supply, ms, true)
       # reduction rules
-      for rd in genRedDecls(d, elimName, methodNames, loc):
-        elabRedDecl(rd.lhs, rd.rhs, rd.rloc, globals, supply, ms)
+      if not deferMutualReds:
+        if mutualGroup.len > 0:
+          var mutualElims: seq[string] = @[]
+          for member in mutualGroup:
+            mutualElims.add(elimNameFor(member.dname))
+          var familyIndex = -1
+          for i, member in mutualGroup:
+            if member.dname == d.dname: familyIndex = i
+          for rd in genMutualRedDecls(mutualGroup, familyIndex, loc,
+              groupMotiveNames, groupMethodNames, groupGlobalNames):
+            elabRedDecl(rd.lhs, rd.rhs, rd.rloc, globals, supply, ms,
+              mutualElimNames = mutualElims)
+        else:
+          for rd in genRedDecls(d, elimName, methodNames, loc):
+            elabRedDecl(rd.lhs, rd.rhs, rd.rloc, globals, supply, ms)
       var completeCtorIds: seq[int] = @[]
       for ctor in d.ctors:
         let ctorId = globals[ctor.name].tm.refId
         completeCtorIds.add(ctorId)
       try:
-        markRedCasesComplete(globals[elimName].tm, completeCtorIds)
+        if not deferMutualReds:
+          markRedCasesComplete(globals[elimName].tm, completeCtorIds)
         let (indexTele, _) = flattenPiPre(d.indexTy)
         var qttGroundFamily = d.params.len == 0 and indexTele.len == 0
         for ctor in d.ctors:
@@ -3211,20 +3403,30 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
           var recursivePositions: seq[int] = @[]
           var recursiveSupported = indexTele.len == 0
           for fieldIndex, field in ctor.tele:
-            if mentionsFam(field.ty, d.dname):
+            let groupNames = block:
+              var found = initHashSet[string]()
+              for member in mutualGroup: found.incl(member.dname)
+              found
+            let groupTarget = if mutualGroup.len > 0:
+              mutualRecursiveTarget(field.ty, groupNames, ctor.name,
+                field.name, ctor.cloc)
+            else: ""
+            if groupTarget.len > 0 or mentionsFam(field.ty, d.dname):
               recursivePositions.add(fieldIndex)
-              let (hoTele, _) = splitCtorArg(field.ty, d.dname, ctor.name,
-                field.name, d.params.len, ctor.cloc)
-              if hoTele.len != 0:
-                recursiveSupported = false
+              if groupTarget.len == 0:
+                let (hoTele, _) = splitCtorArg(field.ty, d.dname, ctor.name,
+                  field.name, d.params.len, ctor.cloc)
+                if hoTele.len != 0:
+                  recursiveSupported = false
             elif field.ty.kind == pkVar and field.ty.name in globals and
                 globals[field.ty.name].tm.qttGroundType:
               discard
             else:
               qttGroundFamily = false
           if not recursiveSupported: qttGroundFamily = false
-          setRedCaseRecursiveFields(globals[elimName].tm, ctorId,
-                                    recursivePositions, recursiveSupported)
+          if not deferMutualReds:
+            setRedCaseRecursiveFields(globals[elimName].tm, ctorId,
+                                      recursivePositions, recursiveSupported)
         if qttGroundFamily:
           markQttGroundType(globals[d.dname].tm)
       except ValueError as e:
@@ -3295,10 +3497,10 @@ proc mutualRecursiveTarget(fieldTy: PreTerm, names: HashSet[string],
 proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
     globals: var Globals, supply: var Supply, ms: var MetaStore,
     dataInfos: var Table[string, SurfDecl]) =
-  ## Issue #724: predeclare a bounded group of parameter-free Nat-indexed
-  ## family heads, validate direct first-order cross-family occurrences, then
-  ## elaborate each family through the existing single-family declaration
-  ## path. Full mutual induction hypotheses/reductions are added in #725.
+  ## Issue #724/#725: predeclare a bounded group of parameter-free
+  ## Nat-indexed family heads, validate direct first-order cross-family
+  ## occurrences, create family-specific eliminators with shared motives and
+  ## methods, then register their target-family induction hypotheses.
   if decls.len < 2:
     raise elabErr(blocLoc, "mutual data needs at least two families")
   var names = initHashSet[string]()
@@ -3336,8 +3538,44 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
     elabPostulateDecl(d.dname, mkPis(d.params, d.indexTy, d.daloc),
       d.daloc, globals, supply, ms, false)
   for d in decls:
+    for ctor in d.ctors:
+      elabPostulateDecl(ctor.name, mkPis(d.params & ctor.tele, ctor.retTy,
+        ctor.cloc), ctor.cloc, globals, supply, ms, false)
+      globals[ctor.name].isDataConstructor = true
+  var globalNames: seq[string] = @[]
+  for globalName in globals.keys: globalNames.add(globalName)
+  let groupMotiveNames = mutualMotiveNames(decls, globalNames)
+  let groupMethodNames = mutualMethodNames(decls, globalNames)
+  for d in decls:
     elabDataDecl(d, globals, supply, ms, dataInfos,
-      typeFormerPredeclared = true)
+      typeFormerPredeclared = true, mutualGroup = decls,
+      deferMutualReds = true, constructorsPredeclared = true,
+      groupMotiveNames = groupMotiveNames,
+      groupMethodNames = groupMethodNames,
+      groupGlobalNames = globalNames)
+
+  var mutualElims: seq[string] = @[]
+  for d in decls: mutualElims.add(elimNameFor(d.dname))
+  for i, d in decls:
+    for rd in genMutualRedDecls(decls, i, d.daloc,
+        groupMotiveNames, groupMethodNames, globalNames):
+      elabRedDecl(rd.lhs, rd.rhs, rd.rloc, globals, supply, ms,
+        mutualElimNames = mutualElims)
+  for d in decls:
+    var ctorIds: seq[int] = @[]
+    for ctor in d.ctors: ctorIds.add(globals[ctor.name].tm.refId)
+    try:
+      markRedCasesComplete(globals[elimNameFor(d.dname)].tm, ctorIds)
+      for ctor in d.ctors:
+        var positions: seq[int] = @[]
+        for fieldIx, field in ctor.tele:
+          if mutualRecursiveTarget(field.ty, names, ctor.name, field.name,
+              ctor.cloc).len > 0:
+            positions.add(fieldIx)
+        setRedCaseRecursiveFields(globals[elimNameFor(d.dname)].tm,
+          globals[ctor.name].tm.refId, positions, true)
+    except ValueError as e:
+      raise elabErr(d.daloc, sanitizeKernelMsg(e.msg))
 
 proc elabRecordDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
                     ms: var MetaStore): seq[ElabDef] =

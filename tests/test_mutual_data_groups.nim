@@ -34,6 +34,22 @@ data(Pattern, Nat -> Univ) where
 """
 doAssert accepts(positive), "direct cross-family recursive fields elaborate"
 
+let mutualFold = positive & """
+postulate(Eq, Pi(A: Univ, A -> A -> Univ))
+postulate(refl, Pi(A: Univ, Pi(x: A, Eq A x x)))
+proc exprCount (n : Nat) (e : Expr n) : Nat =
+  exprElim (lam(i: Nat) => lam(v: Expr i) => Nat)
+    (lam(i: Nat) => lam(v: Pattern i) => Nat)
+    zero
+    (lam(n: Nat) => lam(p: Pattern n) => lam(ih: Nat) => suc ih)
+    (lam(n: Nat) => lam(e: Expr n) => lam(ih: Nat) => suc ih)
+    n e
+proc nestedProof : Eq Nat
+    (exprCount zero (ePattern zero (pExpr zero eLeaf)))
+    (suc (suc zero)) = refl Nat (suc (suc zero))
+"""
+doAssert accepts(mutualFold), "mutual eliminators recurse across both families"
+
 let higherOrder = prelude & """
 mutual
 data(Expr, Nat -> Univ) where
