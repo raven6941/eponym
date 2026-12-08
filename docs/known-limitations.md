@@ -402,8 +402,10 @@ supported (the polymorphic `nil` has no length information); direct `cons`
 with index zero is supported because it never indexes its tail. Nested
 function types/callbacks remain seq-based. Collection elements beyond finite
 nested `Vec` types over supported scalar or opaque leaves and the two-field
-non-dependent Sigma slice described above remain outside this representation
-tier.
+non-dependent Sigma slices described above remain outside this representation
+tier. A scalar/opaque two-field Sigma is supported as an element of either a
+dynamic `Vec` or `List`; nested `Vec` fields inside the `Vec` case are also
+supported.
 
 Variable-length `Vec` construction inside a compiled body (cons chains,
 `vecElim` cons branches, and folds that produce a variable-length result) is

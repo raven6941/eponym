@@ -1586,6 +1586,17 @@ proc nestedVecScalarRepr(rt: ReprType): bool =
   else:
     false
 
+proc vecSigmaScalarRepr(rt: ReprType, ty: Term): bool =
+  ## A List element may be a non-dependent pair with directly represented
+  ## scalar or opaque fields. Lists do not yet admit composite Sigma fields.
+  if rt.kind != repSigma or rt.sigmaFields.len != 2 or ty.isNil or
+      ty.kind != tSi:
+    return false
+  let secondType = subst(ty.scope.bdy, 0,
+    Term(kind: tR, refId: sigmaMarkerRefId))
+  not reprTypeMentionsMarker(secondType, sigmaMarkerRefId) and
+    rt.sigmaFields.allIt(it.kind in {repInt, repBool, repOpaque})
+
 proc vecSigmaComposedRepr(rt: ReprType, ty: Term): bool =
   ## A collection element may be a non-dependent Sigma pair whose fields are
   ## directly represented scalars/opaque values or nested vectors ending in
@@ -1613,11 +1624,14 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
   result = ctx.reprTypeOf(t, typeVars = typeVars)
   let recursiveVecElements = what == "Vec" or
     what == "eliminator 'vecElim'"
+  let recursiveListElements = what == "List" or
+    what == "eliminator 'listElim'"
   let nestedScalarVec = result.kind == repSeq and result.isVector and
     not result.elem.isNil and
     (if recursiveVecElements: nestedVecScalarRepr(result)
      else: result.elem.kind in {repInt, repBool, repOpaque})
   let composedSigma = recursiveVecElements and vecSigmaComposedRepr(result, t)
+  let scalarSigma = recursiveListElements and vecSigmaScalarRepr(result, t)
   if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
       not composedSigma and
       reprTypeMentionsMarker(subst(t.scope.bdy, 0,
@@ -1626,7 +1640,7 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
       what & " element Sigma depends on its first field; direct collection " &
       "codegen requires a non-dependent pair of scalar, opaque, or nested Vec fields")
   if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec and
-      not composedSigma:
+      not composedSigma and not scalarSigma:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 
@@ -1704,9 +1718,8 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
 
 proc appendVecSigmaScalarChecks(ctx: CodegenCtx, eponymType: Term,
                                 value: NimNode, checks: NimNode) =
-  ## Emit boundary checks for scalar domains inside a Vec of non-dependent
-  ## Sigma pairs. The surrounding Vec shape checker validates each length;
-  ## this walk adds the Nat/Bool-as-int invariants for tuple fields.
+  ## Emit boundary checks for scalar domains inside a non-dependent Sigma
+  ## pair contained in a List or Vec. Vec shape checks are emitted separately.
   if eponymType.isNil: return
   case eponymType.kind
   of tR:
@@ -1727,7 +1740,8 @@ proc appendVecSigmaScalarChecks(ctx: CodegenCtx, eponymType: Term,
       head = head.fn
     args.reverse()
     if not head.isNil and head.kind == tR and head.refId in ctx.reps and
-        ctx.reps[head.refId].isRuntimeVector and args.len == 2:
+        ((ctx.reps[head.refId].isRuntimeVector and args.len == 2) or
+         (ctx.reps[head.refId].isRuntimeList and args.len == 1)):
       let item = genSym(nskForVar, "cgVecSigmaItem")
       let nestedChecks = newStmtList()
       ctx.appendVecSigmaScalarChecks(args[0], item, nestedChecks)
@@ -6436,6 +6450,10 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     let scalarGuard = reprScalarBoundaryGuard(ctx,
       paramEponymTypes[i], psym)
     if not scalarGuard.isNil: prologue.add(scalarGuard)
+    if i < paramRts.len and paramRts[i].kind == repSeq and
+        not paramRts[i].isVector and not paramRts[i].elem.isNil and
+        paramRts[i].elem[].kind == repSigma:
+      appendVecSigmaScalarChecks(ctx, paramEponymTypes[i], psym, prologue)
   proc appendVecShapeChecks(ctx: var CodegenCtx, rt: ReprType,
       eponymType: Term, value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
       prologue: NimNode,

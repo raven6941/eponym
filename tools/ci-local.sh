@@ -313,6 +313,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_checked_vec_sigma.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_checked_vec_sigma_bool_int.nim"
 # Nested dynamic Vec fields inside Vec Sigma elements (#745)
 run_step nim c -r $NC --hints:off $P "tests/test_checked_nested_vec_sigma.nim"
+# Non-dependent Sigma pairs as dynamic List elements (#748)
+run_step nim c -r $NC --hints:off $P "tests/test_checked_list_sigma.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_float64_add_semantics.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"
