@@ -186,6 +186,17 @@ representations differ. Dependent or nested Sigma fields and other structural
 collection elements remain unsupported. A
 dependent-Sigma vector element remains a named compile-time rejection in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim).
+For `List[A]` with a `Univ` type parameter, direct codegen emits `A` as a Nim
+generic type and the list as `seq[A]`. Generic `listElim` folds, append, and
+map through a generic Nim callback use this path without an Eponym scalar
+mapping for `A`; each operation and result must still fit the supported
+representation fragment.
+[`tests/test_codegen_generic_list.nim`](../tests/test_codegen_generic_list.nim)
+checks length and append with `int` and tuple elements, plus callback map from
+tuple elements to strings through both the typed wrapper and direct-
+representation entry point. This direct generic path currently covers
+definitions whose List fold does not call another checked helper; those
+helper compositions retain the existing call-site specialization path.
 The embedded
 `tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector
 products with checked vector folds; its only host bindings are scalar float

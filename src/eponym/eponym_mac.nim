@@ -4910,7 +4910,8 @@ proc genericRuntimeInfo(decl: NimNode,
                         allowGenericValues = false,
                         allowUnmappedValues = false,
                         allowDependentSigma = false,
-                        allowGenericFunctionValues = false): tuple[
+                        allowGenericFunctionValues = false,
+                        allowGenericTypeBodyUse = false): tuple[
     genericParams: NimNode, typeNames: seq[string],
     genericNames: seq[NimNode], genericNatArgs: seq[bool],
     genericBoolArgs: seq[bool], genericIntArgs: seq[bool],
@@ -4983,7 +4984,8 @@ proc genericRuntimeInfo(decl: NimNode,
       if name in result.genericNames.mapIt($it):
         result.error = "duplicate generic runtime parameter '" & name & "'"
         return
-      if binderType == "Univ" and decl.len > 6 and not decl[6].isNil and
+      if binderType == "Univ" and not allowGenericTypeBodyUse and
+          decl.len > 6 and not decl[6].isNil and
           mentionsName(decl[6], name):
         result.error = "generic type parameter '" & name &
           "' is used by the runtime body; an explicit runtime type " &
@@ -5644,7 +5646,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   if decl.kind != nnkProcDef:
     return nil
   let generic = genericRuntimeInfo(decl, mappings, records,
-    allowDependentSigma = allowDependentSigma)
+    allowDependentSigma = allowDependentSigma,
+    allowGenericTypeBodyUse = defName in compiledRepr)
   if generic.error.len > 0: return nil
   let codecMappings = generic.codecMappings
   let params = decl[3]
