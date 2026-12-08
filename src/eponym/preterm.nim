@@ -290,7 +290,8 @@ type
     pegNames*: seq[string]
 
   DeclKind* = enum dkDef, dkPostulate, dkElim, dkRed, dkData, dkClauses,
-                   dkImport, dkInterface, dkCommand, dkRecord, dkMutual
+                   dkImport, dkInterface, dkCommand, dkRecord, dkMutual,
+                   dkMutualData
   RecordField* = object
     ## One field in a `record` declaration (issue #37).
     name*: string
@@ -343,6 +344,11 @@ type
       ## declarations + a call-graph termination check.
       mutualDefs*: seq[ClausesDef]
       mutualLoc*: Loc
+    of dkMutualData:
+      ## Issue #724: a grouped `mutual data ... data ...` declaration.
+      ## Members retain their ordinary dkData shape for shared validation.
+      mutualDataDecls*: seq[SurfDecl]
+      mutualDataLoc*: Loc
     of dkInterface:
       ## Issue #177: `interface Name` — declares an ability interface.
       ifname*: string

@@ -78,6 +78,11 @@ proc sameDecl(a, b: SurfDecl): bool =
     for i in 0 ..< a.mutualDefs.len:
       if not sameClauses(a.mutualDefs[i], b.mutualDefs[i]): return false
     true
+  of dkMutualData:
+    if a.mutualDataDecls.len != b.mutualDataDecls.len: return false
+    for i in 0 ..< a.mutualDataDecls.len:
+      if not sameDecl(a.mutualDataDecls[i], b.mutualDataDecls[i]): return false
+    true
   of dkImport:
     a.ipath == b.ipath
   of dkInterface:
@@ -291,6 +296,21 @@ def(odd, Nat -> Bool):
     def(odd, Nat -> Bool):
       clause([zero], false)
       clause([suc(n)], even(n))
+
+# mutually recursive indexed data declarations (issue #724)
+conforms """mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| ePattern (n : Nat) (p : Pattern n) : Expr n
+data(Pattern, Nat -> Univ) where
+| pExpr (n : Nat) (e : Expr n) : Pattern n
+""":
+  mutual:
+    data(Expr, Nat -> Univ):
+      proc eLeaf(): Expr[zero]
+      proc ePattern(n: Nat, p: Pattern[n]): Expr[n]
+    data(Pattern, Nat -> Univ):
+      proc pExpr(n: Nat, e: Expr[n]): Pattern[n]
 
 # embedded-block forms in .ep text (issue #467)
 conforms """proc unitVal : unitTy = unitv

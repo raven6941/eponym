@@ -1251,6 +1251,52 @@ proc defCallToEponym(st: NimNode): string =
     for p in c[1]: pats.add(patToEponym(p))
     result.add("clause([" & pats.join(", ") & "], " & nimExprToEponym(c[2]) & ")\n")
 
+proc dataCallToEponym(st: NimNode): string =
+  ## Convert one Nim `data(...):` block to the canonical Eponym data syntax.
+  if st.len < 3 or st[0].kind != nnkIdent or $st[0] != "data":
+    error("data expects (name, type) with a constructor block", st)
+  let name = $st[1]
+  var paramStr = ""
+  var tyNode: NimNode
+  var blkIdx: int
+  if st[2].kind == nnkBracket:
+    if st.len < 5:
+      error("data with params expects (name, [params], kind) with block", st)
+    var pStrs: seq[string] = @[]
+    for p in st[2]:
+      if p.kind == nnkExprColonExpr:
+        pStrs.add($p[0] & ": " & nimTypeToEponym(p[1]))
+      else:
+        error("data params must be [name: type]", p)
+    paramStr = if pStrs.len == 0: ""
+      else: ", [" & pStrs.join(", ") & "]"
+    tyNode = st[3]
+    blkIdx = 4
+  else:
+    tyNode = st[2]
+    blkIdx = 3
+  result = "data(" & name & paramStr & ", " & nimTypeToEponym(tyNode) &
+    ") where\n"
+  let blk = st[blkIdx]
+  if blk.kind != nnkStmtList:
+    error("data expects a block of constructors", st)
+  for ctor in blk:
+    if ctor.kind != nnkProcDef:
+      error("data block expects proc constructors", ctor)
+    let cparams = ctor[3]
+    var cparamStrs: seq[string] = @[]
+    var cretTy = "_"
+    if cparams.len > 0 and cparams[0].kind != nnkEmpty:
+      cretTy = nimTypeToEponym(cparams[0])
+    for i in 1 ..< cparams.len:
+      let p = cparams[i]
+      let ty2 = nimTypeToEponym(p[^2])
+      for j in 0 ..< p.len - 2:
+        cparamStrs.add("(" & qtyPrefix(p[j]) & binderName(p[j]) & " : " &
+          ty2 & ")")
+    result.add("| " & $ctor[0] & " " & cparamStrs.join(" ") & " : " &
+      cretTy & "\n")
+
 type DiagnosticSourceLoc = tuple[filename: string, line, column: int]
 
 proc checkedDefinitionSourceLoc(body: NimNode, name: string):
@@ -1338,22 +1384,33 @@ proc blockToEponymInternal(body: NimNode, sourceDir: string,
         # mutual:
         #   def(even, Nat -> Bool): clause([zero], true) ...
         #   def(odd, Nat -> Bool): ...
-        # -> mutual / def(even, ...): / clause(...) / ...
-        # (issue #42: mutual blocks embedded)
+        # or mutual:
+        #   data(Expr, Nat -> Univ): ...
+        #   data(Pattern, Nat -> Univ): ...
+        # (issues #42 and #724: grouped declarations embedded)
         if st.len != 2:
-          error("mutual expects a block of def(name, type) groups", st)
+          error("mutual expects a block of def or data groups", st)
         let mblk = st[1]
         if mblk.kind != nnkStmtList:
-          error("mutual expects a block of def(name, type) groups", st)
+          error("mutual expects a block of def or data groups", st)
         result.add("mutual\n")
-        var ndefs = 0
+        var ngroups = 0
+        var groupKind = ""
         for d in mblk:
-          if d.kind != nnkCall or d[0].kind != nnkIdent or $d[0] != "def":
-            error("mutual block expects def(name, type) groups", d)
-          result.add(defCallToEponym(d))
-          inc ndefs
-        if ndefs == 0:
-          error("mutual needs at least one def group", st)
+          if d.kind != nnkCall or d[0].kind != nnkIdent or
+              ($d[0] != "def" and $d[0] != "data"):
+            error("mutual block expects def or data groups", d)
+          let kind = $d[0]
+          if groupKind.len == 0: groupKind = kind
+          elif groupKind != kind:
+            error("mutual block cannot mix def and data groups", d)
+          if kind == "def": result.add(defCallToEponym(d))
+          else: result.add(dataCallToEponym(d))
+          inc ngroups
+        if ngroups == 0:
+          error("mutual needs at least one group", st)
+        if groupKind == "data" and ngroups < 2:
+          error("mutual data needs at least two data groups", st)
       elif head == "data":
         # data(Nat, Univ): block stays data(Nat, Univ) where | ...
         # data(Vec, [A: Univ], Nat -> Univ): block stays in call form.
