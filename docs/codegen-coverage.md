@@ -231,9 +231,11 @@ distinct cases:
   [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim)
   and [`test_runtime_nested_list_scalar.nim`](../tests/test_runtime_nested_list_scalar.nim),
   using [`runtime_nested_list_scalar.ep`](../tests/fixtures/runtime_nested_list_scalar.ep).
-  Mapped record-field recursion is tracked separately in #735.
-  remain outside this single-family mapping. The generic descriptor
-  path supports unindexed families and cross-family indexed payload fields,
+  Structurally mapped record/Sigma fields compose with those checks (#735),
+  covered by [`test_runtime_nested_record_scalar.nim`](../tests/test_runtime_nested_record_scalar.nim)
+  and [`runtime_nested_record_scalar.ep`](../tests/fixtures/runtime_nested_record_scalar.ep).
+  Recursive mapped records fail closed; custom codecs remain trusted. The
+  generic descriptor path supports unindexed families and cross-family indexed payload fields,
   as well as descriptor-driven folds for the accepted method shapes. Recursive
   induction hypotheses whose child index is a constructor Nat binder are
   supported; literal child-index IH applications are explicitly rejected.

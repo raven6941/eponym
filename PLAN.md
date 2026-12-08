@@ -111,8 +111,8 @@ shared typed representations/codecs, and bounded direct mutual folds have
 landed (#724/#725, #721/#722). Direct scalar payload-domain checks for mapped
 `Nat` and `Bool` fields have also landed (#728). The final #581 parity audit
 is tracked in #723. Scalar-domain validation through supported nested
-containers is in progress under #734; mapped record-field validation is
-tracked in #735 under the #732 acceptance umbrella. Unmapped families remain
+containers and structurally mapped records is under implementation in #734
+and #735 under the #732 acceptance umbrella. Unmapped families remain
 unavailable at the host boundary, and broader dependent motive shapes remain
 outside codegen.
 

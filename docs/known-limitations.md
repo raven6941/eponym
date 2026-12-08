@@ -294,10 +294,11 @@ Direct runtime boundaries revalidate `Nat` and `Bool` payload domains when
 those types use the plain `int` mapping: `Nat` must be non-negative and Bool
 must be encoded as `0` or `1`. The generated walk also descends through
 supported `Vec`, `List`, and `Option` payloads (#734), composing scalar checks
-with existing index, length, and constructor checks. Supported mapped record
-fields are the next slice (#735). Native Nim `bool` is constrained by its host
-type; direct `Int` has no additional value-domain restriction. Opaque/custom
-codec semantics and any unsupported nested host shape remain trusted.
+with existing index, length, and constructor checks. Structurally mapped
+record and Sigma fields also compose with those checks (#735); recursive mapped
+records fail closed. Native Nim `bool` is constrained by its host type; direct
+`Int` has no additional value-domain restriction. Opaque/custom codec
+semantics and any unsupported nested host shape remain trusted.
 Cross-family indexed payloads are supported, including unindexed CExpr fields
 that contain `VExpr[n]`. Descriptor-driven folds support the accepted
 constructor/method shapes; recursive IH child indices must refer directly to
