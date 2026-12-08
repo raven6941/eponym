@@ -1586,25 +1586,27 @@ proc nestedVecScalarRepr(rt: ReprType): bool =
   else:
     false
 
-proc vecSigmaScalarRepr(rt: ReprType, ty: Term): bool =
-  ## The first compositional Sigma slice is a non-dependent pair whose
-  ## fields are each direct scalar or opaque values. Other composites still
-  ## require their own collection-element acceptance slice.
+proc vecSigmaComposedRepr(rt: ReprType, ty: Term): bool =
+  ## A collection element may be a non-dependent Sigma pair whose fields are
+  ## directly represented scalars/opaque values or nested vectors ending in
+  ## those leaves. This is the structural composition used by Vec-of-Sigma
+  ## boundaries; dependent Sigma remains outside this slice.
   if rt.kind != repSigma or rt.sigmaFields.len != 2 or ty.isNil or
       ty.kind != tSi:
     return false
   let secondType = subst(ty.scope.bdy, 0,
     Term(kind: tR, refId: sigmaMarkerRefId))
   not reprTypeMentionsMarker(secondType, sigmaMarkerRefId) and
-    rt.sigmaFields.allIt(it.kind in {repInt, repBool, repOpaque})
+    rt.sigmaFields.allIt(it.kind in {repInt, repBool, repOpaque} or
+      nestedVecScalarRepr(it))
 
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
   ## Collection elements may be directly represented scalars, opaque host
   ## values, nested Vecs ending in those leaves, or (for Vec and vecElim) a
-  ## non-dependent two-field Sigma over scalar/opaque leaves. Nested vectors
-  ## are represented as nested seqs; their dependent lengths are checked
-  ## recursively at the callable boundary.
+  ## non-dependent two-field Sigma over scalar/opaque fields and nested Vecs.
+  ## Nested vectors are represented as nested seqs; their dependent lengths
+  ## are checked recursively at the callable boundary.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
@@ -1615,16 +1617,16 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
     not result.elem.isNil and
     (if recursiveVecElements: nestedVecScalarRepr(result)
      else: result.elem.kind in {repInt, repBool, repOpaque})
-  let scalarSigma = recursiveVecElements and vecSigmaScalarRepr(result, t)
+  let composedSigma = recursiveVecElements and vecSigmaComposedRepr(result, t)
   if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
-      not scalarSigma and
+      not composedSigma and
       reprTypeMentionsMarker(subst(t.scope.bdy, 0,
         Term(kind: tR, refId: sigmaMarkerRefId)), sigmaMarkerRefId):
     raise newException(CgUnsupported,
       what & " element Sigma depends on its first field; direct collection " &
-      "codegen requires a non-dependent pair of scalar or opaque values")
+      "codegen requires a non-dependent pair of scalar, opaque, or nested Vec fields")
   if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec and
-      not scalarSigma:
+      not composedSigma:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 
@@ -6435,9 +6437,24 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       paramEponymTypes[i], psym)
     if not scalarGuard.isNil: prologue.add(scalarGuard)
   proc appendVecShapeChecks(ctx: var CodegenCtx, rt: ReprType,
-      value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
+      eponymType: Term, value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
       prologue: NimNode,
       failureReason: var string) =
+    if rt.kind == repSigma and eponymType.kind == tSi and
+        rt.sigmaFields.len == 2:
+      let marker = Term(kind: tR, refId: sigmaMarkerRefId)
+      let secondType = subst(eponymType.scope.bdy, 0, marker)
+      if reprTypeLiveMentionsMarker(rt.sigmaFields[1], sigmaMarkerRefId):
+        failureReason = "Sigma field has a dependent live runtime index"
+        return
+      appendVecShapeChecks(ctx, rt.sigmaFields[0], eponymType.dom,
+        newTree(nnkBracketExpr, value, newLit(0)), env, preQtys, prologue,
+        failureReason)
+      if failureReason.len > 0: return
+      appendVecShapeChecks(ctx, rt.sigmaFields[1], secondType,
+        newTree(nnkBracketExpr, value, newLit(1)), env, preQtys, prologue,
+        failureReason)
+      return
     if rt.kind != repSeq or not rt.isVector:
       return
     var idxVars = initTable[int, bool]()
@@ -6469,10 +6486,18 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           expectedSym),
         newStmtList(newTree(nnkRaiseStmt,
           newCall(ident"newException", ident"ValueError", message))))))
-    if rt.elem[].kind == repSeq and rt.elem[].isVector:
-      let item = genSym(nskForVar, "cgNestedVec")
+    var head = eponymType
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if not head.isNil and head.kind == tR and head.refId in ctx.reps and
+        ctx.reps[head.refId].isRuntimeVector and args.len == 2 and
+        (rt.elem[].kind == repSeq or rt.elem[].kind == repSigma):
+      let item = genSym(nskForVar, "cgNestedElement")
       let nestedChecks = newStmtList()
-      appendVecShapeChecks(ctx, rt.elem[], item, env, preQtys,
+      appendVecShapeChecks(ctx, rt.elem[], args[0], item, env, preQtys,
         nestedChecks, failureReason)
       if failureReason.len > 0:
         return
@@ -6490,7 +6515,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         # compare against the q0 placeholder.
         failureReason = "Vec length index mentions an erased binder"
         return nil
-    appendVecShapeChecks(ctx, vc.repr, vc.psym, vc.preEnv, vc.preQtys, prologue,
+    appendVecShapeChecks(ctx, vc.repr, vc.eponymType, vc.psym, vc.preEnv,
+      vc.preQtys, prologue,
       failureReason)
     if failureReason.len > 0: return nil
     if vc.repr.elem[].kind == repSigma:

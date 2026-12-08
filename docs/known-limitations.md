@@ -366,9 +366,13 @@ definition's boundary shape and use of its length:
   construction. With `runtimeType(Bool, int)`, public wrappers expose `bool`
   and adapt fields to the direct representation's integer encoding; the
   exported direct-representation boundary rejects noncanonical values.
-  Dependent or nested Sigma fields and other composite collection elements
-  remain unsupported. See `tests/test_checked_vec_sigma.nim` and
-  `tests/test_checked_vec_sigma_bool_int.nim` for the checked folds and
+  A non-dependent Sigma may also contain nested `Vec`s over scalar or opaque
+  leaves; nested lengths and scalar guards are checked recursively. Dependent
+  or nested Sigma fields and other composite collection elements remain
+  unsupported.
+  See `tests/test_checked_vec_sigma.nim`,
+  `tests/test_checked_vec_sigma_bool_int.nim`, and
+  `tests/test_checked_nested_vec_sigma.nim` for checked computations and
   boundary validation.
 - Nested function and callback positions do not use fixed arrays. The exact
   runtime callback shape `Pi(n: Nat, Pi(xs: Vec[Int,n], Vec[Int,n]))` is

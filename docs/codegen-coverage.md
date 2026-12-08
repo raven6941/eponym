@@ -170,9 +170,12 @@ exported direct-representation boundary validates every field as `0` or `1`.
 [`tests/test_checked_vec_sigma.nim`](../tests/test_checked_vec_sigma.nim)
 demonstrates the native-Bool case and Nat validation, while
 [`tests/test_checked_vec_sigma_bool_int.nim`](../tests/test_checked_vec_sigma_bool_int.nim)
-covers Bool/int adaptation and validation. Dependent or nested Sigma fields
-and other structural collection elements remain unsupported. A
-dependent-Sigma element remains a named compile-time rejection in
+covers Bool/int adaptation and validation. A non-dependent Sigma may also
+contain nested `Vec`s over scalar or opaque leaves; those nested lengths and
+scalar guards are checked recursively, as covered by
+[`tests/test_checked_nested_vec_sigma.nim`](../tests/test_checked_nested_vec_sigma.nim).
+Dependent or nested Sigma fields and other structural collection elements
+remain unsupported. A dependent-Sigma element remains a named compile-time rejection in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim).
 The embedded
 `tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector
