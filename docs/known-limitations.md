@@ -363,10 +363,13 @@ definition's boundary shape and use of its length:
   fields as its element type; the host shape is `seq[(repr[A], repr[B])]`.
   Its generated boundary validates the outer length and rechecks `Nat` fields
   in each tuple. Native `Bool` fields use Nim `bool`, which is canonical by
-  construction. Bool-as-int adaptation within tuple fields, dependent or
-  nested Sigma fields, and other composite collection elements remain
-  unsupported. See `tests/test_checked_vec_sigma.nim` for the checked fold
-  and host-mutation rejection fixture.
+  construction. With `runtimeType(Bool, int)`, public wrappers expose `bool`
+  and adapt fields to the direct representation's integer encoding; the
+  exported direct-representation boundary rejects noncanonical values.
+  Dependent or nested Sigma fields and other composite collection elements
+  remain unsupported. See `tests/test_checked_vec_sigma.nim` and
+  `tests/test_checked_vec_sigma_bool_int.nim` for the checked folds and
+  boundary validation.
 - Nested function and callback positions do not use fixed arrays. The exact
   runtime callback shape `Pi(n: Nat, Pi(xs: Vec[Int,n], Vec[Int,n]))` is
   supported as a flattened Nim closure over `int` and `seq[int]`; each call

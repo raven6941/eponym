@@ -309,6 +309,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_checked_nested_vec_matvec.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_checked_nested_vec_tensor.nim"
 # Direct Vec elements with structural Sigma pairs and scalar boundary checks (#742)
 run_step nim c -r $NC --hints:off $P "tests/test_checked_vec_sigma.nim"
+# Bool-as-int boundary adaptation inside those structural elements (#744)
+run_step nim c -r $NC --hints:off $P "tests/test_checked_vec_sigma_bool_int.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_float64_add_semantics.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"
