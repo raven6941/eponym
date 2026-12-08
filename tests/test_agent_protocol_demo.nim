@@ -28,6 +28,17 @@ proc check(cond: bool, label: string) =
     echo "FAIL: ", label
     quit(1)
 
+proc payloadFields(payload: string): seq[string] =
+  var offset = 0
+  while offset < payload.len:
+    var size = 0'u64
+    for _ in 0 ..< 8:
+      size = (size shl 8) or uint64(ord(payload[offset]))
+      inc offset
+    let count = int(size)
+    result.add(payload[offset ..< offset + count])
+    offset += count
+
 proc compileFixture(path, scratch: string): tuple[ok: bool, output: string] =
   let nim = findExe("nim")
   if nim.len == 0: return (false, "nim not on PATH")
@@ -110,6 +121,17 @@ check(successor["documentText"].getStr().find("zeroLemma") >= 0,
       "successor document text applies the lemma")
 check(successor["validation"]["accepted"].getBool(),
       "successor validates as accepted")
+let transitionId = NodeId(successor["transitionId"].getStr())
+check(server.stateNodeCache.contains(transitionId),
+      "lemma transition is retained in the DAG")
+let transitionNode = server.stateNodeCache.get(transitionId)
+let transitionFields = payloadFields(transitionNode.payload)
+check(transitionFields.len == 4 and transitionFields[0] == "refine",
+      "lemma citation belongs to the refine transition")
+check(transitionFields[2].contains(nimFile) and
+      transitionFields[2].contains("zeroLemma") and
+      transitionFields[2].contains("lemma"),
+      "transition records the caller-supplied file and proc citation")
 var goalStillOpen = false
 for goal in successor["goals"]:
   if goal["goalId"].getStr() == goalId: goalStillOpen = true
