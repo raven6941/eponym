@@ -1678,7 +1678,8 @@ proc refineEqualityShedPlan*(nimFile, shedName: string, selected: string,
                          inputSheds: seq[ShedInfo], inputErrMsg: string,
                          updatedSheds: var seq[ShedInfo],
                          additionalProofName = "",
-                         additionalProofType: Term = nil):
+                         additionalProofType: Term = nil,
+                         additionalProofTerm = ""):
     tuple[ok: bool, why: string, candidates: seq[string], term: string,
           nimLine, nimCol: int, status: string, yellowCount: int] =
   ## Equality rewrite (#428). Offer each orientation of an in-scope Eq proof
@@ -1727,6 +1728,8 @@ proc refineEqualityShedPlan*(nimFile, shedName: string, selected: string,
   let goal = zonk(ms, target.holeGoal)
   var proofCtx = target.holeCtx
   if additionalProofName.len > 0 and not additionalProofType.isNil:
+    # Contexts are innermost-first; keep the synthetic proof binder outermost
+    # so the existing goal-context variables retain their indices.
     proofCtx.add(HoleContextBinder(name: additionalProofName,
       ty: additionalProofType, qty: qOmega))
   var ctx: Ctx = @[]
@@ -1773,9 +1776,13 @@ proc refineEqualityShedPlan*(nimFile, shedName: string, selected: string,
       let goalText = prettyTerm(goal, ctx, ms.refNames, ms.recordFields)
       let xText = prettyTerm(x, ctx, ms.refNames, ms.recordFields)
       let yText = prettyTerm(y, ctx, ms.refNames, ms.recordFields)
-      let proofText = if reverse:
-          "(sym " & aText & " " & xText & " " & yText & " " & b.name & ")"
+      let proofName = if b.name == additionalProofName and
+                         additionalProofTerm.len > 0:
+          additionalProofTerm
         else: b.name
+      let proofText = if reverse:
+          "(sym " & aText & " " & xText & " " & yText & " " & proofName & ")"
+        else: "(" & proofName & ")"
       for occurrence in 0 ..< occurrenceCount:
         var seen = 0
         let replaced = replaceOccurrenceAt(shiftedGoal, shiftedStart, 1,
@@ -1788,7 +1795,7 @@ proc refineEqualityShedPlan*(nimFile, shedName: string, selected: string,
           qTyText & ") => (" & rewrittenText & " -> " & goalUnderText & ")) " &
           " (lam(" & pName & ": " & goalText & ") => " & pName & ") " &
           finishText & " " & proofText & " _"
-        let key = b.name & (if reverse: " reverse" else: " forward") &
+        let key = proofName & (if reverse: " reverse" else: " forward") &
           " occurrence " & $(occurrence + 1)
         var nimAText, nimStart, nimFinish, nimX, nimY: string
         var nimQTy, nimRewritten, nimGoalUnder, nimGoal: string
@@ -3579,7 +3586,8 @@ proc rewriteShed(server: var LspServer, uri, stateId, goalId: string,
 
   var ignored: seq[ShedInfo] = @[]
   let plans = refineEqualityShedPlan(uriToPath(uri), target.shed.name, "",
-    state.sheds, "", ignored, proofTerm, resolved.proofType)
+    state.sheds, "", ignored, "__eponymRewriteLemmaProof",
+    resolved.proofType, proofTerm)
   if not plans.ok: return (false, plans.why, nil)
   let directionPrefix = if direction.len == 0: "" else: proofTerm & " " &
     direction & " occurrence "
