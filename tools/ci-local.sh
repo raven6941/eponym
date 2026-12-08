@@ -201,6 +201,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_runtime_indexed_nat_recursive.n
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_runtime_indexed_family_generic.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_runtime_mutual_family_node.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_runtime_mutual_family_group.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_runtime_scalar_boundary_group.nim"
 run_step sh "tests/test_runtime_mutual_family_group_rejects_bad_motive.sh"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_runtime_unindexed_family.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_runtime_indexed_nat_matvec.nim"

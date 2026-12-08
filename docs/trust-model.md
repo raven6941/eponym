@@ -176,12 +176,14 @@ its eliminator motive. The explicit `runtimeIndexedFamilyGroup(F, G, ...)`
 mapping (#721) derives a shared typed node layout and boundary codec for a
 listed group from one checked source. Generated boundaries verify member-family
 tags, constructor layout, and each recursive child's family and index, including
-after host mutation. These checks establish runtime shape relative to the
-checked descriptor; scalar/opaque payload correspondences still rely on their
-explicit host mappings, scalar payload-domain checks after host mutation are
-tracked separately in #728. Direct mutual folds use the checked eliminator
-rules and descriptor-derived recursive family/index tags; the bounded codegen
-fragment requires a common index-independent mapped result representation.
+after host mutation. Direct `Nat` and `Bool` payload fields mapped to `int` are
+also checked at the same boundary (non-negative Nat; Bool encoded as 0 or 1).
+These checks establish runtime shape relative to the checked descriptor;
+opaque/custom codec semantics, and scalar values nested inside container or
+record payloads, still rely on the host mapping. Direct mutual folds use the
+checked eliminator rules and descriptor-derived recursive family/index tags;
+the bounded codegen fragment requires a common index-independent mapped result
+representation (#722).
 
 Combined with propositional equality, negative occurrences could encode
 paradoxes and non-termination; the check closes that hole for the

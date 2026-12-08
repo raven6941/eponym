@@ -2999,6 +2999,28 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                 "runtime indexed-family result index does not match its descriptor")))))))
         let payload = payloadBranch(nodeSym, ctorIndex,
           mapping.runtimeIndexedFamilyConstructorNames.len)
+        # Plain Nat/Bool-as-int fields are host-mutable after construction.
+        # Check their scalar domains as part of this existing node walk, so
+        # external-boundary validation still traverses the family tree once.
+        for fieldIndex, fieldType in
+            mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
+          let fieldHead = runtimeTypeHead(fieldType)
+          if fieldHead.isNil or fieldHead.kind notin {nnkIdent, nnkSym}:
+            continue
+          let fieldName = $fieldHead
+          if fieldName notin ["Nat", "Bool"]: continue
+          var plainIntMapping = false
+          for fieldMapping in mappings:
+            if fieldMapping.eponymName == fieldName and
+                fieldMapping.isPlainIntMapping:
+              plainIntMapping = true
+              break
+          if not plainIntMapping: continue
+          let field = newDotExpr(copyNimTree(payload),
+            ident("field" & $fieldIndex))
+          branch.add(newCall(
+            if fieldName == "Nat": bindSym"validateRuntimeNatPayload"
+            else: bindSym"validateRuntimeBoolIntPayload", field))
         let payloadPositions =
           mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
         for position in mapping.runtimeIndexedFamilyVectorPayloadArguments[

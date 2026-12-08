@@ -15,8 +15,10 @@ describe what is in the tree.
   of checked, parameter-free Nat-indexed families. Separate producer and
   consumer blocks derive one shared typed layout; constructors and Value
   boundaries validate family tags and each recursive child's family and
-  index. Direct generated folds cover bounded groups with common mapped result
-  types and matching constructor methods. The checked
+  index. Direct `Nat` and `Bool`-as-`int` payload fields are checked for their
+  value domains after host mutation during that same tree traversal. Direct
+  generated folds cover bounded groups with common mapped result types and
+  matching constructor methods. The checked
   refinement policies now pin the updated codegen source hash; their allowed
   assumptions and artifact/specification pins are unchanged.
 

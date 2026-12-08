@@ -3645,6 +3645,19 @@ proc checkedNatSucc*(n: int): int =
     raise newException(ValueError, "runtime Nat does not fit Nim int")
   n + 1
 
+proc validateRuntimeNatPayload*(n: int) =
+  ## Direct representation of a checked Nat uses Nim int. Revalidate its
+  ## domain at the external RuntimeIndexedFamily boundary because a host
+  ## value can be mutated after a generated constructor created it.
+  if n < 0:
+    raise newException(ValueError, "runtime Nat payload cannot be negative")
+
+proc validateRuntimeBoolIntPayload*(value: int) =
+  ## The compatibility representation for Bool-as-int uses 0/1 only.
+  if value notin [0, 1]:
+    raise newException(ValueError,
+      "runtime Bool integer payload must be 0 or 1")
+
 proc canonicalNatConstructorIds(globals: Globals):
     tuple[zeroId, sucId: int, valid: bool] =
   if "Nat" notin globals or "zero" notin globals or "suc" notin globals:
