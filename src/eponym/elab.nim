@@ -3155,7 +3155,8 @@ proc genRedDecls(d: SurfDecl, elimName: string, methodNames: seq[string],
     result.add(SurfDecl(kind: dkRed, lhs: lhs, rhs: rhs, rloc: ctor.cloc))
 
 proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
-                  ms: var MetaStore, dataInfos: var Table[string, SurfDecl]) =
+                  ms: var MetaStore, dataInfos: var Table[string, SurfDecl],
+                  typeFormerPredeclared = false) =
   profilePhase(epData):
       ## Experiment 5: desugar `data` to postulate/elim/red.
       ## Records the SurfDecl in dataInfos for coverage checking (issue #32).
@@ -3175,8 +3176,9 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
           if t.name == "C":
             raise elabErr(ctor.cloc, "constructor binder may not be named 'C' (reserved)")
       # type former
-      elabPostulateDecl(d.dname, mkPis(d.params, d.indexTy, loc), loc,
-                        globals, supply, ms, false)
+      if not typeFormerPredeclared:
+        elabPostulateDecl(d.dname, mkPis(d.params, d.indexTy, loc), loc,
+                          globals, supply, ms, false)
       # constructors
       for ctor in d.ctors:
         let retIdxs = extractIndices(ctor.retTy, d.dname, d.params.len,
@@ -3268,6 +3270,74 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
           if ctm.kind == tR:
             if ctor.name == "zero": supply.natZeroRefId = ctm.refId
             elif ctor.name == "suc": supply.natSucRefId = ctm.refId
+
+proc occursInFamilyGroup(t: PreTerm, names: HashSet[string]): bool =
+  for name in names:
+    if mentionsFam(t, name): return true
+  false
+
+proc mutualRecursiveTarget(fieldTy: PreTerm, names: HashSet[string],
+    ctorName, fieldName: string, loc: Loc): string =
+  ## The first #724 slice accepts only a direct first-order occurrence of a
+  ## group family. Nested and higher-order recursive fields are rejected.
+  if not occursInFamilyGroup(fieldTy, names): return ""
+  let spine = flattenAppSpine(fieldTy)
+  if spine.len != 2 or spine[0].kind != pkVar or
+      spine[0].name notin names:
+    raise elabErr(loc, "mutual data constructor '" & ctorName &
+      "' field '" & fieldName &
+      "' has a nested, higher-order, or unsupported family occurrence")
+  if occursInFamilyGroup(spine[1], names):
+    raise elabErr(loc, "mutual data constructor '" & ctorName &
+      "' field '" & fieldName & "' uses a group family in its index")
+  spine[0].name
+
+proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
+    globals: var Globals, supply: var Supply, ms: var MetaStore,
+    dataInfos: var Table[string, SurfDecl]) =
+  ## Issue #724: predeclare a bounded group of parameter-free Nat-indexed
+  ## family heads, validate direct first-order cross-family occurrences, then
+  ## elaborate each family through the existing single-family declaration
+  ## path. Full mutual induction hypotheses/reductions are added in #725.
+  if decls.len < 2:
+    raise elabErr(blocLoc, "mutual data needs at least two families")
+  var names = initHashSet[string]()
+  for d in decls:
+    if d.kind != dkData:
+      raise elabErr(blocLoc, "mutual data contains a non-data declaration")
+    names.incl(d.dname)
+  for d in decls:
+    if d.params.len != 0:
+      raise elabErr(d.daloc,
+        "mutual data currently supports parameter-free families only")
+    let (indexTele, resultTy) = flattenPiPre(d.indexTy)
+    if indexTele.len != 1 or indexTele[0].ty.kind != pkVar or
+        indexTele[0].ty.name != "Nat" or
+        resultTy.kind notin {pkUniv, pkUnivN} or
+        (resultTy.kind == pkUnivN and resultTy.intVal != 0):
+      raise elabErr(d.daloc,
+        "mutual data currently supports only Nat-indexed families")
+    for ctor in d.ctors:
+      let retIndices = extractIndices(ctor.retTy, d.dname, 0, ctor.cloc)
+      for idx in retIndices:
+        if occursInFamilyGroup(idx, names):
+          raise elabErr(ctor.cloc, "mutual data constructor '" & ctor.name &
+            "' uses a group family in its result index")
+      for field in ctor.tele:
+        discard mutualRecursiveTarget(field.ty, names, ctor.name, field.name,
+          ctor.cloc)
+
+  # All family heads must be visible before any constructor telescope is
+  # checked, so members may refer forward or backward within the group.
+  for d in decls:
+    if d.dname in globals:
+      raise elabErr(d.daloc, "duplicate definition '" & d.dname & "'")
+  for d in decls:
+    elabPostulateDecl(d.dname, mkPis(d.params, d.indexTy, d.daloc),
+      d.daloc, globals, supply, ms, false)
+  for d in decls:
+    elabDataDecl(d, globals, supply, ms, dataInfos,
+      typeFormerPredeclared = true)
 
 proc elabRecordDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
                     ms: var MetaStore): seq[ElabDef] =
@@ -4873,6 +4943,9 @@ proc elabDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
     for ed in elabMutualDecl(d.mutualDefs, d.mutualLoc, globals, supply, ms,
                              dataInfos):
       result.add(ed)
+  of dkMutualData:
+    elabMutualDataDecl(d.mutualDataDecls, d.mutualDataLoc, globals, supply,
+      ms, dataInfos)
   of dkInterface:
     elabInterfaceDecl(d.ifname, d.ifloc, globals, supply, ms)
   of dkCommand:

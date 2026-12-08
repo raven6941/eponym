@@ -393,6 +393,27 @@ rejected with a located error naming the constructor and the offending
 argument. The check is conservative for nested-inductive-through-indices
 (see `docs/trust-model.md`).
 
+#### Mutually recursive indexed families (initial slice, issue #724)
+
+`mutual` also accepts a block of two or more parameter-free, Nat-indexed
+`data` declarations whose constructors contain direct first-order fields from
+another family in the group:
+
+```nim
+mutual:
+  data(Expr, Nat -> Univ):
+    proc leaf(): Expr[zero]
+    proc withPattern(n: Nat, p: Pattern[n]): Expr[n]
+  data(Pattern, Nat -> Univ):
+    proc withExpr(n: Nat, e: Expr[n]): Pattern[n]
+```
+
+The current slice predeclares the family names and checks the group together.
+It rejects group occurrences in constructor indices, nested payloads, and
+Pi domains. Cross-family induction hypotheses and reductions are a separate
+follow-up (#725), so this declaration form is not yet suitable for proofs
+that recurse across the family group.
+
 ### `elim` / `red` — manual eliminators and computation rules
 
 `data` generates these, but you can write them directly (Experiment 4):

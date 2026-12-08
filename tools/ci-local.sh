@@ -183,6 +183,8 @@ run_step nim c -r $NC --hints:off $P "tests/run_embedded_examples.nim"
 run_step sh tests/test_package_prelude_install.sh
 # Surface-syntax conformance (issue #144)
 run_step nim c -r $NC --hints:off $P "tests/surface_conformance.nim"
+# Mutual indexed-family declarations and bounded positivity (issue #724)
+run_step nim c -r $NC --hints:off $P "tests/test_mutual_data_groups.nim"
 # Elaboration adequacy properties (issue #38)
 run_step nim c -r $NC --hints:off $P "tests/adequacy_props.nim"
 # Embedded macro forms (issue #151)

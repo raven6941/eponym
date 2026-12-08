@@ -848,9 +848,24 @@ proc parseClauses(p: var Parser): SurfDecl =
   SurfDecl(kind: dkClauses, clausesDef: p.parseClausesDef())
 
 proc parseMutual(p: var Parser): SurfDecl =
-  ## Issue #42: `mutual` block of clause-style `def`s. Each `def` starts
-  ## a new group; the block ends at the first non-`def` token.
+  ## Clause-style `def` groups (#42) and mutually recursive `data` groups
+  ## (#724). Each member starts a new group; the block ends at the first
+  ## token that is not a member of the selected form.
   let t = p.expect(tkMutual, "'mutual'")
+  if p.peek().kind == tkData:
+    var dataDecls: seq[SurfDecl] = @[]
+    while p.peek().kind == tkData:
+      dataDecls.add(p.parseData())
+    if dataDecls.len < 2:
+      raise fail(t.loc, "'mutual data' needs at least two 'data' groups")
+    var seenData = initHashSet[string]()
+    for d in dataDecls:
+      if d.dname in seenData:
+        raise fail(d.daloc, "duplicate data family '" & d.dname &
+          "' in mutual block")
+      seenData.incl(d.dname)
+    return SurfDecl(kind: dkMutualData, mutualDataDecls: dataDecls,
+      mutualDataLoc: t.loc)
   var defs: seq[ClausesDef] = @[]
   while p.peek().kind == tkClauses:
     defs.add p.parseClausesDef()
