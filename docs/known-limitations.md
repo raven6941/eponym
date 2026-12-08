@@ -290,14 +290,14 @@ mutation. Direct generated mutual folds support bounded parameter-free,
 Nat-indexed groups with index-independent common motive results and matching
 constructor methods; nested,
 higher-order, indirect, and constructor-index group occurrences fail closed.
-Direct runtime boundaries revalidate direct `Nat` and `Bool` payload fields
-when those types use the plain `int` mapping: `Nat` must be non-negative and
-Bool must be encoded as `0` or `1`. This check is part of the existing group
-tree traversal, so it does not add another recursive pass. A native Nim `bool`
-is constrained by its host type; direct `Int` has no additional value-domain
-restriction. Nested containers and record payload contents are not recursively
-scanned for scalar domains (#732), and opaque/custom codec semantics remain
-trusted.
+Direct runtime boundaries revalidate `Nat` and `Bool` payload domains when
+those types use the plain `int` mapping: `Nat` must be non-negative and Bool
+must be encoded as `0` or `1`. The generated walk also descends through
+supported `Vec`, `List`, and `Option` payloads (#734), composing scalar checks
+with existing index, length, and constructor checks. Supported mapped record
+fields are the next slice (#735). Native Nim `bool` is constrained by its host
+type; direct `Int` has no additional value-domain restriction. Opaque/custom
+codec semantics and any unsupported nested host shape remain trusted.
 Cross-family indexed payloads are supported, including unindexed CExpr fields
 that contain `VExpr[n]`. Descriptor-driven folds support the accepted
 constructor/method shapes; recursive IH child indices must refer directly to

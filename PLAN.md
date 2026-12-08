@@ -110,9 +110,11 @@ Checked mutual Nat-indexed data declarations, family-specific eliminators,
 shared typed representations/codecs, and bounded direct mutual folds have
 landed (#724/#725, #721/#722). Direct scalar payload-domain checks for mapped
 `Nat` and `Bool` fields have also landed (#728). The final #581 parity audit
-is tracked in #723. Deeper scalar validation through nested containers and
-records is tracked in #732. Unmapped families remain unavailable at the host
-boundary, and broader dependent motive shapes remain outside codegen.
+is tracked in #723. Scalar-domain validation through supported nested
+containers is in progress under #734; mapped record-field validation is
+tracked in #735 under the #732 acceptance umbrella. Unmapped families remain
+unavailable at the host boundary, and broader dependent motive shapes remain
+outside codegen.
 
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator

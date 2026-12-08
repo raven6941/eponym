@@ -34,6 +34,8 @@ const focusedFixtures = [
   "tests/test_runtime_mutual_family_group.nim",
   "tests/test_runtime_scalar_boundary_group.nim",
   "tests/test_runtime_mutual_family_group_rejects_bad_motive.sh",
+  "tests/test_runtime_nested_list_scalar.nim",
+  "tests/fixtures/runtime_nested_list_scalar.ep",
   "tests/test_embedded_macro_forms.nim",
   "tests/test_embedded_error_path.nim",
   "tests/test_sheds.nim",

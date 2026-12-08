@@ -1,5 +1,7 @@
 import "../../lib/bool.ep"
 import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+import "../../lib/option.ep"
 
 mutual
 data(Expr, Nat -> Univ) where
@@ -7,5 +9,8 @@ data(Expr, Nat -> Univ) where
 | ePattern (n : Nat) (p : Pattern n) : Expr n
 | eValue (n : Nat) (value : Nat) : Expr n
 | eFlag (n : Nat) (enabled : Bool) : Expr n
+| eVector (n : Nat) (values : Vec Nat n) : Expr n
+| eFlagVector (n : Nat) (values : Vec Bool n) : Expr n
+| eOption (n : Nat) (value : Option Nat) : Expr n
 data(Pattern, Nat -> Univ) where
 | pExpr (n : Nat) (e : Expr n) : Pattern n

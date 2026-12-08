@@ -4,6 +4,7 @@
 import runtime_scalar_boundary_group_producer
 import runtime_scalar_boundary_group_consumer
 import ../src/eponym/eponym_embed
+import std/options
 
 let leafValue = scalarLeaf()
 doAssert leafValue.runtimeIndexedFamilyFamilyTag == 0
@@ -41,9 +42,55 @@ except ValueError:
 doAssert invalidBoolRejected,
   "reject a host-mutated non-canonical Bool-as-int payload"
 
+let vectorValue = scalarVectorExpr(2, @[3, 4])
+doAssert scalarCopyExpr(2, vectorValue).runtimeIndexedFamilyConstructor == 4
+var negativeNestedNatRejected = false
+var negativeNestedNatValue = vectorValue
+var negativeNestedNatPayload = runtimeIndexedFamilyPayload(
+  negativeNestedNatValue)
+negativeNestedNatPayload.b.b.b.b.a.field0[1] = -1
+negativeNestedNatValue.testSetRuntimeIndexedFamilyPayload(
+  negativeNestedNatPayload)
+try:
+  discard scalarCopyExpr(2, negativeNestedNatValue)
+except ValueError:
+  negativeNestedNatRejected = true
+doAssert negativeNestedNatRejected,
+  "reject a host-mutated negative Nat nested in a Vec payload"
+
+let boolVectorValue = scalarBoolVectorExpr(2, @[true, false])
+var invalidNestedBoolRejected = false
+var invalidNestedBoolValue = boolVectorValue
+var invalidNestedBoolPayload = runtimeIndexedFamilyPayload(
+  invalidNestedBoolValue)
+invalidNestedBoolPayload.b.b.b.b.b.a.field0[0] = 2
+invalidNestedBoolValue.testSetRuntimeIndexedFamilyPayload(
+  invalidNestedBoolPayload)
+try:
+  discard scalarCopyExpr(2, invalidNestedBoolValue)
+except ValueError:
+  invalidNestedBoolRejected = true
+doAssert invalidNestedBoolRejected,
+  "reject a host-mutated non-canonical Bool nested in a Vec payload"
+
+let optionValue = scalarOptionExpr(0, some(7))
+var invalidNestedOptionNatRejected = false
+var invalidNestedOptionValue = optionValue
+var invalidNestedOptionPayload = runtimeIndexedFamilyPayload(
+  invalidNestedOptionValue)
+invalidNestedOptionPayload.b.b.b.b.b.b.a.field0 = some(-1)
+invalidNestedOptionValue.testSetRuntimeIndexedFamilyPayload(
+  invalidNestedOptionPayload)
+try:
+  discard scalarCopyExpr(0, invalidNestedOptionValue)
+except ValueError:
+  invalidNestedOptionNatRejected = true
+doAssert invalidNestedOptionNatRejected,
+  "reject a host-mutated negative Nat nested in an Option payload"
+
 let patternValue = scalarIntoPattern(0, leafValue)
 doAssert patternValue.runtimeIndexedFamilyFamilyTag == 1
-doAssert patternValue.runtimeIndexedFamilyConstructor == 4
+doAssert patternValue.runtimeIndexedFamilyConstructor == 7
 doAssert patternValue.runtimeIndexedFamilyChildExpectedFamily(0) == 0
 doAssert scalarCopyPattern(0, patternValue).runtimeIndexedFamilyFamilyTag == 1
 

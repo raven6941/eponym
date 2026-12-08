@@ -179,10 +179,11 @@ tags, constructor layout, and each recursive child's family and index, including
 after host mutation. Direct `Nat` and `Bool` payload fields mapped to `int` are
 also checked at the same boundary (non-negative Nat; Bool encoded as 0 or 1).
 These checks establish runtime shape relative to the checked descriptor;
-opaque/custom codec semantics, and scalar values nested inside container or
-record payloads, still rely on the host mapping; recursive scalar validation
-for nested payloads is tracked in #732. Direct mutual folds use the
-checked eliminator rules and descriptor-derived recursive family/index tags;
+supported `Vec`, `List`, and `Option` contents are recursively checked for
+mapped scalar domains (#734). Opaque/custom codec semantics and supported
+record fields not yet covered by #735 still rely on the host mapping. Direct
+mutual folds use the checked eliminator rules and descriptor-derived recursive
+family/index tags;
 the bounded codegen fragment requires a common index-independent mapped result
 representation (#722).
 

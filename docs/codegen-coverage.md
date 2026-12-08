@@ -225,6 +225,13 @@ distinct cases:
   the constructor identified in the diagnostic. Addition over constructor Nat
   arguments and non-negative literals is supported in result, recursive-child,
   Vec, and Mat indices; other computed index forms and mutual-family edges
+  remain unsupported. For mapped `Nat`/`Bool` payloads, the same generated boundary walk validates
+  scalar values nested through supported `Vec`, `List`, and `Option` containers
+  (#734); host-mutation coverage is in
+  [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim)
+  and [`test_runtime_nested_list_scalar.nim`](../tests/test_runtime_nested_list_scalar.nim),
+  using [`runtime_nested_list_scalar.ep`](../tests/fixtures/runtime_nested_list_scalar.ep).
+  Mapped record-field recursion is tracked separately in #735.
   remain outside this single-family mapping. The generic descriptor
   path supports unindexed families and cross-family indexed payload fields,
   as well as descriptor-driven folds for the accepted method shapes. Recursive
