@@ -119,21 +119,24 @@ strings. Standard LSP method errors keep their existing contract.
 
 ```json
 {"textDocument":{"uri":"file:///…"},"stateId":"…","goalId":"…",
- "lemma":{"file":"…","proc":"zeroCalc"},"direction":"forward",
+ "lemma":{"file":"…","proc":"addZeroLeft","arguments":["n"]},
+ "direction":"forward",
  "occurrence":0,"nodes":[…]}
 ```
 
-`nodes`, `direction`, and `occurrence` are optional. The named proc must be a
-zero-argument checked `Eq A x y` definition in the current module. The server
-enumerates checked endpoint occurrences and builds the `eqElim` transport
-using the same plan as interactive rewrite. `direction` is `forward` or
-`reverse`; `occurrence` is a zero-based preorder index among matching
-occurrences. Omitting either is accepted only when the remaining selection
-identifies one candidate; ambiguous requests return
-`rewrite-ambiguous-occurrence`. The lemma file and proc are recorded in the
-transition arguments. A rejected rewrite changes no source, sidecar, accepted
-state, or DAG root. Postulated equality proofs remain trusted assumptions;
-the protocol does not certify their host behavior.
+`nodes`, `direction`, `occurrence`, and `lemma.arguments` are optional. The
+named proc, applied to the supplied terms in the selected goal's context,
+must have a checked `Eq A x y` type. With no arguments, it must be a
+zero-argument equality proof as before. The server enumerates checked endpoint
+occurrences and builds the `eqElim` transport using the same plan as
+interactive rewrite. `direction` is `forward` or `reverse`; `occurrence` is a
+zero-based preorder index among matching occurrences. Omitting either is
+accepted only when the remaining selection identifies one candidate;
+ambiguous requests return `rewrite-ambiguous-occurrence`. The lemma file,
+proc, and supplied arguments are recorded in the transition arguments. A
+rejected rewrite changes no source, sidecar, accepted state, or DAG root.
+Postulated equality proofs remain trusted assumptions; the protocol does not
+certify their host behavior.
 
 `define {file,name,type,term?,kind}` appends an agent-named definition or lemma
 to that `.ep` file, then re-elaborates the proposal in memory to check it; the

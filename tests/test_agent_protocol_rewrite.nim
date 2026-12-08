@@ -36,9 +36,14 @@ let source = "import eponym_mac\n\neponymRuntimeBridgeTestBlock:\n" &
   "  import \"" & natLib & "\"\n" &
   "  import \"" & eqLib & "\"\n" &
   "  proc zeroCalc: Eq[Nat, add(zero, zero), zero] = refl[Nat](zero)\n" &
+  "  compileTimeOnly(parameterizedZeroLeft)\n" &
+  "  proc parameterizedZeroLeft (n: Nat): Eq[Nat, add(zero, n), n] = " &
+    "refl[Nat](n)\n" &
   "  proc repeatedTarget: Eq[Nat, add(zero, zero), add(zero, zero)] = " &
   "![repeatedTargetBody]\n" &
-  "  proc missingTarget: Eq[Nat, suc(zero), zero] = ![missingTargetBody]\n"
+  "  proc missingTarget: Eq[Nat, suc(zero), zero] = ![missingTargetBody]\n" &
+  "  proc parameterizedTarget (n: Nat): Eq[Nat, add(zero, n), n] = " &
+    "![parameterizedBody]\n"
 writeFile(file, source)
 let compiled = compileFixture(file, scratch)
 check(compiled.ok, "named rewrite fixture compiles and writes a sidecar: " &
@@ -54,14 +59,16 @@ let boot = handleMessage(server, %*{"jsonrpc": "2.0", "id": 1,
   "params": {"textDocument": {"uri": uri}}})
 check("result" in boot, "createShedState succeeds")
 let root = boot["result"]["stateId"].getStr()
-var repeatedGoal, missingGoal = ""
+var repeatedGoal, missingGoal, parameterizedGoal = ""
 for goal in boot["result"]["goals"]:
   case goal["name"].getStr()
   of "repeatedTargetBody": repeatedGoal = goal["goalId"].getStr()
   of "missingTargetBody": missingGoal = goal["goalId"].getStr()
+  of "parameterizedBody": parameterizedGoal = goal["goalId"].getStr()
   else: discard
-check(repeatedGoal.len > 0 and missingGoal.len > 0,
-  "both open goals are represented")
+check(repeatedGoal.len > 0 and missingGoal.len > 0 and
+      parameterizedGoal.len > 0,
+  "all open goals are represented")
 
 let ambiguity = handleMessage(server, %*{"jsonrpc": "2.0", "id": 2,
   "method": "eponym/rewriteShed", "params": {
@@ -108,6 +115,48 @@ if "result" in rewritten:
     if goal["goal"].getStr().contains("Eq Nat (add zero zero) zero"):
       rewrittenGoal = true
   check(rewrittenGoal, "the selected second occurrence becomes the residual goal")
+
+let parameterizedRewrite = handleMessage(server, %*{"jsonrpc": "2.0", "id": 8,
+  "method": "eponym/rewriteShed", "params": {
+    "textDocument": {"uri": uri}, "stateId": root,
+    "goalId": parameterizedGoal,
+    "lemma": {"file": eqLib, "proc": "parameterizedZeroLeft",
+      "arguments": ["n"]},
+    "direction": "forward", "occurrence": 0,
+    "nodes": boot["result"]["nodes"]}})
+check("result" in parameterizedRewrite,
+  "parameterized Eq lemma rewrites using a goal-context argument: " &
+  $parameterizedRewrite)
+if "result" in parameterizedRewrite:
+  let result = parameterizedRewrite["result"]
+  check(result["documentText"].getStr().contains(
+      "parameterizedZeroLeft (n)"),
+    "successor source applies the named lemma to the supplied argument")
+  var rewrittenGoal = false
+  for goal in result["goals"]:
+    if goal["goal"].getStr().contains("Eq Nat n n"):
+      rewrittenGoal = true
+  check(rewrittenGoal,
+    "parameterized rewrite returns the correctly specialized residual goal")
+
+let malformedArguments = handleMessage(server, %*{"jsonrpc": "2.0", "id": 9,
+  "method": "eponym/rewriteShed", "params": {
+    "textDocument": {"uri": uri}, "stateId": root,
+    "goalId": parameterizedGoal,
+    "lemma": {"file": eqLib, "proc": "parameterizedZeroLeft",
+      "arguments": "n"}, "nodes": boot["result"]["nodes"]}})
+check("error" in malformedArguments and
+  malformedArguments["error"]["data"]["code"].getStr() == "action-arguments",
+  "malformed parameter arrays return a structured argument error")
+
+let illTypedArgument = handleMessage(server, %*{"jsonrpc": "2.0", "id": 10,
+  "method": "eponym/rewriteShed", "params": {
+    "textDocument": {"uri": uri}, "stateId": root,
+    "goalId": parameterizedGoal,
+    "lemma": {"file": eqLib, "proc": "parameterizedZeroLeft",
+      "arguments": ["Nat"]}, "nodes": boot["result"]["nodes"]}})
+check("error" in illTypedArgument,
+  "ill-typed parameterized rewrite arguments are rejected")
 
 let unknownLemma = handleMessage(server, %*{"jsonrpc": "2.0", "id": 5,
   "method": "eponym/rewriteShed", "params": {
