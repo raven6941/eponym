@@ -54,19 +54,22 @@ they must not persist a goal ID across edits.
 Input:
 
 ```json
-{"stateId":"…","goalId":"…","lemma":{"file":"…","proc":"…"},"nodes":[…]}
+{"stateId":"…","goalId":"…","lemma":{"file":"…","proc":"…","arguments":["n"]},"nodes":[…]}
 ```
 
 `nodes` is the optional rehydration array shared with the state-addressed
 trio: a client whose server does not hold the root sends the nodes with the
 request, and an unknown root without nodes returns `needsNodes` instead of
-an error. This applies a named lemma proc as the goal's term (a 0-argument
-application): the hole is filled with the proc name and the checker decides
-whether it fits the goal. `lemma.file` and `lemma.proc` are stored on the
-transition node as caller-supplied derivation provenance. The citation does
-not authorize the lemma or prove that the named file declares it; the proc
-must be in scope in the document's module, and the checker validates the
-elaborated term. No text heuristic is consulted: a proc that is not in scope,
+an error. This applies a named lemma proc as the goal's term. Optional
+`lemma.arguments` is an ordered array of Eponym term strings; the server
+parenthesizes each term when constructing the application. For example,
+`identityLemma` with `arguments: ["n"]` produces `identityLemma (n)`, and the
+checker decides whether the proc and supplied terms fit the goal. `lemma.file`,
+`lemma.proc`, and any supplied arguments are stored on the transition node as
+caller-supplied derivation provenance. The citation does not authorize the
+lemma or prove that the named file declares it; the proc must be in scope in
+the document's module, and the checker validates the elaborated term. No text
+heuristic is consulted: a proc that is not in scope,
 or one the checker rejects, fails through elaboration, not through a filename
 search.
 
