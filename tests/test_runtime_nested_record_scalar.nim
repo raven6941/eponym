@@ -67,4 +67,22 @@ except ValueError:
 doAssert sigmaBoolRejected,
   "validate Bool-as-int inside a structural Sigma field"
 
+let validBatch = makeScalarBatchBox(0,
+  HostScalarBatch(cells: @[
+    HostScalarCell(value: 2, enabled: 0, nestedValues: @[1],
+      pair: (f0: 3, f1: 1))]))
+doAssert copyScalarBatchBox(0, validBatch).runtimeIndexedFamilyConstructor == 0
+
+var nestedRecordNatRejected = false
+var nestedRecordNat = validBatch
+var nestedRecordPayload = runtimeIndexedFamilyPayload(nestedRecordNat)
+nestedRecordPayload.field0.cells[0].value = -1
+nestedRecordNat.testSetRuntimeIndexedFamilyPayload(nestedRecordPayload)
+try:
+  discard copyScalarBatchBox(0, nestedRecordNat)
+except ValueError:
+  nestedRecordNatRejected = true
+doAssert nestedRecordNatRejected,
+  "compose List scalar validation with a structurally mapped record"
+
 echo "test_runtime_nested_record_scalar: passed"
