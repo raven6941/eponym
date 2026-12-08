@@ -1550,6 +1550,20 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
   raise newException(CgUnsupported,
     "runtime representation outside the fragment")
 
+proc reprScalarBoundaryGuard(ctx: CodegenCtx, eponymType: Term,
+    value: NimNode): NimNode =
+  ## Plain-int Nat and Bool representations need domain checks at exported
+  ## repr-proc boundaries. Int is intentionally unrestricted.
+  if eponymType.isNil or eponymType.kind != tR or
+      eponymType.refId notin ctx.reps:
+    return nil
+  let mapping = ctx.reps[eponymType.refId]
+  if not mapping.isPlainIntMapping: return nil
+  case mapping.eponymName
+  of "Nat": newCall(bindSym"validateRuntimeNatPayload", value)
+  of "Bool": newCall(bindSym"validateRuntimeBoolIntPayload", value)
+  else: nil
+
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[]): ReprType
 proc sameReprType(a, b: ReprType): bool
@@ -6144,6 +6158,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var body = reprInfo.erasedBody
   var params: seq[NimNode] = @[]
   var paramTypes: seq[NimNode] = @[]
+  var paramEponymTypes: seq[Term] = @[]
   var paramQtys: seq[Quantity] = @[]
   var paramRts: seq[ReprType] = @[]
   var envOuterToInner: seq[NimNode] = @[]
@@ -6211,6 +6226,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         let ptype = nimReprType(rt)
         params.add(psym)
         paramTypes.add(ptype)
+        paramEponymTypes.add(etaTy.dom)
         paramQtys.add(etaTy.qty)
         paramRts.add(rt)
         if rt.kind == repSeq and rt.isVector:
@@ -6270,6 +6286,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       let psym = genSym(nskParam, "cgReprArg" & $params.len)
       params.add(psym)
       paramTypes.add(nimReprType(rt))
+      paramEponymTypes.add(ty.dom)
       paramQtys.add(ty.qty)
       paramRts.add(rt)
       var envSym = psym
@@ -6338,6 +6355,11 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var prologue = newStmtList()
   for adapter in callbackAdapters:
     prologue.add(adapter)
+  for i, psym in params:
+    if i >= paramEponymTypes.len: continue
+    let scalarGuard = reprScalarBoundaryGuard(ctx,
+      paramEponymTypes[i], psym)
+    if not scalarGuard.isNil: prologue.add(scalarGuard)
   proc appendVecShapeChecks(ctx: var CodegenCtx, rt: ReprType,
       value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
       prologue: NimNode,
@@ -6455,7 +6477,14 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var bodyStmts = newStmtList()
   for s in prologue:
     bodyStmts.add(s)
-  bodyStmts.add(bodyCode)
+  let checkedResult = genSym(nskLet, "cgReprScalarResult")
+  let scalarResultGuard = reprScalarBoundaryGuard(ctx, ty, checkedResult)
+  if scalarResultGuard.isNil:
+    bodyStmts.add(bodyCode)
+  else:
+    bodyStmts.add(newLetStmt(checkedResult, bodyCode))
+    bodyStmts.add(scalarResultGuard)
+    bodyStmts.add(checkedResult)
   procNode.add(bodyStmts)
   procNode
 
@@ -6515,6 +6544,16 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   demoteNonStaticArrays(fullSig[^1], postBinderPos, postStatic)
   let indexPositions = postulateIndexPositions(globals, ty,
     binding.argCount)
+  let fullQtys = piQuantities(ty)
+  var argEponymTypes: seq[Term] = @[]
+  var resultEponymType = ty
+  var binderPos = 0
+  while not resultEponymType.isNil and resultEponymType.kind == tPi:
+    if binderPos < fullQtys.len and fullQtys[binderPos] != q0 and
+        (binderPos >= indexPositions.len or not indexPositions[binderPos]):
+      argEponymTypes.add(resultEponymType.dom)
+    resultEponymType = resultEponymType.scope.bdy
+    inc binderPos
   var sig: seq[ReprType] = @[]
   var fullArg = 0
   for rt in fullSig[0 ..< fullSig.len - 1]:
@@ -6533,7 +6572,6 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   # Issue #413: quantities of the non-erased binders, outermost first,
   # aligned with the sig positions (reprSigOfType drops q0 binders).
   var argQtys: seq[Quantity] = @[]
-  let fullQtys = piQuantities(ty)
   for i, qty in fullQtys:
     if qty != q0 and (i >= indexPositions.len or not indexPositions[i]):
       argQtys.add(qty)
@@ -6550,6 +6588,20 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   var call = newCall(copyNimTree(binding.implementation))
   for s in argSyms:
     call.add(s)
+  var body = newStmtList()
+  for i, argSym in argSyms:
+    if i >= argEponymTypes.len: continue
+    let scalarGuard = reprScalarBoundaryGuard(ctx, argEponymTypes[i], argSym)
+    if not scalarGuard.isNil: body.add(scalarGuard)
+  let checkedResult = genSym(nskLet, "cgReprPostScalarResult")
+  let scalarResultGuard = reprScalarBoundaryGuard(ctx, resultEponymType,
+    checkedResult)
+  if scalarResultGuard.isNil:
+    body.add(call)
+  else:
+    body.add(newLetStmt(checkedResult, call))
+    body.add(scalarResultGuard)
+    body.add(checkedResult)
   var procNode = newNimNode(nnkProcDef)
   procNode.add(newTree(nnkPostfix, ident"*", ident(binding.forwarderName)))
   procNode.add(newEmptyNode())
@@ -6558,7 +6610,7 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   procNode.add(newEmptyNode())
   procNode.add(newEmptyNode())
   procNode.setLineInfo(LineInfo(filename: locFile, line: locLine, column: 0))
-  procNode.add(call)
+  procNode.add(body)
   procNode
 
 proc substTypeBinders409(ty: Term, typeArgNames: seq[string],

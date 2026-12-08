@@ -38,6 +38,7 @@ const focusedFixtures = [
   "tests/fixtures/runtime_nested_list_scalar.ep",
   "tests/test_runtime_nested_record_scalar.nim",
   "tests/fixtures/runtime_nested_record_scalar.ep",
+  "tests/test_runtime_direct_scalar_boundary.nim",
   "tests/test_embedded_macro_forms.nim",
   "tests/test_embedded_error_path.nim",
   "tests/test_sheds.nim",

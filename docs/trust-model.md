@@ -176,9 +176,12 @@ its eliminator motive. The explicit `runtimeIndexedFamilyGroup(F, G, ...)`
 mapping (#721) derives a shared typed node layout and boundary codec for a
 listed group from one checked source. Generated boundaries verify member-family
 tags, constructor layout, and each recursive child's family and index, including
-after host mutation. Direct `Nat` and `Bool` payload fields mapped to `int` are
-also checked at the same boundary (non-negative Nat; Bool encoded as 0 or 1).
-These checks establish runtime shape relative to the checked descriptor;
+after host mutation. Direct typed wrappers validate mapped `Nat` arguments
+and results, and exported direct-representation procedures validate
+plain-`int` `Nat` and Bool inputs and outputs (non-negative Nat; Bool encoded
+as 0 or 1). Ordinary typed Bool wrappers use Nim `bool`. Direct `Nat` and
+`Bool` payload fields mapped to `int` are also checked at the indexed-family
+boundary. These checks establish runtime shape relative to the checked descriptor;
 supported `Vec`, `List`, and `Option` contents are recursively checked for
 mapped scalar domains (#734). Structurally mapped record and Sigma fields also
 recurse through those checks (#735); recursive mapped records fail closed.

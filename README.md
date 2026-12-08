@@ -139,8 +139,11 @@ eponymBlock:
   Mutually recursive indexed families can opt into
   `runtimeIndexedFamilyGroup(F, G, ...)` for a shared typed node layout,
   checked host boundaries, and direct folds for the supported bounded shape.
-  For `Nat` and `Bool` mapped to `int`, group boundaries reject host-mutated
-  invalid values directly and inside supported `Vec`, `List`, and `Option`
+  Direct `Nat` wrappers validate non-negative `int` arguments and results;
+  exported direct-representation procedures validate `Nat` and Bool-as-`int`
+  values at their scalar boundaries. For `Nat` and `Bool` mapped to `int`,
+  group boundaries also reject host-mutated invalid values directly and inside
+  supported `Vec`, `List`, and `Option`
   payloads ([#734](https://github.com/raven6941/eponym/issues/734)) and
   structurally mapped record/Sigma fields ([#735](https://github.com/raven6941/eponym/issues/735));
   opaque/custom codecs remain explicit trust boundaries.

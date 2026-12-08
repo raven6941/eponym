@@ -2,7 +2,7 @@
 
 This roadmap records the ordering, dependencies, and decision gates for the
 verified-calculation issues (#583–#593) and their follow-ups. Status reflects
-the public issue states and merged work through 2026-12-07.
+the public issue states and merged work through 2026-12-08.
 
 ## Current status
 
@@ -20,7 +20,7 @@ the public issue states and merged work through 2026-12-07.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
 | #593 | Open | This is the roadmap spine; ticket cross-links remain outstanding. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. PRs #689/#691 add checked same-index dependent Nim callback boundaries with dynamic length checks for matching scalar representations. Follow-up #693 extends that boundary to different mapped scalar representations. The logistic data constructor now uses `Vec Float n` directly, removing a host identity conversion. Scalar Float subtraction, softplus, addition, zero seed, lookup, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
+| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. PRs #689/#691 add checked same-index dependent Nim callback boundaries with dynamic length checks for matching scalar representations. Follow-up #693 extends that boundary to different mapped scalar representations. The logistic data constructor now uses `Vec Float n` directly, removing a host identity conversion. Nested mapped scalar validation landed in #732/#734/#735. The current next slice, #738, adds direct scalar guards for ordinary `Nat` wrappers and exported `Nat`/Bool-as-`int` representation procedures. Scalar Float operations, lookup, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
@@ -53,7 +53,8 @@ needs general artifact, host-adapter, and host-semantics coverage.
    dependent callbacks crossing a Nim boundary. Other dependent-result
    eliminators remain unsupported, and LBFGS remains host-driven. Continue
    shrinking the remaining host kernels while retaining independent result
-   checks.
+   checks. First finish #738's direct scalar domain guards, then choose the
+   next trusted operation from an application-specific contract.
 2. **Connect #585 commits to independent acceptance.** The server can record
    a fully checked, client-adopted root and leave the prior root intact on
    rejection. PR #692 returns a content receipt for the adopted document and

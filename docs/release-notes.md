@@ -21,6 +21,9 @@ describe what is in the tree.
   matching constructor methods. The checked
   refinement policies now pin the updated codegen source hash; their allowed
   assumptions and artifact/specification pins are unchanged.
+- Generated typed wrappers now validate direct `Nat` `int` arguments and
+  results; exported direct-representation procedures validate direct `Nat`
+  and Bool-as-`int` values. `Int` remains unrestricted.
 
 ### Added
 

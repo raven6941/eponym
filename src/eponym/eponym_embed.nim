@@ -3650,7 +3650,7 @@ proc validateRuntimeNatPayload*(n: int) =
   ## domain at the external RuntimeIndexedFamily boundary because a host
   ## value can be mutated after a generated constructor created it.
   if n < 0:
-    raise newException(ValueError, "runtime Nat payload cannot be negative")
+    raise newException(ValueError, "runtime Nat cannot be negative")
 
 proc validateRuntimeBoolIntPayload*(value: int) =
   ## The compatibility representation for Bool-as-int uses 0/1 only.

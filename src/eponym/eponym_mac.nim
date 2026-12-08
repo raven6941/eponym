@@ -2927,6 +2927,17 @@ proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
     return
   nil
 
+proc runtimeDirectScalarDomainValidationExpr(eponymType, value: NimNode,
+    mappings: seq[HostRuntimeType], records: seq[HostRecord]): NimNode =
+  ## Direct scalar checks for typed wrappers. Nested structures continue to
+  ## use the indexed-family boundary walk, which composes these checks.
+  if eponymType.isNil: return nil
+  let head = runtimeTypeHead(eponymType)
+  if head.isNil or head.kind notin {nnkIdent, nnkSym} or
+      $head notin ["Nat", "Bool"]:
+    return nil
+  runtimeScalarDomainValidationExpr(eponymType, value, mappings, records)
+
 proc runtimeBoolIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
   ## Lower the Bool subset accepted in runtime conditional Nat indices.
@@ -5990,6 +6001,17 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       result.add(newEmptyNode())
       result.add(guardedReprBody)
       return result
+  # The Value-backed wrapper accepts Nim values directly, so enforce the
+  # built-in scalar domains before encoding arguments. Representation-backed
+  # calls are checked inside their exported direct proc.
+  for i, argSym in argSyms:
+    if argSym.isNil or i >= argNimTypes.len or
+        argNimTypes[i].kind notin {nnkIdent, nnkSym} or
+        $argNimTypes[i] != "int":
+      continue
+    let scalarGuard = runtimeDirectScalarDomainValidationExpr(
+      argEponymTypes[i], argSym, codecMappings, records)
+    if not scalarGuard.isNil: wrapperBody.add(scalarGuard)
   if compiledName.len > 0:
     # Issue #329: the definition has a native Value proc; evaluate through
     # it instead of re-walking the definition's term per call. The typed
@@ -6008,7 +6030,19 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     runtimeValue, false, codecMappings, records, globalsSym,
     allowDependentSigma, wrapperIndexOverrides)
   if resultExpr.isNil: return nil
-  wrapperBody.add(resultExpr)
+  if valueResultType.kind in {nnkIdent, nnkSym} and
+      $valueResultType == "int":
+    let checkedResult = genSym(nskLet, "checkedDirectScalarResult")
+    let scalarGuard = runtimeDirectScalarDomainValidationExpr(
+      params[0], checkedResult, codecMappings, records)
+    if scalarGuard.isNil:
+      wrapperBody.add(resultExpr)
+    else:
+      wrapperBody.add(newLetStmt(checkedResult, resultExpr))
+      wrapperBody.add(scalarGuard)
+      wrapperBody.add(checkedResult)
+  else:
+    wrapperBody.add(resultExpr)
 
   result = newNimNode(nnkProcDef)
   result.add(newTree(nnkPostfix, ident("*"), ident(defName)))

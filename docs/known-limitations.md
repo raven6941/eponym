@@ -290,9 +290,11 @@ mutation. Direct generated mutual folds support bounded parameter-free,
 Nat-indexed groups with index-independent common motive results and matching
 constructor methods; nested,
 higher-order, indirect, and constructor-index group occurrences fail closed.
-Direct runtime boundaries revalidate `Nat` and `Bool` payload domains when
-those types use the plain `int` mapping: `Nat` must be non-negative and Bool
-must be encoded as `0` or `1`. The generated walk also descends through
+Direct typed wrappers validate plain-`int` `Nat` arguments and results;
+exported direct-representation procedures validate plain-`int` `Nat` and
+Bool values before and after checked computation. `Nat` must be non-negative
+and Bool must be encoded as `0` or `1`. Ordinary typed Bool wrappers use Nim
+`bool`, which is canonical by construction. The indexed-family generated walk also descends through
 supported `Vec`, `List`, and `Option` payloads (#734), composing scalar checks
 with existing index, length, and constructor checks. Structurally mapped
 record and Sigma fields also compose with those checks (#735); recursive mapped
