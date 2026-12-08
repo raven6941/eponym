@@ -64,7 +64,10 @@ type
     isRuntimeIndexedNat*: bool
     isRuntimeIndexedNatRecursive*: bool
     isRuntimeIndexedFamily*: bool
+    isRuntimeIndexedFamilyGroup*: bool
+    runtimeIndexedFamilyMemberNames*: seq[string]
     runtimeIndexedFamilyHasIndex*: bool
+    runtimeIndexedFamilyFamilyTag*: int
     runtimeIndexedFamilyConstructorRefIds*: seq[int]
     runtimeIndexedFamilyConstructorNames*: seq[string]
     runtimeIndexedFamilyArgumentCounts*: seq[int]
@@ -79,6 +82,8 @@ type
     runtimeIndexedFamilyPayloadEponymTypes*: seq[seq[NimNode]]
     runtimeIndexedFamilyRecursiveArgumentPositions*: seq[seq[int]]
     runtimeIndexedFamilyRecursiveArgumentIndices*: seq[seq[RuntimeNatIndexExpr]]
+    runtimeIndexedFamilyConstructorFamilyTags*: seq[int]
+    runtimeIndexedFamilyRecursiveArgumentFamilies*: seq[seq[int]]
     runtimeIndexedFamilyVectorPayloadArguments*: seq[seq[int]]
     runtimeIndexedFamilyVectorPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
     runtimeIndexedFamilyMatrixPayloadArguments*: seq[seq[int]]
@@ -1306,11 +1311,13 @@ type
     ## structural nested sum-of-products `Layout`; recursive same-index
     ## children occupy a fixed-size array and retain their own indices.
     familyIdentity: string
+    familyTag: int
     constructor: int
     index: int
     payload: Layout
     constructorNatArguments: seq[int]
     childExpectedIndices: array[maxChildren, int]
+    childExpectedFamilies: array[maxChildren, int]
     children: array[maxChildren,
       RuntimeIndexedFamily[familyKey, Layout, maxChildren]]
 
@@ -1322,14 +1329,16 @@ proc initRuntimeIndexedFamily*[familyKey: static[string], Layout;
     raise newException(ValueError,
       "invalid generated indexed-family constructor or index")
   result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
-    familyIdentity: familyKey, constructor: constructor, index: index,
+    familyIdentity: familyKey, familyTag: 0, constructor: constructor, index: index,
     payload: payload, constructorNatArguments: @[index])
   for i, child in children:
-    if child.isNil or child.index != index:
+    if child.isNil or child.familyIdentity != familyKey or
+        child.familyTag != 0 or child.index != index:
       raise newException(ValueError,
         "generated indexed-family recursive child has the wrong index")
     result.children[i] = child
     result.childExpectedIndices[i] = index
+    result.childExpectedFamilies[i] = 0
 
 proc initRuntimeIndexedFamilyWithChildIndices*[familyKey: static[string], Layout;
     maxChildren: static[int]](constructor, index: int, payload: Layout,
@@ -1342,13 +1351,42 @@ proc initRuntimeIndexedFamilyWithChildIndices*[familyKey: static[string], Layout
     raise newException(ValueError,
       "invalid generated indexed-family constructor, index, or child indices")
   result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
-    familyIdentity: familyKey, constructor: constructor, index: index,
+    familyIdentity: familyKey, familyTag: 0, constructor: constructor, index: index,
     payload: payload, constructorNatArguments: @natArguments)
   for i, child in children:
-    if child.isNil or child.index != childIndices[i] or childIndices[i] < 0:
+    if child.isNil or child.familyIdentity != familyKey or
+        child.familyTag != 0 or child.index != childIndices[i] or
+        childIndices[i] < 0:
       raise newException(ValueError,
         "generated indexed-family recursive child has the wrong index")
     result.children[i] = child
+    result.childExpectedIndices[i] = childIndices[i]
+    result.childExpectedFamilies[i] = 0
+
+proc initRuntimeIndexedFamilyGroupNode*[familyKey: static[string], Layout;
+    maxChildren: static[int]](familyTag, constructor, index: int,
+    payload: Layout, natArguments, childFamilies,
+    childIndices: openArray[int],
+    children: varargs[RuntimeIndexedFamily[familyKey, Layout, maxChildren]]):
+    RuntimeIndexedFamily[familyKey, Layout, maxChildren] =
+  ## Constructor for a node in the shared representation of a mutual family
+  ## group. Family tags are independent of the constructor's global tag.
+  if familyTag < 0 or constructor < 0 or index < 0 or
+      children.len > maxChildren or children.len != childFamilies.len or
+      children.len != childIndices.len:
+    raise newException(ValueError,
+      "invalid generated indexed-family group node or child descriptors")
+  result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
+    familyIdentity: familyKey, familyTag: familyTag, constructor: constructor,
+    index: index, payload: payload, constructorNatArguments: @natArguments)
+  for i, child in children:
+    if child.isNil or child.familyIdentity != familyKey or
+        child.familyTag != childFamilies[i] or child.index != childIndices[i] or
+        childFamilies[i] < 0 or childIndices[i] < 0:
+      raise newException(ValueError,
+        "generated indexed-family group child has the wrong family or index")
+    result.children[i] = child
+    result.childExpectedFamilies[i] = childFamilies[i]
     result.childExpectedIndices[i] = childIndices[i]
 
 proc runtimeIndexedFamilyConstructor*[familyKey: static[string], Layout;
@@ -1357,6 +1395,13 @@ proc runtimeIndexedFamilyConstructor*[familyKey: static[string], Layout;
   if value.isNil:
     raise newException(ValueError, "nil indexed-family value")
   value.constructor
+
+proc runtimeIndexedFamilyFamilyTag*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int =
+  if value.isNil:
+    raise newException(ValueError, "nil indexed-family value")
+  value.familyTag
 
 proc runtimeIndexedFamilyIndex*[familyKey: static[string], Layout;
     maxChildren: static[int]](
@@ -1387,6 +1432,14 @@ proc runtimeIndexedFamilyChildExpectedIndex*[familyKey: static[string], Layout;
   if value.isNil or child < 0 or child >= maxChildren:
     raise newException(ValueError, "indexed-family child is out of range")
   value.childExpectedIndices[child]
+
+proc runtimeIndexedFamilyChildExpectedFamily*[familyKey: static[string], Layout;
+    maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+    child: int): int =
+  if value.isNil or child < 0 or child >= maxChildren:
+    raise newException(ValueError, "indexed-family child is out of range")
+  value.childExpectedFamilies[child]
 
 proc runtimeIndexedFamilyNatArgument*[familyKey: static[string], Layout;
     maxChildren: static[int]](
@@ -1426,6 +1479,7 @@ proc validateRuntimeIndexedFamilyValueShallow*[familyKey: static[string],
     raise newException(ValueError,
       "runtime indexed-family value belongs to a different family")
   if expectedIndex < 0 or value.index != expectedIndex or
+      value.familyTag != 0 or
       value.constructor < 0 or value.constructor >= fixedIndices.len or
       fixedIndices.len != childCounts.len or
       value.constructor != runtimeIndexedFamilyLayoutTag(value.payload):
@@ -1446,6 +1500,7 @@ proc validateRuntimeIndexedFamilyValueShallow*[familyKey: static[string],
         raise newException(ValueError,
           "runtime indexed-family constructor is missing a recursive child")
       if child.familyIdentity != familyKey or
+          child.familyTag != 0 or value.childExpectedFamilies[i] != 0 or
           child.index != value.childExpectedIndices[i] or
           value.childExpectedIndices[i] < 0:
         raise newException(ValueError,
@@ -1453,6 +1508,52 @@ proc validateRuntimeIndexedFamilyValueShallow*[familyKey: static[string],
     elif not child.isNil:
       raise newException(ValueError,
         "runtime indexed-family constructor has an extra recursive child")
+
+proc validateRuntimeIndexedFamilyGroupValueShallow*[familyKey: static[string],
+    Layout; maxChildren: static[int]](
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+    expectedFamilyTag, expectedIndex: int,
+    familyTags, fixedIndices, childCounts, childFamilyTags: openArray[int]) =
+  ## Validate one mutual-group node. Child-family descriptors are flattened
+  ## in constructor-major order at `constructor * maxChildren + child`.
+  if value.isNil or value.familyIdentity != familyKey:
+    raise newException(ValueError,
+      "runtime indexed-family group value belongs to a different group")
+  if expectedFamilyTag < 0 or value.familyTag != expectedFamilyTag or
+      expectedIndex < 0 or value.index != expectedIndex or
+      value.constructor < 0 or value.constructor >= familyTags.len or
+      familyTags.len != fixedIndices.len or familyTags.len != childCounts.len or
+      childFamilyTags.len != familyTags.len * maxChildren or
+      familyTags[value.constructor] != expectedFamilyTag or
+      value.constructor != runtimeIndexedFamilyLayoutTag(value.payload):
+    raise newException(ValueError,
+      "runtime indexed-family group value has the wrong family, tag, or index")
+  let fixedIndex = fixedIndices[value.constructor]
+  if fixedIndex >= 0 and (value.index != fixedIndex or
+      expectedIndex != fixedIndex):
+    raise newException(ValueError,
+      "runtime indexed-family group fixed constructor has the wrong index")
+  let requiredChildren = childCounts[value.constructor]
+  if requiredChildren < 0 or requiredChildren > maxChildren:
+    raise newException(ValueError,
+      "runtime indexed-family group descriptor has an invalid child count")
+  for i, child in value.children:
+    if i < requiredChildren:
+      let expectedChildFamily =
+        childFamilyTags[value.constructor * maxChildren + i]
+      if child.isNil:
+        raise newException(ValueError,
+          "runtime indexed-family group constructor is missing a child")
+      if child.familyIdentity != familyKey or
+          child.familyTag != expectedChildFamily or
+          child.index != value.childExpectedIndices[i] or
+          value.childExpectedFamilies[i] != expectedChildFamily or
+          value.childExpectedIndices[i] < 0:
+        raise newException(ValueError,
+          "runtime indexed-family group child has the wrong family or index")
+    elif not child.isNil:
+      raise newException(ValueError,
+        "runtime indexed-family group constructor has an extra child")
 
 proc validateRuntimeIndexedFamilyValue*[familyKey: static[string], Layout;
     maxChildren: static[int]](
@@ -1495,6 +1596,18 @@ when defined(eponymRuntimeBridgeTests):
       value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
       position, expectedIndex: int) =
     value.childExpectedIndices[position] = expectedIndex
+
+  proc testSetRuntimeIndexedFamilyFamilyTag*[
+      familyKey: static[string], Layout; maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      familyTag: int) =
+    value.familyTag = familyTag
+
+  proc testSetRuntimeIndexedFamilyChildExpectedFamily*[
+      familyKey: static[string], Layout; maxChildren: static[int]](
+      value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
+      position, familyTag: int) =
+    value.childExpectedFamilies[position] = familyTag
 
   proc testSetRuntimeIndexedFamilyIndex*[familyKey: static[string], Layout;
       maxChildren: static[int]](
@@ -1858,6 +1971,7 @@ type RuntimeIndexedNatShape* = object
 type RuntimeIndexedFamilyConstructorShape* = object
   name*: string
   refId*: int
+  familyTag*: int
   argumentCount*: int
   natArgumentPositions*: seq[int]
   natArgumentBinderNames*: seq[string]
@@ -1867,6 +1981,7 @@ type RuntimeIndexedFamilyConstructorShape* = object
   payloadArgumentPositions*: seq[int]
   recursiveArgumentPositions*: seq[int]
   recursiveArgumentIndices*: seq[RuntimeNatIndexExpr]
+  recursiveArgumentFamilies*: seq[int]
   vectorPayloadArguments*: seq[int]
   vectorPayloadIndices*: seq[RuntimeNatIndexExpr]
   matrixPayloadArguments*: seq[int]
@@ -1883,6 +1998,149 @@ type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
   maxChildren*: int
   hasIndex*: bool
+
+type RuntimeIndexedFamilyGroupShape* = object
+  members*: seq[string]
+  constructors*: seq[RuntimeIndexedFamilyConstructorShape]
+  maxChildren*: int
+
+proc runtimeIndexedFamilyShape*(globals: Globals,
+    familyName: string): RuntimeIndexedFamilyShape
+
+proc runtimeIndexedFamilyGroupShape*(globals: Globals,
+    familyNames: openArray[string]): RuntimeIndexedFamilyGroupShape =
+  ## Derive one shared node descriptor for a bounded group of Nat-indexed
+  ## families. Direct fields of another member become typed recursive edges;
+  ## all other payloads retain their ordinary family-specific codecs.
+  if familyNames.len < 2:
+    raise newException(ValueError,
+      "runtimeIndexedFamilyGroup requires at least two families")
+  var orderedMembers = @familyNames
+  orderedMembers.sort(proc(a, b: string): int = cmp(a, b))
+  for i in 1 ..< orderedMembers.len:
+    if orderedMembers[i] == orderedMembers[i - 1]:
+      raise newException(ValueError,
+        "runtimeIndexedFamilyGroup members must be distinct")
+  var sourcePath = ""
+  var familyTags = initTable[string, int]()
+  for tag, name in orderedMembers:
+    if name notin globals:
+      raise newException(ValueError,
+        "runtimeIndexedFamilyGroup family `" & name & "` is not declared")
+    let source = globals[name].loc.source
+    if source.len > 0:
+      if sourcePath.len == 0: sourcePath = source
+      elif sourcePath != source:
+        raise newException(ValueError,
+          "runtimeIndexedFamilyGroup families must come from one source file")
+    familyTags[name] = tag
+  result.members = orderedMembers
+
+  proc groupedIndexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr =
+    if term.isNil:
+      raise newException(ValueError,
+        "runtimeIndexedFamilyGroup has a missing child index")
+    if term.kind == tV:
+      let position = bindersInScope - 1 - int(term.idx)
+      if position < 0 or position >= bindersInScope:
+        raise newException(ValueError,
+          "runtimeIndexedFamilyGroup child index references a non-constructor argument")
+      return RuntimeNatIndexExpr(kind: rnieArgument,
+        argumentPosition: position)
+    if "zero" in globals and not globals["zero"].tm.isNil and
+        term.kind == tR and term.refId == globals["zero"].tm.refId:
+      return RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
+    if term.kind == tNatLit:
+      return RuntimeNatIndexExpr(kind: rnieLiteral,
+        literal: int(term.natLitVal))
+    if "add" in globals and not globals["add"].tm.isNil:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg)
+        head = head.fn
+      args.reverse()
+      if not head.isNil and head.kind == tR and
+          head.refId == globals["add"].tm.refId and args.len == 2:
+        let left = groupedIndexExpr(args[0], bindersInScope)
+        let right = groupedIndexExpr(args[1], bindersInScope)
+        return RuntimeNatIndexExpr(kind: rnieAdd,
+          left: (block:
+            var value = new RuntimeNatIndexExpr
+            value[] = left
+            value),
+          right: (block:
+            var value = new RuntimeNatIndexExpr
+            value[] = right
+            value))
+    raise newException(ValueError,
+      "runtimeIndexedFamilyGroup supports literal, direct Nat argument, or addition child indices")
+
+  for name in orderedMembers:
+    let familyShape = runtimeIndexedFamilyShape(globals, name)
+    if not familyShape.hasIndex:
+      raise newException(ValueError,
+        "runtimeIndexedFamilyGroup supports Nat-indexed families only")
+    for originalCtor in familyShape.constructors:
+      var ctor = originalCtor
+      ctor.familyTag = familyTags[name]
+      var edgePositions = ctor.recursiveArgumentPositions
+      var edgeIndices = ctor.recursiveArgumentIndices
+      var edgeFamilies = newSeq[int](edgePositions.len)
+      for i in 0 ..< edgeFamilies.len:
+        edgeFamilies[i] = familyTags[name]
+
+      var groupedExternal: seq[int] = @[]
+      for i, externalName in ctor.externalIndexedFamilyNames:
+        if externalName notin familyTags: continue
+        let position = ctor.externalIndexedFamilyArguments[i]
+        groupedExternal.add(position)
+        edgePositions.add(position)
+        edgeIndices.add(groupedIndexExpr(
+          ctor.externalIndexedFamilyIndices[i], position))
+        edgeFamilies.add(familyTags[externalName])
+
+      # Keep recursive edges in constructor argument order so generated
+      # layouts, constructors, and validators share one stable ABI.
+      var edgeOrder = newSeq[int](edgePositions.len)
+      for i in 0 ..< edgeOrder.len: edgeOrder[i] = i
+      edgeOrder.sort(proc(a, b: int): int =
+        cmp(edgePositions[a], edgePositions[b]))
+      var sortedPositions, sortedFamilies: seq[int]
+      var sortedIndices: seq[RuntimeNatIndexExpr]
+      for i in edgeOrder:
+        sortedPositions.add(edgePositions[i])
+        sortedIndices.add(edgeIndices[i])
+        sortedFamilies.add(edgeFamilies[i])
+      ctor.recursiveArgumentPositions = sortedPositions
+      ctor.recursiveArgumentIndices = sortedIndices
+      ctor.recursiveArgumentFamilies = sortedFamilies
+
+      if groupedExternal.len > 0:
+        var keptPositions, keptExternalArguments: seq[int]
+        var keptPayloadTypes: seq[Term]
+        var keptExternalNames: seq[string]
+        var keptExternalIndices: seq[Term]
+        for i, position in ctor.payloadArgumentPositions:
+          if position in groupedExternal: continue
+          keptPositions.add(position)
+          keptPayloadTypes.add(ctor.payloadTypes[i])
+        for i, position in ctor.externalIndexedFamilyArguments:
+          if position in groupedExternal: continue
+          keptExternalArguments.add(position)
+          keptExternalNames.add(ctor.externalIndexedFamilyNames[i])
+          keptExternalIndices.add(ctor.externalIndexedFamilyIndices[i])
+        ctor.payloadArgumentPositions = keptPositions
+        ctor.payloadTypes = keptPayloadTypes
+        ctor.externalIndexedFamilyArguments = keptExternalArguments
+        ctor.externalIndexedFamilyNames = keptExternalNames
+        ctor.externalIndexedFamilyIndices = keptExternalIndices
+
+      result.maxChildren = max(result.maxChildren,
+        ctor.recursiveArgumentPositions.len)
+      result.constructors.add(ctor)
+  result.constructors.sort(proc(a, b: RuntimeIndexedFamilyConstructorShape): int =
+    cmp(a.refId, b.refId))
 
 proc runtimeIndexedFamilyShape*(globals: Globals,
     familyName: string): RuntimeIndexedFamilyShape =
@@ -2045,6 +2303,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           ctor.recursiveArgumentPositions.add(position)
           ctor.recursiveArgumentIndices.add(RuntimeNatIndexExpr(
             kind: rnieLiteral, literal: 0))
+          ctor.recursiveArgumentFamilies.add(0)
         else:
           ctor.payloadArgumentPositions.add(position)
           ctor.payloadTypes.add(dom)
@@ -2094,6 +2353,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
               "` recursive field must have one Nat index")
           ctor.recursiveArgumentPositions.add(position)
           ctor.recursiveArgumentIndices.add(indexExpr(recursiveArgs[0], position))
+          ctor.recursiveArgumentFamilies.add(0)
           continue
         if isPlainFamily(dom):
           raise newException(ValueError,

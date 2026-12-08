@@ -205,12 +205,24 @@ distinct cases:
   Unsupported result-index or payload shapes fail during macro expansion with
   the constructor identified in the diagnostic. Addition over constructor Nat
   arguments and non-negative literals is supported in result, recursive-child,
-  Vec, and Mat indices; other computed index forms and cross-family recursive
-  fields remain unsupported. The generic descriptor
+  Vec, and Mat indices; other computed index forms and mutual-family edges
+  remain outside this single-family mapping. The generic descriptor
   path supports unindexed families and cross-family indexed payload fields,
   as well as descriptor-driven folds for the accepted method shapes. Recursive
   induction hypotheses whose child index is a constructor Nat binder are
   supported; literal child-index IH applications are explicitly rejected.
+- **Mutually recursive indexed-family groups:**
+  `runtimeIndexedFamilyGroup(F, G, ...)` derives one canonical structural
+  payload layout for parameter-free Nat-indexed families listed from the same
+  checked source. Each shared node stores its family tag and constructor tag;
+  recursive children store descriptor-derived target-family tags and indices.
+  Separate producer and consumer blocks derive the same Nim type. Generated
+  constructors and typed wrapper/Value boundaries validate family identity,
+  tag/layout agreement, child family, and child index, including after host
+  mutation. Direct generated mutual folds are not yet supported (#722), and
+  nested, higher-order, indirect, or constructor-index group occurrences
+  remain rejected. Scalar payload-domain revalidation after host mutation is
+  tracked separately in #728.
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
   same-index constructors, optionally followed by an index-changing
   matrix-vector constructor: a nullary `F[n]`, `F[n]` with one `Vec Float n`
@@ -333,9 +345,10 @@ cannot be lowered parametrically. The declaration-derived
 index-changing constructors, cross-family indexed payloads, and supported
 descriptor-driven folds. Addition over constructor Nat arguments and
 non-negative literals is supported in result, recursive-child, Vec, and Mat
-indices. Other computed index forms and mutually recursive cross-family
-children remain unsupported; #718 tracks the latter. Broader checker/backend
-parity and final #581 acceptance remain open.
+indices. Direct mutually recursive group nodes and boundary codecs use
+`runtimeIndexedFamilyGroup(F, G, ...)`; direct generated group folds remain
+unsupported until #722. Broader checker/backend parity and final #581
+acceptance remain open.
 
 The embedded regression `tests/test_codegen_generic_apply.nim` checks this
 capability separately from the public wrapper: it asserts the generated

@@ -3990,6 +3990,10 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     if familyMapping.isRuntimeCExpr:
       return cgReprCExprElim(ctx, r, appArgs, env, familyMapping)
     if familyMapping.isRuntimeIndexedFamily:
+      if familyMapping.isRuntimeIndexedFamilyGroup:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup eliminators are not in the direct " &
+          "codegen subset yet")
       return cgReprIndexedFamilyElim(ctx, r, appArgs, env, familyMapping)
     if not familyMapping.isRuntimeIndexedNat:
       raise newException(CgUnsupported, "eliminator '" & r.name &
@@ -5212,10 +5216,22 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       childIndices.add(indexExprCode(ctx, expectedChildIndex))
     initArgs.add(newTree(nnkPrefix, ident"@", childIndices))
     for childSym in childSyms: initArgs.add(childSym)
-    let relationInitProc = newTree(nnkBracketExpr,
-      bindSym"initRuntimeIndexedFamilyWithChildIndices",
-      newLit(m.runtimeFamilyKey), m.nimType[2],
-      newLit(m.runtimeIndexedFamilyMaxChildren))
+    let relationInitProc = if m.isRuntimeIndexedFamilyGroup:
+      var childFamilyTags = newNimNode(nnkBracket)
+      for childFamily in
+          m.runtimeIndexedFamilyRecursiveArgumentFamilies[ctorIndex]:
+        childFamilyTags.add(newLit(childFamily))
+      initArgs.insert(newLit(
+        m.runtimeIndexedFamilyConstructorFamilyTags[ctorIndex]), 0)
+      initArgs.insert(newTree(nnkPrefix, ident"@", childFamilyTags), 5)
+      newTree(nnkBracketExpr, bindSym"initRuntimeIndexedFamilyGroupNode",
+        newLit(m.runtimeFamilyKey), m.nimType[2],
+        newLit(m.runtimeIndexedFamilyMaxChildren))
+    else:
+      newTree(nnkBracketExpr,
+        bindSym"initRuntimeIndexedFamilyWithChildIndices",
+        newLit(m.runtimeFamilyKey), m.nimType[2],
+        newLit(m.runtimeIndexedFamilyMaxChildren))
     body.add(newCall(relationInitProc, initArgs))
     return newTree(nnkBlockExpr, newEmptyNode(), body)
   if m.isRuntimeCExpr:

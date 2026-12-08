@@ -279,8 +279,20 @@ storage internally. The initializer remains exported, so arbitrary host
 construction is possible, but wrappers and codecs validate before checked
 consumption. The generic descriptor supports addition over constructor Nat
 arguments and non-negative literals in result, recursive-child, Vec, and Mat
-indices; other computed index forms and cross-family recursive fields are not
-supported.
+indices; other computed index forms and mutual-family recursive edges are not
+part of this single-family mapping.
+`runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and
+descriptor-checked codecs for bounded mutual groups of parameter-free
+Nat-indexed families. Members must come from one checked source, and recursive
+fields must be direct first-order group-family applications. Wrappers and Value
+codecs check family tags, constructor layout, and child family/index after host
+mutation. Direct generated mutual folds remain unsupported (#722); nested,
+higher-order, indirect, and constructor-index group occurrences fail closed.
+Direct runtime boundaries do not yet revalidate all scalar payload-domain
+invariants after host mutation (for example, a negative Nim `int` in a checked
+`Nat` group payload); #728 tracks this gap. The group guards described above
+validate family structure and indices, while mapped payload semantics remain
+the host boundary's responsibility until that follow-up lands.
 Cross-family indexed payloads are supported, including unindexed CExpr fields
 that contain `VExpr[n]`. Descriptor-driven folds support the accepted
 constructor/method shapes; recursive IH child indices must refer directly to
