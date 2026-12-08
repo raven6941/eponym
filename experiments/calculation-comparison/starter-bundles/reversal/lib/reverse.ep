@@ -1,0 +1,10 @@
+# Reversal specification for the controlled calculation comparison.
+import "nat.ep"
+import "list.ep"
+
+proc reverse (A : Univ) (xs : List A) : List A =
+  listElim A (lam(u: List A) => List A)
+           (nil A)
+           (lam(x: A) => lam(tl: List A) => lam(ih: List A) =>
+             append A ih (cons A x (nil A)))
+           xs

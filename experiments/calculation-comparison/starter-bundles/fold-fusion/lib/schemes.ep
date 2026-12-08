@@ -1,0 +1,9 @@
+# List catamorphism interface for the controlled calculation comparison.
+import "nat.ep"
+import "list.ep"
+import "eq.ep"
+
+proc cataList (A : Univ) (P : List A -> Univ) (nilC : P (nil A))
+    (consC : Pi(x: A, Pi(tl: List A, P tl -> P (cons A x tl))))
+    (xs : List A) : P xs =
+  listElim A P nilC consC xs

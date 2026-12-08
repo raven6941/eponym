@@ -1,0 +1,41 @@
+# Eponym common library: natural numbers (issue #114).
+#
+# `data` desugars to postulate/elim/red (Experiment 5); `natElim` is the
+# generated eliminator. Files under examples/ep/ pull this in with
+# `import "../../lib/nat.ep"` (issue #49); imports resolve relative to the
+# importing file and merge unqualified into one environment.
+#
+import "eq.ep"
+
+# Canonical definitions: `add` recurses on its first argument (Idris's
+# `plus`: `add zero n` is definitionally `n`); `mul` is defined via `add`.
+
+data(Nat, Univ) where
+| zero : Nat
+| suc (n : Nat) : Nat
+
+proc add (m : Nat) (n : Nat) : Nat =
+  natElim (lam(u: Nat) => Nat) n
+    (lam(p: Nat) => lam(ih: Nat) => suc(ih)) m
+
+proc mul (m : Nat) (n : Nat) : Nat =
+  natElim (lam(u: Nat) => Nat) zero
+    (lam(p: Nat) => lam(ih: Nat) => add m ih) n
+
+# Minimum is defined by recursion on both indices. In the successor/successor
+# case it reduces definitionally to suc(min predecessor predecessor), which
+# makes the length of a zip result compute with the Vec eliminator below.
+proc natMin (m: Nat) (n: Nat) : Nat =
+  natElim (lam(i: Nat) => Nat -> Nat)
+    (lam(j: Nat) => zero)
+    (lam(i: Nat) => lam(ih: Nat -> Nat) => lam(j: Nat) =>
+      natElim (lam(k: Nat) => Nat) zero
+        (lam(k: Nat) => lam(ih2: Nat) => suc(ih k)) j)
+    m n
+
+proc natMinSelf (n: Nat) : Eq Nat (natMin n n) n =
+  natElim (lam(i: Nat) => Eq Nat (natMin i i) i)
+    (refl Nat zero)
+    (lam(i: Nat) => lam(ih: Eq Nat (natMin i i) i) =>
+      cong Nat Nat suc (natMin i i) i ih)
+    n
