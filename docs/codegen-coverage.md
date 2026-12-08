@@ -174,8 +174,12 @@ covers Bool/int adaptation and validation. A non-dependent Sigma may also
 contain nested `Vec`s over scalar or opaque leaves; those nested lengths and
 scalar guards are checked recursively, as covered by
 [`tests/test_checked_nested_vec_sigma.nim`](../tests/test_checked_nested_vec_sigma.nim).
-Dependent or nested Sigma fields and other structural collection elements
-remain unsupported. A dependent-Sigma element remains a named compile-time rejection in
+The same non-dependent scalar/opaque pair is supported as a `List` element,
+represented as `seq[(repr[A], repr[B])]`; entry checks revalidate `Nat` fields.
+[`tests/test_checked_list_sigma.nim`](../tests/test_checked_list_sigma.nim)
+covers a `listElim` fold and host-mutation rejection. Dependent or nested Sigma
+fields and other structural collection elements remain unsupported. A
+dependent-Sigma vector element remains a named compile-time rejection in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim).
 The embedded
 `tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector
