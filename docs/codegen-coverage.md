@@ -164,12 +164,15 @@ for a non-dependent two-field `Sig` pair with scalar or opaque fields as a
 `Vec` element. That shape maps to `seq[(repr[A], repr[B])]`; generated entry
 checks validate the outer vector length and revalidate `Nat` fields inside
 each pair. Native `Bool` fields use Nim `bool`, so their host values are
-canonical. Bool-as-int adaptation inside these tuple elements, dependent or
-nested Sigma fields, and other structural collection elements remain
-unsupported. [`tests/test_checked_vec_sigma.nim`](../tests/test_checked_vec_sigma.nim)
-demonstrates a checked fold over `Vec[Sig(Nat, Bool), n]` and rejects an
-invalid host-mutated `Nat` field. A dependent-Sigma element remains a named
-compile-time rejection in
+canonical. With `runtimeType(Bool, int)`, public Nim wrappers expose `bool`
+and adapt each field to the direct representation's integer encoding; the
+exported direct-representation boundary validates every field as `0` or `1`.
+[`tests/test_checked_vec_sigma.nim`](../tests/test_checked_vec_sigma.nim)
+demonstrates the native-Bool case and Nat validation, while
+[`tests/test_checked_vec_sigma_bool_int.nim`](../tests/test_checked_vec_sigma_bool_int.nim)
+covers Bool/int adaptation and validation. Dependent or nested Sigma fields
+and other structural collection elements remain unsupported. A
+dependent-Sigma element remains a named compile-time rejection in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim).
 The embedded
 `tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector

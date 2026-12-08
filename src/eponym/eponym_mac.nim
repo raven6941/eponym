@@ -5509,6 +5509,23 @@ proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
   if boolIntBoundaryMatch(eponymType, surfaceType, reprType):
     return if toRepr: boolToIntRepr(value) else: intReprToBool(value)
 
+  if reprType.kind == repSigma and reprType.sigmaFields.len == 2:
+    let sigma = runtimeSigmaComponents(eponymType, allowDependent = false)
+    if sigma.first.isNil or surfaceType.kind notin {nnkTupleConstr, nnkTupleTy} or
+        surfaceType.len != 2:
+      return nil
+    let firstValue = newTree(nnkBracketExpr, value, newLit(0))
+    let secondValue = newTree(nnkBracketExpr, value, newLit(1))
+    let convertedFirst = boundaryAdapterExpr(firstValue, sigma.first,
+      surfaceType[0], reprType.sigmaFields[0], toRepr, overrides)
+    let convertedSecond = boundaryAdapterExpr(secondValue, sigma.second,
+      surfaceType[1], reprType.sigmaFields[1], toRepr, overrides)
+    if convertedFirst.isNil or convertedSecond.isNil: return nil
+    result = newNimNode(nnkTupleConstr)
+    result.add(convertedFirst)
+    result.add(convertedSecond)
+    return
+
   if reprType.kind != repSeq or not reprType.isVector or
       reprType.elem.isNil:
     return nil
