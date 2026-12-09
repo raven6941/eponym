@@ -1082,7 +1082,10 @@ imported defs, so `reverse`/`revAcc` from `lib/reverse.ep` execute as Nim);
 generic `List[A]` folds can also inline simple checked generic helpers in the
 cons case (for example, `genericIdentity[A]` and `genericListIdentity[A]`);
 this also composes with a concrete `List[Option[Sig(Nat, Bool)]]` signature
-while preserving nested Nat/Bool boundary checks. It does not extend direct
+while preserving nested Nat/Bool boundary checks. A generic helper such as
+`genericListMapViaHelper[A]` also composes with an explicitly witnessed
+`Option[Sig(Nat, Bool)]` through both typed and direct-representation entries,
+which retain the recursive Nat/Bool boundary checks. It does not extend direct
 codegen to arbitrary generic helper composition or unsupported dependent function
 representations. A Nim generic type parameter instantiated with a structural
 type needs a matching registered mapping or explicit `runtimeTypeWitness`;
