@@ -146,7 +146,9 @@ arguments, node order, or projection names.
 
 Each accepted profile's caller policy pins the artifact, the source identity,
 the complete Eponym import closure, the verifier/emitter/elaborator/codegen/
-kernel source hashes, the Nim version, and the reachable assumptions. The
+kernel source hashes, a `checker.sourceHashes` pin for every Nim file in
+the verifier's transitive import closure (exact set; missing, extra, or
+mismatched pins are rejected), the Nim version, and the reachable assumptions. The
 fold-fusion profile's assumptions are `Eq`, `List`, `Nat`, `cons`, `nil`,
 `refl`, `suc`, and `zero`. The fresh-consumer test verifies the policy-pinned
 artifact without producer state or `.git` metadata. The profile demonstrates independent

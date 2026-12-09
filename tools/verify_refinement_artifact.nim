@@ -24,6 +24,34 @@ type
     pos: int
     document: string
 
+## The complete Nim source closure this verifier is built from: its own
+## source, the emitter, and every `src/eponym` module they transitively
+## import. A policy pins a SHA-256 for each of these files, so a change
+## to any checker-affecting module (unifier, parser, usage checker, ...)
+## invalidates previously reviewed policies instead of silently changing
+## what "verified" means under an unchanged checker identity. Keep this
+## list in sync with the import graph; the exact-set check below rejects
+## policies that pin a different set.
+const CheckerSourceFiles = [
+  "src/eponym/abilities.nim",
+  "src/eponym/codegen.nim",
+  "src/eponym/egraph.nim",
+  "src/eponym/elab.nim",
+  "src/eponym/elab_prof.nim",
+  "src/eponym/elab_trace.nim",
+  "src/eponym/eponym_embed.nim",
+  "src/eponym/eponym_init.nim",
+  "src/eponym/erasure.nim",
+  "src/eponym/mutual_termination.nim",
+  "src/eponym/parse_surf.nim",
+  "src/eponym/preterm.nim",
+  "src/eponym/sha256.nim",
+  "src/eponym/unify.nim",
+  "src/eponym/usage_check.nim",
+  "tools/emit_refinement_ep.nim",
+  "tools/verify_refinement_artifact.nim",
+]
+
 proc skipJsonWhitespace(scanner: var JsonDuplicateScanner) =
   while scanner.pos < scanner.bytes.len and scanner.bytes[scanner.pos] in {' ', '\t', '\r', '\n'}:
     inc scanner.pos
@@ -170,7 +198,8 @@ proc validateTrustPolicyFields(policy: JsonNode) =
     "policy.spec", ["file", "proc", "sha256"])
   rejectUnknownFields(requiredObject(policy, "checker", "policy"),
     "policy.checker", ["implementation", "verifierSha256", "emitterSha256",
-      "elabSha256", "codegenSha256", "kernelSha256", "nimVersion"])
+      "elabSha256", "codegenSha256", "kernelSha256", "nimVersion",
+      "sourceHashes"])
   rejectUnknownFields(requiredObject(policy, "projection", "policy"),
     "policy.projection", ["file", "term", "proof"])
   let claim = requiredObject(policy, "claim", "policy")
@@ -279,6 +308,9 @@ proc checkerIdentity(profile: string): JsonNode =
   let checkerRoot = parentDir(parentDir(currentSourcePath()))
   let (commitOutput, commitStatus) = execCmdEx("git -C " & quoteShell(checkerRoot) & " rev-parse HEAD")
   let commit = if commitStatus == 0: commitOutput.strip() else: "unavailable"
+  var sourceHashes = newJObject()
+  for path in CheckerSourceFiles:
+    sourceHashes[path] = %sha256Hex(readFile(checkerRoot / path))
   %*{
     "profile": profile,
     "commit": commit,
@@ -288,7 +320,8 @@ proc checkerIdentity(profile: string): JsonNode =
     "elabSha256": sha256Hex(readFile(checkerRoot / "src/eponym/elab.nim")),
     "codegenSha256": sha256Hex(readFile(checkerRoot / "src/eponym/codegen.nim")),
     "kernelSha256": sha256Hex(readFile(checkerRoot / "src/eponym/eponym_init.nim")),
-    "nimVersion": NimVersion
+    "nimVersion": NimVersion,
+    "sourceHashes": sourceHashes
   }
 
 proc checkPinnedCheckerIdentity(policy: JsonNode, profile: string) =
@@ -299,6 +332,26 @@ proc checkPinnedCheckerIdentity(policy: JsonNode, profile: string) =
     if stringField(expected, field) != stringField(actual, field):
       raise newException(ValueError,
         "checker identity mismatch for " & field)
+  # The pinned checker source closure must match exactly: every module
+  # this verifier is built from pinned at its current hash, and no
+  # extra entries a reviewer might mistake for enforced pins.
+  let pinnedSources = expected.getOrDefault("sourceHashes")
+  if pinnedSources.isNil or pinnedSources.kind != JObject:
+    raise newException(ValueError,
+      "policy checker needs sourceHashes for the complete checker source closure")
+  let actualSources = actual["sourceHashes"]
+  for path in CheckerSourceFiles:
+    if path notin pinnedSources:
+      raise newException(ValueError,
+        "checker sourceHashes missing pin for " & path)
+    if pinnedSources[path].kind != JString or
+        pinnedSources[path].getStr() != actualSources[path].getStr():
+      raise newException(ValueError,
+        "checker source hash mismatch for " & path)
+  for path in pinnedSources.keys:
+    if path notin actualSources:
+      raise newException(ValueError,
+        "checker sourceHashes pins a source outside the checker closure: " & path)
 
 proc checkReversalShape(artifact, policy: JsonNode): StrictArtifactShape =
   if stringField(artifact, "schema") != "eponym.refinement/v1.1":

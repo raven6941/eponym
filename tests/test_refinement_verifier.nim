@@ -100,6 +100,47 @@ check(not duplicateAssumption.ok and duplicateAssumption.message.contains(
     "duplicate allowed assumptions: Eq"),
   "rejects duplicate allowed postulates")
 
+check(positive.report["checker"]["sourceHashes"].len == 17 and
+      positive.report["checker"]["sourceHashes"]["src/eponym/unify.nim"].getStr() ==
+        originalPolicy["checker"]["sourceHashes"]["src/eponym/unify.nim"].getStr(),
+  "result pins the complete checker source closure, not only five named files")
+
+var tamperedCheckerSourcePolicy = parseJson($originalPolicy)
+tamperedCheckerSourcePolicy["checker"]["sourceHashes"]["src/eponym/unify.nim"] =
+  %repeat('0', 64)
+let tamperedCheckerSourceRel = "examples/trust-policies/tampered-checker-source.json"
+let tamperedCheckerSourceDigest = writePolicy(tamperedCheckerSourceRel,
+  tamperedCheckerSourcePolicy)
+let tamperedCheckerSource = verify(tamperedCheckerSourceRel,
+  tamperedCheckerSourceDigest)
+check(not tamperedCheckerSource.ok and tamperedCheckerSource.message.contains(
+    "checker source hash mismatch for src/eponym/unify.nim"),
+  "rejects a policy whose unifier pin does not match the checker that ran")
+
+var missingCheckerSourcePolicy = parseJson($originalPolicy)
+missingCheckerSourcePolicy["checker"]["sourceHashes"].delete(
+  "src/eponym/parse_surf.nim")
+let missingCheckerSourceRel = "examples/trust-policies/missing-checker-source.json"
+let missingCheckerSourceDigest = writePolicy(missingCheckerSourceRel,
+  missingCheckerSourcePolicy)
+let missingCheckerSource = verify(missingCheckerSourceRel,
+  missingCheckerSourceDigest)
+check(not missingCheckerSource.ok and missingCheckerSource.message.contains(
+    "checker sourceHashes missing pin for src/eponym/parse_surf.nim"),
+  "rejects a policy that leaves a checker module unpinned")
+
+var extraCheckerSourcePolicy = parseJson($originalPolicy)
+extraCheckerSourcePolicy["checker"]["sourceHashes"]["src/eponym/lsp.nim"] =
+  %repeat('0', 64)
+let extraCheckerSourceRel = "examples/trust-policies/extra-checker-source.json"
+let extraCheckerSourceDigest = writePolicy(extraCheckerSourceRel,
+  extraCheckerSourcePolicy)
+let extraCheckerSource = verify(extraCheckerSourceRel,
+  extraCheckerSourceDigest)
+check(not extraCheckerSource.ok and extraCheckerSource.message.contains(
+    "pins a source outside the checker closure: src/eponym/lsp.nim"),
+  "rejects checker source pins this verifier does not enforce")
+
 let rawDuplicatePolicy = replaceOnce($originalPolicy,
   "\"profile\":\"reversal-v1\"",
   "\"profile\":\"benign-first-value\",\"profile\":\"reversal-v1\"")

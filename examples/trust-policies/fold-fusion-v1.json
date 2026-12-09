@@ -17,12 +17,31 @@
   },
   "checker": {
     "implementation": "elab.ModuleDriver -> eponym_init.check",
-    "verifierSha256": "8abe9b3ab9ca3425a84fe67ea5852db56989c32acaede16bb366324a541fa658",
+    "verifierSha256": "451444bd5fc306e2d97479a1544f294ba6b2adb4ae27650e7983e222dae97d9c",
     "emitterSha256": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
     "elabSha256": "befefb7ae3c4d8382c8f1567da4781b5e7fcdf82e049c346355f75b7ea3213f3",
     "codegenSha256": "b02c5e69f61fedc57994aefbeec1732e8a06907162623188fc0eb34502526396",
     "kernelSha256": "f09154b839c9f674076683f526fcf737742a2848eb8aee239a37508ef61bb868",
-    "nimVersion": "2.4.0"
+    "nimVersion": "2.4.0",
+    "sourceHashes": {
+      "src/eponym/abilities.nim": "848b968149f0220108e1b2aa5f2a286df315ceeaaf01bcb8a5556d48655468e6",
+      "src/eponym/codegen.nim": "b02c5e69f61fedc57994aefbeec1732e8a06907162623188fc0eb34502526396",
+      "src/eponym/egraph.nim": "15cfe4d99d01521ccef327f23f23bd099631acc26074f54d91fb55722df4037f",
+      "src/eponym/elab.nim": "befefb7ae3c4d8382c8f1567da4781b5e7fcdf82e049c346355f75b7ea3213f3",
+      "src/eponym/elab_prof.nim": "04d822eacff23a11c5d8a9d4e8595b676dbfab8770928ef6ab83a951aab83bad",
+      "src/eponym/elab_trace.nim": "90854d59f68b9d9c5f637f190f9c751ef59bf176d0f5d76d6083feb77f6af444",
+      "src/eponym/eponym_embed.nim": "e668cd247ce3fb727d66a7d61a46656cfbe539de64454b4ba1be0c78b63e0d8f",
+      "src/eponym/eponym_init.nim": "f09154b839c9f674076683f526fcf737742a2848eb8aee239a37508ef61bb868",
+      "src/eponym/erasure.nim": "59e920225992e9d05fcaacc698085175042eddf4bd7264b4be0b291e9a76437d",
+      "src/eponym/mutual_termination.nim": "93991f63e115ab898413721f1b9ce8eeee5ba7304449a8058a8df0a644582d62",
+      "src/eponym/parse_surf.nim": "b5c29649e3dfaa6d8289c32e31259b65328b123963037f68141563824acc2f30",
+      "src/eponym/preterm.nim": "69f22b9411c8bfcd1f6f32cfe23f80c9622a410f005838a8fa12db2510cc2f0c",
+      "src/eponym/sha256.nim": "0e7f0c8092a344e738dd4cd0c0631ab147fe4a5419b4c4d2d7c346bef3db846e",
+      "src/eponym/unify.nim": "e21197968542af8fd6effabb97cba5d680c03510a02a448209f5095e8bfed0dc",
+      "src/eponym/usage_check.nim": "a7e5f6c10052409d3d53540e43a3d4888928b59b5f6a2ea44e9782a7dec05c1a",
+      "tools/emit_refinement_ep.nim": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
+      "tools/verify_refinement_artifact.nim": "451444bd5fc306e2d97479a1544f294ba6b2adb4ae27650e7983e222dae97d9c"
+    }
   },
   "claim": {
     "type": "Nat",
