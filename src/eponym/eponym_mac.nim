@@ -8597,7 +8597,14 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       if st.kind == nnkProcDef and $st[0] == d.name:
         procDecl = st
         break
-    if procDecl.isNil: continue
+    if procDecl.isNil:
+      procDecl = importedRuntimeProcDecl(d, checkedGlobals)
+    if procDecl.isNil:
+      if d.name in cgBlock.compiledRepr:
+        error("eponymBlock runtime plan for '" & d.name &
+          "': no checked source signature is available for its generated " &
+          "direct representation", body)
+      continue
     let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
       allowDependentSigma = d.name in trustedRuntimePairs,
       allowGenericTypeBodyUse = true)
@@ -8609,28 +8616,71 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           $p[0][1] == directName:
         directIndex = i
         break
-    if directIndex < 0: continue
+    if directIndex < 0:
+      if d.name in cgBlock.compiledRepr:
+        error("eponymBlock runtime plan for '" & d.name &
+          "': generated direct representation has no exported declaration",
+          procDecl)
+      continue
     var directProc = result[directIndex]
     let checkedParams = procDecl[3]
     let directParams = directProc[3]
-    if directParams.len != checkedParams.len: continue
+    let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, d.name,
+      generic.genericNames, checkedParams)
+    var sourceArgCount = 0
+    if checkedParams.len > 1:
+      for i in 1 ..< checkedParams.len:
+        if checkedParams[i].kind != nnkIdentDefs or checkedParams[i].len < 3:
+          error("eponymBlock runtime plan for '" & d.name &
+            "': cannot analyze checked runtime argument declarations",
+            procDecl)
+        sourceArgCount += checkedParams[i].len - 2
+    if not piValueSlots.aligned or
+        piValueSlots.slots.len != generic.genericNames.len + sourceArgCount:
+      error("eponymBlock runtime plan for '" & d.name &
+        "': source binders do not align with checked Pi quantities", procDecl)
+
+    # A direct repr entry omits q0 Pi binders. Align its public arguments
+    # with source binders by checked quantity instead of relying on matching
+    # formal counts, which silently skipped guards as soon as a declaration
+    # contained an erased parameter.
+    var directArgs: seq[tuple[name: NimNode, reprType: NimNode]] = @[]
+    if directParams.len > 1:
+      for i in 1 ..< directParams.len:
+        let p = directParams[i]
+        if p.kind != nnkIdentDefs or p.len < 3:
+          error("eponymBlock runtime plan for '" & d.name &
+            "': generated direct arguments are not a formal parameter list",
+            procDecl)
+        for j in 0 ..< p.len - 2:
+          directArgs.add((p[j], p[^2]))
+
+    var expectedDirectArgs = 0
+    for slot in generic.genericNames.len ..< piValueSlots.slots.len:
+      if piValueSlots.slots[slot]: inc expectedDirectArgs
+    if directArgs.len != expectedDirectArgs:
+      error("eponymBlock runtime plan for '" & d.name &
+        "': checked runtime binders do not align with generated direct " &
+        "arguments", procDecl)
+
     var guards = newStmtList()
-    var canWrap = true
+    var sourceArgIndex = 0
+    var directArgIndex = 0
     for i in 1 ..< checkedParams.len:
       let checkedArg = checkedParams[i]
-      let reprArg = directParams[i]
-      if checkedArg.kind != nnkIdentDefs or reprArg.kind != nnkIdentDefs or
-          checkedArg.len != 3 or reprArg.len != 3:
-        canWrap = false
-        break
-      let checkedType = checkedArg[^2]
-      if not hasExplicitGenericTypeWitness(checkedType,
-          generic.codecMappings) or containsEponymPiType(checkedType):
-        continue
-      let guard = runtimeDirectScalarDomainValidationExpr(checkedType,
-        reprArg[0], reprArg[^2], generic.codecMappings, records)
-      if not guard.isNil: guards.add(guard)
-    if not canWrap: continue
+      for j in 0 ..< checkedArg.len - 2:
+        let slot = generic.genericNames.len + sourceArgIndex
+        inc sourceArgIndex
+        if not piValueSlots.slots[slot]: continue
+        let reprArg = directArgs[directArgIndex]
+        inc directArgIndex
+        let checkedType = checkedArg[^2]
+        if not hasExplicitGenericTypeWitness(checkedType,
+            generic.codecMappings) or containsEponymPiType(checkedType):
+          continue
+        let guard = runtimeDirectScalarDomainValidationExpr(checkedType,
+          reprArg.name, reprArg.reprType, generic.codecMappings, records)
+        if not guard.isNil: guards.add(guard)
     let directResultType = directParams[0]
     if hasExplicitGenericTypeWitness(checkedParams[0],
         generic.codecMappings) and

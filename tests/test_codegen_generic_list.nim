@@ -17,6 +17,10 @@ eponymBlock:
     Option[tuple[first: int, second: int]])
 
   proc genericListIdentity[A: Univ](xs: List[A]): List[A] = xs
+  proc genericErasedListIdentity[A: Univ](erasedValue {.erased.}: A,
+      xs: List[A]): List[A] = xs
+  proc genericErasedListIdentityMiddle[A: Univ](xs: List[A],
+      erasedValue {.erased.}: A): List[A] = xs
   proc genericListLength[A: Univ](xs: List[A]): Nat =
     listElim[A, lam(ys: List[A]) => Nat](
       zero,
@@ -57,6 +61,33 @@ eponymBlock:
 when isMainModule:
   doAssert genericListIdentity[int](@[1, 2, 3]) == @[1, 2, 3]
   doAssert eponymCompiledRepr_genericListIdentity[int](@[1, 2, 3]) == @[1, 2, 3]
+  let directErasedIdentity = eponymCompiledRepr_genericErasedListIdentity[
+    Option[tuple[first: int, second: int]]](@[some((3, 1))])
+  doAssert directErasedIdentity == @[some((3, 1))]
+  var rejectedErasedIdentity = false
+  try:
+    discard eponymCompiledRepr_genericErasedListIdentity[
+      Option[tuple[first: int, second: int]]](@[some((-1, 1))])
+  except ValueError as err:
+    rejectedErasedIdentity = err.msg.contains("negative")
+  doAssert rejectedErasedIdentity,
+    "direct generic boundary validates nested values despite an erased binder"
+  rejectedErasedIdentity = false
+  try:
+    discard eponymCompiledRepr_genericErasedListIdentityMiddle[
+      Option[tuple[first: int, second: int]]](@[some((-1, 1))])
+  except ValueError as err:
+    rejectedErasedIdentity = err.msg.contains("negative")
+  doAssert rejectedErasedIdentity,
+    "direct generic boundary aligns an erased middle binder"
+  rejectedErasedIdentity = false
+  try:
+    discard eponymCompiledRepr_genericErasedListIdentity[
+      Option[tuple[first: int, second: int]]](@[some((3, 2))])
+  except ValueError as err:
+    rejectedErasedIdentity = err.msg.contains("0 or 1")
+  doAssert rejectedErasedIdentity,
+    "direct generic boundary validates Bool-as-int after an erased binder"
   doAssert genericListLength[int](@[]) == 0
   doAssert genericListLength[int](@[1, 2, 3]) == 3
   doAssert eponymCompiledRepr_genericListLength[int](@[1, 2, 3]) == 3
