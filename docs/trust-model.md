@@ -306,6 +306,13 @@ the Eponym type and the chosen Nim representation, including aliasing and
 lifetime behavior. A custom `runtimeCodec` additionally trusts its encoder and
 decoder. Neither opt-in proves properties of the host value itself.
 
+`runtimeTypeWitness(EponymType, NimType)` explicitly selects the closed
+Eponym type represented by a host carrier when a generic type parameter is
+instantiated. This correspondence is trusted. Generated recursive codecs
+then validate the invariants expressed by the selected Eponym type and its
+registered runtime mappings; the witness does not prove any additional host
+semantics.
+
 **Family-wide opaque mappings assert index-independence (#401).** A
 `runtimeType` mapping on an applied family (`Chan s`, `AcceptMsg n`) declares
 *one* host type for every index tuple: the representation tier drops the

@@ -26,6 +26,9 @@ boundaries, runtime support, module boundaries, or roadmap status changes:
 - `PLAN.md` when architecture, sequencing, or current project status changes.
 - `docs/release-notes.md` for user-visible behavior or compatibility changes.
 
+Before claiming, opening, reviewing, or merging a pull request, read and follow
+`.agents/skills/pr-merge-discipline/SKILL.md`.
+
 Check claims against the current source and examples. Mark work clearly as
 shipped, experimental, proposed, or deferred; remove obsolete in-progress
 language when issues close or implementations land. Do not update every file
