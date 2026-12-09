@@ -201,6 +201,8 @@ for (path, expected) in [
      "opaque quaternary adapter requires postulate 'hostFourPostulate'"),
     ("tests/fixtures/embedded_err_require_compiled_unsupported.nim",
      "checked successfully, but checking is not code generation"),
+    ("tests/fixtures/embedded_err_require_compiled_list_dependent_callable.nim",
+     "no supported Nim runtime representation exists for a callable Nim proc"),
     ("tests/fixtures/embedded_err_require_compiled_unit.nim",
      "supported Nim runtime representation exists for a callable Nim proc"),
     ("tests/fixtures/embedded_err_compiletime_runtime_reference.nim",

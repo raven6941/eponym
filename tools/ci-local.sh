@@ -327,6 +327,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_list_option_composition.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_vec_option_composition.nim"
 # Generic List[A] length, append, and callback map over Nim type parameters (#751)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_generic_list.nim"
+# Callable closure values as List elements compose with direct codegen (#777).
+run_step nim c -r $NC --hints:off $P "tests/test_list_callable_composition.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_float64_add_semantics.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"

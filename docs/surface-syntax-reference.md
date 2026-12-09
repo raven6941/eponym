@@ -247,6 +247,10 @@ doAssert keepList[int](@[2, 3, 5]) == @[2, 3, 5]
 List elements use their recursive codecs, and runtime values must have the
 checked `nil`/`cons` constructor shape. Other payload-bearing data families
 need their own codec.
+In strict direct codegen, a List may also contain already-supported
+nondependent function values such as `Pi(Nat, Nat)`. These cross as Nim
+closures and can be called from a checked `listElim`; callback code and
+effects in Nim remain trusted.
 
 For an optional value, `runtimeOption(Option)` maps a unary Eponym family with
 canonical `none` and `some` constructors to `std/options.Option`:

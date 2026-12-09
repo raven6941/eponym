@@ -67,7 +67,8 @@ generates typed Nim wrappers for the representation fragment documented on
 the [known limitations](docs/known-limitations.md) page: primitive `Int`,
 `Nat`, and `Bool`, explicitly mapped opaque types, supported `Sig` pairs and
 records, `Vec`/`List`/`Option`, and compiled closure forms, including returned
-Pi-valued functions when their flattened representation is supported. The
+Pi-valued functions when their flattened representation is supported and
+callable values inside supported `List` elements. The
 session runtime demo connects checked roles to Nim adapters, and
 `paxos_session.nim` runs its checked proposer and acceptor through bound TCP
 adapters. The QTT borrow

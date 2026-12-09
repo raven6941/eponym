@@ -1632,8 +1632,9 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
   ## Collection elements may be directly represented scalars, opaque host
   ## values, nested Vecs ending in those leaves, non-dependent two-field
   ## Sigma pairs over scalar/opaque fields, or an already-supported Option
-  ## representation inside Vec/List. Nested vector lengths are checked at
-  ## callable boundaries.
+  ## representation inside Vec/List. List additionally accepts already-
+  ## supported callable closures as elements. Nested vector lengths are
+  ## checked at callable boundaries.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
@@ -1658,6 +1659,7 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
   let collectionOption =
     (recursiveListElements or recursiveVecElements) and
     result.kind == repOption
+  let listCallable = recursiveListElements and result.kind == repFunc
   if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
       not composedSigma and
       reprTypeMentionsMarker(subst(t.scope.bdy, 0,
@@ -1667,7 +1669,7 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
       "codegen requires a non-dependent pair of scalar, opaque, or nested Vec fields")
   if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec and
       not composedSigma and not scalarSigma and not optionSigma and
-      not collectionOption:
+      not collectionOption and not listCallable:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 
@@ -3239,7 +3241,8 @@ proc termMentionsClosureOuter(t: Term, localDepth: int, depth = 0): bool =
   else: false
 
 proc cgReprClosure(ctx: var CodegenCtx, t: Term,
-                   env: seq[NimNode], expected: ReprType): NimNode =
+                   env: seq[NimNode], expected: ReprType,
+                   forceClosure = false): NimNode =
   ## Representation closure for a checked lambda passed as a function value.
   ## The callback's q1 binders have the same host representation as ordinary
   ## binders; quantity is enforced by the checked term and does not require a
@@ -3266,7 +3269,8 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
     raise newException(CgUnsupported, "nil closure body")
   let capturesOuter = termMentionsClosureOuter(cur, localDepth)
   result = newProc(params = formal,
-    pragmas = if capturesOuter: newTree(nnkPragma, ident"closure")
+    pragmas = if capturesOuter or forceClosure:
+                newTree(nnkPragma, ident"closure")
               else: newEmptyNode(),
     body = newStmtList(newTree(nnkReturnStmt, cgRepr(ctx, cur, innerEnv))))
 
@@ -5894,7 +5898,19 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
             raise newException(CgUnsupported,
               "List cons applied to " & $appArgs.len & " args, needs 3")
           (appArgs[1], appArgs[2])
-      let xCode = cgRepr(ctx, xArg, env)
+      let elementRt = ctx.collectionElemRepr(appArgs[0], m.eponymName,
+        ctx.reprTypeVars)
+      var prefix = newStmtList()
+      var xCode: NimNode
+      if xArg.kind == tLam and elementRt.kind == repFunc:
+        let closureSym = genSym(nskLet, "cgListClosure")
+        prefix.add(newTree(nnkLetSection,
+          newIdentDefs(closureSym, nimReprType(elementRt),
+            cgReprClosure(ctx, xArg, env, elementRt,
+              forceClosure = true))))
+        xCode = closureSym
+      else:
+        xCode = cgRepr(ctx, xArg, env)
       let xsCode = cgRepr(ctx, xsArg, env)
       if m.isRuntimeVector and appArgs[1].kind == tNatLit:
         # A literal index fixes the result length. Bind the tail first so it
@@ -5916,7 +5932,13 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         blk.add(stmts)
         blk
       else:
-        newTree(nnkInfix, ident"&", bracketOf(@[xCode]), xsCode)
+        let consCode = newTree(nnkInfix, ident"&", bracketOf(@[xCode]),
+          xsCode)
+        if prefix.len == 0:
+          consCode
+        else:
+          prefix.add(consCode)
+          newTree(nnkBlockExpr, newEmptyNode(), prefix)
     else:
       raise newException(CgUnsupported, "constructor '" & r.name &
         "' of '" & m.eponymName & "' outside the representation fragment")

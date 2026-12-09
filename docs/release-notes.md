@@ -70,6 +70,9 @@ describe what is in the tree.
 - Call-site specialization of higher-order generic helpers can pass a typed
   lambda as a Nim closure when its callback argument and result have supported
   representations.
+- Strict List codegen can store and invoke already-supported nondependent Pi
+  closures as elements, including checked Eponym lambdas built with `cons`.
+  Nim callback bodies and effects remain trusted.
 - Generic definitions whose bodies are supported by the direct representation
   backend, including callback application, can emit standalone Nim generic
   procedures; unsupported generic bodies retain call-site specialization.
