@@ -2,7 +2,7 @@
 
 This roadmap records the ordering, dependencies, and decision gates for the
 verified-calculation issues (#583–#593) and their follow-ups. Status reflects
-the public issue states and merged work through 2026-12-08.
+the public issue states and merged work through 2026-12-09.
 
 ## Current status
 
@@ -14,7 +14,7 @@ the public issue states and merged work through 2026-12-08.
 | #586 | Open | Strict verification covers pinned reversal v1.1/v1.2 and one concrete fold-fusion v1.1 profile (#662); #665 pins checker source and Nim-version identity in every profile. #692 adds a checked-source receipt but does not connect commits to the strict verifier. General artifact policy, adapters, and host-semantics enforcement remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Comparison protocol, machine-side rehearsal, and hash-pinned solution-hidden starter bundles/materializer (#755) are in `docs/calculation-comparison.md` and `tests/fixtures/calculation-comparison/`; paired model runs and human review remain pending. |
-| #589 | Open | Short-circuit semantics for translated Nim `and`/`or` landed in #643; the broader verified pure Nim subset remains an investigation coordinated with #581. |
+| #589 | Closed (issue state) | PR #643 adds short-circuit semantics for translated Nim `and`/`or`; PR #761 adds a checked double-negation/identity example; PR #765 adds a checked Boolean policy refactoring. These are narrow examples; they do not establish the broader pure Nim subset or settle evaluation order, overflow, exceptions, and effects. Any further work needs a follow-up issue and remains coordinated with #581. |
 | #590 | Closed | Specification authorship and validation guidance landed. |
 | #591 | Closed | Reversal per-step elaboration profile landed. |
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
@@ -71,10 +71,12 @@ needs general artifact, host-adapter, and host-semantics coverage.
    matched reversal and fold-fusion tasks. The current environment cannot
    collect provider usage or blinded review data, so it cannot support a
    credible paired-trial result.
-5. **Continue #589 within a stated semantic subset.** The short-circuit fix
-   removes one Nim/Eponym surprise; define which pure Nim forms, evaluation
-   order, and effects the bridge supports before claiming broader coverage.
-   Keep #587 behind the comparison result from #588.
+5. **Extend the pure Nim bridge only after the comparison gate.** #589 is
+   currently closed in GitHub, but its two checked examples (#761 and #765)
+   do not resolve the broader subset questions. If #588 justifies continued
+   investment, track that work in a follow-up issue and define the supported
+   forms, evaluation order, overflow, exceptions, and effects before claiming
+   broader coverage. Keep #587 behind the comparison result from #588.
 
 The producer-to-consumer path now has pinned reversal v1.1 and v1.2 profiles.
 Follow-up #662 adds one non-reversal fold-fusion profile and repeats acceptance
