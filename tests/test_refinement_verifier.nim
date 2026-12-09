@@ -192,6 +192,27 @@ check(not policyWithAdapterResult.ok and
       policyWithAdapterResult.message.contains("do not accept adapter declarations"),
   "rejects policy adapter allowances that this verifier cannot enforce")
 
+var policyWithUnsupportedClaim = parseJson($originalPolicy)
+policyWithUnsupportedClaim["specificationFidelity"] = %"verified"
+let unsupportedClaimRel = "examples/trust-policies/unsupported-claim.json"
+let unsupportedClaimDigest = writePolicy(unsupportedClaimRel,
+  policyWithUnsupportedClaim)
+let unsupportedClaimResult = verify(unsupportedClaimRel, unsupportedClaimDigest)
+check(not unsupportedClaimResult.ok and unsupportedClaimResult.message.contains(
+    "unknown field in strict trust policy: policy.specificationFidelity"),
+  "rejects unsupported top-level trust claims even with a caller-pinned digest")
+
+var policyWithUnsupportedCheckerField = parseJson($originalPolicy)
+policyWithUnsupportedCheckerField["checker"]["binaryAttestation"] = %"verified"
+let unsupportedCheckerRel = "examples/trust-policies/unsupported-checker-field.json"
+let unsupportedCheckerDigest = writePolicy(unsupportedCheckerRel,
+  policyWithUnsupportedCheckerField)
+let unsupportedCheckerResult = verify(unsupportedCheckerRel,
+  unsupportedCheckerDigest)
+check(not unsupportedCheckerResult.ok and unsupportedCheckerResult.message.contains(
+    "unknown field in strict trust policy: policy.checker.binaryAttestation"),
+  "rejects unsupported nested checker claims even with a caller-pinned digest")
+
 var badSpecIdentityPolicy = parseJson($originalPolicy)
 badSpecIdentityPolicy["spec"]["sha256"] = %repeat('0', 64)
 let badSpecIdentityDigest = writePolicy("examples/trust-policies/bad-spec-identity.json", badSpecIdentityPolicy)

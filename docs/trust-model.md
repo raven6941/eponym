@@ -443,6 +443,11 @@ because these profiles have no mechanism to verify them. Those remain
 separate trust boundaries. Other artifacts and the LSP's source-only replay
 do not receive the strict verifier's result.
 
+The verifier also rejects unknown fields in the trust policy and its fixed
+objects. This prevents a caller-pinned policy from carrying assurance claims
+that the verifier does not enforce; source-hash paths remain open keys in
+their dedicated map.
+
 Changes to the verifier source change the pinned `verifierSha256`, and direct
 representation codegen changes the pinned `codegenSha256`; either requires
 refreshing the three caller-supplied policy digests. Artifact hashes,

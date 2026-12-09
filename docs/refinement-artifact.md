@@ -195,6 +195,11 @@ must not appear to have been accepted merely because the checked `.ep`
 theorem passed. The report continues to mark `hostAdapters` as
 `not-verified`.
 
+The trust-policy schema is closed at the top level and in its fixed objects
+(`artifact`, `spec`, `checker`, `projection`, and `claim`). Unknown fields are
+rejected, so a policy cannot carry an unsupported assurance claim that the
+verifier silently ignores. `sourceHashes` remains a path-to-digest map.
+
 ### Independent consumer run (#592, #662)
 
 A consumer needs a checkout containing the verifier and kernel sources, the
