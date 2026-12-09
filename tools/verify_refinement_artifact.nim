@@ -703,17 +703,31 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
       actualAssumptions.incl(name)
     var allowed = initHashSet[string]()
     let allowedNode = policy.getOrDefault("allowedAssumptions")
-    if allowedNode.kind != JArray:
+    if "allowedAssumptions" notin policy or allowedNode.kind != JArray:
       return fail("policy allowedAssumptions must be an array")
+    var duplicateAssumptions: seq[string] = @[]
     for name in allowedNode:
       if name.kind != JString: return fail("allowedAssumptions entries must be strings")
-      allowed.incl(name.getStr())
+      let assumption = name.getStr()
+      if assumption in allowed:
+        duplicateAssumptions.add(assumption)
+      else:
+        allowed.incl(assumption)
+    duplicateAssumptions.sort()
+    if duplicateAssumptions.len > 0:
+      return fail("duplicate allowed assumptions: " & duplicateAssumptions.join(", "))
     var unauthorized: seq[string] = @[]
     for name in actualAssumptions:
       if name notin allowed: unauthorized.add(name)
     unauthorized.sort()
     if unauthorized.len > 0:
       return fail("unapproved reachable postulates: " & unauthorized.join(", "))
+    var unused: seq[string] = @[]
+    for name in allowed:
+      if name notin actualAssumptions: unused.add(name)
+    unused.sort()
+    if unused.len > 0:
+      return fail("unused allowed assumptions: " & unused.join(", "))
 
     # Compare the complete loaded .ep closure with the exact policy pin set.
     var loaded = initHashSet[string]()
