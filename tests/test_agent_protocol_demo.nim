@@ -106,6 +106,26 @@ check("error" in prematureCommit and
 check(server.committedShedStates.len == 0,
       "rejected open-goal commit does not establish an accepted root")
 
+# Malformed routing fields are rejected as structured action arguments rather
+# than escaping the JSON-RPC handler while coercing a non-string value.
+let badStateId = handleMessage(server, %*{"jsonrpc": "2.0", "id": 25,
+  "method": "eponym/applyLemmaShed",
+  "params": {"textDocument": {"uri": uri}, "stateId": 42,
+    "goalId": goalId, "lemma": {"file": nimFile, "proc": "identityLemma"}}})
+check("error" in badStateId and
+      badStateId["error"]["data"]["code"].getStr() == "action-arguments",
+  "applyLemmaShed rejects a non-string stateId with a structured error")
+let badUri = handleMessage(server, %*{"jsonrpc": "2.0", "id": 26,
+  "method": "eponym/applyLemmaShed",
+  "params": {"textDocument": {"uri": 42}, "stateId": root,
+    "goalId": goalId, "lemma": {"file": nimFile, "proc": "identityLemma"}}})
+check("error" in badUri and
+      badUri["error"]["data"]["code"].getStr() == "action-arguments",
+  "applyLemmaShed rejects a non-string URI with a structured error")
+check(server.committedShedStates.len == 0 and
+      server.stateNodeCache.contains(NodeId(root)),
+  "malformed applyLemmaShed requests leave the parent state unchanged")
+
 # Act: instantiate a named lemma with a term from the checked context.
 let applied = handleMessage(server, %*{"jsonrpc": "2.0", "id": 3,
   "method": "eponym/applyLemmaShed",

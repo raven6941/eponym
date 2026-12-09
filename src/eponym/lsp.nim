@@ -3901,6 +3901,13 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
         return agentError(id, -32602,
           "applyLemmaShed needs textDocument, stateId, goalId, and lemma",
           "action-arguments")
+    if params["textDocument"].kind != JObject or
+       "uri" notin params["textDocument"] or
+       params["textDocument"]["uri"].kind != JString or
+       params["stateId"].kind != JString or params["goalId"].kind != JString:
+      return agentError(id, -32602,
+        "applyLemmaShed textDocument.uri, stateId, and goalId must be strings",
+        "action-arguments")
     let nodes = if "nodes" in params: params else: newJObject()
     let r = applyLemmaShed(server, params["textDocument"]["uri"].getStr(),
       params["stateId"].getStr(), params["goalId"].getStr(),
