@@ -71,12 +71,20 @@ Those remain explicit R1 acceptance work before downstream admission checks
 can be consolidated or relaxed. The scalar and recursive List identity
 regression is recorded in the manifest.
 
-The generic direct-entry guard pass aligns checked source binders to emitted
-host arguments using checked Pi quantities, so erased q0 formals do not shift
-or suppress checks for later runtime values. A generated direct entry with a
-missing or misaligned analysis now fails compilation rather than silently
-skipping its boundary checks. `test_codegen_generic_list.nim` covers both a
-leading erased generic binder and malformed nested List input.
+The generic direct-entry guard pass runs after staged/codegen declarations
+are registered and before typed/runtime wrappers are emitted. It gets the
+direct symbol from the code generator's export-name registry, rather than
+reconstructing it from the checked source name. It aligns checked source
+binders to emitted host arguments using checked Pi quantities, so erased q0
+formals do not shift or suppress checks for later runtime values. A generated
+direct entry with missing or misaligned analysis now fails compilation rather
+than silently skipping its boundary checks. `test_codegen_generic_list.nim`
+covers a leading erased generic binder and malformed nested List input.
+
+This removes dependence on the later wrapper-emission pass and on a naming
+convention, but remains an R1 slice: the shared runtime plan is not yet the
+single source for carrier selection, recursive adapters, operations, trust,
+and diagnostics.
 
 ## Current boundary and exclusions
 

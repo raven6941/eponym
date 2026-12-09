@@ -151,7 +151,11 @@ on each `ReprType`, including recursive children, so equal Nim layouts such as
 provide the complete shared boundary/operation plan required by R1 acceptance.
 The follow-on R1 slice aligns generic direct-entry checks by checked binder
 quantity, including signatures with erased q0 parameters; malformed nested
-values are covered by `test_codegen_generic_list.nim`.
+values are covered by `test_codegen_generic_list.nim`. The pass now runs after
+direct declarations are registered but before wrappers are emitted, and uses
+the code generator's export-name registry rather than reconstructing symbols.
+This reduces ordering and naming assumptions but does not complete the shared
+runtime plan required by #805.
 Do not remove current admission checks before the corresponding recursive
 validation and operation support exists. Unit values are a separate runtime
 capability, not an erased proof or an automatic `compileTimeOnly` case.
