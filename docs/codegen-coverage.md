@@ -181,9 +181,17 @@ covers a `listElim` fold and host-mutation rejection. For `Bool -> int`, the
 typed `seq` boundary converts Bool fields to the direct canonical integer
 encoding and validates direct-representation payloads, as covered by
 [`tests/test_checked_list_sigma_bool_int.nim`](../tests/test_checked_list_sigma_bool_int.nim).
-This adapter allocates and converts the collection when the public and direct
-representations differ. Dependent or nested Sigma fields and other structural
-collection elements remain unsupported. A
+This List adapter allocates and converts the collection when the public and
+direct representations differ.
+The same non-dependent scalar/opaque pair is supported as an `Option` element,
+represented as `Option[(repr[A], repr[B])]`; its `Some` payload is checked at
+typed and direct-representation boundaries. With `Bool -> int`, the typed
+wrapper converts the `Some` payload while the direct representation keeps
+canonical integer Bool values. Coverage is in
+[`tests/test_option_sigma_composition.nim`](../tests/test_option_sigma_composition.nim)
+and [`tests/test_option_sigma_bool_int.nim`](../tests/test_option_sigma_bool_int.nim).
+Dependent or nested Sigma fields and other structural collection elements
+remain unsupported. A
 dependent-Sigma vector element remains a named compile-time rejection in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim).
 For `List[A]` with a `Univ` type parameter, direct codegen emits `A` as a Nim

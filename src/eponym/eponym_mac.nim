@@ -5519,8 +5519,8 @@ proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
     reprType: ReprType, toRepr: bool,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
   ## Build a composable boundary adapter. Identity representations pass
-  ## through; element adapters can be lifted through a Vec/seq without
-  ## changing the generated collection representation.
+  ## through; element adapters can be lifted through built-in collections
+  ## without changing the generated collection representation.
   if value.isNil or eponymType.isNil or surfaceType.isNil:
     return nil
   if nimTypeMatchesRepr(surfaceType, reprType):
@@ -5582,6 +5582,40 @@ proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
     return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
       newLetStmt(actualLength, newCall(bindSym"len", value)),
       newVarStmt(converted, init), loop, converted))
+
+  if reprType.kind == repOption and not reprType.elem.isNil:
+    let eponymHead = runtimeTypeHead(eponymType)
+    let surfaceHead = runtimeTypeHead(surfaceType)
+    let optionElementType = if not eponymHead.isNil and
+        eponymHead.kind in {nnkIdent, nnkSym}:
+      runtimeOptionElementType(eponymType, $eponymHead)
+    else:
+      nil
+    if optionElementType.isNil or surfaceHead.isNil or
+        surfaceHead.kind notin {nnkIdent, nnkSym} or
+        $surfaceHead != "Option" or surfaceType.kind != nnkBracketExpr or
+        surfaceType.len != 2:
+      return nil
+
+    let surfaceElementType = surfaceType[1]
+    let reprElementType = reprType.elem[]
+    let item = genSym(nskLet, "boundaryOptionElement")
+    let convertedElement = boundaryAdapterExpr(item, optionElementType,
+      surfaceElementType, reprElementType, toRepr, overrides)
+    if convertedElement.isNil: return nil
+    let outputElementType = if toRepr:
+      parseExpr(reprTypeName(reprElementType))
+    else:
+      copyNimTree(surfaceElementType)
+    let converted = newCall(bindSym"some", convertedElement)
+    let absent = newCall(bindSym"none", outputElementType)
+    let branch = newTree(nnkIfExpr,
+      newTree(nnkElifBranch,
+        newDotExpr(copyNimTree(value), ident"isSome"),
+        newStmtList(newLetStmt(item,
+          newDotExpr(copyNimTree(value), ident"get")), converted)),
+      newTree(nnkElse, newStmtList(absent)))
+    return branch
 
   if reprType.kind != repSeq or not reprType.isVector or
       reprType.elem.isNil:
