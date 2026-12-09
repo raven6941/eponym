@@ -169,6 +169,29 @@ let openStep = verify(openPolicyRel, openPolicyDigest, openArtifactRel)
 check(not openStep.ok and openStep.message.contains("rejects speculative or open nodes"),
   "rejects an open refinement step even when artifact and caller policy pins are refreshed")
 
+var adapterArtifact = parseJson(readFile(scratch / ArtifactRel))
+adapterArtifact["hostAdapters"] = %*[{"name": "unverified-evaluator"}]
+let adapterArtifactRel = "examples/refinement-reversal-with-adapter.json"
+writeFile(scratch / adapterArtifactRel, $adapterArtifact)
+var adapterPolicy = parseJson($originalPolicy)
+adapterPolicy["artifact"]["path"] = %adapterArtifactRel
+adapterPolicy["artifact"]["sha256"] = %sha256Hex($adapterArtifact)
+let adapterPolicyRel = "examples/trust-policies/adapter-artifact.json"
+let adapterPolicyDigest = writePolicy(adapterPolicyRel, adapterPolicy)
+let adapterArtifactResult = verify(adapterPolicyRel, adapterPolicyDigest, adapterArtifactRel)
+check(not adapterArtifactResult.ok and
+      adapterArtifactResult.message.contains("do not accept adapter declarations"),
+  "rejects an artifact adapter declaration even when its hashes are refreshed")
+
+var policyWithAdapter = parseJson($originalPolicy)
+policyWithAdapter["allowedAdapters"] = %*["unverified-evaluator"]
+let policyWithAdapterRel = "examples/trust-policies/adapter-policy.json"
+let policyWithAdapterDigest = writePolicy(policyWithAdapterRel, policyWithAdapter)
+let policyWithAdapterResult = verify(policyWithAdapterRel, policyWithAdapterDigest)
+check(not policyWithAdapterResult.ok and
+      policyWithAdapterResult.message.contains("do not accept adapter declarations"),
+  "rejects policy adapter allowances that this verifier cannot enforce")
+
 var badSpecIdentityPolicy = parseJson($originalPolicy)
 badSpecIdentityPolicy["spec"]["sha256"] = %repeat('0', 64)
 let badSpecIdentityDigest = writePolicy("examples/trust-policies/bad-spec-identity.json", badSpecIdentityPolicy)

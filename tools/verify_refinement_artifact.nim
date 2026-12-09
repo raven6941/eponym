@@ -27,6 +27,24 @@ proc stringField(node: JsonNode, key: string): string =
       node[key].kind != JString: return ""
   node[key].getStr()
 
+proc rejectAdapterDeclarations(node: JsonNode, path: string) =
+  ## These strict profiles prove checked Eponym terms only. They cannot
+  ## validate host adapters, so fail closed if an artifact or policy tries
+  ## to carry adapter metadata that a consumer might mistake for accepted
+  ## evidence.
+  case node.kind
+  of JObject:
+    for key, value in node:
+      if key.toLowerAscii().contains("adapter"):
+        raise newException(ValueError,
+          "strict verifier profiles do not accept adapter declarations: " & path & "." & key)
+      rejectAdapterDeclarations(value, path & "." & key)
+  of JArray:
+    for index in 0 ..< node.len:
+      rejectAdapterDeclarations(node[index], path & "[" & $index & "]")
+  else:
+    discard
+
 proc requiredObject(node: JsonNode, key, where: string): JsonNode =
   if node.isNil or node.kind != JObject or key notin node or
       node[key].kind != JObject:
@@ -472,6 +490,8 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
 
     let artifact = parseJson(artifactBytes)
     let policy = parseJson(policyBytes)
+    rejectAdapterDeclarations(artifact, "artifact")
+    rejectAdapterDeclarations(policy, "policy")
     if stringField(policy, "schema") != "eponym.trust-policy/v1":
       return fail("unsupported trust policy schema")
     let profile = stringField(policy, "profile")

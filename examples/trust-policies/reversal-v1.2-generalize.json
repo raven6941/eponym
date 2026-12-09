@@ -12,7 +12,7 @@
   },
   "checker": {
     "implementation": "elab.ModuleDriver -> eponym_init.check",
-    "verifierSha256": "e24864d5d6b7bfed98bb1055a400059a71cebbfb4a4e299f37e2d54034cc1f5b",
+    "verifierSha256": "d692ab03e5d8f8117012fc82919346df4715e4066360b55bd7a0fc39d4e9c599",
     "emitterSha256": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
     "elabSha256": "befefb7ae3c4d8382c8f1567da4781b5e7fcdf82e049c346355f75b7ea3213f3",
     "codegenSha256": "dd4d3b1ff3e17bf6cc195d5226be2129aafd2e6859f2bbf433a5607d46cbd482",
