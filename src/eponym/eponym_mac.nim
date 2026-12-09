@@ -8039,69 +8039,6 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     cgLocFile, cgUserLines, runtimeTypes, postulateReprs, allDefs,
     adapterSpecs, crossBlockExports, withheldReprNames522)
 
-  # Direct repr procs are public Nim entry points as well as implementation
-  # details called by typed wrappers. When a caller registers an explicit
-  # generic type witness, validate those direct inputs and outputs in the proc
-  # itself so bypassing the typed wrapper cannot bypass the host boundary.
-  for d in defs:
-    var procDecl: NimNode = nil
-    for st in body:
-      if st.kind == nnkProcDef and $st[0] == d.name:
-        procDecl = st
-        break
-    if procDecl.isNil: continue
-    let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
-      allowDependentSigma = d.name in trustedRuntimePairs)
-    if generic.typeNames.len == 0: continue
-    let directName = "eponymCompiledRepr_" & d.name
-    var directIndex = -1
-    for i, p in cgBlock.procs:
-      if p.kind == nnkProcDef and p[0].kind == nnkPostfix and
-          $p[0][1] == directName:
-        directIndex = i
-        break
-    if directIndex < 0: continue
-    var directProc = cgBlock.procs[directIndex]
-    let checkedParams = procDecl[3]
-    let directParams = directProc[3]
-    if directParams.len != checkedParams.len: continue
-    var guards = newStmtList()
-    var canWrap = true
-    for i in 1 ..< checkedParams.len:
-      let checkedArg = checkedParams[i]
-      let reprArg = directParams[i]
-      if checkedArg.kind != nnkIdentDefs or reprArg.kind != nnkIdentDefs or
-          checkedArg.len != 3 or reprArg.len != 3:
-        canWrap = false
-        break
-      let checkedType = checkedArg[^2]
-      if not hasExplicitGenericTypeWitness(checkedType,
-          generic.codecMappings) or containsEponymPiType(checkedType):
-        continue
-      let guard = runtimeDirectScalarDomainValidationExpr(checkedType,
-        reprArg[0], reprArg[^2], generic.codecMappings, records)
-      if not guard.isNil: guards.add(guard)
-    if not canWrap: continue
-    let directResultType = directParams[0]
-    if hasExplicitGenericTypeWitness(checkedParams[0],
-        generic.codecMappings) and
-        not containsEponymPiType(checkedParams[0]):
-      let resultSym = genSym(nskLet, "checkedGenericReprResult")
-      let originalBody = copyNimTree(directProc[6])
-      let resultGuard = runtimeDirectScalarDomainValidationExpr(
-        checkedParams[0], resultSym, directResultType,
-        generic.codecMappings, records)
-      var wrappedBody = guards
-      wrappedBody.add(newLetStmt(resultSym,
-        newTree(nnkBlockExpr, newEmptyNode(), originalBody)))
-      if not resultGuard.isNil: wrappedBody.add(resultGuard)
-      wrappedBody.add(resultSym)
-      directProc[6] = wrappedBody
-    elif guards.len > 0:
-      guards.add(copyNimTree(directProc[6]))
-      directProc[6] = guards
-    cgBlock.procs[directIndex] = directProc
-
   # Issue #523: preview is a read-only diagnostic.  It is deliberately
   # emitted after the normal codegen decision, so it cannot affect emitted
   # code, tier selection, or whether the block succeeds.
@@ -8649,6 +8586,70 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           if not importedDecl.isNil and
               importedDecl[2].kind != nnkEmpty: "RuntimeValueRaw"
           else: "RuntimeValue"))
+
+  # Generic helper repr procs can be materialized by the time wrappers and
+  # staged specialization outputs have been appended. Apply witness-backed
+  # domain checks to the final public repr declarations so these entries
+  # enforce the same structural boundary as ordinary generic definitions.
+  for d in defs:
+    var procDecl: NimNode = nil
+    for st in body:
+      if st.kind == nnkProcDef and $st[0] == d.name:
+        procDecl = st
+        break
+    if procDecl.isNil: continue
+    let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
+      allowDependentSigma = d.name in trustedRuntimePairs,
+      allowGenericTypeBodyUse = true)
+    if generic.typeNames.len == 0: continue
+    let directName = "eponymCompiledRepr_" & d.name
+    var directIndex = -1
+    for i, p in result:
+      if p.kind == nnkProcDef and p[0].kind == nnkPostfix and
+          $p[0][1] == directName:
+        directIndex = i
+        break
+    if directIndex < 0: continue
+    var directProc = result[directIndex]
+    let checkedParams = procDecl[3]
+    let directParams = directProc[3]
+    if directParams.len != checkedParams.len: continue
+    var guards = newStmtList()
+    var canWrap = true
+    for i in 1 ..< checkedParams.len:
+      let checkedArg = checkedParams[i]
+      let reprArg = directParams[i]
+      if checkedArg.kind != nnkIdentDefs or reprArg.kind != nnkIdentDefs or
+          checkedArg.len != 3 or reprArg.len != 3:
+        canWrap = false
+        break
+      let checkedType = checkedArg[^2]
+      if not hasExplicitGenericTypeWitness(checkedType,
+          generic.codecMappings) or containsEponymPiType(checkedType):
+        continue
+      let guard = runtimeDirectScalarDomainValidationExpr(checkedType,
+        reprArg[0], reprArg[^2], generic.codecMappings, records)
+      if not guard.isNil: guards.add(guard)
+    if not canWrap: continue
+    let directResultType = directParams[0]
+    if hasExplicitGenericTypeWitness(checkedParams[0],
+        generic.codecMappings) and
+        not containsEponymPiType(checkedParams[0]):
+      let resultSym = genSym(nskLet, "checkedGenericReprResult")
+      let originalBody = copyNimTree(directProc[6])
+      let resultGuard = runtimeDirectScalarDomainValidationExpr(
+        checkedParams[0], resultSym, directResultType,
+        generic.codecMappings, records)
+      var wrappedBody = guards
+      wrappedBody.add(newLetStmt(resultSym,
+        newTree(nnkBlockExpr, newEmptyNode(), originalBody)))
+      if not resultGuard.isNil: wrappedBody.add(resultGuard)
+      wrappedBody.add(resultSym)
+      directProc[6] = wrappedBody
+    elif guards.len > 0:
+      guards.add(copyNimTree(directProc[6]))
+      directProc[6] = guards
+    result[directIndex] = directProc
 
 macro eponymBlock*(body: untyped): untyped =
   eponymBlockExpansion(body, true)

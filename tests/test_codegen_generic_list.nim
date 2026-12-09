@@ -111,6 +111,12 @@ when isMainModule:
   doAssert eponymCompiledRepr_genericListIdentity[
     Option[tuple[first: int, second: int]]](@[genericDirectStructural]) ==
     @[genericDirectStructural]
+  doAssert genericListMapViaHelper[
+    Option[tuple[first: int, second: bool]]](@[genericTypedStructural]) ==
+    @[genericTypedStructural]
+  doAssert eponymCompiledRepr_genericListMapViaHelper[
+    Option[tuple[first: int, second: int]]](@[genericDirectStructural]) ==
+    @[genericDirectStructural]
   rejected = false
   var mutatedGenericTyped = some((3, true))
   mutatedGenericTyped.get[0] = -1
@@ -139,3 +145,33 @@ when isMainModule:
   except ValueError as err:
     rejected = err.msg.contains("0 or 1")
   doAssert rejected, "direct generic structural boundary validates nested Bool"
+  rejected = false
+  var mutatedHelperTyped = some((3, true))
+  mutatedHelperTyped.get[0] = -1
+  try:
+    discard genericListMapViaHelper[
+      Option[tuple[first: int, second: bool]]](@[mutatedHelperTyped])
+  except ValueError as err:
+    rejected = err.msg.contains("negative")
+  doAssert rejected,
+    "typed generic List helper boundary validates nested Nat"
+  rejected = false
+  var mutatedHelperDirect = some((3, 1))
+  mutatedHelperDirect.get[0] = -1
+  try:
+    discard eponymCompiledRepr_genericListMapViaHelper[
+      Option[tuple[first: int, second: int]]](@[mutatedHelperDirect])
+  except ValueError as err:
+    rejected = err.msg.contains("negative")
+  doAssert rejected,
+    "direct generic List helper boundary validates nested Nat"
+  rejected = false
+  var mutatedHelperBool = some((3, 1))
+  mutatedHelperBool.get[1] = 2
+  try:
+    discard eponymCompiledRepr_genericListMapViaHelper[
+      Option[tuple[first: int, second: int]]](@[mutatedHelperBool])
+  except ValueError as err:
+    rejected = err.msg.contains("0 or 1")
+  doAssert rejected,
+    "direct generic List helper boundary validates nested Bool"

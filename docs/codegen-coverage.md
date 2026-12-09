@@ -223,7 +223,10 @@ cons case, through both the typed wrapper and direct-representation entry
 point. Structural elements are covered when the enclosing checked definition
 has a concrete Eponym element type: `structuralListMapViaHelper` specializes
 those helpers for `List[Option[Sig(Nat, Bool)]]`, with nested Nat/Bool checks
-at both runtime boundaries. For a generic `A: Univ`, declare
+at both runtime boundaries. The generic `genericListMapViaHelper[A]` is also
+instantiated with `Option[Sig(Nat, Bool)]` through both its typed wrapper and
+direct-representation entry point; malformed nested Nat and Bool payloads are
+rejected at those boundaries. For a generic `A: Univ`, declare
 `runtimeTypeWitness(EponymType, NimType)` to select a closed structural type
 and host carrier explicitly; the existing recursive codec and scalar-domain
 checks then apply at typed and direct-representation entry points. No mapping
