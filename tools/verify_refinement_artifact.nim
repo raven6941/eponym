@@ -45,11 +45,42 @@ proc rejectAdapterDeclarations(node: JsonNode, path: string) =
   else:
     discard
 
+proc rejectUnknownFields(node: JsonNode, path: string,
+    allowed: openArray[string]) =
+  if node.kind != JObject: return
+  for key in node.keys:
+    if key notin allowed:
+      raise newException(ValueError,
+        "unknown field in strict trust policy: " & path & "." & key)
+
 proc requiredObject(node: JsonNode, key, where: string): JsonNode =
   if node.isNil or node.kind != JObject or key notin node or
       node[key].kind != JObject:
     raise newException(ValueError, where & ": missing object " & key)
   node[key]
+
+proc validateTrustPolicyFields(policy: JsonNode) =
+  ## The verifier consumes a closed policy schema. In particular, a
+  ## caller-pinned policy cannot attach trust claims that this verifier would
+  ## otherwise silently ignore.
+  rejectUnknownFields(policy, "policy", ["schema", "profile", "artifact",
+    "spec", "checker", "projection", "claim", "sourceHashes",
+    "allowedAssumptions"])
+  rejectUnknownFields(requiredObject(policy, "artifact", "policy"),
+    "policy.artifact", ["path", "sha256"])
+  rejectUnknownFields(requiredObject(policy, "spec", "policy"),
+    "policy.spec", ["file", "proc", "sha256"])
+  rejectUnknownFields(requiredObject(policy, "checker", "policy"),
+    "policy.checker", ["implementation", "verifierSha256", "emitterSha256",
+      "elabSha256", "codegenSha256", "kernelSha256", "nimVersion"])
+  rejectUnknownFields(requiredObject(policy, "projection", "policy"),
+    "policy.projection", ["file", "term", "proof"])
+  let claim = requiredObject(policy, "claim", "policy")
+  rejectUnknownFields(claim, "policy.claim", ["type", "from", "via", "to",
+    "projectionWitness"])
+  rejectUnknownFields(requiredObject(claim, "projectionWitness",
+    "policy claim"), "policy.claim.projectionWitness",
+    ["file", "proc", "args", "direction"])
 
 proc requireString(node: JsonNode, key, where: string): string =
   result = stringField(node, key)
@@ -494,6 +525,7 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     rejectAdapterDeclarations(policy, "policy")
     if stringField(policy, "schema") != "eponym.trust-policy/v1":
       return fail("unsupported trust policy schema")
+    validateTrustPolicyFields(policy)
     let profile = stringField(policy, "profile")
     if profile notin ["reversal-v1", "reversal-v1.2-generalize", "fold-fusion-v1"]:
       return fail("unsupported strict verifier profile")
