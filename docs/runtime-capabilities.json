@@ -13,7 +13,7 @@
       "genericImportBehavior": "Mapped atoms can occur in checked generic definitions when the selected host mapping is available at instantiation; imported mapping identity is explicit.",
       "trustDependencies": ["runtimeType mapping selection", "host implementation of bound postulates"],
       "selectedBackend": "Direct representation under requireCompiled when the complete checked closure is supported; otherwise only the documented non-strict backend may be selected.",
-      "evidence": ["tests/test_codegen_phase2.nim", "tests/test_runtime_direct_scalar_boundary.nim", "tests/test_runtime_scalar_boundary_group.nim"],
+      "evidence": ["tests/test_codegen_phase2.nim", "tests/test_runtime_direct_scalar_boundary.nim", "tests/test_runtime_scalar_boundary_group.nim", "tests/test_runtime_plan_identity.nim"],
       "knownGaps": ["Float and opaque custom codecs have host semantics outside the kernel", "not every primitive term or operation has direct codegen"]
     },
     {

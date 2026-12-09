@@ -145,6 +145,10 @@ representation/boundary plan and recursive adapters; R3–R5 migrate container
 operations, generic calls/imports, indexed families, and remaining runtime
 terms by shared rule; R6 adds generated closure evidence and cost measurements.
 The exact R0–R6 acceptance bars are in [issue #802](https://github.com/raven6941/eponym/issues/802).
+R1 is in progress as #805. Its first slice retains exact checked-type identity
+on each `ReprType`, including recursive children, so equal Nim layouts such as
+`Int`, `Nat`, and integer-mapped `Bool` remain distinct. This does not yet
+provide the complete shared boundary/operation plan required by R1 acceptance.
 Do not remove current admission checks before the corresponding recursive
 validation and operation support exists. Unit values are a separate runtime
 capability, not an erased proof or an automatic `compileTimeOnly` case.

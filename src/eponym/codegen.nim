@@ -96,8 +96,11 @@ type
 
   ReprType* = object
     ## The host representation of one signature position (a non-q0
-    ## binder domain or the result type).
+    ## binder domain or the result type). `checkedType` retains the exact
+    ## checked Eponym type alongside its host layout: two types can share a
+    ## Nim carrier while requiring different boundary obligations.
     kind*: ReprKind
+    checkedType*: Term
     isVector*: bool  # for repSeq: from runtimeVector (length-indexed)
     index*: Term  # for repSeq+isVector: the length index term
     arrayLen*: int  # for repArray: the literal length, or -1 when symbolic
@@ -1799,7 +1802,7 @@ proc appendRuntimeScalarChecks(ctx: CodegenCtx, eponymType: Term,
   else:
     discard
 
-proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
+proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[]): ReprType =
   ## The host representation of a binder domain or result type: an atomic
   ## `tR` in the int fragment, a fully-applied `Vec`/`List`/`Option`
@@ -1987,6 +1990,14 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
     raise newException(CgUnsupported,
       "family outside the representation fragment")
   raise newException(CgUnsupported, "type outside the representation fragment")
+
+proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
+                typeVars: seq[NimNode] = @[]): ReprType =
+  ## Pair the selected host layout with the checked Eponym type that
+  ## justified it. Recursive calls made while building the layout use this
+  ## wrapper too, so each child plan retains its own checked type identity.
+  result = ctx.reprTypeLayoutOf(t, allowArray, typeVars)
+  result.checkedType = t
 
 proc nimReprType*(rt: ReprType): NimNode =
   ## The Nim type AST for one representation-typed signature position.
@@ -2318,8 +2329,10 @@ proc demoteNonStaticArrays(rt: var ReprType, binderPos: int,
       # runtime length check, whatever the other binders do.
       if binder < 0 or binder >= staticPositions.len or
           not staticPositions[binder]:
+        let checkedType = rt.checkedType
         rt = ReprType(kind: repSeq, isVector: true,
-                      index: rt.arrayLenTerm, elem: rt.elem)
+                      index: rt.arrayLenTerm, elem: rt.elem,
+                      checkedType: checkedType)
   of repSigma:
     for f in rt.sigmaFields.mitems:
       demoteNonStaticArrays(f, binderPos, staticPositions)

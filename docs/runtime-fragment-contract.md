@@ -54,6 +54,23 @@ These are contracts to make compositional, not a statement that every current
 backend path already satisfies the laws. `runtime-capabilities.json` records
 the implemented fragment and its evidence separately from gaps.
 
+## Representation identity (R1, in progress)
+
+The initial R1 implementation keeps the checked Eponym `Term` on each
+`ReprType`, including recursively constructed child representations. This
+preserves distinctions such as `Int`, `Nat`, and `Bool` even when a selected
+Nim mapping gives them the same `int` layout. `sameReprType` continues to mean
+host-layout compatibility; it must not be used as a claim that the checked
+types are identical.
+
+This is the first slice of the authoritative runtime plan, not the completed
+plan. The shared object does not yet combine nominal origin, public and
+internal carriers, evaluated index environments, boundary obligations,
+conversions, operation capabilities, trust dependencies, and diagnostics.
+Those remain explicit R1 acceptance work before downstream admission checks
+can be consolidated or relaxed. The scalar and recursive List identity
+regression is recorded in the manifest.
+
 ## Current boundary and exclusions
 
 - `runtimeType`, `runtimeTypeWitness`, `runtimeCodec`, and postulate bindings
