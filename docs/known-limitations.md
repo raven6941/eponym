@@ -826,8 +826,10 @@ A `runtimeCodec` mapping for an unindexed Eponym type can also supply the
 runtime type witness and encoder/decoder for a generic type parameter. This
 lets generic wrappers and callbacks process mapped values inside containers,
 such as `Vec[Tree, n]` represented as `seq[seq[int]]`. Automatic witness
-inference requires one unambiguous mapping for the Nim type; a raw host value
-without a generated codec still has no Eponym type witness.
+inference requires one unambiguous registered mapping for the Nim type; it
+does not derive an Eponym type recursively from an arbitrary Nim tuple,
+Option, or other structural carrier. A raw host value without a generated
+codec still has no Eponym type witness.
 
 For a closed structural type with an ambiguous Nim carrier, declare
 `runtimeTypeWitness(EponymType, NimType)` to choose the correspondence
@@ -1079,9 +1081,10 @@ this also composes with a concrete `List[Option[Sig(Nat, Bool)]]` signature
 while preserving nested Nat/Bool boundary checks. It does not extend direct
 codegen to arbitrary generic helper composition or unsupported dependent function
 representations. A Nim generic type parameter instantiated with a structural
-type does not yet derive the corresponding Eponym type witness and recursive
-codec; it can therefore be treated as an opaque host value instead of a
-checked structural value (#790);
+type needs a matching registered mapping or explicit `runtimeTypeWitness`;
+without one, it can still be treated as an opaque host value instead of a
+checked structural value. Automatic derivation from arbitrary Nim structure
+remains unsupported;
 an eliminator result applied to further arguments (over-application) applies
 the extra arguments to the eliminator's result. A definition whose value is a
 Pi-typed term that is not a lambda spine can now use Phase 2 when the returned

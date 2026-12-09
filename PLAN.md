@@ -117,12 +117,16 @@ for ordinary typed wrappers and exported direct-representation procedures
 landed in PR #739, closing #738. PR #759 closed #757 with scalar-domain
 validation inside non-indexed Sigma boundaries. PR #788 adds inline
 specialization of simple checked generic helpers inside generic List folds.
-Issue #789 is extending that helper path to concrete structural List element
-types; #790 tracks recursive Eponym type witnesses for structural Nim types
-passed through a generic `Univ` parameter, where opaque fallback can currently
-hide nested boundary checks. #581 remains open: unmapped families, structural
-generic witnesses, and broader dependent motive shapes are still outside the
-supported runtime fragment.
+PR #791 closes #789 with structural List helper composition coverage. PR #792
+closes #790 with explicit `runtimeTypeWitness(EponymType, NimType)` mappings
+for supported closed structural carriers behind generic `Univ` parameters;
+typed and direct entry points validate nested Nat/Bool values. This does not
+automatically derive a checked Eponym type from every Nim structural type, and
+unmatched generic host values remain opaque. #581 remains open: unmapped
+families, arbitrary structural inference, and broader dependent motive shapes
+are still outside the supported runtime fragment. The next step is a fresh
+public-boundary composition audit to identify and rank remaining high-value
+gaps.
 
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator
