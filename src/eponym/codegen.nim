@@ -1640,8 +1640,9 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
   ## values, nested Vecs ending in those leaves, non-dependent two-field
   ## Sigma pairs over scalar/opaque fields, or an already-supported Option
   ## representation inside Vec/List. Vec and List additionally accept
-  ## already-supported non-dependent callable closures as elements. Nested
-  ## vector lengths are checked at callable boundaries.
+  ## already-supported non-dependent callable closures as elements, and
+  ## Option accepts one optional callable payload. Nested vector lengths are
+  ## checked at callable boundaries.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
@@ -1667,7 +1668,7 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
     (recursiveListElements or recursiveVecElements) and
     result.kind == repOption
   let callableElements =
-    (recursiveListElements or recursiveVecElements) and
+    (recursiveListElements or recursiveVecElements or optionalElements) and
     result.kind == repFunc
   if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
       not composedSigma and
@@ -3606,10 +3607,8 @@ proc checkElimCases(r: CgRef, elimName: string, arities: openArray[int],
     remaining.del(i)
 
 proc checkSeqElemArg(ctx: CodegenCtx, appArgs: seq[Term], elimName: string): ReprType =
-  ## The eliminator's family parameter is a scalar repr element, nested Vec,
-  ## supported non-dependent Sigma pair, or an already-supported Option
-  ## representation in a Vec/List. Other composite elements remain outside
-  ## this slice.
+  ## The eliminator's family parameter is a supported scalar, collection,
+  ## non-dependent Sigma pair, or nondependent callable representation.
   if appArgs.len == 0:
     raise newException(CgUnsupported, "eliminator '" & elimName &
       "' has no element type")
@@ -4312,10 +4311,11 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
 
 proc cgReprOptionElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                       env: seq[NimNode]): NimNode =
-  ## `optionElim A motive noneC someC o` over the `Option[int]`
+  ## `optionElim A motive noneC someC o` over `Option[element]`
   ## representation: `if o.isSome: someC(o.get) else: noneC`. The some
   ## case must be a syntactic single lambda `lam (v). body` with an
-  ## int-representable domain. `noneC` is evaluated before the test,
+  ## already-supported element representation, including a nondependent
+  ## closure. `noneC` is evaluated before the test,
   ## matching the interpreter's strict argument evaluation (a diverging
   ## none-branch diverges the eliminator on both sides); the motive is
   ## skipped, as for `boolElim`.
@@ -4330,7 +4330,7 @@ proc cgReprOptionElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       not sameReprType(ctx.reprTypeOf(someLam.dom,
         typeVars = ctx.reprTypeVars), elemRt):
     raise newException(CgUnsupported,
-      "optionElim value domain outside the scalar representation fragment")
+      "optionElim value domain outside the supported representation fragment")
   let noneCode = cgRepr(ctx, appArgs[2], env)
   let oCode = cgRepr(ctx, appArgs[4], env)
   let noneSym = genSym(nskLet, "cgOptNone")
@@ -5969,7 +5969,19 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       if appArgs.len != 2:
         raise newException(CgUnsupported,
           "some applied to " & $appArgs.len & " args, needs 2")
-      newCall(ident"some", cgRepr(ctx, appArgs[1], env))
+      let elementRt = ctx.collectionElemRepr(appArgs[0], m.eponymName,
+        ctx.reprTypeVarsAtEnv(env))
+      if appArgs[1].kind == tLam and elementRt.kind == repFunc:
+        let closureSym = genSym(nskLet, "cgOptionClosure")
+        var stmts = newStmtList()
+        stmts.add(newTree(nnkLetSection,
+          newIdentDefs(closureSym, nimReprType(elementRt),
+            cgReprClosure(ctx, appArgs[1], env, elementRt,
+              forceClosure = true))))
+        stmts.add(newCall(ident"some", closureSym))
+        newTree(nnkBlockExpr, newEmptyNode(), stmts)
+      else:
+        newCall(ident"some", cgRepr(ctx, appArgs[1], env))
     else:
       raise newException(CgUnsupported, "constructor '" & r.name &
         "' of '" & m.eponymName & "' outside the representation fragment")

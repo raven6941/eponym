@@ -253,6 +253,10 @@ time.
   supported. The checked body and generated representation are validated at
   compile time; after crossing into Nim, closure calls are ordinary host calls
   and are not individually checked or effect-tracked by Eponym.
+- **Callable collection values.** Nondependent Pi closures may cross typed and
+  direct boundaries as `List`, `Vec`, or `Option` elements. The wrapper checks
+  the container representation and any represented indices; it does not
+  verify Nim callback bodies, purity, or effects.
 - **Runtime Nat range.** The interpreter and Phase 1 keep Nat as `zero`/`suc`
   `Value`s, so they can construct a value above `high(int)` while memory
   permits. Converting such a value to Nim with `valueToNat` raises

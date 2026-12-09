@@ -68,7 +68,7 @@ the [known limitations](docs/known-limitations.md) page: primitive `Int`,
 `Nat`, and `Bool`, explicitly mapped opaque types, supported `Sig` pairs and
 records, `Vec`/`List`/`Option`, and compiled closure forms, including returned
 Pi-valued functions when their flattened representation is supported and
-callable values inside supported `List` elements. The
+callable values inside supported `List`, `Vec`, and `Option` elements. The
 session runtime demo connects checked roles to Nim adapters, and
 `paxos_session.nim` runs its checked proposer and acceptor through bound TCP
 adapters. The QTT borrow
@@ -130,7 +130,8 @@ eponymBlock:
   `tests/test_checked_nested_vec_matvec.nim`. Already-supported nondependent
   Pi closures can also be stored and called as `List` or `Vec` elements; see
   `tests/test_list_callable_composition.nim` and
-  `tests/test_vec_callable_composition.nim`. `runtimeIndexedNat(F)` also
+  `tests/test_vec_callable_composition.nim` and
+  `tests/test_option_callable_composition.nim`. `runtimeIndexedNat(F)` also
   supports a narrow `F : Nat -> Univ` family with `at(n): F[n]` or
   `atVec(n, xs: Vec Float n): F[n]`, plus `base(): F[zero]`, retaining and
   checking its constructor tag and index. The Vec payload form requires
