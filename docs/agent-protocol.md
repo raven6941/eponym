@@ -41,6 +41,8 @@ The transition request validates that `params` and `action.arguments` are
 objects, that `action.id` is a string, and that `textDocument.uri`, `stateId`,
 and `goalId` are strings. Malformed envelopes return the structured
 `action-arguments` diagnostic before proof-state lookup.
+`queryShedStateActions` similarly validates its params object and the URI,
+state ID, and goal ID string fields before resolving the state.
 
 The existing adapters `eponym/shedStateLayout`, `eponym/refineShed`,
 `eponym/introShed`, `eponym/availableShedActions`, and related shed methods

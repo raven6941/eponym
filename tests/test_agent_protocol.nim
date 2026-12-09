@@ -107,8 +107,29 @@ let badActionArguments = handleMessage(server, %*{"jsonrpc":"2.0","id":13,
     "action":{"id":"intro", "arguments":[]}}})
 check(codeOf(badActionArguments) == "action-arguments",
       "non-object transition arguments use action-arguments")
+
+# The read-only action-discovery method validates the same routing envelope.
+let badQueryParams = handleMessage(server, %*{"jsonrpc":"2.0","id":14,
+  "method":"eponym/queryShedStateActions","params":[]})
+check(codeOf(badQueryParams) == "action-arguments",
+      "non-object query params use action-arguments")
+let badQueryUri = handleMessage(server, %*{"jsonrpc":"2.0","id":15,
+  "method":"eponym/queryShedStateActions","params":{
+    "textDocument":{"uri":42}, "stateId":"missing", "goalId":"missing"}})
+check(codeOf(badQueryUri) == "action-arguments",
+      "non-string query URI uses action-arguments")
+let badQueryState = handleMessage(server, %*{"jsonrpc":"2.0","id":16,
+  "method":"eponym/queryShedStateActions","params":{
+    "textDocument":{"uri":uri}, "stateId":42, "goalId":"missing"}})
+check(codeOf(badQueryState) == "action-arguments",
+      "non-string query state ID uses action-arguments")
+let badQueryGoal = handleMessage(server, %*{"jsonrpc":"2.0","id":17,
+  "method":"eponym/queryShedStateActions","params":{
+    "textDocument":{"uri":uri}, "stateId":"missing", "goalId":42}})
+check(codeOf(badQueryGoal) == "action-arguments",
+      "non-string query goal ID uses action-arguments")
 check(not server.stateNodeCache.contains(NodeId("missing")),
-      "malformed transition envelopes do not touch the proof-state cache")
+      "malformed query/transition envelopes do not touch the proof-state cache")
 
 # Unknown method keeps its existing contract.
 let noMethod = handleMessage(server, %*{"jsonrpc":"2.0","id":6,
