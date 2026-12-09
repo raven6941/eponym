@@ -43,6 +43,11 @@ and `goalId` are strings. Malformed envelopes return the structured
 `action-arguments` diagnostic before proof-state lookup.
 `queryShedStateActions` similarly validates its params object and the URI,
 state ID, and goal ID string fields before resolving the state.
+`commit` validates its params object, URI/state ID strings, and optional node
+array before restoring a state. `replayShedTransitions` validates its params
+object, URI/state ID strings, required steps array, and optional node array
+before replaying; malformed routing data returns `action-arguments` before
+document or proof-state lookup.
 
 The existing adapters `eponym/shedStateLayout`, `eponym/refineShed`,
 `eponym/introShed`, `eponym/availableShedActions`, and related shed methods

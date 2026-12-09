@@ -3844,7 +3844,10 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     return %*{"jsonrpc": "2.0", "id": id, "result": state.result}
   of "eponym/commit":
     let id = msg["id"]
-    let params = msg["params"]
+    let params = if "params" in msg: msg["params"] else: newJNull()
+    if params.kind != JObject:
+      return agentError(id, -32602, "commit params must be an object",
+        "action-arguments")
     for key in ["textDocument", "stateId"]:
       if key notin params:
         return agentError(id, -32602, "commit needs textDocument.uri and stateId",
@@ -3855,6 +3858,9 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
        params["stateId"].kind != JString:
       return agentError(id, -32602,
         "commit textDocument.uri and stateId must be strings", "action-arguments")
+    if "nodes" in params and params["nodes"].kind != JArray:
+      return agentError(id, -32602, "commit nodes must be an array",
+        "action-arguments")
     let nodes = if "nodes" in params: params else: newJObject()
     let r = commitShedState(server, params["textDocument"]["uri"].getStr(),
       params["stateId"].getStr(), nodes)
@@ -4015,7 +4021,10 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
   of "eponym/replayShedTransitions":
     let id = msg["id"]
-    let params = msg["params"]
+    let params = if "params" in msg: msg["params"] else: newJNull()
+    if params.kind != JObject:
+      return agentError(id, -32602,
+        "replayShedTransitions params must be an object", "action-arguments")
     for key in ["textDocument", "stateId", "steps"]:
       if key notin params:
         return agentError(id, -32602,
@@ -4028,6 +4037,12 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
       return agentError(id, -32602,
         "replayShedTransitions textDocument.uri and stateId must be strings",
         "action-arguments")
+    if params["steps"].kind != JArray:
+      return agentError(id, -32602,
+        "replayShedTransitions steps must be an array", "action-arguments")
+    if "nodes" in params and params["nodes"].kind != JArray:
+      return agentError(id, -32602,
+        "replayShedTransitions nodes must be an array", "action-arguments")
     let nodes = if "nodes" in params: params else: newJObject()
     let r = replayShedTransitions(server,
       params["textDocument"]["uri"].getStr(), params["stateId"].getStr(),
