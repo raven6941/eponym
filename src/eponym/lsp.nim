@@ -151,6 +151,8 @@ proc agentError(id: JsonNode, rpcCode: int, message, code: string,
 
 proc agentFailureCode(why: string): string =
   let lower = why.toLowerAscii()
+  if "replay-state-mismatch" in lower:
+    return "replay-state-mismatch"
   if "no checked rewrite occurrence" in lower:
     return "rewrite-no-match"
   if "rewrite is ambiguous" in lower:
@@ -3453,6 +3455,91 @@ proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
     "validation": {"accepted": true, "status": status,
                    "yellowCount": yellowCount}, "subSheds": subSheds})
 
+proc replayShedTransitions(server: var LspServer, uri, initialStateId: string,
+                           steps, nodeParams: JsonNode):
+    tuple[ok: bool, why: string, result: JsonNode] =
+  ## Re-run a client-recorded sequence of ordinary state actions against an
+  ## initial content-addressed proof state. Use a private server copy so a
+  ## rejected transcript cannot alter the caller's cache or open document.
+  if uri notin server.documents:
+    return (false, "unknown document; open it before replaying transitions", nil)
+  if not fileExists(uriToPath(uri)):
+    return (false, "document file does not exist", nil)
+  if steps.kind != JArray:
+    return (false, "replay transitions needs a steps array", nil)
+
+  var trial = server
+  let initialRoot = NodeId(initialStateId)
+  let imported = handleStateNodes(trial, nodeParams, initialRoot)
+  if not imported.ok: return (false, imported.why, nil)
+  if imported.missing.len > 0:
+    var missing = newJArray()
+    for id in imported.missing: missing.add(%idText(id))
+    return (true, "", %*{"needsNodes": missing, "stateId": initialStateId})
+
+  var state: ShedProofState
+  try: state = restoreShedProofState(trial.stateNodeCache, initialRoot)
+  except CatchableError as e:
+    return (false, "invalid proof state: " & e.msg, nil)
+  if trial.documents[uri] != state.document or
+     readFile(uriToPath(uri)) != state.document:
+    return (false,
+      "initial state document does not match the synchronized document",
+      nil)
+  let validity = validateStateForQuery(uri, state)
+  if not validity.ok: return (false, validity.why, nil)
+
+  var currentStateId = initialStateId
+  var replayed = newJArray()
+  for index in 0 ..< steps.len:
+    let step = steps[index]
+    if step.kind != JObject or "goal" notin step or
+       step["goal"].kind != JString or step["goal"].getStr().len == 0 or
+       "action" notin step or step["action"].kind != JObject or
+       "id" notin step["action"] or step["action"]["id"].kind != JString or
+       "arguments" notin step["action"] or
+       step["action"]["arguments"].kind != JObject:
+      return (false, "replay step " & $index &
+        " needs goal and action {id, arguments}", nil)
+    let goalName = step["goal"].getStr()
+    var goalId = ""
+    for name, id in state.goalIds:
+      if name == goalName:
+        goalId = id
+        break
+    if goalId.len == 0:
+      return (false, "unknown goal name in replay step " & $index &
+        ": " & goalName, nil)
+    let arguments = step["action"]["arguments"]
+    let actionId = step["action"]["id"].getStr()
+    let actionResult = evaluateStateAction(trial, uri, currentStateId,
+      goalId, actionId, arguments, newJObject())
+    if not actionResult.ok:
+      return (false, "replay step " & $index & " failed: " &
+        actionResult.why, nil)
+    if "needsNodes" in actionResult.result:
+      return (true, "", actionResult.result)
+    let successor = actionResult.result["successorStateId"].getStr()
+    if "expectedSuccessorStateId" in step:
+      if step["expectedSuccessorStateId"].kind != JString:
+        return (false, "replay expectedSuccessorStateId must be a string", nil)
+      if step["expectedSuccessorStateId"].getStr() != successor:
+        return (false, "replay-state-mismatch at step " & $index &
+          ": expected " & step["expectedSuccessorStateId"].getStr() &
+          " but computed " & successor, nil)
+    replayed.add(%*{"goal": goalName, "action": step["action"],
+      "result": actionResult.result})
+    currentStateId = successor
+    trial.documents[uri] = actionResult.result["documentText"].getStr()
+    try: state = restoreShedProofState(trial.stateNodeCache, NodeId(successor))
+    except CatchableError as e:
+      return (false, "invalid replay successor state: " & e.msg, nil)
+
+  (true, "", %*{"initialStateId": initialStateId,
+    "stateId": currentStateId, "steps": replayed,
+    "sourceText": state.document,
+    "status": "transitions-replayed-and-checked"})
+
 proc applyLemmaShed(server: var LspServer, uri, stateId, goalId: string,
                     lemma: JsonNode, nodeParams: JsonNode):
     tuple[ok: bool, why: string, result: JsonNode] =
@@ -3842,6 +3929,28 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
       return agentError(id, -32602, "replay needs artifact", "action-arguments")
     let baseDir = if "baseDir" in params: params["baseDir"].getStr() else: getCurrentDir()
     let r = agentReplay(params["artifact"], baseDir)
+    if not r.ok:
+      return agentError(id, -32602, r.why, agentFailureCode(r.why))
+    return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
+  of "eponym/replayShedTransitions":
+    let id = msg["id"]
+    let params = msg["params"]
+    for key in ["textDocument", "stateId", "steps"]:
+      if key notin params:
+        return agentError(id, -32602,
+          "replayShedTransitions needs textDocument, stateId, and steps",
+          "action-arguments")
+    if params["textDocument"].kind != JObject or
+       "uri" notin params["textDocument"] or
+       params["textDocument"]["uri"].kind != JString or
+       params["stateId"].kind != JString:
+      return agentError(id, -32602,
+        "replayShedTransitions textDocument.uri and stateId must be strings",
+        "action-arguments")
+    let nodes = if "nodes" in params: params else: newJObject()
+    let r = replayShedTransitions(server,
+      params["textDocument"]["uri"].getStr(), params["stateId"].getStr(),
+      params["steps"], nodes)
     if not r.ok:
       return agentError(id, -32602, r.why, agentFailureCode(r.why))
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}

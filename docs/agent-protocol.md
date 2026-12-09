@@ -156,8 +156,23 @@ steps. A successful result reports `status: "sources-checked-unverified"`,
 `sourceFilesChecked: true`, and `projectionVerified: false`; each file entry
 uses `sourceFileChecked: true`. It intentionally does not return an ambiguous
 `checked: true`. Consumers must not treat this response as proof acceptance.
-Replay currently accepts the artifact form; replay from a state ID and
-transition list remains future work.
+The `eponym/replay` method accepts the artifact form. State-transition
+transcripts are handled by the separate `eponym/replayShedTransitions`
+method below.
+
+`eponym/replayShedTransitions` re-executes a transcript of ordinary
+`transitionShedState` actions against a supplied initial `stateId` and its
+optional Merkle `nodes`. Each step names a goal by its stable shed name and
+contains the original `{id,arguments}` action. The consumer should also pin
+`expectedSuccessorStateId` for each step; a mismatch returns the structured
+`replay-state-mismatch` error. The initial state must match the synchronized
+document and current `.nim` file. The server runs the transcript on a private
+session copy, checking every action through the usual state-action path, and
+returns the per-step results, final state ID, and resulting source. It does
+not mutate the live server document or accepted-root record, including when a
+step fails. This endpoint replays `transitionShedState` action descriptors;
+direct `applyLemmaShed` / `rewriteShed` requests and refinement artifact
+projection claims use their existing separate paths.
 
 `RefinementStep` nodes are content-addressed in the shed-state DAG in the same
 way as shed transitions (see `docs/refinement-artifact.md`).
