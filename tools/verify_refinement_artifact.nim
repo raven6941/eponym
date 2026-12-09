@@ -19,6 +19,104 @@ type
   StrictArtifactShape = tuple[rootTerm, middleTerm, finalTerm, valueType: string,
     telescope: seq[tuple[name, ty: string]], stepIds: seq[string]]
 
+  JsonDuplicateScanner = object
+    bytes: string
+    pos: int
+    document: string
+
+proc skipJsonWhitespace(scanner: var JsonDuplicateScanner) =
+  while scanner.pos < scanner.bytes.len and scanner.bytes[scanner.pos] in {' ', '\t', '\r', '\n'}:
+    inc scanner.pos
+
+proc scanJsonString(scanner: var JsonDuplicateScanner): string =
+  let start = scanner.pos
+  if scanner.pos >= scanner.bytes.len or scanner.bytes[scanner.pos] != '"':
+    raise newException(ValueError, "malformed JSON string in " & scanner.document)
+  inc scanner.pos
+  while scanner.pos < scanner.bytes.len:
+    let current = scanner.bytes[scanner.pos]
+    if current == '"':
+      let raw = scanner.bytes[start .. scanner.pos]
+      inc scanner.pos
+      return parseJson(raw).getStr()
+    if current == '\\':
+      inc scanner.pos
+      if scanner.pos >= scanner.bytes.len:
+        raise newException(ValueError, "malformed JSON string in " & scanner.document)
+      if scanner.bytes[scanner.pos] == 'u':
+        if scanner.pos + 4 >= scanner.bytes.len:
+          raise newException(ValueError, "malformed JSON string in " & scanner.document)
+        scanner.pos += 4
+    inc scanner.pos
+  raise newException(ValueError, "malformed JSON string in " & scanner.document)
+
+proc scanJsonValue(scanner: var JsonDuplicateScanner)
+
+proc scanJsonObject(scanner: var JsonDuplicateScanner) =
+  inc scanner.pos # '{'
+  var keys = initHashSet[string]()
+  scanner.skipJsonWhitespace()
+  if scanner.pos < scanner.bytes.len and scanner.bytes[scanner.pos] == '}':
+    inc scanner.pos
+    return
+  while true:
+    scanner.skipJsonWhitespace()
+    let key = scanner.scanJsonString()
+    if key in keys:
+      raise newException(ValueError, "duplicate key in strict " & scanner.document & ": " & key)
+    keys.incl(key)
+    scanner.skipJsonWhitespace()
+    if scanner.pos >= scanner.bytes.len or scanner.bytes[scanner.pos] != ':':
+      raise newException(ValueError, "malformed JSON object in " & scanner.document)
+    inc scanner.pos
+    scanner.scanJsonValue()
+    scanner.skipJsonWhitespace()
+    if scanner.pos >= scanner.bytes.len:
+      raise newException(ValueError, "malformed JSON object in " & scanner.document)
+    if scanner.bytes[scanner.pos] == '}':
+      inc scanner.pos
+      return
+    if scanner.bytes[scanner.pos] != ',':
+      raise newException(ValueError, "malformed JSON object in " & scanner.document)
+    inc scanner.pos
+
+proc scanJsonArray(scanner: var JsonDuplicateScanner) =
+  inc scanner.pos # '['
+  scanner.skipJsonWhitespace()
+  if scanner.pos < scanner.bytes.len and scanner.bytes[scanner.pos] == ']':
+    inc scanner.pos
+    return
+  while true:
+    scanner.scanJsonValue()
+    scanner.skipJsonWhitespace()
+    if scanner.pos >= scanner.bytes.len:
+      raise newException(ValueError, "malformed JSON array in " & scanner.document)
+    if scanner.bytes[scanner.pos] == ']':
+      inc scanner.pos
+      return
+    if scanner.bytes[scanner.pos] != ',':
+      raise newException(ValueError, "malformed JSON array in " & scanner.document)
+    inc scanner.pos
+
+proc scanJsonValue(scanner: var JsonDuplicateScanner) =
+  scanner.skipJsonWhitespace()
+  if scanner.pos >= scanner.bytes.len:
+    raise newException(ValueError, "malformed JSON in " & scanner.document)
+  case scanner.bytes[scanner.pos]
+  of '{': scanner.scanJsonObject()
+  of '[': scanner.scanJsonArray()
+  of '"': discard scanner.scanJsonString()
+  else:
+    while scanner.pos < scanner.bytes.len and scanner.bytes[scanner.pos] notin {',', ']', '}'}:
+      inc scanner.pos
+
+proc rejectDuplicateJsonKeys(bytes, document: string) =
+  var scanner = JsonDuplicateScanner(bytes: bytes, document: document)
+  scanner.scanJsonValue()
+  scanner.skipJsonWhitespace()
+  if scanner.pos != bytes.len:
+    raise newException(ValueError, "malformed JSON in " & document)
+
 proc fail(message: string): VerifyResult =
   VerifyResult(ok: false, message: message, report: nil)
 
@@ -592,6 +690,8 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     let policyPath = resolveInside(root, policyRelPath)
     let artifactBytes = readFile(artifactPath)
     let policyBytes = readFile(policyPath)
+    rejectDuplicateJsonKeys(artifactBytes, "refinement artifact")
+    rejectDuplicateJsonKeys(policyBytes, "trust policy")
     if expectedPolicyHash.len != 64 or expectedPolicyHash.toLowerAscii() != expectedPolicyHash:
       return fail("caller-supplied policy digest must be 64 lowercase SHA-256 hex characters")
     if sha256Hex(policyBytes) != expectedPolicyHash:
