@@ -3455,6 +3455,15 @@ proc evaluateStateAction(server: var LspServer, uri, stateId, goalId,
     "validation": {"accepted": true, "status": status,
                    "yellowCount": yellowCount}, "subSheds": subSheds})
 
+proc applyLemmaShed(server: var LspServer, uri, stateId, goalId: string,
+                    lemma: JsonNode, nodeParams: JsonNode):
+    tuple[ok: bool, why: string, result: JsonNode]
+proc rewriteShed(server: var LspServer, uri, stateId, goalId: string,
+                 lemma: JsonNode, arguments: seq[string],
+                 occurrence: JsonNode, direction: string,
+                 nodeParams: JsonNode):
+    tuple[ok: bool, why: string, result: JsonNode]
+
 proc replayShedTransitions(server: var LspServer, uri, initialStateId: string,
                            steps, nodeParams: JsonNode):
     tuple[ok: bool, why: string, result: JsonNode] =
@@ -3512,8 +3521,41 @@ proc replayShedTransitions(server: var LspServer, uri, initialStateId: string,
         ": " & goalName, nil)
     let arguments = step["action"]["arguments"]
     let actionId = step["action"]["id"].getStr()
-    let actionResult = evaluateStateAction(trial, uri, currentStateId,
-      goalId, actionId, arguments, newJObject())
+    var actionResult: tuple[ok: bool, why: string, result: JsonNode]
+    case actionId
+    of "applyLemmaShed":
+      if "lemma" notin arguments:
+        return (false, "replay step " & $index &
+          " applyLemmaShed action needs lemma", nil)
+      actionResult = applyLemmaShed(trial, uri, currentStateId, goalId,
+        arguments["lemma"], newJObject())
+    of "rewriteShed":
+      if "lemma" notin arguments or arguments["lemma"].kind != JObject:
+        return (false, "replay step " & $index &
+          " rewriteShed action needs lemma", nil)
+      if "direction" in arguments and arguments["direction"].kind != JString:
+        return (false, "replay step " & $index &
+          " rewriteShed direction must be a string", nil)
+      var lemmaArguments: seq[string] = @[]
+      if "arguments" in arguments["lemma"]:
+        if arguments["lemma"]["arguments"].kind != JArray:
+          return (false, "replay step " & $index &
+            " rewriteShed lemma.arguments must be an array", nil)
+        for argument in arguments["lemma"]["arguments"]:
+          if argument.kind != JString or argument.getStr().len == 0:
+            return (false, "replay step " & $index &
+              " rewriteShed lemma arguments must be non-empty strings", nil)
+          lemmaArguments.add(argument.getStr())
+      let occurrence = if "occurrence" in arguments:
+        arguments["occurrence"] else: nil
+      let direction = if "direction" in arguments:
+        arguments["direction"].getStr() else: ""
+      actionResult = rewriteShed(trial, uri, currentStateId, goalId,
+        arguments["lemma"], lemmaArguments, occurrence, direction,
+        newJObject())
+    else:
+      actionResult = evaluateStateAction(trial, uri, currentStateId,
+        goalId, actionId, arguments, newJObject())
     if not actionResult.ok:
       return (false, "replay step " & $index & " failed: " &
         actionResult.why, nil)

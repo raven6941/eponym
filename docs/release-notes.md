@@ -83,6 +83,9 @@ describe what is in the tree.
   branchable proof states.
 - Headless agents can rewrite an open goal with a named, checked equality
   proof and select a unique direction and occurrence through the state DAG.
+- Headless transcript replay now rechecks named lemma applications and
+  equality rewrites as well as generic state actions, pinning each expected
+  successor state ID and preserving the live server state on replay.
 - Headless agents can explicitly commit a fully checked, client-adopted shed
   state. The LSP records the accepted root in memory without writing the
   source file or producing a refinement artifact.
