@@ -213,6 +213,56 @@ check(not unsupportedCheckerResult.ok and unsupportedCheckerResult.message.conta
     "unknown field in strict trust policy: policy.checker.binaryAttestation"),
   "rejects unsupported nested checker claims even with a caller-pinned digest")
 
+var artifactWithUnsupportedClaim = parseJson(readFile(scratch / ArtifactRel))
+artifactWithUnsupportedClaim["runtimeSemantics"] = %"verified"
+let unsupportedArtifactRel = "examples/refinement-reversal-unsupported-claim.json"
+let unsupportedArtifactBytes = $artifactWithUnsupportedClaim
+writeFile(scratch / unsupportedArtifactRel, unsupportedArtifactBytes)
+var unsupportedArtifactPolicy = parseJson($originalPolicy)
+unsupportedArtifactPolicy["artifact"]["path"] = %unsupportedArtifactRel
+unsupportedArtifactPolicy["artifact"]["sha256"] = %sha256Hex(unsupportedArtifactBytes)
+let unsupportedArtifactPolicyRel = "examples/trust-policies/unsupported-artifact-claim.json"
+let unsupportedArtifactDigest = writePolicy(unsupportedArtifactPolicyRel,
+  unsupportedArtifactPolicy)
+let unsupportedArtifactResult = verify(unsupportedArtifactPolicyRel,
+  unsupportedArtifactDigest, unsupportedArtifactRel)
+check(not unsupportedArtifactResult.ok and unsupportedArtifactResult.message.contains(
+    "unknown field in strict refinement artifact: artifact.runtimeSemantics"),
+  "rejects unsupported top-level artifact claims even with refreshed artifact and policy pins")
+
+var artifactWithUnsupportedProofClaim = parseJson(readFile(scratch / ArtifactRel))
+artifactWithUnsupportedProofClaim["nodes"][1]["justification"]["hostAssumption"] = %"trusted"
+let unsupportedProofArtifactRel = "examples/refinement-reversal-unsupported-proof-claim.json"
+let unsupportedProofArtifactBytes = $artifactWithUnsupportedProofClaim
+writeFile(scratch / unsupportedProofArtifactRel, unsupportedProofArtifactBytes)
+var unsupportedProofPolicy = parseJson($originalPolicy)
+unsupportedProofPolicy["artifact"]["path"] = %unsupportedProofArtifactRel
+unsupportedProofPolicy["artifact"]["sha256"] = %sha256Hex(unsupportedProofArtifactBytes)
+let unsupportedProofPolicyRel = "examples/trust-policies/unsupported-proof-claim.json"
+let unsupportedProofDigest = writePolicy(unsupportedProofPolicyRel,
+  unsupportedProofPolicy)
+let unsupportedProofResult = verify(unsupportedProofPolicyRel,
+  unsupportedProofDigest, unsupportedProofArtifactRel)
+check(not unsupportedProofResult.ok and unsupportedProofResult.message.contains(
+    "unknown field in strict refinement artifact: artifact.nodes[1].justification.hostAssumption"),
+  "rejects unsupported nested proof claims with refreshed caller pins")
+
+var artifactWithWrongProfileField = parseJson(readFile(scratch / ArtifactRel))
+artifactWithWrongProfileField["nodes"][1]["stepKind"] = %"generalize"
+let wrongProfileArtifactRel = "examples/refinement-reversal-wrong-profile-field.json"
+let wrongProfileArtifactBytes = $artifactWithWrongProfileField
+writeFile(scratch / wrongProfileArtifactRel, wrongProfileArtifactBytes)
+var wrongProfilePolicy = parseJson($originalPolicy)
+wrongProfilePolicy["artifact"]["path"] = %wrongProfileArtifactRel
+wrongProfilePolicy["artifact"]["sha256"] = %sha256Hex(wrongProfileArtifactBytes)
+let wrongProfilePolicyRel = "examples/trust-policies/wrong-profile-artifact-field.json"
+let wrongProfileDigest = writePolicy(wrongProfilePolicyRel, wrongProfilePolicy)
+let wrongProfileResult = verify(wrongProfilePolicyRel, wrongProfileDigest,
+  wrongProfileArtifactRel)
+check(not wrongProfileResult.ok and wrongProfileResult.message.contains(
+    "unknown field in strict refinement artifact: artifact.nodes[1].stepKind"),
+  "rejects fields from unsupported artifact profile variants")
+
 var badSpecIdentityPolicy = parseJson($originalPolicy)
 badSpecIdentityPolicy["spec"]["sha256"] = %repeat('0', 64)
 let badSpecIdentityDigest = writePolicy("examples/trust-policies/bad-spec-identity.json", badSpecIdentityPolicy)

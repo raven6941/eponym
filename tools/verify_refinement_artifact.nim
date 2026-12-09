@@ -82,6 +82,84 @@ proc validateTrustPolicyFields(policy: JsonNode) =
     "policy claim"), "policy.claim.projectionWitness",
     ["file", "proc", "args", "direction"])
 
+proc rejectUnknownArtifactFields(node: JsonNode, path: string,
+    allowed: openArray[string])
+
+proc validateArtifactFields(artifact: JsonNode) =
+  ## The strict profiles intentionally consume only a closed subset of the
+  ## refinement document. Metadata unknown to the verifier must not look like
+  ## an accepted constraint simply because it is covered by the artifact hash.
+  rejectUnknownArtifactFields(artifact, "artifact",
+    ["schema", "program", "spec", "nodes", "projection"])
+  let schema = stringField(artifact, "schema")
+  let spec = requiredObject(artifact, "spec", "artifact")
+  if schema == "eponym.refinement/v1.1":
+    rejectUnknownArtifactFields(spec, "artifact.spec", ["file", "proc"])
+  elif schema == "eponym.refinement/v1.2":
+    rejectUnknownArtifactFields(spec, "artifact.spec",
+      ["file", "proc", "term", "type", "telescope"])
+
+  let projection = requiredObject(artifact, "projection", "artifact")
+  rejectUnknownArtifactFields(projection, "artifact.projection",
+    ["file", "term", "proof", "note"])
+  let nodes = artifact.getOrDefault("nodes")
+  if nodes.kind != JArray:
+    raise newException(ValueError, "artifact.nodes must be an array")
+  for i in 0 ..< nodes.len:
+    let node = nodes[i]
+    let path = "artifact.nodes[" & $i & "]"
+    let nodeKind = stringField(node, "kind")
+    if nodeKind == "spec":
+      if schema == "eponym.refinement/v1.1":
+        rejectUnknownArtifactFields(node, path,
+          ["id", "kind", "status", "term", "file", "note", "from", "to"])
+      else:
+        rejectUnknownArtifactFields(node, path,
+          ["id", "kind", "status", "term", "file"])
+    elif nodeKind == "step":
+      if schema == "eponym.refinement/v1.1":
+        rejectUnknownArtifactFields(node, path, ["id", "kind", "status",
+          "parent", "from", "to", "toType", "telescope", "justification",
+          "note", "term"])
+      else:
+        rejectUnknownArtifactFields(node, path, ["id", "kind", "stepKind",
+          "parent", "status", "from", "to", "toType", "telescope",
+          "justification", "instance", "note"])
+    else:
+      raise newException(ValueError,
+        "unsupported node kind in strict refinement artifact: " & path)
+    let telescope = node.getOrDefault("telescope")
+    if not telescope.isNil:
+      if telescope.kind != JArray:
+        raise newException(ValueError, path & ".telescope must be an array")
+      for j in 0 ..< telescope.len:
+        let binder = telescope[j]
+        rejectUnknownArtifactFields(binder,
+          path & ".telescope[" & $j & "]", ["name", "type"])
+    let justification = node.getOrDefault("justification")
+    if not justification.isNil:
+      let justificationKind = stringField(justification, "kind")
+      case justificationKind
+      of "lemma":
+        rejectUnknownArtifactFields(justification, path & ".justification",
+          ["kind", "file", "proc", "args", "direction", "note"])
+      of "induction":
+        rejectUnknownArtifactFields(justification, path & ".justification",
+          ["kind", "file", "proc", "args", "direction", "eliminator",
+            "motive", "note"])
+      else:
+        raise newException(ValueError,
+          "unsupported justification kind in strict refinement artifact: " &
+          path & ".justification")
+
+proc rejectUnknownArtifactFields(node: JsonNode, path: string,
+    allowed: openArray[string]) =
+  if node.kind != JObject: return
+  for key in node.keys:
+    if key notin allowed:
+      raise newException(ValueError,
+        "unknown field in strict refinement artifact: " & path & "." & key)
+
 proc requireString(node: JsonNode, key, where: string): string =
   result = stringField(node, key)
   if result.len == 0:
@@ -523,6 +601,7 @@ proc verifyRefinementArtifact*(rootDir, artifactRelPath, policyRelPath,
     let policy = parseJson(policyBytes)
     rejectAdapterDeclarations(artifact, "artifact")
     rejectAdapterDeclarations(policy, "policy")
+    validateArtifactFields(artifact)
     if stringField(policy, "schema") != "eponym.trust-policy/v1":
       return fail("unsupported trust policy schema")
     validateTrustPolicyFields(policy)
