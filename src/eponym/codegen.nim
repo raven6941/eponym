@@ -3488,7 +3488,11 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       # then beta-reduce the remaining lambda spine in the caller's repr.
       let genericDef = ctx.inlineGenericDefs[head.refId]
       var genericTy = genericDef.tyTm
-      var genericBody = genericDef.tmTm
+      # Erase quantities while the helper is still closed. After substituting
+      # a caller's generic type variable, the body is open in that variable;
+      # `eraseQ0Arguments` evaluates binder domains in an empty environment
+      # and cannot safely process that specialized open term.
+      var genericBody = eraseQ0Arguments(genericDef.tmTm)
       var specializedArgs = appArgs
       while not genericTy.isNil and genericTy.kind == tPi and
           not genericTy.dom.isNil and
@@ -3503,11 +3507,7 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         genericBody = subst(genericBody.scope.bdy, 0, specializedArgs[0])
         specializedArgs.delete(0)
         genericTy = genericTy.scope.bdy
-      try:
-        head = eraseQ0Arguments(genericBody)
-      except ValueError as e:
-        raise newException(CgUnsupported,
-          "generic helper '" & rh.name & "' cannot be inlined: " & e.msg)
+      head = genericBody
       appArgs = specializedArgs
   # Beta-reduce immediately-applied lambdas. For ordinary binders, arguments
   # compile under the original environment; function-valued lambda arguments
@@ -3532,7 +3532,13 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       # diagnostic for a non-representable binder domain.)
       var binderRt: ReprType
       try: binderRt = ctx.reprTypeOf(head.dom,
-        typeVars = ctx.reprTypeVars)
+        # A specialized generic helper can be called inside eliminator
+        # callbacks, whose de Bruijn binders live in `env` but are not part
+        # of the enclosing definition's cached type-variable telescope.
+        # Pad those local term binders so a type variable such as A is
+        # resolved at its actual de Bruijn index.
+        typeVars = newSeq[NimNode](max(0, env.len -
+          ctx.reprTypeVars.len)) & ctx.reprTypeVars)
       except CgUnsupported:
         raise newException(CgUnsupported, "non-atomic binder domain")
       let psym = genSym(nskLet, "cgReprBeta")
@@ -6759,15 +6765,12 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
     else:
       false
   let hasGenericListInterface = signatureUsesGenericList(d.tyTm)
-  let hasHelperDefinitionCall = refs.anyIt(
-    it in ctx.refs and ctx.refs[it].kind == cgkDefn)
-  # The new relevant-Univ binder route is currently for direct generic List
-  # folds: their eliminator consumes A as type metadata and cgReprListElim
-  # handles the sequence representation. Definitions that call another
-  # checked helper stay on call-site specialization until generic helper
-  # composition is supported by the direct backend.
+  # The relevant-Univ binder route supports generic List folds. Checked
+  # helper references can use the same inline-specialization path as at
+  # ordinary compiled call sites; retain the fallback only when the body
+  # itself uses unsupported operations.
   if hasRelevantGenericType and (not hasGenericListInterface or
-      hasHelperDefinitionCall or not refs.anyIt(
+      not refs.anyIt(
         it in ctx.refs and ctx.refs[it].name == "listElim")):
     return false
   # Generic type binders passed through equality elimination need their
@@ -6781,7 +6784,8 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
   # wrapper performs the same structural signature check as other direct
   # generic procs before calling the emitted implementation.
   var reason = ""
-  not compileDefProcRepr(d, probeCtx, "", 0, reason).isNil
+  let probe = compileDefProcRepr(d, probeCtx, "", 0, reason)
+  not probe.isNil
 
 proc compilePostulateProcRepr(postulateName: string, ty: Term,
                               binding: PostulateReprBinding,
