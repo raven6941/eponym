@@ -3896,6 +3896,9 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
   of "eponym/applyLemmaShed":
     let id = msg["id"]
     let params = msg["params"]
+    if params.kind != JObject:
+      return agentError(id, -32602, "applyLemmaShed params must be an object",
+        "action-arguments")
     for key in ["textDocument", "stateId", "goalId", "lemma"]:
       if key notin params:
         return agentError(id, -32602,

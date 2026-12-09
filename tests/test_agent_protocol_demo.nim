@@ -122,6 +122,11 @@ let badUri = handleMessage(server, %*{"jsonrpc": "2.0", "id": 26,
 check("error" in badUri and
       badUri["error"]["data"]["code"].getStr() == "action-arguments",
   "applyLemmaShed rejects a non-string URI with a structured error")
+let badParams = handleMessage(server, %*{"jsonrpc": "2.0", "id": 27,
+  "method": "eponym/applyLemmaShed", "params": []})
+check("error" in badParams and
+      badParams["error"]["data"]["code"].getStr() == "action-arguments",
+  "applyLemmaShed rejects a non-object params value with a structured error")
 check(server.committedShedStates.len == 0 and
       server.stateNodeCache.contains(NodeId(root)),
   "malformed applyLemmaShed requests leave the parent state unchanged")
