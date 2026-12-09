@@ -1,0 +1,4 @@
+import "../../lib/nat.ep"
+
+data(Indexed, [A: Univ], Nat -> Univ) where
+| indexed (n: Nat) (x: A) : Indexed A n
