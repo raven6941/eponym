@@ -127,8 +127,9 @@ families, arbitrary structural inference, and broader dependent motive shapes
 are still outside the supported runtime fragment. The new callable-Option
 composition slice supports nondependent Pi closures as Option payloads,
 including typed/direct wrappers and checked `optionElim` invocation;
-dependent callable shapes remain rejected. Continue the public-boundary
-composition audit to rank remaining high-value gaps.
+dependent callable shapes remain rejected. `List[Option[Pi(Nat, Nat)]]` is
+also covered through typed/direct wrappers and nested eliminators. Continue
+the public-boundary composition audit to rank remaining high-value gaps.
 
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator

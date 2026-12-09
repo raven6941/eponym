@@ -553,6 +553,10 @@ It is also supported as an `Option` payload, `Option[Pi(Nat, Nat)]`; typed and
 direct wrappers preserve `none`/`some`, checked lambdas can be stored and
 invoked by `optionElim`, and host closures can cross the boundary. See
 [`test_option_callable_composition.nim`](../tests/test_option_callable_composition.nim).
+These callable Option payloads also compose as List elements: typed and direct
+wrappers preserve lists of absent or present callbacks, and a checked lambda
+can be called through `listElim` and `optionElim`. See
+[`test_list_option_callable_composition.nim`](../tests/test_list_option_callable_composition.nim).
 The callback's Nim body and effects remain trusted. Dependent Pi shapes and
 callables whose domains or results lack direct representations remain
 unsupported as collection elements.

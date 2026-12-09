@@ -333,6 +333,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_list_callable_composition.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_vec_callable_composition.nim"
 # Optional values of nondependent Pi closures compose with strict codegen (#795).
 run_step nim c -r $NC --hints:off $P "tests/test_option_callable_composition.nim"
+# Lists of optional nondependent Pi closures compose through both wrappers (#800).
+run_step nim c -r $NC --hints:off $P "tests/test_list_option_callable_composition.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_float64_add_semantics.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"
