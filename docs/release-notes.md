@@ -94,6 +94,9 @@ describe what is in the tree.
 - `transitionShedState` validates its request envelope and action shape before
   proof-state lookup, returning structured `action-arguments` errors for
   malformed JSON fields.
+- `queryShedStateActions` validates its params and routing-field types before
+  proof-state lookup, returning the structured `action-arguments` error for
+  malformed requests.
 - Headless agents can explicitly commit a fully checked, client-adopted shed
   state. The LSP records the accepted root in memory without writing the
   source file or producing a refinement artifact.

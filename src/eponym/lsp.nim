@@ -3864,10 +3864,21 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
   of "eponym/queryShedStateActions":
     let id = msg["id"]
     let params = msg["params"]
+    if params.kind != JObject:
+      return agentError(id, -32602,
+        "queryShedStateActions params must be an object", "action-arguments")
     for key in ["textDocument", "stateId", "goalId"]:
       if key notin params:
-        return %*{"jsonrpc": "2.0", "id": id,
-          "error": {"code": -32602, "message": "queryShedStateActions needs textDocument, stateId, and goalId"}}
+        return agentError(id, -32602,
+          "queryShedStateActions needs textDocument, stateId, and goalId",
+          "action-arguments")
+    if params["textDocument"].kind != JObject or
+       "uri" notin params["textDocument"] or
+       params["textDocument"]["uri"].kind != JString or
+       params["stateId"].kind != JString or params["goalId"].kind != JString:
+      return agentError(id, -32602,
+        "queryShedStateActions textDocument.uri, stateId, and goalId must be strings",
+        "action-arguments")
     let nodes = if "nodes" in params: params else: newJObject()
     let r = queryShedStateActions(server,
       params["textDocument"]["uri"].getStr(), params["stateId"].getStr(),
