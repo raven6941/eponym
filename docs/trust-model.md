@@ -441,7 +441,13 @@ generalize strict acceptance to arbitrary artifacts.
 Each policy pins the artifact, spec source identity, complete source import
 closure, the exact reachable postulate set (with no duplicates or unused
 entries), and verifier, emitter, elaborator,
-codegen, and kernel source hashes plus Nim version. The caller must supply
+codegen, and kernel source hashes plus Nim version. It also pins
+`checker.sourceHashes`: a SHA-256 for every Nim source file in the
+verifier's transitive import closure (parser, unifier, usage checker,
+termination checker, and the rest), validated as an exact set — a missing,
+extra, or mismatched pin is rejected, so changing any checker-affecting
+module invalidates a previously reviewed policy rather than silently
+changing what acceptance means under an unchanged checker identity. The caller must supply
 the policy's trusted SHA-256 digest; the
 verifier reports its commit and source hashes, but the policy digest does not
 itself authenticate the checker binary. Reversal profiles allow `Eq`,
@@ -457,12 +463,14 @@ do not receive the strict verifier's result.
 
 The verifier also rejects unknown fields in the trust policy and its fixed
 objects. This prevents a caller-pinned policy from carrying assurance claims
-that the verifier does not enforce; source-hash paths remain open keys in
-their dedicated map. It also rejects duplicate JSON object keys at every
+that the verifier does not enforce; the two source-hash maps are instead
+validated as exact sets against the checked `.ep` import closure and the
+checker source closure respectively. It also rejects duplicate JSON object keys at every
 nested level in both the artifact and trust-policy documents.
 
-Changes to the verifier source change the pinned `verifierSha256`, and direct
-representation codegen changes the pinned `codegenSha256`; either requires
+Changes to any file in the checker source closure change its pinned
+`checker.sourceHashes` entry (and the named scalar hashes where they
+overlap); either requires
 refreshing the three caller-supplied policy digests. Artifact hashes,
 specification hashes, source closures, and allowed-assumption lists remain
 unchanged for these source-only changes.
