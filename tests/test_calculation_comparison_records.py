@@ -25,7 +25,10 @@ def record(arm: str, order: int) -> dict:
             "modelId": "model-snapshot",
             "systemPromptSha256": DIGEST,
             "taskPromptSha256": DIGEST,
+            "armInstructionSha256": "b" * 64 if arm == "A" else "c" * 64,
             "starterBundleSha256": DIGEST,
+            "toolSnapshotSha256": DIGEST,
+            "acceptanceHarnessSha256": DIGEST,
             "repoCommit": "0123456789abcdef",
             "nimVersion": "2.4.0",
             "compilerFlags": ["--hints:off"],
@@ -98,6 +101,13 @@ class CalculationComparisonRecords(unittest.TestCase):
         result = self.run_tool([first, record("B", 2)])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("accepted must agree", result.stderr)
+
+    def test_rejects_unreported_budget_exhaustion(self) -> None:
+        first = record("A", 1)
+        first["usage"]["totalTokens"] = 80001
+        result = self.run_tool([first, record("B", 2)])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("budgetExhausted must reflect", result.stderr)
 
 
 if __name__ == "__main__":

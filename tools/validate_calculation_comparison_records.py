@@ -56,7 +56,9 @@ def validate_record(record: Any, source: str) -> dict[str, Any]:
     for key in ("modelId", "nimVersion", "repoCommit"):
         require(isinstance(pinned.get(key), str) and pinned[key],
                 f"{source}: pinned.{key} is required")
-    for key in ("systemPromptSha256", "taskPromptSha256", "starterBundleSha256"):
+    for key in ("systemPromptSha256", "taskPromptSha256", "armInstructionSha256",
+                "starterBundleSha256", "toolSnapshotSha256",
+                "acceptanceHarnessSha256"):
         sha(pinned.get(key), f"{source}: pinned.{key}")
     require(isinstance(pinned.get("compilerFlags"), list)
             and all(isinstance(x, str) for x in pinned["compilerFlags"]),
@@ -71,8 +73,11 @@ def validate_record(record: Any, source: str) -> dict[str, Any]:
 
     artifacts = record.get("artifacts")
     require(isinstance(artifacts, dict), f"{source}: artifacts is required")
-    for key in ("sourceSha256", "proofArtifactSha256", "checkerLogSha256"):
-        sha(artifacts.get(key), f"{source}: artifacts.{key}")
+    for key in ("sourceSha256", "proofArtifactSha256"):
+        value = artifacts.get(key)
+        if value is not None:
+            sha(value, f"{source}: artifacts.{key}")
+    sha(artifacts.get("checkerLogSha256"), f"{source}: artifacts.checkerLogSha256")
 
     outcome = record.get("outcome")
     require(isinstance(outcome, dict), f"{source}: outcome is required")
@@ -87,6 +92,10 @@ def validate_record(record: Any, source: str) -> dict[str, Any]:
             f"{source}: outcome.finalCheck must be passed, failed, or not-run")
     require(outcome["accepted"] == (outcome["finalCheck"] == "passed"),
             f"{source}: accepted must agree with finalCheck")
+    require(not outcome["accepted"] or
+            (artifacts.get("sourceSha256") is not None
+             and artifacts.get("proofArtifactSha256") is not None),
+            f"{source}: accepted runs must include source and proof artifact digests")
 
     usage = record.get("usage")
     require(isinstance(usage, dict) and usage.get("providerReported") is True,
@@ -111,6 +120,12 @@ def validate_record(record: Any, source: str) -> dict[str, Any]:
         integer(effort.get(key), f"{source}: effort.{key}")
     require(effort["failedProofChecks"] <= effort["proofChecks"],
             f"{source}: failedProofChecks cannot exceed proofChecks")
+    budgets = pinned["budgets"]
+    exceeded = (effort["wallSeconds"] > budgets["wallSeconds"]
+                or usage["totalTokens"] > budgets["totalTokens"]
+                or usage["toolCalls"] > budgets["toolCalls"])
+    require(outcome["budgetExhausted"] == exceeded,
+            f"{source}: budgetExhausted must reflect whether a recorded cap was exceeded")
 
     runtime = record.get("runtime")
     require(isinstance(runtime, dict) and type(runtime.get("applicable")) is bool,
@@ -163,8 +178,15 @@ def validate_pairs(records: list[dict[str, Any]], complete_pilot: bool) -> None:
                 f"pair {label} must record complementary run order (1 and 2)")
         a = next(record for record in pair if record["arm"] == "A")
         b = next(record for record in pair if record["arm"] == "B")
-        require(a["pinned"] == b["pinned"],
+        pinned_a = {key: value for key, value in a["pinned"].items()
+                    if key != "armInstructionSha256"}
+        pinned_b = {key: value for key, value in b["pinned"].items()
+                    if key != "armInstructionSha256"}
+        require(pinned_a == pinned_b,
                 f"pair {label} has mismatched pinned model, prompts, bundle, or tools")
+        require(a["pinned"]["armInstructionSha256"]
+                != b["pinned"]["armInstructionSha256"],
+                f"pair {label} must pin distinct arm-specific instructions")
         task_orders[key[1]].append(a["order"])
 
     if complete_pilot:
@@ -178,6 +200,13 @@ def validate_pairs(records: list[dict[str, Any]], complete_pilot: bool) -> None:
                     f"complete pilot needs two blind reviews per arm record")
             ids = [review["reviewerId"] for review in record["reviews"]]
             require(len(ids) == len(set(ids)), "reviewer IDs must be unique within a run")
+        for key, pair in pairs.items():
+            a = next(record for record in pair if record["arm"] == "A")
+            b = next(record for record in pair if record["arm"] == "B")
+            ids_a = {review["reviewerId"] for review in a["reviews"]}
+            ids_b = {review["reviewerId"] for review in b["reviews"]}
+            require(ids_a == ids_b,
+                    f"pair {'/'.join(key)} must use the same blind reviewers for both arms")
 
 
 def main() -> int:

@@ -120,8 +120,13 @@ samples when applicable, and anonymized reviews when available. Provider
 token counts must come from provider usage records; transcript estimates are
 not accepted by the validator.
 
-The A/B pair must have the same pinned configuration and task, with distinct
-orders 1 and 2. Validate records as they are collected:
+The A/B pair must have the same pinned model, common task prompt, starter
+bundle, tools, acceptance harness, and runtime settings, with distinct hashes
+for the arm-specific instruction and distinct orders 1 and 2. Budget
+exhaustion must agree with the recorded wall-time, token, or tool-call cap.
+An unsuccessful/budget-exhausted run may have no final source or proof
+artifact, but an accepted run must hash both. Validate records as they are
+collected:
 
 ```sh
 python3 tools/validate_calculation_comparison_records.py records/*.json
