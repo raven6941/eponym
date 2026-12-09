@@ -79,6 +79,9 @@ describe what is in the tree.
 - Generic definitions whose bodies are supported by the direct representation
   backend, including callback application, can emit standalone Nim generic
   procedures; unsupported generic bodies retain call-site specialization.
+- Generic `List[A]` folds can inline supported checked generic helpers in the
+  cons case, including helpers over either `A` or `List[A]`, through typed and
+  direct-representation wrappers.
 - Standalone generic Vec definitions with pure length binders can use the
   direct representation tier when both the generated proc and typed wrapper
   preserve the same `array[n, T]` boundary. Definitions explicitly requested
