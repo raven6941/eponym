@@ -58,7 +58,11 @@ def record(arm: str, order: int) -> dict:
             "editsAfterFailedCheck": 1,
             "auxiliaryLemmas": 2,
         },
-        "runtime": {"applicable": True, "samples": {"100": [0.1, 0.11], "200": [0.2, 0.21]}},
+        "runtime": {
+            "applicable": True,
+            "samples": {str(size): [size / 1000, size / 1000 + 0.01]
+                        for size in (100, 200, 400, 800, 1600)},
+        },
         "reviews": [],
     }
 

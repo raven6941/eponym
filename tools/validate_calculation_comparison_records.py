@@ -12,6 +12,7 @@ from typing import Any
 SCHEMA = "eponym.calculation-comparison-run/v1"
 TASKS = {"reversal", "fold-fusion"}
 ARMS = {"A", "B"}
+REVERSAL_SIZES = {"100", "200", "400", "800", "1600"}
 HEX_256 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -146,6 +147,8 @@ def validate_record(record: Any, source: str) -> dict[str, Any]:
                 f"{source}: non-applicable runtime samples must be null or empty")
     if record["task"] == "reversal":
         require(runtime["applicable"], f"{source}: reversal requires runtime measurements")
+        require(set(samples) == REVERSAL_SIZES,
+                f"{source}: reversal runtime samples must cover 100, 200, 400, 800, and 1600")
 
     reviews = record.get("reviews", [])
     require(isinstance(reviews, list), f"{source}: reviews must be an array")
