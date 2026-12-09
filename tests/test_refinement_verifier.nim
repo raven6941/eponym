@@ -76,6 +76,24 @@ check(positive.report["checker"]["commit"].getStr().len == 40 and
 check(positive.report["runtimeSemantics"].getStr().contains("not-verified"),
   "kernel theorem result keeps host runtime semantics outside the claim")
 
+var unusedAssumptionPolicy = parseJson($originalPolicy)
+unusedAssumptionPolicy["allowedAssumptions"].add(%"unusedPostulate")
+let unusedAssumptionRel = "examples/trust-policies/unused-assumption.json"
+let unusedAssumptionDigest = writePolicy(unusedAssumptionRel, unusedAssumptionPolicy)
+let unusedAssumption = verify(unusedAssumptionRel, unusedAssumptionDigest)
+check(not unusedAssumption.ok and unusedAssumption.message.contains(
+    "unused allowed assumptions: unusedPostulate"),
+  "rejects an allowed postulate that the checked proof does not reach")
+
+var duplicateAssumptionPolicy = parseJson($originalPolicy)
+duplicateAssumptionPolicy["allowedAssumptions"].add(%"Eq")
+let duplicateAssumptionRel = "examples/trust-policies/duplicate-assumption.json"
+let duplicateAssumptionDigest = writePolicy(duplicateAssumptionRel, duplicateAssumptionPolicy)
+let duplicateAssumption = verify(duplicateAssumptionRel, duplicateAssumptionDigest)
+check(not duplicateAssumption.ok and duplicateAssumption.message.contains(
+    "duplicate allowed assumptions: Eq"),
+  "rejects duplicate allowed postulates")
+
 let v12Policy = parseJson(readFile(scratch / PolicyV12Rel))
 let v12Positive = verify(PolicyV12Rel, sha256Hex(readFile(scratch / PolicyV12Rel)),
   ArtifactV12Rel)
