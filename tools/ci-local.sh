@@ -325,7 +325,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_option_sigma_bool_int.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_list_option_composition.nim"
 # Option values as Vec elements compose collection representations (#773).
 run_step nim c -r $NC --hints:off $P "tests/test_vec_option_composition.nim"
-# Generic List[A] length, append, and callback map over Nim type parameters (#751)
+# Generic List[A] operations and helper composition with structural values (#751/#789)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_generic_list.nim"
 # Callable closure values as List elements compose with direct codegen (#777).
 run_step nim c -r $NC --hints:off $P "tests/test_list_callable_composition.nim"
