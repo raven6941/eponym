@@ -3878,14 +3878,32 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
   of "eponym/transitionShedState":
     let id = msg["id"]
     let params = msg["params"]
+    if params.kind != JObject:
+      return agentError(id, -32602,
+        "transitionShedState params must be an object", "action-arguments")
     for key in ["textDocument", "stateId", "goalId", "action"]:
       if key notin params:
-        return %*{"jsonrpc": "2.0", "id": id,
-          "error": {"code": -32602, "message": "transitionShedState needs textDocument, stateId, goalId, and action"}}
+        return agentError(id, -32602,
+          "transitionShedState needs textDocument, stateId, goalId, and action",
+          "action-arguments")
+    if params["textDocument"].kind != JObject or
+       "uri" notin params["textDocument"] or
+       params["textDocument"]["uri"].kind != JString or
+       params["stateId"].kind != JString or params["goalId"].kind != JString:
+      return agentError(id, -32602,
+        "transitionShedState textDocument.uri, stateId, and goalId must be strings",
+        "action-arguments")
     let action = params["action"]
-    if "id" notin action or "arguments" notin action:
-      return %*{"jsonrpc": "2.0", "id": id,
-        "error": {"code": -32602, "message": "action needs id and arguments"}}
+    if action.kind != JObject or "id" notin action or
+       "arguments" notin action:
+      return agentError(id, -32602,
+        "transitionShedState action needs id and arguments",
+        "action-arguments")
+    if action["id"].kind != JString or
+       action["arguments"].kind != JObject:
+      return agentError(id, -32602,
+        "transitionShedState action.id must be a string and arguments an object",
+        "action-arguments")
     let nodes = if "nodes" in params: params else: newJObject()
     let r = evaluateStateAction(server,
       params["textDocument"]["uri"].getStr(), params["stateId"].getStr(),

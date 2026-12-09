@@ -91,6 +91,9 @@ describe what is in the tree.
   successor state ID and preserving the live server state on replay.
 - `applyLemmaShed` validates its routing fields before use; malformed URI,
   state ID, or goal ID values return the structured `action-arguments` error.
+- `transitionShedState` validates its request envelope and action shape before
+  proof-state lookup, returning structured `action-arguments` errors for
+  malformed JSON fields.
 - Headless agents can explicitly commit a fully checked, client-adopted shed
   state. The LSP records the accepted root in memory without writing the
   source file or producing a refinement artifact.
