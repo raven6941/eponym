@@ -8305,6 +8305,121 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         (p.kind == nnkProcDef and p[0].kind == nnkPostfix and
          ($p[0][1]).startsWith("eponymCompiledRepr_")):
       result.add(p)
+  # Apply generic direct-entry guards once all staged and codegen direct
+  # declarations are registered, before typed/runtime wrappers are emitted.
+  # Use compileBlockProcs' exact export-name registry rather than deriving a
+  # public symbol from the source definition name.
+  for d in defs:
+    if d.name notin cgBlock.compiledRepr: continue
+    var procDecl: NimNode = nil
+    for st in body:
+      if st.kind == nnkProcDef and $st[0] == d.name:
+        procDecl = st
+        break
+    if procDecl.isNil:
+      procDecl = importedRuntimeProcDecl(d, checkedGlobals)
+    if procDecl.isNil:
+      if d.name in cgBlock.compiledRepr:
+        error("eponymBlock runtime plan for '" & d.name &
+          "': no checked source signature is available for its generated " &
+          "direct representation", body)
+      continue
+    let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
+      allowDependentSigma = d.name in trustedRuntimePairs,
+      allowGenericTypeBodyUse = true)
+    if generic.typeNames.len == 0: continue
+    let directName = cgBlock.compiledRepr[d.name]
+    var directIndex = -1
+    for i, p in result:
+      if p.kind == nnkProcDef and p[0].kind == nnkPostfix and
+          $p[0][1] == directName:
+        directIndex = i
+        break
+    if directIndex < 0:
+      if d.name in cgBlock.compiledRepr:
+        error("eponymBlock runtime plan for '" & d.name &
+          "': generated direct representation has no exported declaration",
+          procDecl)
+      continue
+    var directProc = result[directIndex]
+    let checkedParams = procDecl[3]
+    let directParams = directProc[3]
+    let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, d.name,
+      generic.genericNames, checkedParams)
+    var sourceArgCount = 0
+    if checkedParams.len > 1:
+      for i in 1 ..< checkedParams.len:
+        if checkedParams[i].kind != nnkIdentDefs or checkedParams[i].len < 3:
+          error("eponymBlock runtime plan for '" & d.name &
+            "': cannot analyze checked runtime argument declarations",
+            procDecl)
+        sourceArgCount += checkedParams[i].len - 2
+    if not piValueSlots.aligned or
+        piValueSlots.slots.len != generic.genericNames.len + sourceArgCount:
+      error("eponymBlock runtime plan for '" & d.name &
+        "': source binders do not align with checked Pi quantities", procDecl)
+
+    # A direct repr entry omits q0 Pi binders. Align its public arguments
+    # with source binders by checked quantity instead of relying on matching
+    # formal counts, which silently skipped guards as soon as a declaration
+    # contained an erased parameter.
+    var directArgs: seq[tuple[name: NimNode, reprType: NimNode]] = @[]
+    if directParams.len > 1:
+      for i in 1 ..< directParams.len:
+        let p = directParams[i]
+        if p.kind != nnkIdentDefs or p.len < 3:
+          error("eponymBlock runtime plan for '" & d.name &
+            "': generated direct arguments are not a formal parameter list",
+            procDecl)
+        for j in 0 ..< p.len - 2:
+          directArgs.add((p[j], p[^2]))
+
+    var expectedDirectArgs = 0
+    for slot in generic.genericNames.len ..< piValueSlots.slots.len:
+      if piValueSlots.slots[slot]: inc expectedDirectArgs
+    if directArgs.len != expectedDirectArgs:
+      error("eponymBlock runtime plan for '" & d.name &
+        "': checked runtime binders do not align with generated direct " &
+        "arguments", procDecl)
+
+    var guards = newStmtList()
+    var sourceArgIndex = 0
+    var directArgIndex = 0
+    for i in 1 ..< checkedParams.len:
+      let checkedArg = checkedParams[i]
+      for j in 0 ..< checkedArg.len - 2:
+        let slot = generic.genericNames.len + sourceArgIndex
+        inc sourceArgIndex
+        if not piValueSlots.slots[slot]: continue
+        let reprArg = directArgs[directArgIndex]
+        inc directArgIndex
+        let checkedType = checkedArg[^2]
+        if not hasExplicitGenericTypeWitness(checkedType,
+            generic.codecMappings) or containsEponymPiType(checkedType):
+          continue
+        let guard = runtimeDirectScalarDomainValidationExpr(checkedType,
+          reprArg.name, reprArg.reprType, generic.codecMappings, records)
+        if not guard.isNil: guards.add(guard)
+    let directResultType = directParams[0]
+    if hasExplicitGenericTypeWitness(checkedParams[0],
+        generic.codecMappings) and
+        not containsEponymPiType(checkedParams[0]):
+      let resultSym = genSym(nskLet, "checkedGenericReprResult")
+      let originalBody = copyNimTree(directProc[6])
+      let resultGuard = runtimeDirectScalarDomainValidationExpr(
+        checkedParams[0], resultSym, directResultType,
+        generic.codecMappings, records)
+      var wrappedBody = guards
+      wrappedBody.add(newLetStmt(resultSym,
+        newTree(nnkBlockExpr, newEmptyNode(), originalBody)))
+      if not resultGuard.isNil: wrappedBody.add(resultGuard)
+      wrappedBody.add(resultSym)
+      directProc[6] = wrappedBody
+    elif guards.len > 0:
+      guards.add(copyNimTree(directProc[6]))
+      directProc[6] = guards
+    result[directIndex] = directProc
+
   # Issue #478: wrappers re-elaborate at runtime from their source
   # literal, so they get the filled source (holey src when nothing
   # was filled). Codegen above keeps the holey src.
@@ -8587,119 +8702,6 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
               importedDecl[2].kind != nnkEmpty: "RuntimeValueRaw"
           else: "RuntimeValue"))
 
-  # Generic helper repr procs can be materialized by the time wrappers and
-  # staged specialization outputs have been appended. Apply witness-backed
-  # domain checks to the final public repr declarations so these entries
-  # enforce the same structural boundary as ordinary generic definitions.
-  for d in defs:
-    var procDecl: NimNode = nil
-    for st in body:
-      if st.kind == nnkProcDef and $st[0] == d.name:
-        procDecl = st
-        break
-    if procDecl.isNil:
-      procDecl = importedRuntimeProcDecl(d, checkedGlobals)
-    if procDecl.isNil:
-      if d.name in cgBlock.compiledRepr:
-        error("eponymBlock runtime plan for '" & d.name &
-          "': no checked source signature is available for its generated " &
-          "direct representation", body)
-      continue
-    let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
-      allowDependentSigma = d.name in trustedRuntimePairs,
-      allowGenericTypeBodyUse = true)
-    if generic.typeNames.len == 0: continue
-    let directName = "eponymCompiledRepr_" & d.name
-    var directIndex = -1
-    for i, p in result:
-      if p.kind == nnkProcDef and p[0].kind == nnkPostfix and
-          $p[0][1] == directName:
-        directIndex = i
-        break
-    if directIndex < 0:
-      if d.name in cgBlock.compiledRepr:
-        error("eponymBlock runtime plan for '" & d.name &
-          "': generated direct representation has no exported declaration",
-          procDecl)
-      continue
-    var directProc = result[directIndex]
-    let checkedParams = procDecl[3]
-    let directParams = directProc[3]
-    let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, d.name,
-      generic.genericNames, checkedParams)
-    var sourceArgCount = 0
-    if checkedParams.len > 1:
-      for i in 1 ..< checkedParams.len:
-        if checkedParams[i].kind != nnkIdentDefs or checkedParams[i].len < 3:
-          error("eponymBlock runtime plan for '" & d.name &
-            "': cannot analyze checked runtime argument declarations",
-            procDecl)
-        sourceArgCount += checkedParams[i].len - 2
-    if not piValueSlots.aligned or
-        piValueSlots.slots.len != generic.genericNames.len + sourceArgCount:
-      error("eponymBlock runtime plan for '" & d.name &
-        "': source binders do not align with checked Pi quantities", procDecl)
-
-    # A direct repr entry omits q0 Pi binders. Align its public arguments
-    # with source binders by checked quantity instead of relying on matching
-    # formal counts, which silently skipped guards as soon as a declaration
-    # contained an erased parameter.
-    var directArgs: seq[tuple[name: NimNode, reprType: NimNode]] = @[]
-    if directParams.len > 1:
-      for i in 1 ..< directParams.len:
-        let p = directParams[i]
-        if p.kind != nnkIdentDefs or p.len < 3:
-          error("eponymBlock runtime plan for '" & d.name &
-            "': generated direct arguments are not a formal parameter list",
-            procDecl)
-        for j in 0 ..< p.len - 2:
-          directArgs.add((p[j], p[^2]))
-
-    var expectedDirectArgs = 0
-    for slot in generic.genericNames.len ..< piValueSlots.slots.len:
-      if piValueSlots.slots[slot]: inc expectedDirectArgs
-    if directArgs.len != expectedDirectArgs:
-      error("eponymBlock runtime plan for '" & d.name &
-        "': checked runtime binders do not align with generated direct " &
-        "arguments", procDecl)
-
-    var guards = newStmtList()
-    var sourceArgIndex = 0
-    var directArgIndex = 0
-    for i in 1 ..< checkedParams.len:
-      let checkedArg = checkedParams[i]
-      for j in 0 ..< checkedArg.len - 2:
-        let slot = generic.genericNames.len + sourceArgIndex
-        inc sourceArgIndex
-        if not piValueSlots.slots[slot]: continue
-        let reprArg = directArgs[directArgIndex]
-        inc directArgIndex
-        let checkedType = checkedArg[^2]
-        if not hasExplicitGenericTypeWitness(checkedType,
-            generic.codecMappings) or containsEponymPiType(checkedType):
-          continue
-        let guard = runtimeDirectScalarDomainValidationExpr(checkedType,
-          reprArg.name, reprArg.reprType, generic.codecMappings, records)
-        if not guard.isNil: guards.add(guard)
-    let directResultType = directParams[0]
-    if hasExplicitGenericTypeWitness(checkedParams[0],
-        generic.codecMappings) and
-        not containsEponymPiType(checkedParams[0]):
-      let resultSym = genSym(nskLet, "checkedGenericReprResult")
-      let originalBody = copyNimTree(directProc[6])
-      let resultGuard = runtimeDirectScalarDomainValidationExpr(
-        checkedParams[0], resultSym, directResultType,
-        generic.codecMappings, records)
-      var wrappedBody = guards
-      wrappedBody.add(newLetStmt(resultSym,
-        newTree(nnkBlockExpr, newEmptyNode(), originalBody)))
-      if not resultGuard.isNil: wrappedBody.add(resultGuard)
-      wrappedBody.add(resultSym)
-      directProc[6] = wrappedBody
-    elif guards.len > 0:
-      guards.add(copyNimTree(directProc[6]))
-      directProc[6] = guards
-    result[directIndex] = directProc
 
 macro eponymBlock*(body: untyped): untyped =
   eponymBlockExpansion(body, true)
