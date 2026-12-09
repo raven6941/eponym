@@ -108,9 +108,26 @@ proc validateArtifactFields(artifact: JsonNode) =
   for i in 0 ..< nodes.len:
     let node = nodes[i]
     let path = "artifact.nodes[" & $i & "]"
-    rejectUnknownArtifactFields(node, path, ["id", "kind", "status", "term",
-      "file", "note", "from", "to", "parent", "stepKind", "toType",
-      "telescope", "justification", "instance"])
+    let nodeKind = stringField(node, "kind")
+    if nodeKind == "spec":
+      if schema == "eponym.refinement/v1.1":
+        rejectUnknownArtifactFields(node, path,
+          ["id", "kind", "status", "term", "file", "note", "from", "to"])
+      else:
+        rejectUnknownArtifactFields(node, path,
+          ["id", "kind", "status", "term", "file"])
+    elif nodeKind == "step":
+      if schema == "eponym.refinement/v1.1":
+        rejectUnknownArtifactFields(node, path, ["id", "kind", "status",
+          "parent", "from", "to", "toType", "telescope", "justification",
+          "note", "term"])
+      else:
+        rejectUnknownArtifactFields(node, path, ["id", "kind", "stepKind",
+          "parent", "status", "from", "to", "toType", "telescope",
+          "justification", "instance", "note"])
+    else:
+      raise newException(ValueError,
+        "unsupported node kind in strict refinement artifact: " & path)
     let telescope = node.getOrDefault("telescope")
     if not telescope.isNil:
       if telescope.kind != JArray:
@@ -121,9 +138,19 @@ proc validateArtifactFields(artifact: JsonNode) =
           path & ".telescope[" & $j & "]", ["name", "type"])
     let justification = node.getOrDefault("justification")
     if not justification.isNil:
-      rejectUnknownArtifactFields(justification, path & ".justification",
-        ["kind", "file", "proc", "args", "direction", "eliminator",
-          "motive", "note", "ref"])
+      let justificationKind = stringField(justification, "kind")
+      case justificationKind
+      of "lemma":
+        rejectUnknownArtifactFields(justification, path & ".justification",
+          ["kind", "file", "proc", "args", "direction", "note"])
+      of "induction":
+        rejectUnknownArtifactFields(justification, path & ".justification",
+          ["kind", "file", "proc", "args", "direction", "eliminator",
+            "motive", "note"])
+      else:
+        raise newException(ValueError,
+          "unsupported justification kind in strict refinement artifact: " &
+          path & ".justification")
 
 proc rejectUnknownArtifactFields(node: JsonNode, path: string,
     allowed: openArray[string]) =

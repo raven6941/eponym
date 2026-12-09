@@ -247,6 +247,22 @@ check(not unsupportedProofResult.ok and unsupportedProofResult.message.contains(
     "unknown field in strict refinement artifact: artifact.nodes[1].justification.hostAssumption"),
   "rejects unsupported nested proof claims with refreshed caller pins")
 
+var artifactWithWrongProfileField = parseJson(readFile(scratch / ArtifactRel))
+artifactWithWrongProfileField["nodes"][1]["stepKind"] = %"generalize"
+let wrongProfileArtifactRel = "examples/refinement-reversal-wrong-profile-field.json"
+let wrongProfileArtifactBytes = $artifactWithWrongProfileField
+writeFile(scratch / wrongProfileArtifactRel, wrongProfileArtifactBytes)
+var wrongProfilePolicy = parseJson($originalPolicy)
+wrongProfilePolicy["artifact"]["path"] = %wrongProfileArtifactRel
+wrongProfilePolicy["artifact"]["sha256"] = %sha256Hex(wrongProfileArtifactBytes)
+let wrongProfilePolicyRel = "examples/trust-policies/wrong-profile-artifact-field.json"
+let wrongProfileDigest = writePolicy(wrongProfilePolicyRel, wrongProfilePolicy)
+let wrongProfileResult = verify(wrongProfilePolicyRel, wrongProfileDigest,
+  wrongProfileArtifactRel)
+check(not wrongProfileResult.ok and wrongProfileResult.message.contains(
+    "unknown field in strict refinement artifact: artifact.nodes[1].stepKind"),
+  "rejects fields from unsupported artifact profile variants")
+
 var badSpecIdentityPolicy = parseJson($originalPolicy)
 badSpecIdentityPolicy["spec"]["sha256"] = %repeat('0', 64)
 let badSpecIdentityDigest = writePolicy("examples/trust-policies/bad-spec-identity.json", badSpecIdentityPolicy)
