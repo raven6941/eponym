@@ -37,6 +37,11 @@ checked lemma, lets the client persist the returned text, imports it into a
 Nim `eponymBlock`, applies it to the open goal, recompiles the adopted source,
 and commits that checked root.
 
+The transition request validates that `params` and `action.arguments` are
+objects, that `action.id` is a string, and that `textDocument.uri`, `stateId`,
+and `goalId` are strings. Malformed envelopes return the structured
+`action-arguments` diagnostic before proof-state lookup.
+
 The existing adapters `eponym/shedStateLayout`, `eponym/refineShed`,
 `eponym/introShed`, `eponym/availableShedActions`, and related shed methods
 remain available. Their disk-backed behavior is implemented around the pure

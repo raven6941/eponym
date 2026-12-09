@@ -65,6 +65,51 @@ let malformedLemmaArguments = handleMessage(server, %*{"jsonrpc":"2.0","id":5,
 check(codeOf(malformedLemmaArguments) == "action-arguments",
       "non-string lemma arguments use action-arguments")
 
+# The state-transition envelope is validated before any proof-state access,
+# and malformed input uses the same structured diagnostic as other agent calls.
+let badTransitionParams = handleMessage(server, %*{"jsonrpc":"2.0","id":7,
+  "method":"eponym/transitionShedState","params":[]})
+check(codeOf(badTransitionParams) == "action-arguments",
+      "non-object transition params use action-arguments")
+let badTransitionUri = handleMessage(server, %*{"jsonrpc":"2.0","id":8,
+  "method":"eponym/transitionShedState","params":{
+    "textDocument":{"uri":42}, "stateId":"missing", "goalId":"missing",
+    "action":{"id":"intro", "arguments":{}}}})
+check(codeOf(badTransitionUri) == "action-arguments",
+      "non-string transition URI uses action-arguments")
+let badTransitionState = handleMessage(server, %*{"jsonrpc":"2.0","id":9,
+  "method":"eponym/transitionShedState","params":{
+    "textDocument":{"uri":uri}, "stateId":42, "goalId":"missing",
+    "action":{"id":"intro", "arguments":{}}}})
+check(codeOf(badTransitionState) == "action-arguments",
+      "non-string transition state ID uses action-arguments")
+let badTransitionAction = handleMessage(server, %*{"jsonrpc":"2.0","id":10,
+  "method":"eponym/transitionShedState","params":{
+    "textDocument":{"uri":uri}, "stateId":"missing", "goalId":"missing",
+    "action":42}})
+check(codeOf(badTransitionAction) == "action-arguments",
+      "non-object transition action uses action-arguments")
+let badTransitionGoal = handleMessage(server, %*{"jsonrpc":"2.0","id":12,
+  "method":"eponym/transitionShedState","params":{
+    "textDocument":{"uri":uri}, "stateId":"missing", "goalId":42,
+    "action":{"id":"intro", "arguments":{}}}})
+check(codeOf(badTransitionGoal) == "action-arguments",
+      "non-string transition goal ID uses action-arguments")
+let badActionId = handleMessage(server, %*{"jsonrpc":"2.0","id":11,
+  "method":"eponym/transitionShedState","params":{
+    "textDocument":{"uri":uri}, "stateId":"missing", "goalId":"missing",
+    "action":{"id":42, "arguments":{}}}})
+check(codeOf(badActionId) == "action-arguments",
+      "non-string transition action ID uses action-arguments")
+let badActionArguments = handleMessage(server, %*{"jsonrpc":"2.0","id":13,
+  "method":"eponym/transitionShedState","params":{
+    "textDocument":{"uri":uri}, "stateId":"missing", "goalId":"missing",
+    "action":{"id":"intro", "arguments":[]}}})
+check(codeOf(badActionArguments) == "action-arguments",
+      "non-object transition arguments use action-arguments")
+check(not server.stateNodeCache.contains(NodeId("missing")),
+      "malformed transition envelopes do not touch the proof-state cache")
+
 # Unknown method keeps its existing contract.
 let noMethod = handleMessage(server, %*{"jsonrpc":"2.0","id":6,
   "method":"eponym/noSuchMethod","params":{}})
