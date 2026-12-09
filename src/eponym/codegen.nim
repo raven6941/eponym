@@ -1601,9 +1601,10 @@ proc nestedVecScalarRepr(rt: ReprType): bool =
   else:
     false
 
-proc vecSigmaScalarRepr(rt: ReprType, ty: Term): bool =
-  ## A List element may be a non-dependent pair with directly represented
-  ## scalar or opaque fields. Lists do not yet admit composite Sigma fields.
+proc collectionSigmaScalarRepr(rt: ReprType, ty: Term): bool =
+  ## A List or Option element may be a non-dependent pair with directly
+  ## represented scalar or opaque fields. These collection layers do not yet
+  ## admit composite Sigma fields.
   if rt.kind != repSigma or rt.sigmaFields.len != 2 or ty.isNil or
       ty.kind != tSi:
     return false
@@ -1629,10 +1630,9 @@ proc vecSigmaComposedRepr(rt: ReprType, ty: Term): bool =
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
   ## Collection elements may be directly represented scalars, opaque host
-  ## values, nested Vecs ending in those leaves, or (for Vec and vecElim) a
-  ## non-dependent two-field Sigma over scalar/opaque fields and nested Vecs.
-  ## Nested vectors are represented as nested seqs; their dependent lengths
-  ## are checked recursively at the callable boundary.
+  ## values, nested Vecs ending in those leaves, or non-dependent two-field
+  ## Sigma pairs over scalar/opaque fields. Vec also admits nested Vec fields
+  ## in a Sigma pair. Nested vector lengths are checked at callable boundaries.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
@@ -1641,12 +1641,17 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
     what == "eliminator 'vecElim'"
   let recursiveListElements = what == "List" or
     what == "eliminator 'listElim'"
+  let optionalElements = what == "Option" or
+    what == "eliminator 'optionElim'"
   let nestedScalarVec = result.kind == repSeq and result.isVector and
     not result.elem.isNil and
     (if recursiveVecElements: nestedVecScalarRepr(result)
      else: result.elem.kind in {repInt, repBool, repOpaque})
   let composedSigma = recursiveVecElements and vecSigmaComposedRepr(result, t)
-  let scalarSigma = recursiveListElements and vecSigmaScalarRepr(result, t)
+  let scalarSigma = recursiveListElements and
+    collectionSigmaScalarRepr(result, t)
+  let optionSigma = optionalElements and
+    collectionSigmaScalarRepr(result, t)
   if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
       not composedSigma and
       reprTypeMentionsMarker(subst(t.scope.bdy, 0,
@@ -1655,7 +1660,7 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
       what & " element Sigma depends on its first field; direct collection " &
       "codegen requires a non-dependent pair of scalar, opaque, or nested Vec fields")
   if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec and
-      not composedSigma and not scalarSigma:
+      not composedSigma and not scalarSigma and not optionSigma:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 
@@ -1731,10 +1736,10 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
   else:
     return false
 
-proc appendVecSigmaScalarChecks(ctx: CodegenCtx, eponymType: Term,
-                                value: NimNode, checks: NimNode) =
+proc appendCollectionSigmaScalarChecks(ctx: CodegenCtx, eponymType: Term,
+                                       value: NimNode, checks: NimNode) =
   ## Emit boundary checks for scalar domains inside a non-dependent Sigma
-  ## pair contained in a List or Vec. Vec shape checks are emitted separately.
+  ## pair contained in a Vec, List, or Option. Vec shape checks are separate.
   if eponymType.isNil: return
   case eponymType.kind
   of tR:
@@ -1742,11 +1747,11 @@ proc appendVecSigmaScalarChecks(ctx: CodegenCtx, eponymType: Term,
     if not guard.isNil: checks.add(guard)
   of tSi:
     let first = newTree(nnkBracketExpr, value, newLit(0))
-    ctx.appendVecSigmaScalarChecks(eponymType.dom, first, checks)
+    ctx.appendCollectionSigmaScalarChecks(eponymType.dom, first, checks)
     let secondType = subst(eponymType.scope.bdy, 0,
       Term(kind: tR, refId: sigmaMarkerRefId))
     let second = newTree(nnkBracketExpr, value, newLit(1))
-    ctx.appendVecSigmaScalarChecks(secondType, second, checks)
+    ctx.appendCollectionSigmaScalarChecks(secondType, second, checks)
   of tApp:
     var head = eponymType
     var args: seq[Term] = @[]
@@ -1754,13 +1759,24 @@ proc appendVecSigmaScalarChecks(ctx: CodegenCtx, eponymType: Term,
       args.add(head.arg)
       head = head.fn
     args.reverse()
-    if not head.isNil and head.kind == tR and head.refId in ctx.reps and
-        ((ctx.reps[head.refId].isRuntimeVector and args.len == 2) or
-         (ctx.reps[head.refId].isRuntimeList and args.len == 1)):
-      let item = genSym(nskForVar, "cgVecSigmaItem")
-      let nestedChecks = newStmtList()
-      ctx.appendVecSigmaScalarChecks(args[0], item, nestedChecks)
-      checks.add(newTree(nnkForStmt, item, value, nestedChecks))
+    if not head.isNil and head.kind == tR and head.refId in ctx.reps:
+      let mapping = ctx.reps[head.refId]
+      if (mapping.isRuntimeVector and args.len == 2) or
+          (mapping.isRuntimeList and args.len == 1):
+        let item = genSym(nskForVar, "cgCollectionSigmaItem")
+        let nestedChecks = newStmtList()
+        ctx.appendCollectionSigmaScalarChecks(args[0], item, nestedChecks)
+        if nestedChecks.len > 0:
+          checks.add(newTree(nnkForStmt, item, copyNimTree(value),
+            nestedChecks))
+      elif mapping.isRuntimeOption and args.len == 1:
+        let nestedChecks = newStmtList()
+        let item = newDotExpr(copyNimTree(value), ident"get")
+        ctx.appendCollectionSigmaScalarChecks(args[0], item, nestedChecks)
+        if nestedChecks.len > 0:
+          checks.add(newTree(nnkIfStmt,
+            newTree(nnkElifBranch,
+              newDotExpr(copyNimTree(value), ident"isSome"), nestedChecks)))
   else:
     discard
 
@@ -6492,10 +6508,11 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     let scalarGuard = reprScalarBoundaryGuard(ctx,
       paramEponymTypes[i], psym)
     if not scalarGuard.isNil: prologue.add(scalarGuard)
-    if i < paramRts.len and paramRts[i].kind == repSeq and
-        not paramRts[i].isVector and not paramRts[i].elem.isNil and
+    if i < paramRts.len and paramRts[i].kind in {repSeq, repOption} and
+        not paramRts[i].elem.isNil and
         paramRts[i].elem[].kind == repSigma:
-      appendVecSigmaScalarChecks(ctx, paramEponymTypes[i], psym, prologue)
+      appendCollectionSigmaScalarChecks(ctx, paramEponymTypes[i], psym,
+        prologue)
   proc appendVecShapeChecks(ctx: var CodegenCtx, rt: ReprType,
       eponymType: Term, value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
       prologue: NimNode,
@@ -6580,7 +6597,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       failureReason)
     if failureReason.len > 0: return nil
     if vc.repr.elem[].kind == repSigma:
-      appendVecSigmaScalarChecks(ctx, vc.eponymType, vc.psym, prologue)
+      appendCollectionSigmaScalarChecks(ctx, vc.eponymType, vc.psym,
+        prologue)
   let savedTypeVars = ctx.reprTypeVars
   ctx.reprTypeVars = if etaExpanded: bodyReprTypeVars else: reprTypeVars
   var bodyCode: NimNode
@@ -6641,11 +6659,15 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     bodyStmts.add(s)
   let checkedResult = genSym(nskLet, "cgReprScalarResult")
   let scalarResultGuard = reprScalarBoundaryGuard(ctx, ty, checkedResult)
-  if scalarResultGuard.isNil:
+  let optionSigmaResult = sig[^1].kind == repOption and
+    not sig[^1].elem.isNil and sig[^1].elem[].kind == repSigma
+  if scalarResultGuard.isNil and not optionSigmaResult:
     bodyStmts.add(bodyCode)
   else:
     bodyStmts.add(newLetStmt(checkedResult, bodyCode))
-    bodyStmts.add(scalarResultGuard)
+    if not scalarResultGuard.isNil: bodyStmts.add(scalarResultGuard)
+    if optionSigmaResult:
+      appendCollectionSigmaScalarChecks(ctx, ty, checkedResult, bodyStmts)
     bodyStmts.add(checkedResult)
   procNode.add(bodyStmts)
   procNode
@@ -6827,14 +6849,23 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
     if i >= argEponymTypes.len: continue
     let scalarGuard = reprScalarBoundaryGuard(ctx, argEponymTypes[i], argSym)
     if not scalarGuard.isNil: body.add(scalarGuard)
+    if i < sig.len - 1 and sig[i].kind == repOption and
+        not sig[i].elem.isNil and sig[i].elem[].kind == repSigma:
+      appendCollectionSigmaScalarChecks(ctx, argEponymTypes[i], argSym,
+        body)
   let checkedResult = genSym(nskLet, "cgReprPostScalarResult")
   let scalarResultGuard = reprScalarBoundaryGuard(ctx, resultEponymType,
     checkedResult)
-  if scalarResultGuard.isNil:
+  let optionSigmaResult = sig[^1].kind == repOption and
+    not sig[^1].elem.isNil and sig[^1].elem[].kind == repSigma
+  if scalarResultGuard.isNil and not optionSigmaResult:
     body.add(call)
   else:
     body.add(newLetStmt(checkedResult, call))
-    body.add(scalarResultGuard)
+    if not scalarResultGuard.isNil: body.add(scalarResultGuard)
+    if optionSigmaResult:
+      appendCollectionSigmaScalarChecks(ctx, resultEponymType,
+        checkedResult, body)
     body.add(checkedResult)
   var procNode = newNimNode(nnkProcDef)
   procNode.add(newTree(nnkPostfix, ident"*", ident(binding.forwarderName)))

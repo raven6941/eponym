@@ -366,10 +366,16 @@ definition's boundary shape and use of its length:
   construction. With `runtimeType(Bool, int)`, public wrappers expose `bool`
   and adapt fields to the direct representation's integer encoding; the
   exported direct-representation boundary rejects noncanonical values.
+  The same non-dependent pair can be an `Option` element: its host shape is
+  `Option[(repr[A], repr[B])]`, and boundary checks inspect the payload only
+  when the option is `Some`. `runtimeType(Bool, int)` uses the typed wrapper's
+  Bool conversion and validates canonical integer values at direct-repr
+  boundaries.
   A non-dependent Sigma may also contain nested `Vec`s over scalar or opaque
   leaves; nested lengths and scalar guards are checked recursively. Dependent
   or nested Sigma fields and other composite collection elements remain
-  unsupported.
+  unsupported. See `test_option_sigma_composition.nim` and
+  `test_option_sigma_bool_int.nim` for Option/Sigma coverage.
   See `tests/test_checked_vec_sigma.nim`,
   `tests/test_checked_vec_sigma_bool_int.nim`, and
   `tests/test_checked_nested_vec_sigma.nim` for checked computations and
