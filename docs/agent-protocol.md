@@ -57,6 +57,10 @@ Input:
 {"stateId":"…","goalId":"…","lemma":{"file":"…","proc":"…","arguments":["n"]},"nodes":[…]}
 ```
 
+`textDocument.uri`, `stateId`, and `goalId` must be JSON strings. Invalid or
+missing routing fields return the structured `action-arguments` diagnostic
+before the server attempts to resolve the proof state.
+
 `nodes` is the optional rehydration array shared with the state-addressed
 trio: a client whose server does not hold the root sends the nodes with the
 request, and an unknown root without nodes returns `needsNodes` instead of
