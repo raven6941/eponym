@@ -200,6 +200,14 @@ The trust-policy schema is closed at the top level and in its fixed objects
 rejected, so a policy cannot carry an unsupported assurance claim that the
 verifier silently ignores. `sourceHashes` remains a path-to-digest map.
 
+The strict verifier also rejects unknown fields in the artifact itself,
+including nested specification, node, telescope, justification, and projection
+objects. The general artifact format may carry more metadata, but the current
+acceptance profiles do not assign semantics to it. Requiring an explicit
+schema update before such fields can be used prevents a producer from adding
+an assurance-looking claim (for example, about runtime behavior or trusted
+proof dependencies) that the verifier ignores.
+
 ### Independent consumer run (#592, #662)
 
 A consumer needs a checkout containing the verifier and kernel sources, the
