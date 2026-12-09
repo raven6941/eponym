@@ -156,6 +156,19 @@ let badPolicyDigest = verify(PolicyRel, repeat('0', 64))
 check(not badPolicyDigest.ok and badPolicyDigest.message.contains("policy SHA-256"),
   "rejects a caller-supplied trust-policy digest mismatch")
 
+var openArtifact = parseJson(readFile(scratch / ArtifactRel))
+openArtifact["nodes"][1]["status"] = %"open"
+let openArtifactRel = "examples/refinement-reversal-open-step.json"
+writeFile(scratch / openArtifactRel, $openArtifact)
+var openPolicy = parseJson($originalPolicy)
+openPolicy["artifact"]["path"] = %openArtifactRel
+openPolicy["artifact"]["sha256"] = %sha256Hex($openArtifact)
+let openPolicyRel = "examples/trust-policies/open-step.json"
+let openPolicyDigest = writePolicy(openPolicyRel, openPolicy)
+let openStep = verify(openPolicyRel, openPolicyDigest, openArtifactRel)
+check(not openStep.ok and openStep.message.contains("rejects speculative or open nodes"),
+  "rejects an open refinement step even when artifact and caller policy pins are refreshed")
+
 var badSpecIdentityPolicy = parseJson($originalPolicy)
 badSpecIdentityPolicy["spec"]["sha256"] = %repeat('0', 64)
 let badSpecIdentityDigest = writePolicy("examples/trust-policies/bad-spec-identity.json", badSpecIdentityPolicy)
