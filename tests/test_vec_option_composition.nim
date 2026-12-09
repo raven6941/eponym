@@ -1,0 +1,111 @@
+## Strict Vec[Option[...]] direct-codegen and boundary coverage.
+import std/options
+import std/strutils
+import eponym_mac
+
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/option.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeOption(Option)
+  runtimeVector(Vec)
+
+  proc keepOptions(n: Nat, values: Vec[Option[Nat], n]):
+      Vec[Option[Nat], n] =
+    vecElim[Option[Nat],
+      lam(i: Nat) => lam(xs: Vec[Option[Nat], i]) => Vec[Option[Nat], i]](
+      vecnil[Option[Nat]](),
+      lam(i: Nat) => lam(x: Option[Nat]) =>
+        lam(tail: Vec[Option[Nat], i]) =>
+          lam(ih: Vec[Option[Nat], i]) => cons[Option[Nat], i](x, ih),
+      n, values)
+  proc optionCount(n: Nat, values: Vec[Option[Nat], n]): Nat =
+    vecElim[Option[Nat], lam(i: Nat) => lam(xs: Vec[Option[Nat], i]) => Nat](
+      zero,
+      lam(i: Nat) => lam(x: Option[Nat]) =>
+        lam(tail: Vec[Option[Nat], i]) => lam(ih: Nat) => suc ih,
+      n, values)
+  requireCompiled()
+
+doAssert keepOptions(0, @[]) == @[]
+doAssert keepOptions(2, @[none(int), some(3)]) == @[none(int), some(3)]
+doAssert optionCount(3, @[none(int), some(3), some(8)]) == 3
+doAssert eponymCompiledRepr_keepOptions(2, @[none(int), some(7)]) ==
+  @[none(int), some(7)]
+doAssert eponymCompiledRepr_optionCount(2, @[none(int), some(7)]) == 2
+
+var rejected = false
+try:
+  discard keepOptions(2, @[some(3)])
+except ValueError:
+  rejected = true
+doAssert rejected, "typed Vec[Option[Nat]] boundary validates dynamic length"
+
+rejected = false
+try:
+  discard eponymCompiledRepr_keepOptions(2, @[some(3)])
+except ValueError:
+  rejected = true
+doAssert rejected, "direct Vec[Option[Nat]] boundary validates dynamic length"
+
+rejected = false
+try:
+  discard keepOptions(1, @[some(-1)])
+except ValueError as err:
+  rejected = err.msg.contains("runtime Nat cannot be negative")
+doAssert rejected, "typed Vec[Option[Nat]] boundary validates nested Nat"
+
+rejected = false
+try:
+  discard eponymCompiledRepr_keepOptions(1, @[some(-1)])
+except ValueError as err:
+  rejected = err.msg.contains("runtime Nat cannot be negative")
+doAssert rejected, "direct Vec[Option[Nat]] boundary validates nested Nat"
+
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/bool.ep"
+  import "../lib/option.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeType(Bool, int)
+  runtimeOption(Option)
+  runtimeVector(Vec)
+
+  proc keepOptionPoints(n: Nat,
+      values: Vec[Option[Sig(Nat, Bool)], n]):
+      Vec[Option[Sig(Nat, Bool)], n] =
+    vecElim[Option[Sig(Nat, Bool)], lam(i: Nat) =>
+      lam(xs: Vec[Option[Sig(Nat, Bool)], i]) =>
+        Vec[Option[Sig(Nat, Bool)], i]](
+      vecnil[Option[Sig(Nat, Bool)]](),
+      lam(i: Nat) => lam(point: Option[Sig(Nat, Bool)]) =>
+        lam(tail: Vec[Option[Sig(Nat, Bool)], i]) =>
+          lam(ih: Vec[Option[Sig(Nat, Bool)], i]) =>
+            cons[Option[Sig(Nat, Bool)], i](point, ih),
+      n, values)
+  requireCompiled()
+
+doAssert keepOptionPoints(2, @[none((int, bool)), some((4, true))]) ==
+  @[none((int, bool)), some((4, true))]
+doAssert eponymCompiledRepr_keepOptionPoints(2,
+  @[none((int, int)), some((4, 1))]) == @[none((int, int)), some((4, 1))]
+
+rejected = false
+try:
+  discard eponymCompiledRepr_keepOptionPoints(1, @[some((4, 2))])
+except ValueError as err:
+  rejected = err.msg.contains("runtime Bool integer payload must be 0 or 1")
+doAssert rejected,
+  "direct Vec[Option[Sigma]] boundary validates Bool-as-int payload"
+
+rejected = false
+try:
+  discard keepOptionPoints(1, @[some((-1, true))])
+except ValueError as err:
+  rejected = err.msg.contains("runtime Nat cannot be negative")
+doAssert rejected,
+  "typed Vec[Option[Sigma]] boundary validates Nat payload"
+
+echo "test_vec_option_composition: strict Vec Option composition passed"

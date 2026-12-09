@@ -1630,9 +1630,10 @@ proc vecSigmaComposedRepr(rt: ReprType, ty: Term): bool =
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
   ## Collection elements may be directly represented scalars, opaque host
-  ## values, nested Vecs ending in those leaves, or non-dependent two-field
-  ## Sigma pairs over scalar/opaque fields. Vec also admits nested Vec fields
-  ## in a Sigma pair. Nested vector lengths are checked at callable boundaries.
+  ## values, nested Vecs ending in those leaves, non-dependent two-field
+  ## Sigma pairs over scalar/opaque fields, or an already-supported Option
+  ## representation inside Vec/List. Nested vector lengths are checked at
+  ## callable boundaries.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
@@ -1653,8 +1654,10 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
   let optionSigma = optionalElements and
     collectionSigmaScalarRepr(result, t)
   # Option has its own recursive validation for the payload representation.
-  # Allow it as a List element once that inner representation was accepted.
-  let listOption = recursiveListElements and result.kind == repOption
+  # Allow it as a Vec/List element once that inner representation was accepted.
+  let collectionOption =
+    (recursiveListElements or recursiveVecElements) and
+    result.kind == repOption
   if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
       not composedSigma and
       reprTypeMentionsMarker(subst(t.scope.bdy, 0,
@@ -1664,7 +1667,7 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
       "codegen requires a non-dependent pair of scalar, opaque, or nested Vec fields")
   if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec and
       not composedSigma and not scalarSigma and not optionSigma and
-      not listOption:
+      not collectionOption:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 
@@ -3587,8 +3590,8 @@ proc checkElimCases(r: CgRef, elimName: string, arities: openArray[int],
 proc checkSeqElemArg(ctx: CodegenCtx, appArgs: seq[Term], elimName: string): ReprType =
   ## The eliminator's family parameter is a scalar repr element, nested Vec,
   ## supported non-dependent Sigma pair, or an already-supported Option
-  ## representation in a List. Other composite elements remain outside this
-  ## slice.
+  ## representation in a Vec/List. Other composite elements remain outside
+  ## this slice.
   if appArgs.len == 0:
     raise newException(CgUnsupported, "eliminator '" & elimName &
       "' has no element type")
