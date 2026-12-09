@@ -458,7 +458,8 @@ do not receive the strict verifier's result.
 The verifier also rejects unknown fields in the trust policy and its fixed
 objects. This prevents a caller-pinned policy from carrying assurance claims
 that the verifier does not enforce; source-hash paths remain open keys in
-their dedicated map.
+their dedicated map. It also rejects duplicate JSON object keys at every
+nested level in both the artifact and trust-policy documents.
 
 Changes to the verifier source change the pinned `verifierSha256`, and direct
 representation codegen changes the pinned `codegenSha256`; either requires

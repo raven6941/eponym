@@ -49,6 +49,12 @@ proc verify(policyPath, expectedHash: string,
     artifactPath = ArtifactRel): VerifyResult =
   verifyRefinementArtifact(scratch, artifactPath, policyPath, expectedHash)
 
+proc replaceOnce(source, needle, replacement: string): string =
+  let index = source.find(needle)
+  doAssert index >= 0, "test fixture text not found: " & needle
+  result = source[0 ..< index] & replacement &
+    source[index + needle.len .. ^1]
+
 let originalPolicy = loadPolicy()
 let positive = verify(PolicyRel, sha256Hex(readFile(scratch / PolicyRel)))
 check(positive.ok, "pinned reversal proof and revAccNil projection verify: " & positive.message)
@@ -93,6 +99,51 @@ let duplicateAssumption = verify(duplicateAssumptionRel, duplicateAssumptionDige
 check(not duplicateAssumption.ok and duplicateAssumption.message.contains(
     "duplicate allowed assumptions: Eq"),
   "rejects duplicate allowed postulates")
+
+let rawDuplicatePolicy = replaceOnce($originalPolicy,
+  "\"profile\":\"reversal-v1\"",
+  "\"profile\":\"benign-first-value\",\"profile\":\"reversal-v1\"")
+let rawDuplicatePolicyRel = "examples/trust-policies/raw-duplicate-key.json"
+writeFile(scratch / rawDuplicatePolicyRel, rawDuplicatePolicy)
+let rawDuplicatePolicyResult = verify(rawDuplicatePolicyRel,
+  sha256Hex(rawDuplicatePolicy))
+check(not rawDuplicatePolicyResult.ok and rawDuplicatePolicyResult.message.contains(
+    "duplicate key in strict trust policy: profile"),
+  "rejects a caller-pinned policy with a duplicate top-level key before last-value parsing")
+
+let serializedArtifact = $parseJson(readFile(scratch / ArtifactRel))
+let rawDuplicateArtifact = replaceOnce(serializedArtifact,
+  "\"status\":\"checked\"",
+  "\"status\":\"open\",\"status\":\"checked\"")
+let rawDuplicateArtifactRel = "examples/refinement-reversal-raw-duplicate-key.json"
+writeFile(scratch / rawDuplicateArtifactRel, rawDuplicateArtifact)
+var rawDuplicateArtifactPolicy = parseJson($originalPolicy)
+rawDuplicateArtifactPolicy["artifact"]["path"] = %rawDuplicateArtifactRel
+rawDuplicateArtifactPolicy["artifact"]["sha256"] = %sha256Hex(rawDuplicateArtifact)
+let rawDuplicateArtifactPolicyRel = "examples/trust-policies/raw-duplicate-artifact-key.json"
+let rawDuplicateArtifactPolicyBytes = $rawDuplicateArtifactPolicy
+writeFile(scratch / rawDuplicateArtifactPolicyRel, rawDuplicateArtifactPolicyBytes)
+let rawDuplicateArtifactResult = verify(rawDuplicateArtifactPolicyRel,
+  sha256Hex(rawDuplicateArtifactPolicyBytes), rawDuplicateArtifactRel)
+check(not rawDuplicateArtifactResult.ok and rawDuplicateArtifactResult.message.contains(
+    "duplicate key in strict refinement artifact: status"),
+  "rejects a duplicate nested artifact key even with refreshed artifact and policy pins")
+
+var artifactWithStringNote = parseJson(readFile(scratch / ArtifactRel))
+artifactWithStringNote["projection"]["note"] = %"{ braces } \"quoted\" and \\ slash"
+let stringNoteArtifactRel = "examples/refinement-reversal-string-note.json"
+let stringNoteArtifactBytes = $artifactWithStringNote
+writeFile(scratch / stringNoteArtifactRel, stringNoteArtifactBytes)
+var stringNotePolicy = parseJson($originalPolicy)
+stringNotePolicy["artifact"]["path"] = %stringNoteArtifactRel
+stringNotePolicy["artifact"]["sha256"] = %sha256Hex(stringNoteArtifactBytes)
+let stringNotePolicyRel = "examples/trust-policies/string-note.json"
+let stringNotePolicyBytes = $stringNotePolicy
+writeFile(scratch / stringNotePolicyRel, stringNotePolicyBytes)
+let stringNoteResult = verify(stringNotePolicyRel, sha256Hex(stringNotePolicyBytes),
+  stringNoteArtifactRel)
+check(stringNoteResult.ok,
+  "accepts braces, quotes, escaped quotes, and backslashes inside a JSON string value")
 
 let v12Policy = parseJson(readFile(scratch / PolicyV12Rel))
 let v12Positive = verify(PolicyV12Rel, sha256Hex(readFile(scratch / PolicyV12Rel)),
