@@ -536,6 +536,13 @@ eponymBlock:
   proc doubleVector(n: Nat, values: Vec[Int, n]): Vec[Int, n] = ...
 ```
 
+`List[Option[Nat]]` is also supported as `seq[Option[int]]`; generated
+boundaries recursively reject negative Nat payloads inside `some`. The strict
+fixture covers both `listElim` and malformed host values:
+[`test_list_option_composition.nim`](../tests/test_list_option_composition.nim).
+This does not imply that arbitrary nested collection or dependent payload
+compositions are representable.
+
 A concrete `runtimeType` mapping whose Nim type is not `int` becomes an
 identity representation: the compiled proc takes and returns the declared
 host type directly, with no conversion. (A mapping for a type with a

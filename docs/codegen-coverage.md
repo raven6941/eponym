@@ -88,6 +88,9 @@ acceptance path is exercised by
 strict public-wrapper paths for `List` and `Option` eliminators are covered by
 [`test_codegen_strict_list.nim`](../tests/test_codegen_strict_list.nim) and
 [`test_codegen_strict_option.nim`](../tests/test_codegen_strict_option.nim);
+`List[Option[Nat]]` and `List[Option[Sig(Nat, Bool)]]` compositions, including
+nested Nat/Bool boundary checks and the Bool/int adapter, are covered by
+[`test_list_option_composition.nim`](../tests/test_list_option_composition.nim);
 generic indexed constructor layouts and cross-module type reuse are exercised
 by [`test_runtime_indexed_family_generic.nim`](../tests/test_runtime_indexed_family_generic.nim);
 mutual-family boundaries and folds, including host-mutated scalar payloads,
