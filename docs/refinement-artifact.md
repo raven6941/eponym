@@ -158,7 +158,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-fold-fusion.json \
   examples/trust-policies/fold-fusion-v1.json \
-  afc07e3ddb17de97e0d3eab41dfe1c0e7080f481d15b9c1af8bc24f4528f3b6d
+  65e29676919d5ce10bd832fdfb4ee9bb22b967c7970a8bf7b3d728665e2c0ed3
 ```
 
 ```sh
@@ -173,7 +173,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal-v1.2.json \
   examples/trust-policies/reversal-v1.2-generalize.json \
-  c22f1db99285d47b9e1ae33ea528a48942181066af96ef27b3f76506fcd9187f
+  358ae6e8d6abd3c077563ece5330e36e125d9ae2ba2ca088730c60e091f9067a
 ```
 
 The JSON result includes artifact, policy, spec, and source hashes; the actual
@@ -187,6 +187,13 @@ establishes the checked `.ep` theorem relative to that trust base. It does not
 verify Nim wrappers or host adapters, or connect the mathematical
 specification to host runtime semantics; those remain separate trust
 evidence as described in `docs/spec-validation.md` and `docs/trust-model.md`.
+
+The current strict profiles cannot verify host adapters. They therefore
+reject any artifact or trust-policy field whose name contains `adapter`,
+including an allowance list. This is fail-closed behavior: adapter metadata
+must not appear to have been accepted merely because the checked `.ep`
+theorem passed. The report continues to mark `hostAdapters` as
+`not-verified`.
 
 ### Independent consumer run (#592, #662)
 
@@ -202,7 +209,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal.json \
   examples/trust-policies/reversal-v1.json \
-  0440871065d60c884918801c9cf0ac5be01256448ddeb0a57b68ac078a2e7624
+  1d8f756d783709e9b24d5035fd76ab47511a600c59176ef4ce74b0fe138a3e88
 ```
 
 The final argument is the consumer's pinned policy digest. Obtain it through

@@ -438,12 +438,16 @@ allows the `Nat`, `zero`, and `suc` postulates it reaches. Every accepted theore
 elaborator and kernel, the reported checker identity, and the policy's
 allowed assumptions. These profiles check no Nim wrapper or host adapter and
 establish no correspondence between the specification and host runtime
-semantics. Those remain separate trust boundaries. Other artifacts and the
-LSP's source-only replay do not receive the strict verifier's result.
+semantics. They reject adapter declarations in either the artifact or policy,
+because these profiles have no mechanism to verify them. Those remain
+separate trust boundaries. Other artifacts and the LSP's source-only replay
+do not receive the strict verifier's result.
 
-Direct-representation codegen updates change the pinned `codegenSha256` and
-the three caller-supplied policy digests. Artifact hashes, specification
-hashes, source closures, and allowed-assumption lists remain unchanged.
+Changes to the verifier source change the pinned `verifierSha256`, and direct
+representation codegen changes the pinned `codegenSha256`; either requires
+refreshing the three caller-supplied policy digests. Artifact hashes,
+specification hashes, source closures, and allowed-assumption lists remain
+unchanged for these source-only changes.
 
 ## Summary of the trust boundary
 
