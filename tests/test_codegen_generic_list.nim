@@ -28,7 +28,7 @@ eponymBlock:
     listElim[A, lam(zs: List[A]) => List[A]](
       vecnil[A](),
       lam(x: A) => lam(tail: List[A]) => lam(ih: List[A]) =>
-        cons[A](genericIdentity[A](x), ih),
+        cons[A](genericIdentity[A](x), genericListIdentity[A](ih)),
       xs)
   requireCompiled()
 

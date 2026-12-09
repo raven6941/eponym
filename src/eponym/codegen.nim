@@ -1627,6 +1627,13 @@ proc vecSigmaComposedRepr(rt: ReprType, ty: Term): bool =
     rt.sigmaFields.allIt(it.kind in {repInt, repBool, repOpaque} or
       nestedVecScalarRepr(it))
 
+proc reprTypeVarsAtEnv(ctx: CodegenCtx, env: seq[NimNode]): seq[NimNode] =
+  ## Add slots for locally opened term binders that are visible to the
+  ## representation emitter but absent from the enclosing definition's
+  ## type-variable telescope.
+  let localBinders = max(0, env.len - ctx.reprTypeVars.len)
+  newSeq[NimNode](localBinders) & ctx.reprTypeVars
+
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
   ## Collection elements may be directly represented scalars, opaque host
@@ -3536,8 +3543,7 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       # the enclosing definition's cached type-variable telescope. Pad those
       # local term binders so a type variable such as A is resolved at its
       # actual de Bruijn index.
-      let helperTypeVars = newSeq[NimNode](max(0, env.len -
-        ctx.reprTypeVars.len)) & ctx.reprTypeVars
+      let helperTypeVars = ctx.reprTypeVarsAtEnv(env)
       try: binderRt = ctx.reprTypeOf(head.dom, typeVars = helperTypeVars)
       except CgUnsupported:
         raise newException(CgUnsupported, "non-atomic binder domain")
@@ -5891,9 +5897,9 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         raise newException(CgUnsupported,
           "nil applied to " & $appArgs.len & " args, needs 1")
       newTree(nnkCall,
-      newTree(nnkBracketExpr, ident"newSeq",
-        nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName,
-          ctx.reprTypeVars))))
+        newTree(nnkBracketExpr, ident"newSeq",
+          nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName,
+            ctx.reprTypeVarsAtEnv(env)))))
     of "cons":
       let (xArg, xsArg) =
         if m.isRuntimeVector:
@@ -5907,7 +5913,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
               "List cons applied to " & $appArgs.len & " args, needs 3")
           (appArgs[1], appArgs[2])
       let elementRt = ctx.collectionElemRepr(appArgs[0], m.eponymName,
-        ctx.reprTypeVars)
+        ctx.reprTypeVarsAtEnv(env))
       var prefix = newStmtList()
       var xCode: NimNode
       if xArg.kind == tLam and elementRt.kind == repFunc:
@@ -5958,7 +5964,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           "none applied to " & $appArgs.len & " args, needs 1")
       newCall(ident"none",
         nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName,
-          ctx.reprTypeVars)))
+          ctx.reprTypeVarsAtEnv(env))))
     of "some":
       if appArgs.len != 2:
         raise newException(CgUnsupported,
