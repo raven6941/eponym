@@ -52,6 +52,33 @@ const CheckerSourceFiles = [
   "tools/verify_refinement_artifact.nim",
 ]
 
+## SHA-256 of each closure file, computed at compile time from the exact
+## sources this binary was built from. Hashing the files on disk at run
+## time instead would let a stale binary report (and accept policies
+## pinned to) the identity of newer checker sources it is not running:
+## build the verifier, change a checker module, refresh the policy pins,
+## and the old binary would still verify under the new identity. With
+## the hashes embedded, that binary rejects the refreshed policy.
+const CheckerSourceHashes = [
+  sha256Hex(staticRead("../src/eponym/abilities.nim")),
+  sha256Hex(staticRead("../src/eponym/codegen.nim")),
+  sha256Hex(staticRead("../src/eponym/egraph.nim")),
+  sha256Hex(staticRead("../src/eponym/elab.nim")),
+  sha256Hex(staticRead("../src/eponym/elab_prof.nim")),
+  sha256Hex(staticRead("../src/eponym/elab_trace.nim")),
+  sha256Hex(staticRead("../src/eponym/eponym_embed.nim")),
+  sha256Hex(staticRead("../src/eponym/eponym_init.nim")),
+  sha256Hex(staticRead("../src/eponym/erasure.nim")),
+  sha256Hex(staticRead("../src/eponym/mutual_termination.nim")),
+  sha256Hex(staticRead("../src/eponym/parse_surf.nim")),
+  sha256Hex(staticRead("../src/eponym/preterm.nim")),
+  sha256Hex(staticRead("../src/eponym/sha256.nim")),
+  sha256Hex(staticRead("../src/eponym/unify.nim")),
+  sha256Hex(staticRead("../src/eponym/usage_check.nim")),
+  sha256Hex(staticRead("emit_refinement_ep.nim")),
+  sha256Hex(staticRead("verify_refinement_artifact.nim")),
+]
+
 proc skipJsonWhitespace(scanner: var JsonDuplicateScanner) =
   while scanner.pos < scanner.bytes.len and scanner.bytes[scanner.pos] in {' ', '\t', '\r', '\n'}:
     inc scanner.pos
@@ -309,17 +336,17 @@ proc checkerIdentity(profile: string): JsonNode =
   let (commitOutput, commitStatus) = execCmdEx("git -C " & quoteShell(checkerRoot) & " rev-parse HEAD")
   let commit = if commitStatus == 0: commitOutput.strip() else: "unavailable"
   var sourceHashes = newJObject()
-  for path in CheckerSourceFiles:
-    sourceHashes[path] = %sha256Hex(readFile(checkerRoot / path))
+  for i, path in CheckerSourceFiles:
+    sourceHashes[path] = %CheckerSourceHashes[i]
   %*{
     "profile": profile,
     "commit": commit,
     "implementation": "elab.ModuleDriver -> eponym_init.check",
-    "verifierSha256": sha256Hex(readFile(checkerRoot / "tools/verify_refinement_artifact.nim")),
-    "emitterSha256": sha256Hex(readFile(checkerRoot / "tools/emit_refinement_ep.nim")),
-    "elabSha256": sha256Hex(readFile(checkerRoot / "src/eponym/elab.nim")),
-    "codegenSha256": sha256Hex(readFile(checkerRoot / "src/eponym/codegen.nim")),
-    "kernelSha256": sha256Hex(readFile(checkerRoot / "src/eponym/eponym_init.nim")),
+    "verifierSha256": sourceHashes["tools/verify_refinement_artifact.nim"].getStr(),
+    "emitterSha256": sourceHashes["tools/emit_refinement_ep.nim"].getStr(),
+    "elabSha256": sourceHashes["src/eponym/elab.nim"].getStr(),
+    "codegenSha256": sourceHashes["src/eponym/codegen.nim"].getStr(),
+    "kernelSha256": sourceHashes["src/eponym/eponym_init.nim"].getStr(),
     "nimVersion": NimVersion,
     "sourceHashes": sourceHashes
   }

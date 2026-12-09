@@ -12,7 +12,7 @@
   },
   "checker": {
     "implementation": "elab.ModuleDriver -> eponym_init.check",
-    "verifierSha256": "451444bd5fc306e2d97479a1544f294ba6b2adb4ae27650e7983e222dae97d9c",
+    "verifierSha256": "cdb5c22ce8971c5a41e0595bccb0bb8da6caa121f91b944380dd09cb9d3bde03",
     "emitterSha256": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
     "elabSha256": "befefb7ae3c4d8382c8f1567da4781b5e7fcdf82e049c346355f75b7ea3213f3",
     "codegenSha256": "b02c5e69f61fedc57994aefbeec1732e8a06907162623188fc0eb34502526396",
@@ -35,7 +35,7 @@
       "src/eponym/unify.nim": "e21197968542af8fd6effabb97cba5d680c03510a02a448209f5095e8bfed0dc",
       "src/eponym/usage_check.nim": "a7e5f6c10052409d3d53540e43a3d4888928b59b5f6a2ea44e9782a7dec05c1a",
       "tools/emit_refinement_ep.nim": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
-      "tools/verify_refinement_artifact.nim": "451444bd5fc306e2d97479a1544f294ba6b2adb4ae27650e7983e222dae97d9c"
+      "tools/verify_refinement_artifact.nim": "cdb5c22ce8971c5a41e0595bccb0bb8da6caa121f91b944380dd09cb9d3bde03"
     }
   },
   "projection": {

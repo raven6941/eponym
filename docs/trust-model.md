@@ -447,7 +447,11 @@ verifier's transitive import closure (parser, unifier, usage checker,
 termination checker, and the rest), validated as an exact set — a missing,
 extra, or mismatched pin is rejected, so changing any checker-affecting
 module invalidates a previously reviewed policy rather than silently
-changing what acceptance means under an unchanged checker identity. The caller must supply
+changing what acceptance means under an unchanged checker identity. The
+hashes are computed at compile time from the sources the verifier binary
+was built from, not read from disk at run time, so a stale binary cannot
+accept a policy refreshed for newer checker sources it is not running.
+The caller must supply
 the policy's trusted SHA-256 digest; the
 verifier reports its commit and source hashes, but the policy digest does not
 itself authenticate the checker binary. Reversal profiles allow `Eq`,
