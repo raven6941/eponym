@@ -3531,14 +3531,14 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       # (Issue #386: the fallback report keeps the established
       # diagnostic for a non-representable binder domain.)
       var binderRt: ReprType
-      try: binderRt = ctx.reprTypeOf(head.dom,
-        # A specialized generic helper can be called inside eliminator
-        # callbacks, whose de Bruijn binders live in `env` but are not part
-        # of the enclosing definition's cached type-variable telescope.
-        # Pad those local term binders so a type variable such as A is
-        # resolved at its actual de Bruijn index.
-        typeVars = newSeq[NimNode](max(0, env.len -
-          ctx.reprTypeVars.len)) & ctx.reprTypeVars)
+      # A specialized generic helper can be called inside eliminator
+      # callbacks, whose de Bruijn binders live in `env` but are not part of
+      # the enclosing definition's cached type-variable telescope. Pad those
+      # local term binders so a type variable such as A is resolved at its
+      # actual de Bruijn index.
+      let helperTypeVars = newSeq[NimNode](max(0, env.len -
+        ctx.reprTypeVars.len)) & ctx.reprTypeVars
+      try: binderRt = ctx.reprTypeOf(head.dom, typeVars = helperTypeVars)
       except CgUnsupported:
         raise newException(CgUnsupported, "non-atomic binder domain")
       let psym = genSym(nskLet, "cgReprBeta")
