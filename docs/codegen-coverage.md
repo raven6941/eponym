@@ -5,6 +5,14 @@ It separates two related promises: checked Eponym programs should have a
 runtime path, and values crossing between Eponym and Nim should use the
 cheapest representation that preserves the declared contract.
 
+The current target, composition laws, and explicit exclusions are in the
+[runtime-fragment contract](runtime-fragment-contract.md). Its machine-readable
+[capability manifest](runtime-capabilities.json) records representation,
+typed/direct boundaries, operations, generic/import behavior, trust, backend,
+evidence, and gaps separately. The manifest test verifies that cited fixtures
+exist and run in the local CI matrix. A concrete fixture is evidence for its
+rule; it does not imply unrestricted recursive closure.
+
 ## Current pipeline
 
 Checking and runtime generation are separate stages. The elaborator can
@@ -347,6 +355,12 @@ distinct cases:
   Bool is `0` or `1`) during that same traversal. Nested container and
   structurally mapped record scalar contents are also checked (#732, #734,
   #735); opaque/custom codec semantics remain trusted.
+- **Declaration-derived indexed-family fixtures:** the distinct constructor,
+  index-changing, and cross-family paths are exercised by
+  [`test_runtime_indexed_nat_matvec.nim`](../tests/test_runtime_indexed_nat_matvec.nim),
+  [`test_runtime_indexed_vector_data.nim`](../tests/test_runtime_indexed_vector_data.nim),
+  [`test_runtime_indexed_family_generic.nim`](../tests/test_runtime_indexed_family_generic.nim),
+  and [`test_runtime_mutual_family_group.nim`](../tests/test_runtime_mutual_family_group.nim).
 - **Typed recursive subset:** `runtimeIndexedNatRecursive(F)` accepts three
   same-index constructors, optionally followed by an index-changing
   matrix-vector constructor: a nullary `F[n]`, `F[n]` with one `Vec Float n`

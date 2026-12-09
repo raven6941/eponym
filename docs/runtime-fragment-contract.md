@@ -1,0 +1,96 @@
+# Runtime fragment contract
+
+This contract defines the current target and evidence boundary for checked
+Eponym definitions that run as generated Nim. The executable status inventory
+is [`runtime-capabilities.json`](runtime-capabilities.json); its fixtures are
+also run by `tools/ci-local.sh`. It is a bounded runtime fragment, not a claim
+that every well-typed term or ordinary Nim expression has direct codegen.
+
+## Four separate questions
+
+For any checked type and operation, report these independently:
+
+1. **Representation:** what Nim/internal layout carries the value? A layout
+   does not establish what an `int`, tuple, or sequence means in Eponym.
+2. **Boundary:** how do typed wrappers and exported direct-representation
+   entries convert and validate host values? Public Nim values are untrusted
+   at each call. Mutable values can change after a prior successful check.
+3. **Operation:** which constructors, eliminators, motives, callbacks, and
+   result shapes have generated code? Having a layout alone does not make an
+   operation compilable.
+4. **Generic/import and trust:** does a checked helper preserve the same
+   descriptor across type substitution and imports, and which host mappings,
+   codecs, or callback bodies remain trusted?
+
+Strict `requireCompiled` requires a generated direct-representation path for
+the checked runtime closure. A type may still be checkable without that path.
+Interpreter/Value fallback is an explicitly different non-strict backend;
+`compileTimeOnly` is for checked definitions with no runtime role, not a way to
+classify ordinary executable functions as proof-only.
+
+## Runtime closure rules
+
+`Runtime(T)` means that an explicit Eponym-to-Nim mapping and the obligations
+needed by a specific generated path are available. It never means “infer the
+Eponym meaning from the Nim carrier.” For example, Nim `int` could represent
+Eponym `Int`, `Nat`, or `Bool` under an explicit integer mapping; `seq[T]`
+could represent `List[T]` or a runtime-indexed `Vec[T,n]`.
+
+The intended recursive laws are:
+
+- `Runtime(A) => Layout(List[A]) = seq[Layout(A)]` and
+  `Runtime(A) => Layout(Option[A]) = Option[Layout(A)]`, provided the
+  requested operation has a generated implementation for that child plan.
+- `Runtime(A) => Layout(Vec[A,n])` only when the index has a supported static
+  or runtime representation and its length obligation can be checked.
+- `Runtime(A) and Runtime(B) => Layout(Sigma(A,B))` for a nondependent
+  product. A dependent field adds an index/validation obligation and is only
+  supported where existing metadata can evaluate it.
+- `Runtime(A) and Runtime(B) => Layout(Pi(A,B))` only for a supported
+  invocation adapter. Current closure support is bounded; it does not make
+  arbitrary dependent callbacks representable.
+
+These are contracts to make compositional, not a statement that every current
+backend path already satisfies the laws. `runtime-capabilities.json` records
+the implemented fragment and its evidence separately from gaps.
+
+## Current boundary and exclusions
+
+- `runtimeType`, `runtimeTypeWitness`, `runtimeCodec`, and postulate bindings
+  explicitly select a host relationship. A witness can resolve ambiguity;
+  it cannot infer arbitrary structure or dependent meaning from Nim types.
+- Typed wrappers and public `eponymCompiledRepr_*` entries are both host
+  boundaries. Their carriers can differ, so conversion and validation are
+  reported separately. Identity layout does not imply zero validation cost.
+- Supported collection operations must state their child, callback, motive,
+  accumulator, and result requirements. A direct representation of a
+  container is insufficient evidence for its eliminator.
+- Type parameters can be transported parametrically when the checked body
+  does not inspect their runtime structure. At host instantiation, structured
+  carriers need an explicit Eponym type witness; an opaque generic carrier
+  must remain opaque.
+- Indexed families use declaration-derived metadata only for their tested
+  constructor, index, and eliminator fragment. Unrecognized dependent motives
+  and representation-changing indices remain rejected.
+- `unitTy`/`unitv` is a runtime value capability distinct from q0 erasure and
+  compile-time-only proofs. A unit value is currently rejected by strict
+  runtime codegen; this is an explicit gap to scope, not an implicit proof-only
+  classification.
+- Arbitrary Nim statements are not checked as Eponym terms. Host behavior
+  enters through explicit mappings, codecs, or postulates and remains trusted
+  unless separately specified and verified.
+
+## Evidence rule
+
+Every manifest entry states its current status, representation, typed and
+direct boundary behavior, operation requirements, generic/import behavior,
+trust dependencies, selected backend, executable evidence, and known gaps.
+`supported` means the stated rule has positive evidence without a known gap in
+its stated scope; `partial` means tested instances exist but the rule is not
+closed; `unsupported` means there is no accepted runtime path and the gap is
+named. Status never widens the rule beyond its listed premises and evidence.
+“Supported” applies only to that rule and evidence. A concrete composition is
+a regression fixture; it does not add a new production whitelist case or
+complete the recursive closure contract. The inventory test rejects missing
+fields, stale/missing fixture paths, and evidence that is not scheduled in the
+local CI matrix.

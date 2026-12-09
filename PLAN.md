@@ -106,6 +106,13 @@ checks, while callback behavior remains trusted. These are bounded slices,
 not general indexed-family or checker/codegen parity. See
 [`docs/codegen-coverage.md`](docs/codegen-coverage.md).
 
+The runtime-fragment contract and evidence are maintained in
+[`docs/runtime-fragment-contract.md`](docs/runtime-fragment-contract.md) and
+[`docs/runtime-capabilities.json`](docs/runtime-capabilities.json). They keep
+type layout, host-boundary checks/conversions, operation/motive support,
+generic/import behavior, trust, and backend selection distinct. A supported
+Nim carrier does not imply every eliminator or motive over it has codegen.
+
 Checked mutual Nat-indexed data declarations, family-specific eliminators,
 shared typed representations/codecs, and bounded direct mutual folds have
 landed (#724/#725, #721/#722). Direct scalar payload-domain checks for mapped
@@ -128,8 +135,19 @@ are still outside the supported runtime fragment. The new callable-Option
 composition slice supports nondependent Pi closures as Option payloads,
 including typed/direct wrappers and checked `optionElim` invocation;
 dependent callable shapes remain rejected. `List[Option[Pi(Nat, Nat)]]` is
-also covered through typed/direct wrappers and nested eliminators. Continue
-the public-boundary composition audit to rank remaining high-value gaps.
+also covered through typed/direct wrappers and nested eliminators. This is
+regression evidence, not a new production admission rule.
+
+The #802 repository review changes the #581 work order from successive
+example-shaped gaps to shared compositional contracts. R0 (#803) freezes the
+runtime fragment and executable evidence manifest; R1–R2 introduce one
+representation/boundary plan and recursive adapters; R3–R5 migrate container
+operations, generic calls/imports, indexed families, and remaining runtime
+terms by shared rule; R6 adds generated closure evidence and cost measurements.
+The exact R0–R6 acceptance bars are in [issue #802](https://github.com/raven6941/eponym/issues/802).
+Do not remove current admission checks before the corresponding recursive
+validation and operation support exists. Unit values are a separate runtime
+capability, not an erased proof or an automatic `compileTimeOnly` case.
 
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator
