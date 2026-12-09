@@ -73,6 +73,9 @@ describe what is in the tree.
 - Strict List codegen can store and invoke already-supported nondependent Pi
   closures as elements, including checked Eponym lambdas built with `cons`.
   Nim callback bodies and effects remain trusted.
+- Strict Vec codegen can store and invoke already-supported nondependent Pi
+  closures as elements, including checked Eponym lambdas built with `cons`.
+  Dependent callable shapes remain fail-closed.
 - Generic definitions whose bodies are supported by the direct representation
   backend, including callback application, can emit standalone Nim generic
   procedures; unsupported generic bodies retain call-site specialization.
