@@ -549,6 +549,10 @@ The same nondependent callable shape is supported as a `Vec` element, such as
 `Vec[Pi(Nat, Nat), n]`; a checked `lam` can be stored and invoked by `vecElim`,
 and Nim closures that capture host values cross the typed boundary. See
 [`test_vec_callable_composition.nim`](../tests/test_vec_callable_composition.nim).
+It is also supported as an `Option` payload, `Option[Pi(Nat, Nat)]`; typed and
+direct wrappers preserve `none`/`some`, checked lambdas can be stored and
+invoked by `optionElim`, and host closures can cross the boundary. See
+[`test_option_callable_composition.nim`](../tests/test_option_callable_composition.nim).
 The callback's Nim body and effects remain trusted. Dependent Pi shapes and
 callables whose domains or results lack direct representations remain
 unsupported as collection elements.

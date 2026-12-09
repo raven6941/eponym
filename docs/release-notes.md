@@ -5,6 +5,10 @@
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 
+- Strict codegen composes `Option` with supported nondependent Pi closures.
+  Nim callbacks and checked Eponym lambdas can cross typed/direct boundaries;
+  `optionElim` can invoke them. Dependent callable shapes remain fail-closed.
+
 - The agent protocol now validates `commit` and `replayShedTransitions` JSON
   envelopes before document lookup or proof-state work. Malformed params and
   optional node arrays, as well as non-array replay steps, return the stable

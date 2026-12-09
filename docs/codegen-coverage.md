@@ -97,6 +97,9 @@ the List and invoked by `listElim`, are covered by
 `Vec[Pi(Nat, Nat), n]` elements, including captured Nim closures and a checked
 Eponym `lam` stored in the Vec and invoked by `vecElim`, are covered by
 [`test_vec_callable_composition.nim`](../tests/test_vec_callable_composition.nim);
+`Option[Pi(Nat, Nat)]` payloads preserve host closures and checked lambdas
+through typed/direct boundaries and `optionElim`, covered by
+[`test_option_callable_composition.nim`](../tests/test_option_callable_composition.nim);
 the same Option payloads are supported as Vec elements, with dynamic-length
 wrappers and nested scalar validation covered by
 [`test_vec_option_composition.nim`](../tests/test_vec_option_composition.nim);

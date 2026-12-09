@@ -124,9 +124,11 @@ typed and direct entry points validate nested Nat/Bool values. This does not
 automatically derive a checked Eponym type from every Nim structural type, and
 unmatched generic host values remain opaque. #581 remains open: unmapped
 families, arbitrary structural inference, and broader dependent motive shapes
-are still outside the supported runtime fragment. The next step is a fresh
-public-boundary composition audit to identify and rank remaining high-value
-gaps.
+are still outside the supported runtime fragment. PR #795 adds the next
+composition slice: nondependent Pi closures as Option payloads, including
+typed/direct wrappers and checked `optionElim` invocation; dependent callable
+shapes remain rejected. Continue the public-boundary composition audit after
+that slice to rank remaining high-value gaps.
 
 Design rule: the core never learns pattern matching, coverage, or
 termination. The elaborator compiles all of that down to eliminator
