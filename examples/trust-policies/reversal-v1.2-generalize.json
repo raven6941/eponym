@@ -15,7 +15,7 @@
     "verifierSha256": "e24864d5d6b7bfed98bb1055a400059a71cebbfb4a4e299f37e2d54034cc1f5b",
     "emitterSha256": "06bb8c691e1c12f822c9e69a61b8da8e8416785876bb16d09bbff0d0839d26ee",
     "elabSha256": "befefb7ae3c4d8382c8f1567da4781b5e7fcdf82e049c346355f75b7ea3213f3",
-    "codegenSha256": "aa5302fc69baf5f89cbe6d0a294acd8d89ebddce593ccf483863a1e1d166272d",
+    "codegenSha256": "375367441a2ad4b39e3cc64afa73d3a6c1a2ca1244fd9f093f26a6bd9cab046c",
     "kernelSha256": "f09154b839c9f674076683f526fcf737742a2848eb8aee239a37508ef61bb868",
     "nimVersion": "2.4.0"
   },

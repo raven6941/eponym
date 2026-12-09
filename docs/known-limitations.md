@@ -540,6 +540,10 @@ eponymBlock:
 boundaries recursively reject negative Nat payloads inside `some`. The strict
 fixture covers both `listElim` and malformed host values:
 [`test_list_option_composition.nim`](../tests/test_list_option_composition.nim).
+The same Option representation can be used as a Vec element, including
+`Vec[Option[Sig(Nat, Bool)], n]`; generated boundaries validate nested scalar
+payloads. See
+[`test_vec_option_composition.nim`](../tests/test_vec_option_composition.nim).
 This does not imply that arbitrary nested collection or dependent payload
 compositions are representable.
 
