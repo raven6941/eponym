@@ -109,6 +109,42 @@ review forms with the result. Report failures and budget exhaustion, not only
 completed pairs. Treat the six-pair-per-task run as a pilot; it can expose
 workflow problems but does not establish transfer or a general advantage.
 
+## Run records
+
+Store one JSON record per arm, with the schema identifier
+`eponym.calculation-comparison-run/v1`. Each record pins the model, prompt
+digests, starter bundle, repository/tool snapshot, compiler settings, context
+limit, sampling settings, and budgets. It also records final acceptance,
+provider-reported usage, checker effort, source/proof/log digests, runtime
+samples when applicable, and anonymized reviews when available. Provider
+token counts must come from provider usage records; transcript estimates are
+not accepted by the validator.
+
+The A/B pair must have the same pinned model, common task prompt, starter
+bundle, tools, acceptance harness, and runtime settings, with distinct hashes
+for the arm-specific instruction and distinct orders 1 and 2. Budget
+exhaustion must agree with the recorded wall-time, token, or tool-call cap.
+An unsuccessful/budget-exhausted run may have no final source or proof
+artifact, but an accepted run must hash both. Validate records as they are
+collected:
+
+```sh
+python3 tools/validate_calculation_comparison_records.py records/*.json
+```
+
+The complete-pilot check enforces six complete pairs per task, balanced arm
+order, and two reviews per arm record:
+
+```sh
+python3 tools/validate_calculation_comparison_records.py \
+  --complete-pilot records/*.json
+```
+
+The validator checks record consistency, not the truth of recorded claims;
+raw provider receipts, checker logs, runtime data, and review forms remain the
+evidence. A partial dataset is useful during collection, but is not a completed
+pilot.
+
 ## Machine-side rehearsal
 
 The following were run on Nim 2.4.0 at repository commit
