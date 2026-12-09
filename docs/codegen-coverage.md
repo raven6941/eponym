@@ -217,9 +217,14 @@ tuple elements to strings through both the typed wrapper and direct-
 representation entry point. Generic List folds can also inline a checked
 generic helper such as `genericIdentity[A]` or `genericListIdentity[A]` in the
 cons case, through both the typed wrapper and direct-representation entry
-point. This remains a bounded generic List path: unsupported helper bodies,
-dependent function shapes, and other unsupported representation combinations
-retain the established call-site specialization path.
+point. Structural elements are covered when the enclosing checked definition
+has a concrete Eponym element type: `structuralListMapViaHelper` specializes
+those helpers for `List[Option[Sig(Nat, Bool)]]`, with nested Nat/Bool checks
+at both runtime boundaries. This remains a bounded generic List path:
+unsupported helper bodies, dependent function shapes, and other unsupported
+representation combinations retain the established call-site specialization
+path. A Nim generic type parameter instantiated with a structural type does
+not yet derive that structural Eponym type witness recursively; see #790.
 The embedded
 `tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector
 products with checked vector folds; its only host bindings are scalar float

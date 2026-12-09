@@ -1,9 +1,15 @@
 import eponym_mac
+import std/options
+import std/strutils
 
 eponymBlock:
   import "../lib/nat.ep"
+  import "../lib/bool.ep"
+  import "../lib/option.ep"
   import "../lib/list.ep"
   runtimeType(Nat, int)
+  runtimeType(Bool, int)
+  runtimeOption(Option)
   runtimeList(List)
 
   proc genericListIdentity[A: Univ](xs: List[A]): List[A] = xs
@@ -30,6 +36,18 @@ eponymBlock:
       lam(x: A) => lam(tail: List[A]) => lam(ih: List[A]) =>
         cons[A](genericIdentity[A](x), genericListIdentity[A](ih)),
       xs)
+  proc structuralListMapViaHelper(
+      xs: List[Option[Sig(Nat, Bool)]]): List[Option[Sig(Nat, Bool)]] =
+    listElim[Option[Sig(Nat, Bool)],
+      lam(zs: List[Option[Sig(Nat, Bool)]]) => List[Option[Sig(Nat, Bool)]]](
+      vecnil[Option[Sig(Nat, Bool)]](),
+      lam(x: Option[Sig(Nat, Bool)]) =>
+        lam(tail: List[Option[Sig(Nat, Bool)]]) =>
+        lam(ih: List[Option[Sig(Nat, Bool)]]) =>
+          cons[Option[Sig(Nat, Bool)]](
+            genericIdentity[Option[Sig(Nat, Bool)]](x),
+            genericListIdentity[Option[Sig(Nat, Bool)]](ih)),
+      xs)
   requireCompiled()
 
 when isMainModule:
@@ -53,3 +71,31 @@ when isMainModule:
   doAssert genericListMapViaHelper[(int, string)](pairs) == pairs
   doAssert eponymCompiledRepr_genericListMapViaHelper[(int, string)](
     pairs) == pairs
+  let structural = @[some((3, true)), none((int, bool)), some((8, false))]
+  let directStructural = @[some((3, 1)), none((int, int)), some((8, 0))]
+  doAssert structuralListMapViaHelper(@[]) == @[]
+  doAssert structuralListMapViaHelper(structural) == structural
+  doAssert eponymCompiledRepr_structuralListMapViaHelper(@[]) == @[]
+  doAssert eponymCompiledRepr_structuralListMapViaHelper(directStructural) ==
+    directStructural
+  var rejected = false
+  try:
+    discard structuralListMapViaHelper(@[some((-1, true))])
+  except ValueError as err:
+    rejected = err.msg.contains("runtime Nat cannot be negative")
+  doAssert rejected, "typed structural List boundary validates nested Nat"
+  rejected = false
+  try:
+    discard eponymCompiledRepr_structuralListMapViaHelper(
+      @[some((-1, 1))])
+  except ValueError as err:
+    rejected = err.msg.contains("runtime Nat cannot be negative")
+  doAssert rejected,
+    "direct structural List boundary validates nested Nat"
+  rejected = false
+  try:
+    discard eponymCompiledRepr_structuralListMapViaHelper(@[some((3, 2))])
+  except ValueError as err:
+    rejected = err.msg.contains("runtime Bool integer payload must be 0 or 1")
+  doAssert rejected,
+    "direct structural List boundary validates Bool-as-int payload"

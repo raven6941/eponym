@@ -1064,8 +1064,13 @@ call-site specialization applies (#602: the generic-helper exemption covers
 imported defs, so `reverse`/`revAcc` from `lib/reverse.ep` execute as Nim);
 generic `List[A]` folds can also inline simple checked generic helpers in the
 cons case (for example, `genericIdentity[A]` and `genericListIdentity[A]`);
-this does not extend direct codegen to arbitrary generic helper composition
-or unsupported dependent function representations;
+this also composes with a concrete `List[Option[Sig(Nat, Bool)]]` signature
+while preserving nested Nat/Bool boundary checks. It does not extend direct
+codegen to arbitrary generic helper composition or unsupported dependent function
+representations. A Nim generic type parameter instantiated with a structural
+type does not yet derive the corresponding Eponym type witness and recursive
+codec; it can therefore be treated as an opaque host value instead of a
+checked structural value (#790);
 an eliminator result applied to further arguments (over-application) applies
 the extra arguments to the eliminator's result. A definition whose value is a
 Pi-typed term that is not a lambda spine can now use Phase 2 when the returned
