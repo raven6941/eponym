@@ -1516,6 +1516,11 @@ proc blockToEponymInternal(body: NimNode, sourceDir: string,
         # wrapper generator and never interpreted as an Eponym declaration.
         if st.len != 3 or st[1].kind != nnkIdent:
           error("runtimeType expects (EponymType, NimType)", st)
+      elif head == "runtimeTypeWitness":
+        # Closed type/carrier correspondence used when a generic Univ
+        # parameter is instantiated with a structural Nim type.
+        if st.len != 3:
+          error("runtimeTypeWitness expects (EponymType, NimType)", st)
       elif head == "runtimeCodec":
         # Typed host codec for any named Eponym type or family.
         if st.len != 5 or st[1].kind != nnkIdent or
@@ -1636,7 +1641,11 @@ type HostPostulateBinding = object
   mutableArgs: bool
 
 proc isSyntheticGenericRuntimeType(mapping: HostRuntimeType): bool =
-  mapping.nimType.kind in {nnkIdent, nnkSym} and
+  not mapping.isRuntimeTypeWitness and not mapping.isRuntimeVector and
+    not mapping.isRuntimeList and not mapping.isRuntimeOption and
+    not mapping.isRuntimeVariant and not mapping.isRuntimeCodec and
+    not mapping.isRuntimeIndexedNat and
+    mapping.nimType.kind in {nnkIdent, nnkSym} and
     $mapping.nimType == mapping.eponymName
 
 proc mentionsName(node: NimNode, name: string): bool
@@ -1713,7 +1722,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
   var reps = initTable[int, HostRuntimeType]()
   for st in body:
     if st.kind == nnkCall and st.len > 0 and st[0].kind == nnkIdent and
-      $st[0] in ["runtimeType", "runtimeVector", "runtimeList",
+      $st[0] in ["runtimeType", "runtimeTypeWitness", "runtimeVector", "runtimeList",
                    "runtimeOption", "runtimeVariant", "runtimeIndexedNat",
                    "runtimeIndexedNatRecursive", "runtimeIndexedFamily",
                    "runtimeIndexedFamilyGroup", "runtimeCExpr",
@@ -1733,6 +1742,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         head == "runtimeCExprLogSum"
       let isCExprLogSumAlias = head == "runtimeCExprLogSum"
       let isCodec = head == "runtimeCodec"
+      let isTypeWitness = head == "runtimeTypeWitness"
       let isDerive = head == "runtimeDerive"
       if isDerive:
         if st.len notin {2, 3} or st[1].kind != nnkIdent or
@@ -1753,7 +1763,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           (not isVector and not isList and not isOption and not isVariant and
             not isIndexedNat and not isIndexedNatRecursive and
             not isIndexedFamily and
-            not isCExpr and not isCodec and
+            not isCExpr and not isCodec and not isTypeWitness and
             (st.len != 3 or st[1].kind != nnkIdent)):
         error(if isVector: "runtimeVector expects (VecFamily)"
           elif isList: "runtimeList expects (ListFamily)"
@@ -1769,21 +1779,29 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           elif isCExpr:
             "runtimeCExpr expects (CExpr, IndexedVExpr)"
           elif isCodec: "runtimeCodec expects (EponymType, NimType, encoder, decoder)"
+          elif isTypeWitness: "runtimeTypeWitness expects (EponymType, NimType)"
           else: "runtimeType expects (EponymType, NimType)", st)
-      let name = $st[1]
+      let name = if isTypeWitness: st[1].repr else: $st[1]
       var indexedFamilyNames = if isIndexedFamilyGroup:
         st[1 .. ^1].mapIt($it) else: @[name]
       for mappingName in indexedFamilyNames:
-        if mappingName in seen:
+        let mappingKey = if isTypeWitness:
+          mappingName & " => " & st[2].repr else: mappingName
+        if mappingKey in seen:
           error("duplicate runtime type mapping for '" & mappingName & "'", st)
-        seen.incl(mappingName)
+        seen.incl(mappingKey)
+      if isTypeWitness:
+        result.add(HostRuntimeType(eponymName: "", nimType: copyNimTree(st[2]),
+          isRuntimeTypeWitness: true, eponymType: copyNimTree(st[1]),
+          isGenericTypeWitnessable: true))
+        continue
       # Issue #517: an opaque mapping for an indexed family deliberately
       # erases the family index from the host representation. Make that
       # trust boundary visible at the declaration, but keep structural
       # mappings (and non-indexed opaque types) quiet.
       if (not isVector and not isList and not isOption and not isVariant and
           not isIndexedNat and not isIndexedNatRecursive and not isIndexedFamily and
-          not isCodec and name in checkedGlobals and
+          not isCodec and not isTypeWitness and name in checkedGlobals and
           not checkedGlobals[name].ty.isNil and
           checkedGlobals[name].ty.kind == tPi and
           (not isDerive or st.len == 3)):
@@ -2653,6 +2671,11 @@ proc trustBoundaryReportLines(bindings: seq[HostPostulateBinding],
     result.add(postulateTrustLine(binding))
 
   for mapping in mappings:
+    if mapping.isRuntimeTypeWitness:
+      result.add("runtimeTypeWitness(" & mapping.eponymType.repr & ", " &
+        mapping.nimType.repr & "): explicit generic carrier correspondence; " &
+        "recursive codec behavior is generated from the Eponym type")
+      continue
     if mapping.isRuntimeIndexedNat:
       result.add("runtimeIndexedNat(" & mapping.eponymName & "): host layout " &
         "retains the Nat index; generated wrapper and eliminator checks guard it")
@@ -2832,9 +2855,30 @@ proc runtimeTypeHead(n: NimNode): NimNode =
   while result.kind in {nnkCall, nnkCommand, nnkBracketExpr} and result.len > 0:
     result = result[0]
 
+proc runtimeHostContainerElementType(n: NimNode,
+    optionContainer: bool): NimNode =
+  if n.isNil or n.kind != nnkBracketExpr: return nil
+  let head = runtimeTypeHead(n)
+  if head.isNil or head.kind notin {nnkIdent, nnkSym}: return nil
+  if optionContainer:
+    if $head == "Option" and n.len == 2: return n[1]
+  elif $head == "seq" and n.len == 2:
+    return n[1]
+  elif $head == "array" and n.len == 3:
+    return n[2]
+  nil
+
+proc runtimeHostSigmaFieldType(n: NimNode, index: int): NimNode =
+  if n.isNil or index < 0 or index >= 2 or
+      n.kind notin {nnkTupleTy, nnkTupleConstr} or n.len != 2:
+    return nil
+  let field = n[index]
+  if field.kind == nnkIdentDefs and field.len >= 3: return field[^2]
+  field
+
 proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
     mappings: seq[HostRuntimeType], records: seq[HostRecord],
-    visitedRecords: seq[string] = @[]): NimNode =
+    visitedRecords: seq[string] = @[], valueType: NimNode = nil): NimNode =
   ## Emit scalar-domain checks through the built-in structural containers
   ## whose host representation is inspectable. Opaque/custom mappings remain
   ## trust boundaries unless they expose a validator of their own.
@@ -2845,10 +2889,47 @@ proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
   if family in ["Nat", "Bool"]:
     for mapping in mappings:
       if mapping.eponymName == family and mapping.isPlainIntMapping:
+        if family == "Bool" and not valueType.isNil and
+            valueType.repr notin ["int", "system.int"]:
+          return nil
         return newCall(
           if family == "Nat": bindSym"validateRuntimeNatPayload"
           else: bindSym"validateRuntimeBoolIntPayload", value)
     return nil
+
+  # A generic Univ parameter is mapped only by an explicit, unique carrier
+  # witness. Restrict this branch to atomic type variables: a structural head
+  # such as Option must first recurse through its own container mapping.
+  if eponymType.kind in {nnkIdent, nnkSym} and not valueType.isNil:
+    for genericMapping in mappings:
+      if not isSyntheticGenericRuntimeType(genericMapping) or
+          genericMapping.eponymName != family:
+        continue
+      var dispatch = newNimNode(nnkWhenStmt)
+      var emitted = initHashSet[string]()
+      for witness in mappings:
+        if not witness.isRuntimeTypeWitness: continue
+        let nimName = witness.nimType.repr
+        if nimName.len == 0 or nimName in emitted: continue
+        emitted.incl(nimName)
+        let condition = newCall(newTree(nnkBracketExpr, bindSym"sameHostType",
+          copyNimTree(valueType), copyNimTree(witness.nimType)))
+        var matchCount = 0
+        for other in mappings:
+          if other.isRuntimeTypeWitness and other.nimType.repr == nimName:
+            inc matchCount
+        if matchCount != 1:
+          dispatch.add(newTree(nnkElifBranch, condition, newStmtList(
+            newTree(nnkStaticStmt, newStmtList(newCall(bindSym"doAssert",
+              newLit(false), newLit("ambiguous runtimeTypeWitness mappings for Nim type '" & nimName & "'")))))))
+          continue
+        let nested = runtimeScalarDomainValidationExpr(witness.eponymType,
+          value, mappings, records, visitedRecords, witness.nimType)
+        if not nested.isNil:
+          dispatch.add(newTree(nnkElifBranch, condition, newStmtList(nested)))
+      if dispatch.len > 0:
+        dispatch.add(newTree(nnkElse, newStmtList()))
+        return dispatch
 
   for mapping in mappings:
     var elementType: NimNode
@@ -2872,16 +2953,20 @@ proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
     case containerKind
     of "sequence":
       let element = genSym(nskForVar, "nestedScalarValue")
+      let hostElementType = runtimeHostContainerElementType(valueType, false)
       let childValidation = runtimeScalarDomainValidationExpr(
-        elementType, element, mappings, records, visitedRecords)
+        elementType, element, mappings, records, visitedRecords,
+        hostElementType)
       if childValidation.isNil: return nil
       return newTree(nnkForStmt, element, copyNimTree(value),
         newStmtList(childValidation))
     of "option":
       let present = newCall(bindSym"isSome", copyNimTree(value))
       let content = newCall(bindSym"get", copyNimTree(value))
+      let hostElementType = runtimeHostContainerElementType(valueType, true)
       let nestedValidation = runtimeScalarDomainValidationExpr(
-        elementType, content, mappings, records, visitedRecords)
+        elementType, content, mappings, records, visitedRecords,
+        hostElementType)
       if nestedValidation.isNil: return nil
       return newTree(nnkIfStmt,
         newTree(nnkElifBranch, present, newStmtList(nestedValidation)))
@@ -2892,10 +2977,10 @@ proc runtimeScalarDomainValidationExpr(eponymType, value: NimNode,
   if not sigma.first.isNil:
     let firstValidation = runtimeScalarDomainValidationExpr(sigma.first,
       newTree(nnkBracketExpr, copyNimTree(value), newLit(0)), mappings,
-      records, visitedRecords)
+      records, visitedRecords, runtimeHostSigmaFieldType(valueType, 0))
     let secondValidation = runtimeScalarDomainValidationExpr(sigma.second,
       newTree(nnkBracketExpr, copyNimTree(value), newLit(1)), mappings,
-      records, visitedRecords)
+      records, visitedRecords, runtimeHostSigmaFieldType(valueType, 1))
     if firstValidation.isNil and secondValidation.isNil: return nil
     result = newStmtList()
     if not firstValidation.isNil: result.add(firstValidation)
@@ -2945,7 +3030,9 @@ proc runtimeDirectScalarDomainValidationExpr(eponymType, value: NimNode,
       records)
 
   let sigma = runtimeSigmaComponents(eponymType, allowDependent = true)
-  if sigma.first.isNil: return nil
+  if sigma.first.isNil:
+    return runtimeScalarDomainValidationExpr(eponymType, value, mappings,
+      records, valueType = valueType)
   var valueMappings: seq[HostRuntimeType] = @[]
   for mapping in mappings:
     # Bool uses Nim bool in the value-backed wrapper even when its direct
@@ -2954,6 +3041,15 @@ proc runtimeDirectScalarDomainValidationExpr(eponymType, value: NimNode,
     if mapping.eponymName == "Bool" and mapping.isPlainIntMapping: continue
     valueMappings.add(mapping)
   runtimeScalarDomainValidationExpr(eponymType, value, valueMappings, records)
+
+proc hasExplicitGenericTypeWitness(eponymType: NimNode,
+    mappings: seq[HostRuntimeType]): bool =
+  for mapping in mappings:
+    if isSyntheticGenericRuntimeType(mapping) and
+        mentionsName(eponymType, mapping.eponymName):
+      for witness in mappings:
+        if witness.isRuntimeTypeWitness: return true
+  false
 
 proc runtimeBoolIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
@@ -3733,11 +3829,16 @@ proc runtimePiTypeValueExpr(n, globals: NimNode,
   build(0, overrides)
 
 proc isGenericTypeWitnessMapping(mapping: HostRuntimeType): bool =
-  not isSyntheticGenericRuntimeType(mapping) and
+  not mapping.isRuntimeTypeWitness and
+    not isSyntheticGenericRuntimeType(mapping) and
     not mapping.isRuntimeVector and not mapping.isRuntimeList and
     not mapping.isRuntimeOption and not mapping.isRuntimeVariant and
     not mapping.isRuntimeIndexedNat and
     (not mapping.isRuntimeCodec or mapping.isGenericTypeWitnessable)
+
+proc runtimeRepresentedTypeValueExpr(n, globals: NimNode,
+    mappings: seq[HostRuntimeType],
+    overrides: seq[tuple[name: string, value: NimNode]]): NimNode
 
 proc runtimeGenericTypeWitnessExpr(n, globals: NimNode,
     mappings: seq[HostRuntimeType]): NimNode =
@@ -3750,6 +3851,33 @@ proc runtimeGenericTypeWitnessExpr(n, globals: NimNode,
   var branches = newNimNode(nnkWhenStmt)
   var candidateNames = initHashSet[string]()
   for mapping in mappings:
+    if mapping.isRuntimeTypeWitness:
+      let nimTypeName = mapping.nimType.repr
+      if nimTypeName.len == 0 or nimTypeName in candidateNames: continue
+      var count = 0
+      for other in mappings:
+        if other.isRuntimeTypeWitness and other.nimType.repr == nimTypeName:
+          inc count
+      candidateNames.incl(nimTypeName)
+      let condition = newCall(newTree(nnkBracketExpr,
+        bindSym"sameHostType", copyNimTree(typeName),
+        copyNimTree(mapping.nimType)))
+      if count != 1:
+        let diagnostic = newTree(nnkStaticStmt, newStmtList(newCall(
+          bindSym"doAssert", newLit(false), newLit(
+            "ambiguous runtimeTypeWitness mappings for Nim type '" &
+            nimTypeName & "'"))))
+        branches.add(newTree(nnkElifBranch, condition,
+          newStmtList(diagnostic)))
+        continue
+      let witness = runtimeRepresentedTypeValueExpr(mapping.eponymType,
+        globals, mappings, @[])
+      if witness.isNil:
+        error("runtimeTypeWitness cannot represent '" &
+          mapping.eponymType.repr & "'", mapping.eponymType)
+      branches.add(newTree(nnkElifBranch, condition,
+        newStmtList(newAssignment(ident"runtimeTypeWitness", witness))))
+      continue
     if not isGenericTypeWitnessMapping(mapping): continue
     let nimTypeName = mapping.nimType.repr
     if nimTypeName.len == 0 or nimTypeName in candidateNames: continue
@@ -3777,9 +3905,14 @@ proc runtimeGenericTypeWitnessExpr(n, globals: NimNode,
     witnessSym)
   newTree(nnkBlockExpr, newEmptyNode(), body)
 
+proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
+    toValue: bool, mappings: seq[HostRuntimeType], records: seq[HostRecord],
+    globals: NimNode, allowDependentSigma = false,
+    indexOverrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode
+
 proc runtimeGenericCodecConversionExpr(eponymType, nimType, value: NimNode,
     toValue: bool, globals: NimNode, mappings: seq[HostRuntimeType],
-    fallback: NimNode): NimNode =
+    records: seq[HostRecord], fallback: NimNode): NimNode =
   if eponymType.kind notin {nnkIdent, nnkSym}: return nil
   var isGenericTypeParameter = false
   for mapping in mappings:
@@ -3792,6 +3925,34 @@ proc runtimeGenericCodecConversionExpr(eponymType, nimType, value: NimNode,
   var branches = newNimNode(nnkWhenStmt)
   var emitted = initHashSet[string]()
   for mapping in mappings:
+    if mapping.isRuntimeTypeWitness:
+      let nimTypeName = mapping.nimType.repr
+      if nimTypeName.len == 0 or nimTypeName in emitted: continue
+      var count = 0
+      for other in mappings:
+        if other.isRuntimeTypeWitness and other.nimType.repr == nimTypeName:
+          inc count
+      emitted.incl(nimTypeName)
+      let condition = newCall(newTree(nnkBracketExpr,
+        bindSym"sameHostType", copyNimTree(nimType),
+        copyNimTree(mapping.nimType)))
+      if count != 1:
+        let diagnostic = newTree(nnkStaticStmt, newStmtList(newCall(
+          bindSym"doAssert", newLit(false), newLit(
+            "ambiguous runtimeTypeWitness mappings for Nim type '" &
+            nimTypeName & "'"))))
+        branches.add(newTree(nnkElifBranch, condition,
+          newStmtList(diagnostic)))
+        continue
+      let converted = runtimeValueConversionExpr(mapping.eponymType,
+        mapping.nimType, value, toValue, mappings, records, globals)
+      if converted.isNil:
+        error("runtimeTypeWitness has no recursive codec for '" &
+          mapping.eponymType.repr & "' and '" & nimTypeName & "'",
+          mapping.eponymType)
+      branches.add(newTree(nnkElifBranch, condition,
+        newStmtList(converted)))
+      continue
     if not mapping.isRuntimeCodec or
         not isGenericTypeWitnessMapping(mapping):
       continue
@@ -3813,11 +3974,6 @@ proc runtimeGenericCodecConversionExpr(eponymType, nimType, value: NimNode,
   if branches.len == 0: return nil
   branches.add(newTree(nnkElse, newStmtList(fallback)))
   newTree(nnkBlockExpr, newEmptyNode(), newStmtList(branches))
-
-proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
-    toValue: bool, mappings: seq[HostRuntimeType], records: seq[HostRecord],
-    globals: NimNode, allowDependentSigma = false,
-    indexOverrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode
 
 proc indexedFamilyPayloadBranch(node: NimNode, ctorIndex,
     constructorCount: int): NimNode =
@@ -4685,19 +4841,17 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
     if isGenericTypeParameter:
       var fallback: NimNode
       if toValue:
-        let representedType = runtimeRepresentedTypeValueExpr(eponymType,
-          globals, mappings, indexOverrides)
-        if representedType.isNil:
-          fallback = newCall(newTree(nnkBracketExpr,
-            bindSym"toHostValue", copyNimTree(nimType)), value)
-        else:
-          fallback = newCall(bindSym"toHostValueWithType", value,
-            representedType)
+        # A generic host value stays opaque unless an exact explicit witness
+        # branch above selected its recursive codec. A speculative type
+        # expression for an unmatched generic could mention an Eponym binder
+        # (for example A) that does not exist as a runtime global.
+        fallback = newCall(newTree(nnkBracketExpr,
+          bindSym"toHostValue", copyNimTree(nimType)), value)
       else:
         fallback = newCall(newTree(nnkBracketExpr,
           bindSym"valueToHost", copyNimTree(nimType)), value)
       let genericCodec = runtimeGenericCodecConversionExpr(eponymType,
-        nimType, value, toValue, globals, mappings, fallback)
+        nimType, value, toValue, globals, mappings, records, fallback)
       if not genericCodec.isNil: return genericCodec
   for mapping in mappings:
     if mapping.isRuntimeVector:
@@ -4708,8 +4862,10 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
         # mapped to checked integer helpers even when an operand is a host
         # field or tuple projection.
         let expectedLength = runtimeNatIndexExpr(vector.length, indexOverrides)
-        let elementNimType = runtimeNimType(vector.elementType, mappings,
-          records, allowDependentSigma)
+        var elementNimType = runtimeHostContainerElementType(nimType, false)
+        if elementNimType.isNil:
+          elementNimType = runtimeNimType(vector.elementType, mappings,
+            records, allowDependentSigma)
         if expectedLength.isNil or elementNimType.isNil: return nil
         let itemSym = genSym(nskParam, "runtimeVectorItem")
         let codecGlobalsSym = genSym(nskParam, "runtimeVectorGlobals")
@@ -4742,8 +4898,10 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
     elif mapping.isRuntimeList:
       let elementType = runtimeListElementType(eponymType, mapping.eponymName)
       if not elementType.isNil:
-        let elementNimType = runtimeNimType(elementType, mappings, records,
-          allowDependentSigma)
+        var elementNimType = runtimeHostContainerElementType(nimType, false)
+        if elementNimType.isNil:
+          elementNimType = runtimeNimType(elementType, mappings, records,
+            allowDependentSigma)
         if elementNimType.isNil: return nil
         let itemSym = genSym(nskParam, "runtimeListItem")
         let codecGlobalsSym = genSym(nskParam, "runtimeListGlobals")
@@ -4777,8 +4935,10 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
       let elementType = runtimeOptionElementType(eponymType,
         mapping.eponymName)
       if not elementType.isNil:
-        let elementNimType = runtimeNimType(elementType, mappings, records,
-          allowDependentSigma)
+        var elementNimType = runtimeHostContainerElementType(nimType, true)
+        if elementNimType.isNil:
+          elementNimType = runtimeNimType(elementType, mappings, records,
+            allowDependentSigma)
         if elementNimType.isNil: return nil
         let itemSym = genSym(nskParam, "runtimeOptionItem")
         let codecGlobalsSym = genSym(nskParam, "runtimeOptionGlobals")
@@ -6061,6 +6221,13 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       var reprStatements = newStmtList()
       for i, argSym in argSyms:
         if argSym.isNil: continue
+        if hasExplicitGenericTypeWitness(argEponymTypes[i], codecMappings) and
+            not containsEponymPiType(argEponymTypes[i]):
+          let genericTypeGuard = runtimeDirectScalarDomainValidationExpr(
+            argEponymTypes[i], argSym, reprArgNimTypes[i], codecMappings,
+            records)
+          if not genericTypeGuard.isNil:
+            reprStatements.add(genericTypeGuard)
         let guard = runtimeIndexedNatGuardExpr(argEponymTypes[i], argSym,
           codecMappings, records, wrapperIndexOverrides)
         if not guard.isNil: reprStatements.add(guard)
@@ -6076,6 +6243,12 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         if not matrixGuard.isNil: reprStatements.add(matrixGuard)
       let reprResult = genSym(nskLet, "checkedIndexedResult")
       reprStatements.add(newLetStmt(reprResult, reprCall))
+      if hasExplicitGenericTypeWitness(params[0], codecMappings) and
+          not containsEponymPiType(params[0]):
+        let genericResultTypeGuard = runtimeDirectScalarDomainValidationExpr(
+          params[0], reprResult, reprFormal[0], codecMappings, records)
+        if not genericResultTypeGuard.isNil:
+          reprStatements.add(genericResultTypeGuard)
       let resultGuard = runtimeIndexedNatGuardExpr(params[0], reprResult,
         codecMappings, records, wrapperIndexOverrides)
       if not resultGuard.isNil: reprStatements.add(resultGuard)
@@ -7450,6 +7623,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     except ValueError as e:
       error("eponymBlock runtimeType error: " & e.msg, body)
   for mapping in runtimeTypes:
+    if mapping.isRuntimeTypeWitness: continue
     try:
       if mapping.isRuntimeVector:
         validateHostVectorCodec(checkedGlobals, mapping.eponymName)
@@ -7864,6 +8038,69 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   var cgBlock = compileBlockProcs(codegenDefs, checkedGlobals, baseDir, src,
     cgLocFile, cgUserLines, runtimeTypes, postulateReprs, allDefs,
     adapterSpecs, crossBlockExports, withheldReprNames522)
+
+  # Direct repr procs are public Nim entry points as well as implementation
+  # details called by typed wrappers. When a caller registers an explicit
+  # generic type witness, validate those direct inputs and outputs in the proc
+  # itself so bypassing the typed wrapper cannot bypass the host boundary.
+  for d in defs:
+    var procDecl: NimNode = nil
+    for st in body:
+      if st.kind == nnkProcDef and $st[0] == d.name:
+        procDecl = st
+        break
+    if procDecl.isNil: continue
+    let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
+      allowDependentSigma = d.name in trustedRuntimePairs)
+    if generic.typeNames.len == 0: continue
+    let directName = "eponymCompiledRepr_" & d.name
+    var directIndex = -1
+    for i, p in cgBlock.procs:
+      if p.kind == nnkProcDef and p[0].kind == nnkPostfix and
+          $p[0][1] == directName:
+        directIndex = i
+        break
+    if directIndex < 0: continue
+    var directProc = cgBlock.procs[directIndex]
+    let checkedParams = procDecl[3]
+    let directParams = directProc[3]
+    if directParams.len != checkedParams.len: continue
+    var guards = newStmtList()
+    var canWrap = true
+    for i in 1 ..< checkedParams.len:
+      let checkedArg = checkedParams[i]
+      let reprArg = directParams[i]
+      if checkedArg.kind != nnkIdentDefs or reprArg.kind != nnkIdentDefs or
+          checkedArg.len != 3 or reprArg.len != 3:
+        canWrap = false
+        break
+      let checkedType = checkedArg[^2]
+      if not hasExplicitGenericTypeWitness(checkedType,
+          generic.codecMappings) or containsEponymPiType(checkedType):
+        continue
+      let guard = runtimeDirectScalarDomainValidationExpr(checkedType,
+        reprArg[0], reprArg[^2], generic.codecMappings, records)
+      if not guard.isNil: guards.add(guard)
+    if not canWrap: continue
+    let directResultType = directParams[0]
+    if hasExplicitGenericTypeWitness(checkedParams[0],
+        generic.codecMappings) and
+        not containsEponymPiType(checkedParams[0]):
+      let resultSym = genSym(nskLet, "checkedGenericReprResult")
+      let originalBody = copyNimTree(directProc[6])
+      let resultGuard = runtimeDirectScalarDomainValidationExpr(
+        checkedParams[0], resultSym, directResultType,
+        generic.codecMappings, records)
+      var wrappedBody = guards
+      wrappedBody.add(newLetStmt(resultSym,
+        newTree(nnkBlockExpr, newEmptyNode(), originalBody)))
+      if not resultGuard.isNil: wrappedBody.add(resultGuard)
+      wrappedBody.add(resultSym)
+      directProc[6] = wrappedBody
+    elif guards.len > 0:
+      guards.add(copyNimTree(directProc[6]))
+      directProc[6] = guards
+    cgBlock.procs[directIndex] = directProc
 
   # Issue #523: preview is a read-only diagnostic.  It is deliberately
   # emitted after the normal codegen decision, so it cannot affect emitted

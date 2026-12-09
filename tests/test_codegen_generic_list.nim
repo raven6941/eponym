@@ -11,6 +11,10 @@ eponymBlock:
   runtimeType(Bool, int)
   runtimeOption(Option)
   runtimeList(List)
+  runtimeTypeWitness(Option[Sig(Nat, Bool)],
+    Option[tuple[first: int, second: bool]])
+  runtimeTypeWitness(Option[Sig(Nat, Bool)],
+    Option[tuple[first: int, second: int]])
 
   proc genericListIdentity[A: Univ](xs: List[A]): List[A] = xs
   proc genericListLength[A: Univ](xs: List[A]): Nat =
@@ -99,3 +103,39 @@ when isMainModule:
     rejected = err.msg.contains("runtime Bool integer payload must be 0 or 1")
   doAssert rejected,
     "direct structural List boundary validates Bool-as-int payload"
+
+  let genericTypedStructural = some((3, true))
+  let genericDirectStructural = some((3, 1))
+  doAssert genericListIdentity[Option[tuple[first: int, second: bool]]](@[
+    genericTypedStructural]) == @[genericTypedStructural]
+  doAssert eponymCompiledRepr_genericListIdentity[
+    Option[tuple[first: int, second: int]]](@[genericDirectStructural]) ==
+    @[genericDirectStructural]
+  rejected = false
+  var mutatedGenericTyped = some((3, true))
+  mutatedGenericTyped.get[0] = -1
+  try:
+    discard genericListIdentity[Option[tuple[first: int, second: bool]]](@[
+      mutatedGenericTyped])
+  except ValueError as err:
+    rejected = err.msg.contains("Nat cannot be negative")
+  doAssert rejected, "typed generic structural boundary validates nested Nat"
+  rejected = false
+  var mutatedGenericDirect = some((3, 1))
+  mutatedGenericDirect.get[0] = -1
+  try:
+    discard eponymCompiledRepr_genericListIdentity[
+      Option[tuple[first: int, second: int]]](@[mutatedGenericDirect])
+  except ValueError as err:
+    rejected = err.msg.contains("negative")
+  doAssert rejected,
+    "direct generic structural boundary validates nested Nat"
+  rejected = false
+  var mutatedGenericBool = some((3, 1))
+  mutatedGenericBool.get[1] = 2
+  try:
+    discard eponymCompiledRepr_genericListIdentity[
+      Option[tuple[first: int, second: int]]](@[mutatedGenericBool])
+  except ValueError as err:
+    rejected = err.msg.contains("0 or 1")
+  doAssert rejected, "direct generic structural boundary validates nested Bool"

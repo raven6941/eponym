@@ -829,6 +829,17 @@ such as `Vec[Tree, n]` represented as `seq[seq[int]]`. Automatic witness
 inference requires one unambiguous mapping for the Nim type; a raw host value
 without a generated codec still has no Eponym type witness.
 
+For a closed structural type with an ambiguous Nim carrier, declare
+`runtimeTypeWitness(EponymType, NimType)` to choose the correspondence
+explicitly. For example, `Option[tuple[int, int]]` can be declared as
+`Option[Sig(Nat, Bool)]`; the recursive codec and the direct compiled entry
+point then validate nested Nat and Bool values after host mutation. The
+declaration is a trusted correspondence, and is accepted only when the named
+Eponym type has a supported recursive runtime codec. Duplicate mappings for
+the same Nim carrier are rejected when a generic call tries to use them.
+Generic values without a matching witness still pass as opaque host values;
+they cannot be inspected as structured Eponym values.
+
 Custom codecs for indexed families can also validate a dynamic generic value
 against its full Eponym type, including its index. For example, a
 `SizedTree[length]` codec rejects a value whose encoded tree length differs
