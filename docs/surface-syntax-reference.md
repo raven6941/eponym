@@ -103,6 +103,11 @@ result types; quantity-0 or dependent live-index closure domains remain
 unsupported. Once returned, calls to the closure are ordinary Nim calls and
 are not checked individually.
 
+Already-supported nondependent Pi closures can also be stored in runtime
+`List` and `Vec` values and invoked from checked eliminators. For example,
+`Vec[Pi(Nat, Nat), n]` uses a sequence of typed Nim closures at runtime;
+dependent callable element types remain unsupported.
+
 Build with `-d:eponymTrustReport` to print a compile-time inventory of the
 block's explicit runtime trust boundaries. It lists postulate adapters,
 custom or opaque runtime mappings, and dependent-pair/record trust opt-ins,

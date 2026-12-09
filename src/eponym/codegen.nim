@@ -1632,9 +1632,9 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
   ## Collection elements may be directly represented scalars, opaque host
   ## values, nested Vecs ending in those leaves, non-dependent two-field
   ## Sigma pairs over scalar/opaque fields, or an already-supported Option
-  ## representation inside Vec/List. List additionally accepts already-
-  ## supported callable closures as elements. Nested vector lengths are
-  ## checked at callable boundaries.
+  ## representation inside Vec/List. Vec and List additionally accept
+  ## already-supported non-dependent callable closures as elements. Nested
+  ## vector lengths are checked at callable boundaries.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
@@ -1659,7 +1659,9 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
   let collectionOption =
     (recursiveListElements or recursiveVecElements) and
     result.kind == repOption
-  let listCallable = recursiveListElements and result.kind == repFunc
+  let callableElements =
+    (recursiveListElements or recursiveVecElements) and
+    result.kind == repFunc
   if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
       not composedSigma and
       reprTypeMentionsMarker(subst(t.scope.bdy, 0,
@@ -1669,7 +1671,7 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
       "codegen requires a non-dependent pair of scalar, opaque, or nested Vec fields")
   if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec and
       not composedSigma and not scalarSigma and not optionSigma and
-      not collectionOption and not listCallable:
+      not collectionOption and not callableElements:
     raise newException(CgUnsupported,
       what & " element type outside the scalar representation fragment")
 

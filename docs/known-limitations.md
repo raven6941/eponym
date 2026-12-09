@@ -545,9 +545,13 @@ closures, such as `List[Pi(Nat, Nat)]`. Nim closure values cross the typed
 wrapper and a checked Eponym `lam` can be built into the List and called by
 `listElim`; see
 [`test_list_callable_composition.nim`](../tests/test_list_callable_composition.nim).
+The same nondependent callable shape is supported as a `Vec` element, such as
+`Vec[Pi(Nat, Nat), n]`; a checked `lam` can be stored and invoked by `vecElim`,
+and Nim closures that capture host values cross the typed boundary. See
+[`test_vec_callable_composition.nim`](../tests/test_vec_callable_composition.nim).
 The callback's Nim body and effects remain trusted. Dependent Pi shapes and
 callables whose domains or results lack direct representations remain
-unsupported as List elements.
+unsupported as collection elements.
 The same Option representation can be used as a Vec element, including
 `Vec[Option[Sig(Nat, Bool)], n]`; generated boundaries validate nested scalar
 payloads. See

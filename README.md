@@ -127,7 +127,10 @@ eponymBlock:
   arrays, and `Option` as `Option[int]`, with destination-passing folds for
   sequence eliminators). One nested `Vec` layer over scalar values maps to
   nested sequences for runtime dimensions, with recursive entry checks; see
-  `tests/test_checked_nested_vec_matvec.nim`. `runtimeIndexedNat(F)` also
+  `tests/test_checked_nested_vec_matvec.nim`. Already-supported nondependent
+  Pi closures can also be stored and called as `List` or `Vec` elements; see
+  `tests/test_list_callable_composition.nim` and
+  `tests/test_vec_callable_composition.nim`. `runtimeIndexedNat(F)` also
   supports a narrow `F : Nat -> Univ` family with `at(n): F[n]` or
   `atVec(n, xs: Vec Float n): F[n]`, plus `base(): F[zero]`, retaining and
   checking its constructor tag and index. The Vec payload form requires
