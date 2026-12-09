@@ -121,7 +121,10 @@ mutual-family boundaries and folds, including host-mutated scalar payloads,
 are covered by [`test_runtime_mutual_family_group.nim`](../tests/test_runtime_mutual_family_group.nim),
 [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim),
 and the negative motive fixture
-[`test_runtime_mutual_family_group_rejects_bad_motive.sh`](../tests/test_runtime_mutual_family_group_rejects_bad_motive.sh);
+[`test_runtime_mutual_family_group_rejects_bad_motive.sh`](../tests/test_runtime_mutual_family_group_rejects_bad_motive.sh).
+`ReprType` identity preservation across equal layouts and recursive List
+children is checked by
+[`test_runtime_plan_identity.nim`](../tests/test_runtime_plan_identity.nim).
 unit constants remain explicitly unsupported as runtime values and are
 rejected under `requireCompiled` by
 [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).

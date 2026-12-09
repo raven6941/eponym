@@ -4230,3 +4230,7 @@
   construction, recursive adapters, operation/generic migration, indexed
   families, and mechanical closure/cost evidence. The broad #581 parity goal
   remains open until its compositional milestone is actually met.
+  Progress (2026-12-09): R0 landed in #804. R1 is tracked by #805; its first
+  implementation slice preserves checked Eponym type identity on recursive
+  =ReprType= values while keeping host-layout equality separate. This is not
+  yet the complete authoritative plan or a reason to relax admission guards.
