@@ -4,6 +4,11 @@ This roadmap records the ordering, dependencies, and decision gates for the
 verified-calculation issues (#583–#593) and their follow-ups. Status reflects
 the public issue states and merged work through 2026-12-09.
 
+For the current runtime/codegen support contract and evidence, use
+[`docs/runtime-fragment-contract.md`](runtime-fragment-contract.md) and
+[`docs/runtime-capabilities.json`](runtime-capabilities.json); this roadmap
+tracks the verified-calculation workflow and its dependencies.
+
 ## Current status
 
 | Issue | State | Status and dependency |
@@ -20,7 +25,7 @@ the public issue states and merged work through 2026-12-09.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
 | #593 | Open | This is the roadmap spine; linked issues now point back here. The program still awaits #588's empirical gate. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Typed indexed AST construction and folds landed in #640, #642, and #646; #648 executes generated checked CExpr/VExpr evaluation for logistic loss. #652/#653 add dependent fold results; #660 adds supported pure-length generic `Vec` codegen. PR #664 checks softplus traversal and accumulation; #668 adds generated same-index `vzipWith` and replaces the logistic vector-subtraction loop. PRs #689/#691 add checked same-index dependent Nim callback boundaries with dynamic length checks; #693 extends that boundary to different mapped scalar representations. Runtime checks now cover nested indexed payloads (#732/#734/#735), direct scalar boundaries (#739), recursive `Vec` values (#741), and `Vec`/`List` of supported `Sigma` values (#743/#746/#749/#752); generic `List` folds are supported by #753. PR #759 closed #757 by adding scalar-domain validation inside non-indexed `Sigma` boundaries. PR #788 adds inline specialization for simple checked generic helpers in generic List folds; PR #791 closes #789 with concrete structural element composition, and PR #792 closes #790 with explicit structural witnesses and recursive boundary validation for supported generic carriers. Automatic derivation from arbitrary Nim structure, unsupported dependent callback shapes, and broader dependent motive shapes remain open under the #581 public-boundary audit. Scalar Float operations, lookup, matrix multiplication, and LBFGS behavior remain host operations; several are trusted primitives. |
+| #581 | In progress | Runtime coverage remains partial and compositionality is the current priority. Use the runtime-fragment contract and codegen inventory as the support source of truth; #802 orders the shared runtime-plan work and persistent agent-to-consumer milestone, with R0 tracked by #803. The generated logistic AST structure is executable, while numeric primitives and LBFGS remain host implementations. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
 
 The strict verifier applies the existing checked-definition
@@ -36,9 +41,15 @@ needs general artifact, host-adapter, and host-semantics coverage.
 
 ## Recommended order
 
-1. **Continue #581 by shrinking the trusted runtime boundary.** The logistic
-   example now constructs and evaluates a checked CExpr/VExpr computation
-   through generated code, including the index-changing `vMatVec` fold. Its
+1. **Continue #581 through the shared compositional work order in #802.**
+   Define the runtime fragment and evidence before changing admission rules;
+   then make representation, boundary obligations, operations, and generic
+   calls consume shared recursive plans. Do not turn each successful nested
+   type into a new production exception. Once the shared boundary is stable,
+   select an application-specific host-operation contract for reducing the
+   logistic example's remaining trusted primitives. The logistic example
+   constructs and evaluates a checked CExpr/VExpr computation through
+   generated code, including the index-changing `vMatVec` fold. Its
    scalar vector subtraction and matrix multiplication remain explicit
    trusted Nim bindings; scalar softplus, float addition, scalar
    subtraction, and the zero seed are host primitives, while vector traversal,

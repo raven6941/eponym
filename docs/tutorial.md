@@ -82,14 +82,15 @@ What just happened:
   is a primitive integer operation.
   The prelude (`lib/nat.ep`) defines `Nat` inductively instead — we will
   use it in the next section.
-- A call like `double(21)` re-elaborates the block on its first runtime call
-  (then uses the cache) and evaluates the checked term. Generated wrappers
-  support first-order `Int`/`Nat` and explicitly mapped opaque postulated
-  types; other definitions are still checked at compile time.
-- This partial runtime bridge is a known limitation, not a limit on
-  what the elaborator can check. See [known limitations](known-limitations.md)
-  and the [postulate binding experiment](postulate-nim-binding-experiment.md)
-  for the path toward callable Nim-backed operations.
+- For a supported runtime definition, `eponymBlock` checks the term and emits
+  its Nim wrapper during macro expansion. A call such as `double(21)` then
+  runs that generated wrapper; it does not re-elaborate the block at runtime.
+  `requireCompiled()` can require the direct-representation backend.
+- The runtime fragment is broader than the first-order examples, but remains
+  explicitly bounded. See the [runtime-fragment contract](runtime-fragment-contract.md),
+  [capability manifest](runtime-capabilities.json), and
+  [known limitations](known-limitations.md) for mappings, generated
+  operations, validation, and trusted host behavior.
 
 A small structural codec also maps non-dependent `Sig(A, B)` values to Nim
 two-element tuples. Primitive fields use the `Int`/`Nat` codecs; opaque fields

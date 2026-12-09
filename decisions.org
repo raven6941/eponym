@@ -4195,3 +4195,38 @@
   The comparison experiment (#588) and runtime coverage work (#581) remain
   complementary milestones. Future reviews should state which parts are
   checked, generated, host-trusted, and independently accepted.
+
+* 2026-12-09 — Define runtime support compositionally, not by example sequence (#802)
+
+  Context: runtime coverage has repeatedly advanced through individual
+  compositions: callbacks in List, Vec, and Option; generic structural List
+  helpers; and nested List/Option/Sigma values. Some slices fixed real
+  defects, while others established missing regression evidence. The current
+  issue-by-issue sequence does not establish that adding a runtime mapping
+  composes through all containers, callbacks, operations, and generic calls.
+  A fresh repository review (#802) recommends defining that shared contract
+  before continuing shape-specific admission. The exact
+  =List[Option[Pi(Nat,Nat)]]= fixture in #800 passes on current =main=.
+  Options considered: continue one ticket per uncovered nest; replace the
+  code generator wholesale; or freeze the runtime fragment and incrementally
+  migrate existing =ReprType=, =DerivedSpec=, and indexed-family descriptors
+  to shared recursive analysis and boundary obligations.
+  Decision: use the existing descriptors and migrate incrementally toward a
+  compositional runtime plan. State separately the checked type/layout,
+  typed/direct boundary conversions and validation, operation/motive support,
+  generic/import propagation, trust dependencies, and selected backend.
+  Preserve explicit =runtimeTypeWitness= mappings; never infer dependent
+  meaning from a Nim carrier. Concrete type combinations remain regression
+  evidence, not new production whitelist rules. Do not remove admission
+  predicates before recursive validation and operation support exist.
+  Treat =unitTy/unitv= as a separately scoped runtime capability, distinct
+  from q0 erasure and =compileTimeOnly=. Host mappings, codecs, postulates,
+  and callback bodies remain explicit trust points. Pursue agent-produced,
+  fresh-consumer acceptance as a complementary application of Eponym's
+  checker and runtime boundary, not a competing core or an early package
+  split.
+  Consequences: R0 in #803 defines the contract and executable capability
+  manifest by extending #699/#702. R1-R6 in #802 guide shared plan
+  construction, recursive adapters, operation/generic migration, indexed
+  families, and mechanical closure/cost evidence. The broad #581 parity goal
+  remains open until its compositional milestone is actually met.

@@ -69,14 +69,17 @@ the [known limitations](docs/known-limitations.md) page: primitive `Int`,
 records, `Vec`/`List`/`Option`, and compiled closure forms, including returned
 Pi-valued functions when their flattened representation is supported and
 callable values inside supported `List`, `Vec`, and `Option` elements. The
-session runtime demo connects checked roles to Nim adapters, and
+precise closure rules and evidence are in the
+[runtime-fragment contract](docs/runtime-fragment-contract.md) and
+[capability manifest](docs/runtime-capabilities.json). The session runtime demo
+connects checked roles to Nim adapters, and
 `paxos_session.nim` runs its checked proposer and acceptor through bound TCP
-adapters. The QTT borrow
-callbacks and the convex expression trees remain checked at compile time
-but are marked `compileTimeOnly`: the borrow clients need a
-representation-compiled closure adapter before they can run against Nim
-again, and the convex expression trees' indexed AST types have no runtime
-representation mapping (see #574). The bracketed callback in
+adapters. The QTT borrow callbacks and DCP certificate trees remain checked
+at compile time and are marked `compileTimeOnly`: the borrow clients still
+need a representation-compiled closure adapter, and the certificates do not
+form a runtime API. Separately, `logistic_lbfgs.nim` generates evaluation of
+its checked indexed `VExpr`/`CExpr` structure; variable lookup, numeric
+primitives, and the optimizer remain host implementations. The bracketed callback in
 `linear_handles.nim`, by contrast, is representation-compiled and crosses
 the host boundary. The [known limitations](docs/known-limitations.md) page
 records these boundaries, which definitions have generated runtime
