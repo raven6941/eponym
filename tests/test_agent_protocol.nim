@@ -128,8 +128,43 @@ let badQueryGoal = handleMessage(server, %*{"jsonrpc":"2.0","id":17,
     "textDocument":{"uri":uri}, "stateId":"missing", "goalId":42}})
 check(codeOf(badQueryGoal) == "action-arguments",
       "non-string query goal ID uses action-arguments")
+
+# Commit and transcript replay are acceptance boundaries too: reject malformed
+# JSON envelopes before attempting document lookup or restoring proof states.
+let badCommitParams = handleMessage(server, %*{"jsonrpc":"2.0","id":18,
+  "method":"eponym/commit","params":[]})
+check(codeOf(badCommitParams) == "action-arguments",
+      "non-object commit params use action-arguments")
+let missingCommitParams = handleMessage(server, %*{"jsonrpc":"2.0","id":23,
+  "method":"eponym/commit"})
+check(codeOf(missingCommitParams) == "action-arguments",
+      "missing commit params use action-arguments")
+let badCommitNodes = handleMessage(server, %*{"jsonrpc":"2.0","id":19,
+  "method":"eponym/commit","params":{
+    "textDocument":{"uri":uri}, "stateId":"missing", "nodes":{}}})
+check(codeOf(badCommitNodes) == "action-arguments",
+      "non-array commit nodes use action-arguments")
+let badReplayParams = handleMessage(server, %*{"jsonrpc":"2.0","id":20,
+  "method":"eponym/replayShedTransitions","params":[]})
+check(codeOf(badReplayParams) == "action-arguments",
+      "non-object replay params use action-arguments")
+let missingReplayParams = handleMessage(server, %*{"jsonrpc":"2.0","id":24,
+  "method":"eponym/replayShedTransitions"})
+check(codeOf(missingReplayParams) == "action-arguments",
+      "missing replay params use action-arguments")
+let badReplaySteps = handleMessage(server, %*{"jsonrpc":"2.0","id":21,
+  "method":"eponym/replayShedTransitions","params":{
+    "textDocument":{"uri":uri}, "stateId":"missing", "steps":{}}})
+check(codeOf(badReplaySteps) == "action-arguments",
+      "non-array replay steps use action-arguments")
+let badReplayNodes = handleMessage(server, %*{"jsonrpc":"2.0","id":22,
+  "method":"eponym/replayShedTransitions","params":{
+    "textDocument":{"uri":uri}, "stateId":"missing", "steps":[],
+    "nodes":{}}})
+check(codeOf(badReplayNodes) == "action-arguments",
+      "non-array replay nodes use action-arguments")
 check(not server.stateNodeCache.contains(NodeId("missing")),
-      "malformed query/transition envelopes do not touch the proof-state cache")
+      "malformed state-addressed envelopes do not touch the proof-state cache")
 
 # Unknown method keeps its existing contract.
 let noMethod = handleMessage(server, %*{"jsonrpc":"2.0","id":6,

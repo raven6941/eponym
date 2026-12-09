@@ -5,6 +5,11 @@
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 
+- The agent protocol now validates `commit` and `replayShedTransitions` JSON
+  envelopes before document lookup or proof-state work. Malformed params and
+  optional node arrays, as well as non-array replay steps, return the stable
+  `action-arguments` diagnostic.
+
 - Generic List folds can inline simple checked generic helpers in their cons
   case when the enclosing Eponym element type is concrete. The structural
   `List[Option[Sig(Nat, Bool)]]` case validates nested Nat/Bool payloads at
