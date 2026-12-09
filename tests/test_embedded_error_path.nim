@@ -101,6 +101,8 @@ if not checkFixture("tests/fixtures/embedded_err_checked_not_callable.nim",
   inc failed
 
 for (path, expected) in [
+    ("tests/fixtures/embedded_err_generic_type_witness_ambiguous.nim",
+     "ambiguous runtimeTypeWitness mappings for Nim type"),
     ("tests/fixtures/embedded_err_lambda_call.nim",
      "lambda call forms were removed"),
     ("tests/fixtures/embedded_err_nonlambda_fatarrow.nim",

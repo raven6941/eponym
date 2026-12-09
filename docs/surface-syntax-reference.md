@@ -65,6 +65,7 @@ Eponym source, then the Eponym parser and checker decide their meaning.
 | `bindPostulate(operation, nimProc)` | Explicit runtime binding; supported shapes are listed in [known limitations](known-limitations.md) |
 | `bindPostulateMutable(operation, nimProc, ArgumentTypes..., ResultType)` | Trusted adapter that passes decoded locals to Nim `var` parameters and encodes the result; shared-reference mutation may still be visible |
 | `runtimeCodec(Tree, NimType, encode, decode)` | Register typed Nim encoders/decoders for a named Eponym type or family; the codec implementation is trusted |
+| `runtimeTypeWitness(EponymType, NimType)` | Explicitly map a closed Eponym type to the Nim carrier used when a generic `[A: Univ]` is instantiated with that type; existing recursive codecs validate it at typed and direct-representation boundaries |
 | `runtimeIndexedNat(F)` | Opt in a parameter-free `F : Nat -> Univ` family with `at(n: Nat): F[n]`, `atVec(n: Nat, xs: Vec Float n): F[n]`, or `atData(n: Nat, xs: VectorData[n]): F[n]`, plus `base(): F[zero]`; Vec requires `runtimeVector(Vec)` and `runtimeType(Float, float64)`, VectorData requires `runtimeType(VectorData, FVec)` where FVec is `seq[float64]` compatible |
 | `runtimeIndexedNatRecursive(F)` | Opt in the same three constructors plus optional final `matVec(m,n,matrix: Mat[m,n], expr: F[n]): F[m]`; the data payload may be `Vec Float n` (requires `runtimeVector(Vec)` and `runtimeType(Float, float64)`) or opaque `VectorData[n]` (requires `runtimeType(VectorData, FVec)`); for matVec, require `runtimeType(Mat, FMat)` with FMat compatible with nested `seq[seq[float64]]`; validates indices, matrix dimensions, and payload lengths; lowers saturated recursive eliminators when the motive has an index-independent mapped atomic result, `VectorData[index]`, or `Vec A index` and matching syntactic methods, checking dependent vector result lengths at each fold node and folding a matVec child at its stored input index |
 | `runtimeIndexedFamily(F)` | Opt in a declaration-derived typed representation for indexed or unindexed families. Supports nullary literal-index constructors, Nat-argument result indices, scalar/opaque mapped payloads, `Vec A n` payloads, same-family recursion, cross-family indexed payloads, and direct-argument/literal index-changing relations with `Mat` payloads. Produces a declaration-ordered typed node with structural `RuntimeEither` payload layout and fixed-size recursive-child storage. Constructors, wrappers, Value codecs, and supported descriptor-driven folds validate result and child indices, exact child arity, Vec lengths, and Mat dimensions from constructor metadata. Recursive IH child indices must refer directly to a constructor Nat binder; literal child-index IHs fail closed. Mutual recursion between family members requires the group mapping below |
@@ -147,6 +148,10 @@ Nim `static[int]`; Bool binders `[b: Bool]` map to `static[bool]` and require
 integer values. All three value binder kinds can appear in checked signatures
 and bodies. `runtimeValue(definition)` previously emitted typed dynamic
 siblings, but strict `eponymBlock` rejects that interpreter-backed surface.
+When a structural Nim instantiation of `A` should have checked Eponym meaning,
+declare an unambiguous `runtimeTypeWitness(EponymType, NimType)` mapping; without
+one, generic pass-through remains opaque. In particular, Nim `int` alone does
+not determine whether a field means `Int`, `Nat`, or `Bool`.
 Pass a runtime index as an ordinary checked function argument instead. A
 binder over an explicitly mapped type can also use a Nim static generic value,
 encoded through the mapping's runtime codec. Other Eponym

@@ -8,8 +8,9 @@ describe what is in the tree.
 - Generic List folds can inline simple checked generic helpers in their cons
   case when the enclosing Eponym element type is concrete. The structural
   `List[Option[Sig(Nat, Bool)]]` case validates nested Nat/Bool payloads at
-  typed and direct-representation boundaries. Structural type witnesses for
-  Nim types crossing a generic `Univ` parameter remain unsupported (#790).
+  typed and direct-representation boundaries. `runtimeTypeWitness(EponymType,
+  NimType)` now gives generic `Univ` parameters an explicit structural type
+  witness and recursive boundary codec; ambiguous Nim carriers fail closed.
 
 - Added `runtimeIndexedFamily(F)` for declaration-derived direct constructor
   representations of a bounded Nat-indexed fragment. Generated nodes keep

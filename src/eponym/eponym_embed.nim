@@ -49,7 +49,7 @@ type
       right*: ref RuntimeNatIndexExpr
 
   HostRuntimeType* = object
-    ## One `runtimeType`/`runtimeVector`/`runtimeList`/`runtimeOption`/
+    ## One `runtimeType`/`runtimeTypeWitness`/`runtimeVector`/`runtimeList`/`runtimeOption`/
     ## `runtimeVariant`/`runtimeIndexedNat`/`runtimeCodec` declaration from an `eponymBlock` body:
     ## the host representation the typed wrappers convert to at the boundary.
     ## Issue #330 uses this as the backend's representation spec: the codegen
@@ -57,6 +57,10 @@ type
     ## directly instead of `Value`s.
     eponymName*: string
     nimType*: NimNode
+    ## Explicit closed Eponym type to Nim carrier mapping used when a generic
+    ## Univ parameter is instantiated with a structural host type.
+    isRuntimeTypeWitness*: bool
+    eponymType*: NimNode
     isRuntimeVector*: bool
     isRuntimeList*: bool
     isRuntimeOption*: bool
