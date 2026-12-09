@@ -4235,8 +4235,9 @@
   =ReprType= values while keeping host-layout equality separate. This is not
   yet the complete authoritative plan or a reason to relax admission guards.
   Follow-on R1 work aligns direct generic exports to checked binder quantities,
-  preventing q0 formals from bypassing runtime boundary validation. The guard
-  pass now runs after direct declarations are registered and before wrapper
-  emission, using the code generator's export-name registry rather than
-  rebuilding symbols from source names. This is still a partial slice, not the
-  authoritative shared runtime plan required by #805.
+  preventing q0 formals from bypassing runtime boundary validation. The pass
+  now analyzes all generated direct exports before attaching guards, uses the
+  code generator's export-name registry, retains recursive =ReprType=
+  descriptors, and checks the emitted signature. This is still a partial
+  entry-plan slice, not the authoritative shared runtime plan required by #805;
+  typed wrappers and recursive conversion/operation analyses remain separate.

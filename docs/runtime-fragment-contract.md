@@ -81,6 +81,15 @@ direct entry with missing or misaligned analysis now fails compilation rather
 than silently skipping its boundary checks. `test_codegen_generic_list.nim`
 covers a leading erased generic binder and malformed nested List input.
 
+The pass now first builds a source-to-host plan for every generated direct
+export, retaining each recursive `ReprType` descriptor and checking it
+against the emitted argument/result types. Only after all exports have an
+analysis result does it attach the current witness-backed scalar guards.
+Same-module cross-block exports reuse the already-analyzed declaration from
+the block that emitted it. This is an entry-plan slice; typed wrappers and the
+remaining conversion, operation, trust, and indexed-family analyses have not
+yet been migrated to this plan.
+
 This removes dependence on the later wrapper-emission pass and on a naming
 convention, but remains an R1 slice: the shared runtime plan is not yet the
 single source for carrier selection, recursive adapters, operations, trust,

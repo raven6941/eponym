@@ -2512,6 +2512,30 @@ proc importedRuntimeProcDecl(definition: ElabDef,
   result.add(newEmptyNode())
   result.add(newEmptyNode())
 
+proc importedRuntimeNullaryProcDecl(definition: ElabDef,
+                                    globals: Globals): NimNode =
+  ## Synthetic source signature for plan analysis of an imported nullary
+  ## definition. The ordinary wrapper reconstruction keeps its existing
+  ## policy; this declaration only supplies the checked result type and an
+  ## empty runtime telescope to the direct-entry planner.
+  if definition.tyTm.isNil or definition.tyTm.kind == tPi: return nil
+  var refNames = initTable[int, string]()
+  for name, entry in globals:
+    if not entry.tm.isNil and entry.tm.kind == tR:
+      refNames[entry.tm.refId] = name
+  let resultType = runtimeTermTypeAst(definition.tyTm, @[], refNames)
+  if resultType.isNil: return nil
+  var formal = newNimNode(nnkFormalParams)
+  formal.add(resultType)
+  result = newNimNode(nnkProcDef)
+  result.add(ident(definition.name))
+  result.add(newEmptyNode())
+  result.add(newEmptyNode())
+  result.add(formal)
+  result.add(newEmptyNode())
+  result.add(newEmptyNode())
+  result.add(newEmptyNode())
+
 proc hostPostulateBindings(body: NimNode): seq[HostPostulateBinding] =
   var seen = initHashSet[string]()
   for st in body:
@@ -7069,6 +7093,193 @@ proc unboundDirectly(defName: string, roots: seq[string],
       if r in rootIds: return true
   false
 
+type
+  RuntimeDirectArgPlan = object
+    ## One checked runtime binder aligned with a generated direct entry.
+    ## q0 binders are absent; their positions are accounted for during
+    ## analysis using the checked Pi telescope.
+    checkedType: NimNode
+    hostName: NimNode
+    hostType: NimNode
+    representation: ReprType
+
+  RuntimeDirectBoundaryPlan = object
+    ## The analyzed boundary contract for one public direct representation
+    ## entry. Keep source-to-host alignment separate from guard emission so
+    ## later adapters can consume the same binder analysis.
+    sourceName: string
+    directName: string
+    args: seq[RuntimeDirectArgPlan]
+    loweredResultArgs: seq[ReprType]
+    checkedResultType: NimNode
+    hostResultType: NimNode
+    resultRepresentation: ReprType
+
+proc directHostTypeMatchesRepr(n: NimNode, reprType: ReprType): bool =
+  ## `sink T` changes ownership/move behavior of a generated parameter, not
+  ## its runtime carrier. Compare the underlying Nim type to the descriptor.
+  if n.kind == nnkCommand and n.len == 2 and $n[0] == "sink":
+    return nimTypeMatchesRepr(n[1], reprType)
+  nimTypeMatchesRepr(n, reprType)
+
+proc runtimeDeclGenericBinderNames(decl: NimNode): seq[NimNode] =
+  ## Preserve every declared generic binder in source-to-Pi alignment, even
+  ## when genericRuntimeInfo rejects its host role and cannot produce a
+  ## runtime codec for it.
+  if decl.len <= 2 or decl[2].kind == nnkEmpty: return @[]
+  for param in decl[2]:
+    if param.kind != nnkIdentDefs or param.len < 3:
+      error("eponymBlock runtime plan: cannot analyze generic binder " &
+        "declarations", param)
+    for i in 0 ..< param.len - 2:
+      result.add(if param[i].kind == nnkPragmaExpr:
+        copyNimTree(param[i][0]) else: copyNimTree(param[i]))
+
+proc runtimeDeclGenericBinderIsType(decl: NimNode): seq[bool] =
+  ## `Univ` binders specialize the generated Nim proc and do not occupy a
+  ## direct runtime argument, even if their checked Pi quantity is nonzero.
+  if decl.len <= 2 or decl[2].kind == nnkEmpty: return @[]
+  for param in decl[2]:
+    let typeHead = runtimeTypeHead(param[^2])
+    let typeBinder = typeHead.kind in {nnkIdent, nnkSym} and
+      cmpIgnoreStyle($typeHead, "Univ") == 0
+    for _ in 0 ..< param.len - 2:
+      result.add(typeBinder)
+
+proc analyzeRuntimeDirectBoundaryPlan(globals: Globals, sourceName,
+    directName: string, genericNames: seq[NimNode], reprTypes: seq[ReprType],
+    sourceDecl, directProc: NimNode): RuntimeDirectBoundaryPlan =
+  ## Align a checked source telescope with an already registered direct
+  ## entry. Pi quantities, not formal counts, decide which checked binders
+  ## cross this host boundary.
+  result.sourceName = sourceName
+  result.directName = directName
+  let checkedParams = sourceDecl[3]
+  let directParams = directProc[3]
+  let piValueSlots = runtimePiValueSlotsForDecl(globals, sourceName,
+    genericNames, checkedParams)
+  var sourceArgCount = 0
+  if checkedParams.len > 1:
+    for i in 1 ..< checkedParams.len:
+      let checkedArg = checkedParams[i]
+      if checkedArg.kind != nnkIdentDefs or checkedArg.len < 3:
+        error("eponymBlock runtime plan for '" & sourceName &
+          "': cannot analyze checked runtime argument declarations",
+          sourceDecl)
+      sourceArgCount += checkedArg.len - 2
+  let sourceBinderCount = genericNames.len + sourceArgCount
+  let genericTypeBinders = runtimeDeclGenericBinderIsType(sourceDecl)
+  if not piValueSlots.prefixAligned or
+      piValueSlots.slots.len < sourceBinderCount or
+      (piValueSlots.aligned and
+       piValueSlots.slots.len != sourceBinderCount):
+    error("eponymBlock runtime plan for '" & sourceName &
+      "': source binders do not align with checked Pi quantities",
+      sourceDecl)
+
+  var directArgs: seq[tuple[name: NimNode, reprType: NimNode]] = @[]
+  if directParams.len > 1:
+    for i in 1 ..< directParams.len:
+      let p = directParams[i]
+      if p.kind != nnkIdentDefs or p.len < 3:
+        error("eponymBlock runtime plan for '" & sourceName &
+          "': generated direct arguments are not a formal parameter list",
+          sourceDecl)
+      for j in 0 ..< p.len - 2:
+        directArgs.add((p[j], p[^2]))
+
+  var expectedDirectArgs = 0
+  for slot in 0 ..< sourceBinderCount:
+    if piValueSlots.slots[slot] and
+        (slot >= genericNames.len or not genericTypeBinders[slot]):
+      inc expectedDirectArgs
+  if directArgs.len < expectedDirectArgs:
+    error("eponymBlock runtime plan for '" & sourceName &
+      "': checked runtime binders do not align with generated direct " &
+      "arguments (generic=" & genericNames.mapIt($it).join(",") &
+      ", expected=" & $expectedDirectArgs & ", generated=" &
+      $directArgs.len & ")", directProc)
+  if reprTypes.len != directArgs.len + 1:
+    error("eponymBlock runtime plan for '" & sourceName &
+      "': codegen representation descriptor does not match its direct " &
+      "signature", sourceDecl)
+  for i, directArg in directArgs:
+    if not directHostTypeMatchesRepr(directArg.reprType, reprTypes[i]):
+      error("eponymBlock runtime plan for '" & sourceName &
+        "': generated direct argument disagrees with its recursive " &
+        "representation descriptor", sourceDecl)
+    if i >= expectedDirectArgs:
+      # A checked function-valued result may be flattened into additional
+      # direct Nim parameters. They are part of the recursive representation
+      # ABI, but have no source declaration binder to align here.
+      result.loweredResultArgs.add(reprTypes[i])
+  if not nimTypeMatchesRepr(directParams[0], reprTypes[^1]):
+    error("eponymBlock runtime plan for '" & sourceName &
+      "': generated direct result disagrees with its recursive " &
+      "representation descriptor", sourceDecl)
+
+  var directArgIndex = 0
+  var genericSlot = 0
+  if sourceDecl[2].kind != nnkEmpty:
+    for genericParam in sourceDecl[2]:
+      for j in 0 ..< genericParam.len - 2:
+        if piValueSlots.slots[genericSlot] and
+            not genericTypeBinders[genericSlot]:
+          let directArg = directArgs[directArgIndex]
+          result.args.add(RuntimeDirectArgPlan(
+            checkedType: genericParam[^2], hostName: directArg.name,
+            hostType: directArg.reprType,
+            representation: reprTypes[directArgIndex]))
+          inc directArgIndex
+        inc genericSlot
+  for i in 1 ..< checkedParams.len:
+    let checkedArg = checkedParams[i]
+    for j in 0 ..< checkedArg.len - 2:
+      let slot = genericSlot
+      inc genericSlot
+      if not piValueSlots.slots[slot]: continue
+      let directArg = directArgs[directArgIndex]
+      inc directArgIndex
+      result.args.add(RuntimeDirectArgPlan(
+        checkedType: checkedArg[^2], hostName: directArg.name,
+        hostType: directArg.reprType,
+        representation: reprTypes[directArgIndex - 1]))
+  result.checkedResultType = checkedParams[0]
+  result.hostResultType = directParams[0]
+  result.resultRepresentation = reprTypes[^1]
+
+proc emitRuntimeDirectBoundaryGuards(plan: RuntimeDirectBoundaryPlan,
+    directProc: NimNode, codecMappings: seq[HostRuntimeType],
+    records: seq[HostRecord], applyGenericGuards: bool): NimNode =
+  ## Consume a source-to-host plan to emit only the currently supported
+  ## witness-backed scalar domain checks. The plan itself is independent of
+  ## that emitter and preserves the recursive descriptor for future rules.
+  result = copyNimTree(directProc)
+  if not applyGenericGuards: return
+  var guards = newStmtList()
+  for arg in plan.args:
+    if not hasExplicitGenericTypeWitness(arg.checkedType, codecMappings) or
+        containsEponymPiType(arg.checkedType):
+      continue
+    let guard = runtimeDirectScalarDomainValidationExpr(arg.checkedType,
+      arg.hostName, arg.hostType, codecMappings, records)
+    if not guard.isNil: guards.add(guard)
+  if hasExplicitGenericTypeWitness(plan.checkedResultType, codecMappings) and
+      not containsEponymPiType(plan.checkedResultType):
+    let resultSym = genSym(nskLet, "checkedGenericReprResult")
+    let originalBody = copyNimTree(result[6])
+    let resultGuard = runtimeDirectScalarDomainValidationExpr(
+      plan.checkedResultType, resultSym, plan.hostResultType,
+      codecMappings, records)
+    guards.add(newLetStmt(resultSym,
+      newTree(nnkBlockExpr, newEmptyNode(), originalBody)))
+    if not resultGuard.isNil: guards.add(resultGuard)
+    guards.add(resultSym)
+    result[6] = guards
+  elif guards.len > 0:
+    guards.add(copyNimTree(result[6]))
+    result[6] = guards
+
 proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   ## Elaborate a block of Nim-syntax Eponym definitions (no """).
   ## Uses call syntax: proc f(x: Int): Int = ..., postulate(I, Univ),
@@ -8309,8 +8520,18 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   # declarations are registered, before typed/runtime wrappers are emitted.
   # Use compileBlockProcs' exact export-name registry rather than deriving a
   # public symbol from the source definition name.
-  for d in defs:
+  var plannedDirectExports = initHashSet[string]()
+  var directBoundaryPlans: seq[tuple[directIndex: int,
+    plan: RuntimeDirectBoundaryPlan, codecMappings: seq[HostRuntimeType],
+    applyGenericGuards: bool]] = @[]
+  for d in allDefs:
     if d.name notin cgBlock.compiledRepr: continue
+    # A same-module cross-block export reuses the declaration and analyzed
+    # representation from the block that emitted it. It has no local NimNode
+    # to rewrite here, so register the already-analyzed entry and continue.
+    if cgBlock.report.getOrDefault(d.name).crossBlockFrom.len > 0:
+      plannedDirectExports.incl(d.name)
+      continue
     var procDecl: NimNode = nil
     for st in body:
       if st.kind == nnkProcDef and $st[0] == d.name:
@@ -8318,6 +8539,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         break
     if procDecl.isNil:
       procDecl = importedRuntimeProcDecl(d, checkedGlobals)
+    if procDecl.isNil:
+      procDecl = importedRuntimeNullaryProcDecl(d, checkedGlobals)
     if procDecl.isNil:
       if d.name in cgBlock.compiledRepr:
         error("eponymBlock runtime plan for '" & d.name &
@@ -8327,7 +8550,6 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
       allowDependentSigma = d.name in trustedRuntimePairs,
       allowGenericTypeBodyUse = true)
-    if generic.typeNames.len == 0: continue
     let directName = cgBlock.compiledRepr[d.name]
     var directIndex = -1
     for i, p in result:
@@ -8341,84 +8563,26 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           "': generated direct representation has no exported declaration",
           procDecl)
       continue
-    var directProc = result[directIndex]
-    let checkedParams = procDecl[3]
-    let directParams = directProc[3]
-    let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, d.name,
-      generic.genericNames, checkedParams)
-    var sourceArgCount = 0
-    if checkedParams.len > 1:
-      for i in 1 ..< checkedParams.len:
-        if checkedParams[i].kind != nnkIdentDefs or checkedParams[i].len < 3:
-          error("eponymBlock runtime plan for '" & d.name &
-            "': cannot analyze checked runtime argument declarations",
-            procDecl)
-        sourceArgCount += checkedParams[i].len - 2
-    if not piValueSlots.aligned or
-        piValueSlots.slots.len != generic.genericNames.len + sourceArgCount:
-      error("eponymBlock runtime plan for '" & d.name &
-        "': source binders do not align with checked Pi quantities", procDecl)
-
-    # A direct repr entry omits q0 Pi binders. Align its public arguments
-    # with source binders by checked quantity instead of relying on matching
-    # formal counts, which silently skipped guards as soon as a declaration
-    # contained an erased parameter.
-    var directArgs: seq[tuple[name: NimNode, reprType: NimNode]] = @[]
-    if directParams.len > 1:
-      for i in 1 ..< directParams.len:
-        let p = directParams[i]
-        if p.kind != nnkIdentDefs or p.len < 3:
-          error("eponymBlock runtime plan for '" & d.name &
-            "': generated direct arguments are not a formal parameter list",
-            procDecl)
-        for j in 0 ..< p.len - 2:
-          directArgs.add((p[j], p[^2]))
-
-    var expectedDirectArgs = 0
-    for slot in generic.genericNames.len ..< piValueSlots.slots.len:
-      if piValueSlots.slots[slot]: inc expectedDirectArgs
-    if directArgs.len != expectedDirectArgs:
-      error("eponymBlock runtime plan for '" & d.name &
-        "': checked runtime binders do not align with generated direct " &
-        "arguments", procDecl)
-
-    var guards = newStmtList()
-    var sourceArgIndex = 0
-    var directArgIndex = 0
-    for i in 1 ..< checkedParams.len:
-      let checkedArg = checkedParams[i]
-      for j in 0 ..< checkedArg.len - 2:
-        let slot = generic.genericNames.len + sourceArgIndex
-        inc sourceArgIndex
-        if not piValueSlots.slots[slot]: continue
-        let reprArg = directArgs[directArgIndex]
-        inc directArgIndex
-        let checkedType = checkedArg[^2]
-        if not hasExplicitGenericTypeWitness(checkedType,
-            generic.codecMappings) or containsEponymPiType(checkedType):
-          continue
-        let guard = runtimeDirectScalarDomainValidationExpr(checkedType,
-          reprArg.name, reprArg.reprType, generic.codecMappings, records)
-        if not guard.isNil: guards.add(guard)
-    let directResultType = directParams[0]
-    if hasExplicitGenericTypeWitness(checkedParams[0],
-        generic.codecMappings) and
-        not containsEponymPiType(checkedParams[0]):
-      let resultSym = genSym(nskLet, "checkedGenericReprResult")
-      let originalBody = copyNimTree(directProc[6])
-      let resultGuard = runtimeDirectScalarDomainValidationExpr(
-        checkedParams[0], resultSym, directResultType,
-        generic.codecMappings, records)
-      var wrappedBody = guards
-      wrappedBody.add(newLetStmt(resultSym,
-        newTree(nnkBlockExpr, newEmptyNode(), originalBody)))
-      if not resultGuard.isNil: wrappedBody.add(resultGuard)
-      wrappedBody.add(resultSym)
-      directProc[6] = wrappedBody
-    elif guards.len > 0:
-      guards.add(copyNimTree(directProc[6]))
-      directProc[6] = guards
-    result[directIndex] = directProc
+    # Build the source-to-host binder plan first; the boundary guard emitter
+    # consumes that analyzed structure instead of re-deriving alignments.
+    let directPlan = analyzeRuntimeDirectBoundaryPlan(checkedGlobals,
+      d.name, directName, runtimeDeclGenericBinderNames(procDecl),
+      cgBlock.reprTypes.getOrDefault(d.name, @[]), procDecl,
+      result[directIndex])
+    directBoundaryPlans.add((directIndex: directIndex, plan: directPlan,
+      codecMappings: generic.codecMappings,
+      applyGenericGuards: generic.typeNames.len > 0))
+    plannedDirectExports.incl(d.name)
+  for sourceName in cgBlock.compiledRepr.keys:
+    if sourceName notin plannedDirectExports:
+      error("eponymBlock runtime plan for '" & sourceName &
+        "': exported direct representation has no analyzed source signature",
+        body)
+  # Attach guards only after every local/reused export has an analyzed plan.
+  for entry in directBoundaryPlans:
+    result[entry.directIndex] = emitRuntimeDirectBoundaryGuards(entry.plan,
+      result[entry.directIndex], entry.codecMappings, records,
+      entry.applyGenericGuards)
 
   # Issue #478: wrappers re-elaborate at runtime from their source
   # literal, so they get the filled source (holey src when nothing
