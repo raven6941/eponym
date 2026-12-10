@@ -270,7 +270,9 @@ check is a structural binding, not a compile of the document). The bundled
 `sourceHashes` — no extra unpinned source, none missing, hashes matching —
 and every `.ep` file the document imports must belong to that closure, so
 unchecked definitions cannot be materialized or imported under cover of an
-accepted proof. The document also may not introduce its own unchecked
+accepted proof. The import check is spelling-insensitive — extra spacing
+or a second comma-separated import elaborates identically through the
+embedded block macro, so it is rejected identically. The document also may not introduce its own unchecked
 assumptions: a `postulate` declared in the document itself, or a trusted
 runtime directive (`runtimePairTrusted`/`runtimeRecordTrusted`), is
 rejected even with a refreshed receipt digest, because the policy's
