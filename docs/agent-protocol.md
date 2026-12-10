@@ -262,14 +262,19 @@ nim c -r --path:src --path:src/eponym --path:tools \
 
 The bundle is untrusted producer output. The tool rejects duplicate JSON
 keys, unknown or missing fields, non-relative or traversing paths, duplicate
-paths, and a receipt that does not name this exact document. Caller
+paths, a receipt that does not name this exact document, and a document that
+does not import the bundled proof source (so a swapped document with a
+refreshed receipt digest cannot ride on the proof's acceptance; the import
+check is a structural binding, not a compile of the document). Caller
 authorization comes from outside the bundle: the bundled policy counts only
 if its SHA-256 equals the caller-pinned digest, and that policy in turn pins
 the artifact, spec, source closure, checker identity, claim, and exact
 allowed assumptions. The consumer root must be new or empty — no producer
 cache, `.git` metadata, or stale files — and the tool materializes the bundle
 there and runs the strict verifier, which re-checks the actual proof against
-the pinned claim. A producer that weakens the specification and refreshes
+the pinned claim. A rejection after materialization removes the materialized
+files again (and the root, if the tool created it), so nothing rejected is
+left behind to compile and the same root can be retried. A producer that weakens the specification and refreshes
 every hash and status inside the bundle is still rejected, because the
 pinned policy digest never came from the bundle. The verdict is one JSON
 object (`eponym.agent-bundle-acceptance/v1`, exit 0 accepted / 1 rejected)

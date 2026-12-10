@@ -224,6 +224,22 @@ proc checkReceipt*(receipt: JsonNode, documentSource: string) =
     raise newException(ValueError,
       "bundle document does not match producer receipt digest")
 
+proc relativeBundlePath(fromDir, toPath: string): string =
+  ## `toPath` spelled relative to directory `fromDir` (both bundle
+  ## materialization paths, forward-slash), the way an embedded
+  ## `import "...ep"` in a document in `fromDir` names it.
+  let fromParts = if fromDir.len == 0: @[] else: fromDir.split('/')
+  let toParts = toPath.split('/')
+  var common = 0
+  while common < fromParts.len and common < toParts.len - 1 and
+      fromParts[common] == toParts[common]:
+    inc common
+  var parts: seq[string] = @[]
+  for _ in common ..< fromParts.len:
+    parts.add("..")
+  parts.add(toParts[common .. ^1])
+  parts.join("/")
+
 proc checkBundlePins*(bundle: Bundle) =
   ## The artifact and policy inside the bundle must name the bundled
   ## artifact/proof paths they pin; a mismatch is a malformed export, not
@@ -240,6 +256,24 @@ proc checkBundlePins*(bundle: Bundle) =
   if artifact["spec"]["file"].getStr() != bundle.proofSource.path:
     raise newException(ValueError,
       "bundle proof source path does not match artifact spec")
+  # The document must at least name the bundled proof source as an import
+  # (spelled as the bundle path or relative to the document's directory).
+  # Without this, a producer could swap in an unrelated Nim document and
+  # refresh the receipt digest, and acceptance of the proof would read as
+  # acceptance of that document. This is a structural binding only: it
+  # does not compile the document or verify host runtime semantics.
+  let docDir = bundle.document.path.rsplit('/', maxsplit = 1)
+  let importSpellings = [bundle.proofSource.path,
+    relativeBundlePath(if docDir.len > 1: docDir[0] else: "",
+      bundle.proofSource.path)]
+  var importsProof = false
+  for spelling in importSpellings:
+    if ("import \"" & spelling & "\"") in bundle.document.source:
+      importsProof = true
+  if not importsProof:
+    raise newException(ValueError,
+      "bundle document does not import the bundled proof source: " &
+        bundle.proofSource.path)
 
 proc bundleFileToJson*(f: BundleFile): JsonNode =
   %*{"path": f.path, "source": f.source}
