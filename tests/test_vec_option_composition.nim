@@ -109,3 +109,65 @@ doAssert rejected,
   "typed Vec[Option[Sigma]] boundary validates Nat payload"
 
 echo "test_vec_option_composition: strict Vec Option composition passed"
+
+## A Vec nested under Option still carries a boundary length obligation.
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/option.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeOption(Option)
+  runtimeVector(Vec)
+
+  proc keepOptionalVector(value: Option[Vec[Nat, 2]]):
+      Option[Vec[Nat, 2]] = value
+  proc keepNestedVectors(value: Vec[Vec[Nat, 2], 2]):
+      Vec[Vec[Nat, 2], 2] = value
+  requireCompiled()
+
+doAssert keepOptionalVector(none(seq[int])) == none(seq[int])
+doAssert keepOptionalVector(some(@[1, 2])) == some(@[1, 2])
+doAssert eponymCompiledRepr_keepOptionalVector(none(seq[int])) ==
+  none(seq[int])
+doAssert eponymCompiledRepr_keepOptionalVector(some(@[1, 2])) ==
+  some(@[1, 2])
+
+var rejectedOptionalVector = false
+try:
+  discard keepOptionalVector(some(@[1]))
+except ValueError as err:
+  rejectedOptionalVector = err.msg.contains("repr Vec length mismatch")
+doAssert rejectedOptionalVector,
+  "typed Option[Vec] boundary validates the inner Vec length"
+
+rejectedOptionalVector = false
+try:
+  discard eponymCompiledRepr_keepOptionalVector(some(@[1]))
+except ValueError as err:
+  rejectedOptionalVector = err.msg.contains("repr Vec length mismatch")
+doAssert rejectedOptionalVector,
+  "direct Option[Vec] boundary validates the inner Vec length"
+
+let validNestedVectors = [@[1, 2], @[3, 4]]
+doAssert keepNestedVectors(validNestedVectors) == validNestedVectors
+doAssert eponymCompiledRepr_keepNestedVectors(validNestedVectors) ==
+  validNestedVectors
+
+let malformedNestedVectors = [@[1], @[3, 4]]
+var rejectedNestedVectors = false
+try:
+  discard keepNestedVectors(malformedNestedVectors)
+except ValueError as err:
+  rejectedNestedVectors = err.msg.contains("repr Vec length mismatch")
+doAssert rejectedNestedVectors,
+  "typed nested Vec boundary validates each inner Vec length"
+
+rejectedNestedVectors = false
+try:
+  discard eponymCompiledRepr_keepNestedVectors(malformedNestedVectors)
+except ValueError as err:
+  rejectedNestedVectors = err.msg.contains("repr Vec length mismatch")
+doAssert rejectedNestedVectors,
+  "direct nested Vec boundary validates each inner Vec length"
+
+echo "test_vec_option_composition: nested Option Vec shapes passed"

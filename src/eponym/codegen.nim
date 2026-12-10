@@ -6341,12 +6341,16 @@ proc collectTVarIndices(t: Term, acc: var Table[int, bool]) =
   else: discard
 
 proc reprTypeHasLiveVector(rt: ReprType): bool =
-  ## Does the representation contain a length-checked `Vec` anywhere,
-  ## including inside a `Sig`? The entry length check is emitted only for
-  ## top-level `Vec` parameters; a `Vec` nested in a tuple parameter has
-  ## no check site, so it is honestly rejected (issue #401).
+  ## Does the representation contain a length-checked `Vec` anywhere?
+  ## Composite boundaries must preserve the same shape obligation as a
+  ## top-level vector.
   case rt.kind
-  of repSeq: rt.isVector
+  of repSeq:
+    rt.isVector or (not rt.elem.isNil and reprTypeHasLiveVector(rt.elem[]))
+  of repArray:
+    not rt.elem.isNil and reprTypeHasLiveVector(rt.elem[])
+  of repOption:
+    not rt.elem.isNil and reprTypeHasLiveVector(rt.elem[])
   of repSigma: rt.sigmaFields.anyIt(reprTypeHasLiveVector(it))
   of repFunc:
     not rt.checkedDependentVecCallback and
@@ -6448,8 +6452,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var envOuterToInner: seq[NimNode] = @[]
   var callbackAdapters = newStmtList()
   var qtyOuterToInner: seq[Quantity] = @[]
-  # (paramSym, indexTerm, preceding binder quantities innermost-first,
-  # preceding binder env innermost-first) for Vec entry checks.
+  # (paramSym, representation, checked type, preceding binder quantities
+  # innermost-first, preceding binder env innermost-first) for recursive
+  # Vec shape checks.
   var vecChecks: seq[tuple[psym: NimNode, repr: ReprType, eponymType: Term,
                            preQtys: seq[Quantity],
                            preEnv: seq[NimNode]]] = @[]
@@ -6513,7 +6518,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         paramEponymTypes.add(etaTy.dom)
         paramQtys.add(etaTy.qty)
         paramRts.add(rt)
-        if rt.kind == repSeq and rt.isVector:
+        if reprTypeHasLiveVector(rt):
           var preQtys: seq[Quantity] = @[]
           var preEnv: seq[NimNode] = @[]
           for i in countdown(qtyOuterToInner.high, 0):
@@ -6566,14 +6571,11 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         return nil
       let rt = sig[sigIdx]
       inc sigIdx
-      if (rt.kind == repSigma or rt.kind == repFunc) and
-          reprTypeHasLiveVector(rt):
-        # A `Vec` nested in a tuple or function-typed parameter has no
-        # entry-check site (checks are emitted per top-level `Vec`
-        # parameter only); reject honestly rather than skip the
-        # interpreter's length validation.
+      if rt.kind == repFunc and reprTypeHasLiveVector(rt):
+        # A callback containing a dependent Vec needs an invocation adapter
+        # that checks every call. Do not silently accept an unadapted one.
         failureReason =
-          "Vec length inside a composite parameter has no entry check site"
+          "Vec length inside an unsupported callback parameter"
         return nil
       let psym = genSym(nskParam, "cgReprArg" & $params.len)
       params.add(psym)
@@ -6621,7 +6623,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           body = callbackBody)
         callbackAdapters.add(newLetStmt(checkedSym, checkedProc))
         envSym = checkedSym
-      if rt.kind == repSeq and rt.isVector:
+      if reprTypeHasLiveVector(rt):
         var preQtys: seq[Quantity] = @[]
         var preEnv: seq[NimNode] = @[]
         for i in countdown(qtyOuterToInner.high, 0):
@@ -6649,7 +6651,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     prologue.add(adapter)
   for i, psym in params:
     if i >= paramEponymTypes.len: continue
-    appendRuntimeScalarChecks(ctx, paramEponymTypes[i], psym, prologue)
+    if i >= paramRts.len or not reprTypeHasLiveVector(paramRts[i]):
+      appendRuntimeScalarChecks(ctx, paramEponymTypes[i], psym, prologue)
   proc appendVecShapeChecks(ctx: var CodegenCtx, rt: ReprType,
       eponymType: Term, value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
       prologue: NimNode,
@@ -6669,7 +6672,77 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         newTree(nnkBracketExpr, value, newLit(1)), env, preQtys, prologue,
         failureReason)
       return
+
+    if rt.kind == repFunc:
+      if reprTypeHasLiveVector(rt):
+        failureReason =
+          "Vec length inside an unsupported callback parameter"
+      return
+
+    var head = eponymType
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+
+    if rt.kind == repOption:
+      if not rt.elem.isNil and reprTypeHasLiveVector(rt.elem[]):
+        if head.isNil or head.kind != tR or head.refId notin ctx.reps or
+            not ctx.reps[head.refId].isRuntimeOption or args.len != 1:
+          failureReason = "nested Vec has no checked Option boundary plan"
+          return
+        let nestedChecks = newStmtList()
+        appendVecShapeChecks(ctx, rt.elem[], args[0],
+          newDotExpr(copyNimTree(value), ident"get"), env, preQtys,
+          nestedChecks, failureReason)
+        if failureReason.len > 0: return
+        if nestedChecks.len > 0:
+          prologue.add(newTree(nnkIfStmt,
+            newTree(nnkElifBranch,
+              newDotExpr(copyNimTree(value), ident"isSome"), nestedChecks)))
+      return
+
+    if rt.kind == repSeq and not rt.isVector:
+      if not rt.elem.isNil and reprTypeHasLiveVector(rt.elem[]):
+        if head.isNil or head.kind != tR or head.refId notin ctx.reps or
+            not ctx.reps[head.refId].isRuntimeList or args.len != 1:
+          failureReason = "nested Vec has no checked List boundary plan"
+          return
+        let item = genSym(nskForVar, "cgNestedListElement")
+        let nestedChecks = newStmtList()
+        appendVecShapeChecks(ctx, rt.elem[], args[0], item, env, preQtys,
+          nestedChecks, failureReason)
+        if failureReason.len > 0: return
+        if nestedChecks.len > 0:
+          prologue.add(newTree(nnkForStmt, item, copyNimTree(value),
+            nestedChecks))
+      return
+
+    if rt.kind == repArray:
+      if not rt.elem.isNil and reprTypeHasLiveVector(rt.elem[]):
+        if head.isNil or head.kind != tR or head.refId notin ctx.reps or
+            not ctx.reps[head.refId].isRuntimeVector or args.len != 2:
+          failureReason = "nested Vec has no checked fixed-array boundary plan"
+          return
+        let item = genSym(nskForVar, "cgNestedArrayElement")
+        let nestedChecks = newStmtList()
+        appendVecShapeChecks(ctx, rt.elem[], args[0], item, env, preQtys,
+          nestedChecks, failureReason)
+        if failureReason.len > 0: return
+        if nestedChecks.len > 0:
+          prologue.add(newTree(nnkForStmt, item, copyNimTree(value),
+            nestedChecks))
+      return
+
     if rt.kind != repSeq or not rt.isVector:
+      if reprTypeHasLiveVector(rt):
+        failureReason = "nested Vec has no checked representation boundary plan"
+      return
+    if rt.elem.isNil or head.isNil or head.kind != tR or
+        head.refId notin ctx.reps or
+        not ctx.reps[head.refId].isRuntimeVector or args.len != 2:
+      failureReason = "Vec length has no checked runtime descriptor"
       return
     var idxVars = initTable[int, bool]()
     collectTVarIndices(rt.index, idxVars)
@@ -6700,15 +6773,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           expectedSym),
         newStmtList(newTree(nnkRaiseStmt,
           newCall(ident"newException", ident"ValueError", message))))))
-    var head = eponymType
-    var args: seq[Term] = @[]
-    while not head.isNil and head.kind == tApp:
-      args.add(head.arg)
-      head = head.fn
-    args.reverse()
-    if not head.isNil and head.kind == tR and head.refId in ctx.reps and
-        ctx.reps[head.refId].isRuntimeVector and args.len == 2 and
-        (rt.elem[].kind == repSeq or rt.elem[].kind == repSigma):
+    if reprTypeHasLiveVector(rt.elem[]):
       let item = genSym(nskForVar, "cgNestedElement")
       let nestedChecks = newStmtList()
       appendVecShapeChecks(ctx, rt.elem[], args[0], item, env, preQtys,
@@ -6716,24 +6781,14 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       if failureReason.len > 0:
         return
       prologue.add(newTree(nnkForStmt, item, value, nestedChecks))
-  for vc in vecChecks:
-    var idxVars = initTable[int, bool]()
-    collectTVarIndices(vc.repr.index, idxVars)
-    for j in idxVars.keys:
-      if j < 0 or j >= vc.preQtys.len:
-        failureReason = "Vec length index outside the representation fragment"
-        return nil
-      if vc.preQtys[j] == q0:
-        # The length index mentions an erased binder: no runtime
-        # denotation to check against. Fall back to Phase 1 rather than
-        # compare against the q0 placeholder.
-        failureReason = "Vec length index mentions an erased binder"
-        return nil
-    appendVecShapeChecks(ctx, vc.repr, vc.eponymType, vc.psym, vc.preEnv,
-      vc.preQtys, prologue,
+  for check in vecChecks:
+    appendVecShapeChecks(ctx, check.repr, check.eponymType, check.psym,
+      check.preEnv, check.preQtys, prologue,
       failureReason)
     if failureReason.len > 0: return nil
-    appendRuntimeScalarChecks(ctx, vc.eponymType, vc.psym, prologue)
+    # Run shape validation first, so malformed nested Vecs fail before scalar
+    # checks scan their elements for Nat/Bool domains.
+    appendRuntimeScalarChecks(ctx, check.eponymType, check.psym, prologue)
   let savedTypeVars = ctx.reprTypeVars
   ctx.reprTypeVars = if etaExpanded: bodyReprTypeVars else: reprTypeVars
   var bodyCode: NimNode
@@ -6794,6 +6849,13 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     bodyStmts.add(s)
   let checkedResult = genSym(nskLet, "cgReprScalarResult")
   let resultChecks = newStmtList()
+  if reprTypeHasLiveVector(sig[^1]):
+    var resultQtys: seq[Quantity] = @[]
+    for i in countdown(qtyOuterToInner.high, 0):
+      resultQtys.add(qtyOuterToInner[i])
+    appendVecShapeChecks(ctx, sig[^1], ty, checkedResult, env,
+      resultQtys, resultChecks, failureReason)
+    if failureReason.len > 0: return nil
   appendRuntimeScalarChecks(ctx, ty, checkedResult, resultChecks)
   if resultChecks.len == 0:
     bodyStmts.add(bodyCode)
