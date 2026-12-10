@@ -18,6 +18,10 @@
 ## `.git` metadata, or stale files can leak into the verdict. On acceptance
 ## the materialized files stay in the consumer root for the caller to compile
 ## and run through ordinary Nim; host runtime semantics remain unverified.
+## On rejection after materialization the materialized files are removed
+## again (and the root too, if this tool created it), so a rejected bundle
+## leaves nothing behind to compile by mistake and the same root can be
+## retried with a corrected bundle.
 ##
 ## Exit codes: 0 accepted, 1 rejected, 2 usage error. The verdict is one
 ## JSON object on stdout in both the accepted and rejected cases.
@@ -67,11 +71,24 @@ proc main(): int =
     checkBundlePins(bundle)
   except CatchableError as e:
     return reject("malformed bundle policy or artifact: " & e.msg)
-  if dirExists(consumerRoot):
+  let rootExisted = dirExists(consumerRoot)
+  if rootExisted:
     for _ in walkDir(consumerRoot):
       return reject("consumer root is not empty: " & consumerRoot)
   elif fileExists(consumerRoot):
     return reject("consumer root is not a directory: " & consumerRoot)
+  proc cleanupMaterialized() =
+    ## Undo materialization after a rejection: the root was empty or
+    ## absent before this run, so everything in it is ours to remove.
+    try:
+      if rootExisted:
+        for kind, path in walkDir(consumerRoot):
+          if kind in {pcDir, pcLinkToDir}: removeDir(path)
+          else: removeFile(path)
+      elif dirExists(consumerRoot):
+        removeDir(consumerRoot)
+    except CatchableError:
+      discard
   try:
     createDir(consumerRoot)
     for f in @[bundle.document, bundle.proofSource, bundle.artifact,
@@ -80,10 +97,12 @@ proc main(): int =
       createDir(parentDir(dest))
       writeFile(dest, f.source)
   except CatchableError as e:
+    cleanupMaterialized()
     return reject("could not materialize bundle: " & e.msg)
   let verified = verifyRefinementArtifact(consumerRoot, bundle.artifact.path,
     bundle.policy.path, expectedPolicyHash)
   if not verified.ok:
+    cleanupMaterialized()
     return reject(verified.message)
   echo $(%*{
     "schema": VerdictSchema,

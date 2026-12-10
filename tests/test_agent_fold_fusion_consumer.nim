@@ -305,17 +305,48 @@ check(not weakOk and weakReport.contains(
   "consumer rejects a weakened spec with refreshed bundle hashes: " &
     weakReport)
 # Even with the original policy, the weakened proof source fails the
-# policy's spec pin inside the strict verifier.
+# policy's spec pin inside the strict verifier. The rejection happens
+# after materialization, so it must clean the consumer root back to
+# empty: nothing rejected is left behind to compile, and the same root
+# accepts a corrected bundle on retry.
 var weakened2 = parseJson($bundle)
 weakened2["proofSource"]["source"] = %weakenedSpec
 let weakened2Path = producerDir / "bundle-weakened2.json"
 writeFile(weakened2Path, $weakened2)
+createDir(scratch / "consumer-weakened2")
 let (weak2Ok, weak2Report) = acceptBundle(weakened2Path,
   scratch / "consumer-weakened2", FoldPolicyDigest)
+var weak2RootEmpty = dirExists(scratch / "consumer-weakened2")
+if weak2RootEmpty:
+  for _ in walkDir(scratch / "consumer-weakened2"):
+    weak2RootEmpty = false
 check(not weak2Ok and weak2Report.contains(
-    "source SHA-256 mismatch: examples/refinement-fold-fusion.ep"),
-  "consumer rejects a weakened spec under its caller-pinned policy: " &
+    "source SHA-256 mismatch: examples/refinement-fold-fusion.ep") and
+    weak2RootEmpty,
+  "consumer rejects a weakened spec and leaves the consumer root empty: " &
     weak2Report)
+let (retryOk, retryReport) = acceptBundle(bundlePath,
+  scratch / "consumer-weakened2", FoldPolicyDigest)
+check(retryOk and retryReport.contains("\"status\":\"accepted\""),
+  "consumer root accepts a corrected bundle after a rejection: " &
+    retryReport)
+
+# A swapped document with a refreshed receipt digest must not ride on the
+# proof's acceptance: the document has to import the bundled proof source.
+var swapped = parseJson($bundle)
+let swappedDoc = "echo \"unrelated implementation\"\n"
+swapped["document"]["source"] = %swappedDoc
+swapped["producerReceipt"]["sourceDigests"][0]["sha256"] =
+  %sha256Hex(swappedDoc)
+let swappedPath = producerDir / "bundle-swapped-document.json"
+writeFile(swappedPath, $swapped)
+let (swapOk, swapReport) = acceptBundle(swappedPath,
+  scratch / "consumer-swapped", FoldPolicyDigest)
+check(not swapOk and swapReport.contains(
+    "does not import the bundled proof source") and
+    not dirExists(scratch / "consumer-swapped"),
+  "consumer rejects a swapped document with a refreshed receipt: " &
+    swapReport)
 
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
