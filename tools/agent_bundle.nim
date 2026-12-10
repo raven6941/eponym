@@ -255,6 +255,61 @@ proc resolveBundleImport(docDir, spelling: string): string =
       parts.add(part)
   parts.join("/")
 
+proc documentImportSpellings(source: string): seq[string] =
+  ## Every string literal in import position in a Nim document: after the
+  ## word `import` (any whitespace, including line breaks, between the
+  ## keyword and the literal) and each comma-separated literal following
+  ## it. Nim-level imports of modules (`import eponym_mac`) name no string
+  ## and contribute nothing.
+  var scanPos = 0
+  while true:
+    let at = source.find("import", scanPos)
+    if at < 0: break
+    scanPos = at + len("import")
+    let beforeOk = at == 0 or source[at - 1] notin IdentChars
+    let afterOk = scanPos >= source.len or source[scanPos] notin IdentChars
+    if not (beforeOk and afterOk):
+      continue
+    var pos = scanPos
+    proc skipWsAndComments() =
+      # Nim allows comments wherever whitespace goes, including between
+      # the keyword, the literal, and the separating comma.
+      while pos < source.len:
+        if source[pos] in {' ', '\t', '\r', '\n'}:
+          inc pos
+        elif source[pos] == '#':
+          if pos + 1 < source.len and source[pos + 1] == '[':
+            let close = source.find("]#", pos + 2)
+            pos = if close < 0: source.len else: close + 2
+          else:
+            while pos < source.len and source[pos] != '\n':
+              inc pos
+        else:
+          break
+    while true:
+      skipWsAndComments()
+      if pos >= source.len or source[pos] != '"':
+        break
+      inc pos
+      var spelling = ""
+      while pos < source.len and source[pos] != '"':
+        if source[pos] == '\\' and pos + 1 < source.len:
+          spelling.add(source[pos + 1])
+          pos += 2
+        else:
+          spelling.add(source[pos])
+          inc pos
+      if pos >= source.len:
+        break # unterminated literal: the document does not compile anyway
+      inc pos # closing quote
+      result.add(spelling)
+      skipWsAndComments()
+      if pos < source.len and source[pos] == ',':
+        inc pos
+      else:
+        break
+    scanPos = max(scanPos, pos)
+
 proc checkBundlePins*(bundle: Bundle) =
   ## The artifact and policy inside the bundle must name the bundled
   ## artifact/proof paths they pin; a mismatch is a malformed export, not
@@ -297,43 +352,38 @@ proc checkBundlePins*(bundle: Bundle) =
   # (spelled as the bundle path or relative to the document's directory).
   # Without this, a producer could swap in an unrelated Nim document and
   # refresh the receipt digest, and acceptance of the proof would read as
-  # acceptance of that document. This is a structural binding only: it
-  # does not compile the document or verify host runtime semantics.
+  # acceptance of that document. Symmetrically, every `.ep` file the
+  # document imports must be part of the bundled, policy-pinned closure:
+  # an import of anything else names unchecked definitions acceptance
+  # never covered (or a file that will not exist in the consumer root).
+  # This is a structural binding only: it does not compile the document
+  # or verify host runtime semantics.
+  #
+  # The scan is textual and fails closed — an import spelling in a
+  # comment or string is treated as an import too, rather than parsed
+  # around — but it must not depend on exact spacing: the embedded block
+  # macro works from Nim AST, so `import  "x.ep"` (extra spacing, tabs,
+  # a line break) and a second comma-separated import
+  # (`import "a.ep", "b.ep"`) elaborate exactly like `import "x.ep"`
+  # while evading an exact-spelling search. Collect every string literal
+  # in import position, however spelled.
   let docDir = bundle.document.path.rsplit('/', maxsplit = 1)
-  let importSpellings = [bundle.proofSource.path,
-    relativeBundlePath(if docDir.len > 1: docDir[0] else: "",
-      bundle.proofSource.path)]
-  var importsProof = false
-  for spelling in importSpellings:
-    if ("import \"" & spelling & "\"") in bundle.document.source:
-      importsProof = true
-  if not importsProof:
-    raise newException(ValueError,
-      "bundle document does not import the bundled proof source: " &
-        bundle.proofSource.path)
-  # Symmetrically, every `.ep` file the document imports must be part of
-  # the bundled, policy-pinned closure. An import of anything else names
-  # unchecked definitions acceptance never covered (or a file that will
-  # not exist in the consumer root). The scan is textual and fails
-  # closed: an `import "...ep"` spelling in a comment or string is
-  # rejected too, rather than parsed around.
   let docDirStr = if docDir.len > 1: docDir[0] else: ""
-  var scanPos = 0
-  while true:
-    let at = bundle.document.source.find("import \"", scanPos)
-    if at < 0: break
-    let start = at + len("import \"")
-    let stop = bundle.document.source.find('"', start)
-    if stop < 0: break
-    let spelling = bundle.document.source[start ..< stop]
-    scanPos = stop + 1
-    if not spelling.endsWith(".ep"):
-      continue
-    if spelling notin bundled and
+  let proofSpellings = [bundle.proofSource.path,
+    relativeBundlePath(docDirStr, bundle.proofSource.path)]
+  var importsProof = false
+  for spelling in documentImportSpellings(bundle.document.source):
+    if spelling in proofSpellings:
+      importsProof = true
+    if spelling.endsWith(".ep") and spelling notin bundled and
         resolveBundleImport(docDirStr, spelling) notin bundled:
       raise newException(ValueError,
         "bundle document imports an .ep file outside the bundled " &
           "policy-pinned closure: " & spelling)
+  if not importsProof:
+    raise newException(ValueError,
+      "bundle document does not import the bundled proof source: " &
+        bundle.proofSource.path)
   # The document also may not introduce its own unchecked assumptions.
   # Postulates inside the pinned .ep closure are governed by the policy's
   # allowed assumptions, but a `postulate` declared in the Nim document

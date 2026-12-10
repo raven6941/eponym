@@ -422,6 +422,30 @@ check(not extraImportOk and
   "consumer rejects a document importing an unpinned .ep file: " &
     extraImportReport)
 
+# The same smuggled import spelled so an exact `import "..."` search
+# would miss it: the embedded block macro works from Nim AST, so extra
+# spacing and a second comma-separated import elaborate identically.
+for (label, spelling) in [
+    ("spaced", "import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  import  \"lib/extra.ep\""),
+    ("comma", "import \"examples/refinement-fold-fusion.ep\", " &
+      "\"lib/extra.ep\"")]:
+  var variant = parseJson($bundle)
+  let variantDoc = proposedSource.replace(
+    "import \"examples/refinement-fold-fusion.ep\"", spelling)
+  variant["document"]["source"] = %variantDoc
+  variant["producerReceipt"]["sourceDigests"][0]["sha256"] =
+    %sha256Hex(variantDoc)
+  let variantPath = producerDir / ("bundle-extra-import-" & label & ".json")
+  writeFile(variantPath, $variant)
+  let (variantOk, variantReport) = acceptBundle(variantPath,
+    scratch / ("consumer-extra-import-" & label), FoldPolicyDigest)
+  check(not variantOk and
+      variantReport.contains("outside the bundled") and
+      not dirExists(scratch / ("consumer-extra-import-" & label)),
+    "consumer rejects a " & label & "-spelled unpinned .ep import: " &
+      variantReport)
+
 # A document that introduces its own unchecked assumption (here an
 # embedded postulate, with a refreshed receipt digest) must not ride on
 # the proof's acceptance: postulates in the pinned .ep closure are
