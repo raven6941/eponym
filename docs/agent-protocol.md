@@ -221,6 +221,20 @@ refinement artifact, and its accepted-root record is lost when the server
 exits. The strict refinement artifact verifier is a separate
 consumer-facing path.
 
+`tests/test_agent_fold_fusion_consumer.nim` is a first, proof-only producer to
+consumer slice under #811. The producer applies the caller-pinned
+`mapThenLengthProof` to a Nim goal, adopts and recompiles the result, commits
+it, and persists the source, artifact, policy and receipt in a versioned test
+bundle. A fresh directory without `.git` reloads that bundle and runs the
+strict verifier in a separate process with the trusted policy digest supplied
+outside the bundle. The test mutates the specification source and confirms the
+caller pin rejects it. The verifier reports the proof relative to policy and
+keeps host runtime semantics explicitly unverified.
+
+This bundle schema is currently a test fixture, not a stable public export
+format. This slice does not run the exported implementation or test a
+deliberate behavior mutant; both remain in #811's acceptance scope.
+
 ## Decisions
 
 1. Existing-server stdio JSON-RPC and `eponym/` are retained to reuse the
