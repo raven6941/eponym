@@ -89,9 +89,12 @@ Same-module cross-block exports reuse the already-analyzed declaration from
 the block that emitted it. The compile-time export registry carries that
 boundary plan across blocks, and cross-block reuse compares checked Eponym
 type identities and recursive representation shape as well as the rendered
-host signature. This is an entry-plan slice; typed wrappers and the remaining
-conversion, operation, trust, and indexed-family analyses have not yet been
-migrated to this plan.
+host signature. Typed wrapper ABI checks now consume the analyzed direct
+signature when one exists, so wrapper matching uses the same recursive
+descriptor that was checked against the generated entry. Runtime-only wrappers
+without a direct entry retain their existing descriptor lookup. This remains
+an entry-plan slice; recursive conversions, operation, trust, and indexed-
+family analyses have not yet been migrated to this plan.
 
 This removes dependence on the later wrapper-emission pass and on a naming
 convention, but remains an R1 slice: the shared runtime plan is not yet the

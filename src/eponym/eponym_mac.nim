@@ -5875,7 +5875,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          compiledReprTypes: Table[string, seq[ReprType]] =
                            initTable[string, seq[ReprType]](),
                          requireCompiled = false,
-                         forceValueBackend = false): NimNode =
+                         forceValueBackend = false,
+                         analyzedReprTypes: seq[ReprType] = @[]): NimNode =
   ## Emit concrete Nim wrappers for first-order types, including generic type
   ## variables represented as opaque host boxes.
   if decl.kind != nnkProcDef:
@@ -6046,7 +6047,12 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   # keeps the Value path instead of mis-calling it.
   var returnedArgTypes: seq[NimNode] = @[]
   var returnedResultType: NimNode = nil
-  let directReprTypes = compiledReprTypes.getOrDefault(defName, @[])
+  # When direct-entry analysis has run, its descriptor is the source of
+  # truth for the typed wrapper's ABI checks. Keep the table fallback for
+  # wrappers emitted without an analyzed direct export (for example, a
+  # value-only runtime wrapper).
+  let directReprTypes = if analyzedReprTypes.len > 0: analyzedReprTypes
+                        else: compiledReprTypes.getOrDefault(defName, @[])
   var useRepr = compiledReprName.len > 0 and
     (slotAlignmentMatches or partialFunctionResult)
   if useRepr:
@@ -7121,6 +7127,12 @@ var runtimeDirectBoundaryPlans {.compileTime.} =
 
 proc runtimeDirectBoundaryPlanKey(source, name: string): string =
   source & "\x00" & name
+
+proc analyzedDirectReprTypes(source, name: string): seq[ReprType] =
+  let key = runtimeDirectBoundaryPlanKey(source, name)
+  if key in runtimeDirectBoundaryPlans:
+    return runtimeDirectBoundaryPlans[key].reprSignature
+  @[]
 
 proc directHostTypeMatchesRepr(n: NimNode, reprType: ReprType): bool =
   ## `sink T` changes ownership/move behavior of a generated parameter, not
@@ -8652,7 +8664,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           bindings, runtimeTypes, checkedGlobals, records,
           d.name in trustedRuntimePairs,
           cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes, false,
-          d.name in runtimeValueNames)
+          d.name in runtimeValueNames,
+          analyzedDirectReprTypes(d.loc.source, d.name))
         if not tw.isNil:
           result.add(gateWrapperProc(tw, reason))
         else:
@@ -8807,7 +8820,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       let typedWrapper = typedRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
         bindings, runtimeTypes, checkedGlobals, records, allowDependentSigma,
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
-        requireCompiled, d.name in runtimeValueNames)
+        requireCompiled, d.name in runtimeValueNames,
+        analyzedDirectReprTypes(d.loc.source, d.name))
       if not typedWrapper.isNil:
         result.add(typedWrapper)
       else:
@@ -8875,7 +8889,9 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         if not importedDecl.isNil:
           let typedImportedWrapper = typedRuntimeWrapper(importedDecl,
             baseDir, wrapperSrc, requested, bindings, runtimeTypes, checkedGlobals,
-            records, false, initTable[string, string]())
+            records, false, initTable[string, string](),
+            analyzedReprTypes = analyzedDirectReprTypes(importedDef.loc.source,
+              requested))
           if not typedImportedWrapper.isNil:
             result.add(typedImportedWrapper)
           let typedImportedValueWrapper = typedRuntimeValueWrapper(
