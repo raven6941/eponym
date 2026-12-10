@@ -157,9 +157,11 @@ the code generator's export-name registry rather than reconstructing symbols.
 It first analyzes every generated direct export, retains recursive
 `ReprType` descriptors, checks those descriptors against emitted signatures,
 and only then attaches generic scalar guards. Cross-block reused exports
-reuse their original declaration. This reduces ordering and naming assumptions
-but does not complete the shared runtime plan required by #805; typed wrappers
-and recursive conversion/operation analysis remain to be migrated.
+carry their originating plan across the compile-time export registry, and
+reuse compares checked type identities plus recursive representation shape.
+This reduces ordering and naming assumptions but does not complete the shared
+runtime plan required by #805; typed wrappers and recursive
+conversion/operation analysis remain to be migrated.
 Do not remove current admission checks before the corresponding recursive
 validation and operation support exists. Unit values are a separate runtime
 capability, not an erased proof or an automatic `compileTimeOnly` case.

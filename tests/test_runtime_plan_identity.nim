@@ -62,5 +62,9 @@ proc idBoolList (xs: List[Bool]): List[Bool] = xs
   doAssert boolListSig[0].elem[].checkedType.kind == tR and
     boolListSig[0].elem[].checkedType.refId == boolId
   doAssert boolListSig[1].elem[].checkedType.refId == boolId
+  doAssert sameReprSignature(intSig, intSig)
+  doAssert not sameReprSignature(intSig, natSig)
+  doAssert not sameReprSignature(intSig, boolSig)
+  doAssert not sameReprSignature(natSig, boolSig)
 
-echo "test_runtime_plan_identity: scalar and List plans retain checked type identities"
+echo "test_runtime_plan_identity: checked identities distinguish shared Nim layouts"

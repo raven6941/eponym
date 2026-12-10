@@ -153,7 +153,8 @@ type
     ## `loc.source & "\x00" & name`.
     valueProc*: string  ## "" when the def was not value-compiled
     reprProc*: string   ## "" when the def was not repr-compiled
-    sigSummary*: string ## repr signature agreement token (reprSigSummary)
+    sigSummary*: string ## human-readable repr signature
+    reprTypes*: seq[ReprType] ## exact checked identities and recursive layout
 
   CrossBlockExportInfo* = object
     ## Issue #408: what one compileBlockProcs invocation publishes about
@@ -163,6 +164,7 @@ type
     valueProc*: string
     reprProc*: string
     sigSummary*: string
+    reprTypes*: seq[ReprType]
     postulatesUsed*: seq[string]
       ## Names of postulates in the definition's transitive runtime
       ## closure, for the repr-tier bound-postulate exclusion rule.
@@ -2117,6 +2119,79 @@ proc sameNimTypeName(a, b: NimNode): bool =
   if a.kind == nnkStrLit: return a.strVal == b.strVal
   for i in 0 ..< a.len:
     if not sameNimTypeName(a[i], b[i]): return false
+  true
+
+proc sameCheckedTerm(a, b: Term): bool =
+  ## Structural equality for checked type identities. A host signature can
+  ## share one Nim layout while denoting different Eponym types (Int/Nat or
+  ## Bool-as-int), so cross-block reuse must compare the retained checked
+  ## term as well as the representation kind.
+  if a.isNil or b.isNil: return a.isNil and b.isNil
+  if a.kind != b.kind: return false
+  case a.kind
+  of tR: a.refId == b.refId
+  of tV: a.idx == b.idx
+  of tPi, tSi, tLam:
+    a.impl == b.impl and a.erased == b.erased and a.qty == b.qty and
+      sameCheckedTerm(a.dom, b.dom) and
+      sameCheckedTerm(a.scope.bdy, b.scope.bdy)
+  of tPair:
+    sameCheckedTerm(a.pFst, b.pFst) and sameCheckedTerm(a.pSnd, b.pSnd) and
+      sameCheckedTerm(a.pScope.bdy, b.pScope.bdy)
+  of tApp: sameCheckedTerm(a.fn, b.fn) and sameCheckedTerm(a.arg, b.arg)
+  of tFst, tSnd, tAbsurd: sameCheckedTerm(a.sub, b.sub)
+  of tC: a.c == b.c
+  of tLet:
+    sameCheckedTerm(a.letVal, b.letVal) and sameCheckedTerm(a.letTy, b.letTy) and
+      sameCheckedTerm(a.letScope.bdy, b.letScope.bdy)
+  of tMeta:
+    if a.metaId != b.metaId or a.metaSpine.len != b.metaSpine.len:
+      return false
+    for i in 0 ..< a.metaSpine.len:
+      if not sameCheckedTerm(a.metaSpine[i], b.metaSpine[i]): return false
+    true
+  of tInt: a.intVal == b.intVal
+  of tPrim: a.primOp == b.primOp and sameCheckedTerm(a.primTy, b.primTy)
+  of tNatLit: a.natLitVal == b.natLitVal
+  of tNatSing: a.natSingVal == b.natSingVal
+  of tType: a.lvl == b.lvl
+
+proc sameCheckedReprType(a, b: ReprType): bool =
+  if a.kind != b.kind or not sameCheckedTerm(a.checkedType, b.checkedType) or
+      a.isVector != b.isVector or a.index.isNil != b.index.isNil or
+      (not a.index.isNil and not sameCheckedTerm(a.index, b.index)) or
+      a.arrayLen != b.arrayLen or a.arrayLenName != b.arrayLenName or
+      a.arrayLenTerm.isNil != b.arrayLenTerm.isNil or
+      (not a.arrayLenTerm.isNil and
+       not sameCheckedTerm(a.arrayLenTerm, b.arrayLenTerm)) or
+      a.checkedDependentVecCallback != b.checkedDependentVecCallback:
+    return false
+  case a.kind
+  of repSeq, repArray, repOption:
+    a.elem.isNil == b.elem.isNil and
+      (a.elem.isNil or sameCheckedReprType(a.elem[], b.elem[]))
+  of repOpaque, repIndexedNat:
+    sameNimTypeName(a.hostType, b.hostType)
+  of repSigma:
+    if a.sigmaFields.len != b.sigmaFields.len: return false
+    for i in 0 ..< a.sigmaFields.len:
+      if not sameCheckedReprType(a.sigmaFields[i], b.sigmaFields[i]):
+        return false
+    true
+  of repFunc:
+    a.funcDom.isNil == b.funcDom.isNil and
+      a.funcCod.isNil == b.funcCod.isNil and
+      (a.funcDom.isNil or
+       sameCheckedReprType(a.funcDom[], b.funcDom[])) and
+      (a.funcCod.isNil or
+       sameCheckedReprType(a.funcCod[], b.funcCod[]))
+  else:
+    true
+
+proc sameReprSignature*(a, b: seq[ReprType]): bool =
+  if a.len != b.len: return false
+  for i in 0 ..< a.len:
+    if not sameCheckedReprType(a[i], b[i]): return false
   true
 
 proc nimTypeMatchesRepr*(n: NimNode, rt: ReprType): bool
@@ -7058,7 +7133,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
           reusedReprNote[r.name] = "repr tier not reused: callee type not " &
             "representable in this block (" & ex.msg & ")"
         if sigOk:
-          if reprSigSummary(sig) == e.sigSummary:
+          if sameReprSignature(sig, e.reprTypes):
             let info = ctx.compiledReprInfo(d)
             ctx.reprProcs[refId] = (name: e.reprProc, arity: sig.len - 1,
                                     sig: sig, genericParams: newEmptyNode(),
@@ -7066,9 +7141,12 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
             reusedSig[r.name] = sig
             reprReused = true
           else:
-            reusedReprNote[r.name] = "repr tier not reused: signature " &
-              "mismatch (this block " & reprSigSummary(sig) &
-              " vs exported " & e.sigSummary & ")"
+            let mismatch = if reprSigSummary(sig) == e.sigSummary:
+              "checked type identity mismatch"
+            else:
+              "signature mismatch (this block " & reprSigSummary(sig) &
+                " vs exported " & e.sigSummary & ")"
+            reusedReprNote[r.name] = "repr tier not reused: " & mismatch
       # Only a hit that reuses at least one tier suppresses local emission.
       # A hit reusing nothing (e.g. a repr-only entry this block disagrees
       # with) falls through to normal local compilation.
@@ -7578,6 +7656,9 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       sigSummary: if reprProc != "" and d.name in result.reprTypes:
                     reprSigSummary(result.reprTypes[d.name])
                   else: "",
+      reprTypes: if reprProc != "" and d.name in result.reprTypes:
+                   result.reprTypes[d.name]
+                 else: @[],
       postulatesUsed: postulatesUsed)
   # Emit eliminator procs for every used eliminator. The fixpoint handles
   # templates that reference further eliminators; detectBadElims already
