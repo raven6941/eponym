@@ -5699,34 +5699,43 @@ proc boolToIntRepr(value: NimNode): NimNode =
 proc intReprToBool(value: NimNode): NimNode =
   newTree(nnkInfix, ident"!=", value, newLit(0))
 
-proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
+type
+  BoundaryAdapterKind = enum
+    bakIdentity, bakBoolInt, bakSigma, bakList, bakOption, bakVector
+
+  BoundaryAdapterPlan = ref object
+    ## A boundary decision without emitted temporary AST. The wrapper uses
+    ## this same recursive plan both to accept a repr path and emit its
+    ## conversion, so nested adapters are analyzed only once.
+    kind: BoundaryAdapterKind
+    toRepr: bool
+    first, second: BoundaryAdapterPlan
+    outputElementType: NimNode
+    expectedLength: NimNode
+
+proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     reprType: ReprType, toRepr: bool,
-    overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
-  ## Build a composable boundary adapter. Identity representations pass
-  ## through; element adapters can be lifted through built-in collections
-  ## without changing the generated collection representation.
-  if value.isNil or eponymType.isNil or surfaceType.isNil:
-    return nil
-  if nimTypeMatchesRepr(surfaceType, reprType):
-    return copyNimTree(value)
+    overrides: seq[tuple[name: string, value: NimNode]] = @[]): BoundaryAdapterPlan =
+  if eponymType.isNil or surfaceType.isNil: return nil
+  result = BoundaryAdapterPlan(kind: bakIdentity, toRepr: toRepr)
+  if nimTypeMatchesRepr(surfaceType, reprType): return
   if boolIntBoundaryMatch(eponymType, surfaceType, reprType):
-    return if toRepr: boolToIntRepr(value) else: intReprToBool(value)
+    result.kind = bakBoolInt
+    return
 
   if reprType.kind == repSigma and reprType.sigmaFields.len == 2:
     let sigma = runtimeSigmaComponents(eponymType, allowDependent = false)
     if sigma.first.isNil or surfaceType.kind notin {nnkTupleConstr, nnkTupleTy} or
         surfaceType.len != 2:
       return nil
-    let firstValue = newTree(nnkBracketExpr, value, newLit(0))
-    let secondValue = newTree(nnkBracketExpr, value, newLit(1))
-    let convertedFirst = boundaryAdapterExpr(firstValue, sigma.first,
-      surfaceType[0], reprType.sigmaFields[0], toRepr, overrides)
-    let convertedSecond = boundaryAdapterExpr(secondValue, sigma.second,
-      surfaceType[1], reprType.sigmaFields[1], toRepr, overrides)
-    if convertedFirst.isNil or convertedSecond.isNil: return nil
-    result = newNimNode(nnkTupleConstr)
-    result.add(convertedFirst)
-    result.add(convertedSecond)
+    let first = boundaryAdapterPlan(sigma.first, surfaceType[0],
+      reprType.sigmaFields[0], toRepr, overrides)
+    let second = boundaryAdapterPlan(sigma.second, surfaceType[1],
+      reprType.sigmaFields[1], toRepr, overrides)
+    if first.isNil or second.isNil: return nil
+    result.kind = bakSigma
+    result.first = first
+    result.second = second
     return
 
   if reprType.kind == repSeq and not reprType.isVector and
@@ -5743,29 +5752,16 @@ proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
         $surfaceHead != "seq" or surfaceType.kind != nnkBracketExpr or
         surfaceType.len != 2:
       return nil
-
-    let surfaceElementType = surfaceType[1]
-    let reprElementType = reprType.elem[]
-    let element = genSym(nskForVar, "boundaryListElement")
-    let convertedElement = boundaryAdapterExpr(element, listElementType,
-      surfaceElementType, reprElementType, toRepr, overrides)
-    if convertedElement.isNil: return nil
-
-    let index = genSym(nskForVar, "boundaryListIndex")
-    let converted = genSym(nskVar, "boundaryList")
-    let outputElementType = if toRepr:
-      parseExpr(reprTypeName(reprElementType))
+    let child = boundaryAdapterPlan(listElementType, surfaceType[1],
+      reprType.elem[], toRepr, overrides)
+    if child.isNil: return nil
+    result.kind = bakList
+    result.first = child
+    result.outputElementType = if toRepr:
+      parseExpr(reprTypeName(reprType.elem[]))
     else:
-      copyNimTree(surfaceElementType)
-    let actualLength = genSym(nskLet, "boundaryListLength")
-    let newSeqType = newTree(nnkBracketExpr, ident"newSeq", outputElementType)
-    let init = newCall(newSeqType, actualLength)
-    let target = newTree(nnkBracketExpr, converted, index)
-    let loop = newTree(nnkForStmt, index, element, value,
-      newStmtList(newAssignment(target, convertedElement)))
-    return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
-      newLetStmt(actualLength, newCall(bindSym"len", value)),
-      newVarStmt(converted, init), loop, converted))
+      copyNimTree(surfaceType[1])
+    return
 
   if reprType.kind == repOption and not reprType.elem.isNil:
     let eponymHead = runtimeTypeHead(eponymType)
@@ -5780,26 +5776,16 @@ proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
         $surfaceHead != "Option" or surfaceType.kind != nnkBracketExpr or
         surfaceType.len != 2:
       return nil
-
-    let surfaceElementType = surfaceType[1]
-    let reprElementType = reprType.elem[]
-    let item = genSym(nskLet, "boundaryOptionElement")
-    let convertedElement = boundaryAdapterExpr(item, optionElementType,
-      surfaceElementType, reprElementType, toRepr, overrides)
-    if convertedElement.isNil: return nil
-    let outputElementType = if toRepr:
-      parseExpr(reprTypeName(reprElementType))
+    let child = boundaryAdapterPlan(optionElementType, surfaceType[1],
+      reprType.elem[], toRepr, overrides)
+    if child.isNil: return nil
+    result.kind = bakOption
+    result.first = child
+    result.outputElementType = if toRepr:
+      parseExpr(reprTypeName(reprType.elem[]))
     else:
-      copyNimTree(surfaceElementType)
-    let converted = newCall(bindSym"some", convertedElement)
-    let absent = newCall(bindSym"none", outputElementType)
-    let branch = newTree(nnkIfExpr,
-      newTree(nnkElifBranch,
-        newDotExpr(copyNimTree(value), ident"isSome"),
-        newStmtList(newLetStmt(item,
-          newDotExpr(copyNimTree(value), ident"get")), converted)),
-      newTree(nnkElse, newStmtList(absent)))
-    return branch
+      copyNimTree(surfaceType[1])
+    return
 
   if reprType.kind != repSeq or not reprType.isVector or
       reprType.elem.isNil:
@@ -5813,55 +5799,91 @@ proc boundaryAdapterExpr(value, eponymType, surfaceType: NimNode,
       $surfaceHead != "seq" or surfaceType.kind != nnkBracketExpr or
       surfaceType.len != 2:
     return nil
-
-  let surfaceElementType = surfaceType[1]
-  let reprElementType = reprType.elem[]
-  let element = genSym(nskForVar, "boundaryElement")
-  let convertedElement = boundaryAdapterExpr(element,
-    vector.elementType, surfaceElementType, reprElementType, toRepr,
-    overrides)
-  if convertedElement.isNil: return nil
-
-  let index = genSym(nskForVar, "boundaryIndex")
-  let converted = genSym(nskVar, "boundarySequence")
-  let outputElementType = if toRepr:
-    parseExpr(reprTypeName(reprElementType))
+  let child = boundaryAdapterPlan(vector.elementType, surfaceType[1],
+    reprType.elem[], toRepr, overrides)
+  if child.isNil: return nil
+  let expectedLength = runtimeNatIndexExpr(vector.length, overrides)
+  if expectedLength.isNil: return nil
+  result.kind = bakVector
+  result.first = child
+  result.expectedLength = expectedLength
+  result.outputElementType = if toRepr:
+    parseExpr(reprTypeName(reprType.elem[]))
   else:
-    copyNimTree(surfaceElementType)
-  let expected = runtimeNatIndexExpr(vector.length, overrides)
-  if expected.isNil: return nil
-  let expectedSym = genSym(nskLet, "boundaryExpectedLength")
-  let actualLength = genSym(nskLet, "boundaryActualLength")
-  let message = newTree(nnkInfix, ident"&",
-    newTree(nnkInfix, ident"&",
-      newLit("repr Vec length mismatch: expected "),
-      newCall(ident"$", expectedSym)),
-    newTree(nnkInfix, ident"&",
-      newLit(", got "), newCall(ident"$", actualLength)))
-  let statements = newStmtList(
-    newLetStmt(expectedSym, expected),
-    newLetStmt(actualLength, newCall(bindSym"len", value)),
-    newTree(nnkIfStmt,
-      newTree(nnkElifBranch,
-        newTree(nnkInfix, ident"!=", actualLength, expectedSym),
-        newStmtList(newTree(nnkRaiseStmt,
-          newCall(ident"newException", ident"ValueError", message))))))
-  let newSeqType = newTree(nnkBracketExpr, ident"newSeq", outputElementType)
-  let init = newCall(newSeqType, actualLength)
-  let target = newTree(nnkBracketExpr, converted, index)
-  let loop = newTree(nnkForStmt, index, element, value,
-    newStmtList(newAssignment(target, convertedElement)))
-  statements.add(newVarStmt(converted, init))
-  statements.add(loop)
-  statements.add(converted)
-  newTree(nnkBlockExpr, newEmptyNode(), statements)
+    copyNimTree(surfaceType[1])
 
-proc boundaryAdapterSupported(eponymType, surfaceType: NimNode,
-    reprType: ReprType, toRepr: bool,
-    overrides: seq[tuple[name: string, value: NimNode]] = @[]): bool =
-  let probe = genSym(nskParam, "boundaryProbe")
-  not boundaryAdapterExpr(probe, eponymType, surfaceType, reprType,
-    toRepr, overrides).isNil
+proc emitBoundaryAdapter(value: NimNode,
+    plan: BoundaryAdapterPlan): NimNode =
+  if value.isNil or plan.isNil: return nil
+  case plan.kind
+  of bakIdentity:
+    return copyNimTree(value)
+  of bakBoolInt:
+    return if plan.toRepr: boolToIntRepr(value) else: intReprToBool(value)
+  of bakSigma:
+    let firstValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(0))
+    let secondValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(1))
+    let first = emitBoundaryAdapter(firstValue, plan.first)
+    let second = emitBoundaryAdapter(secondValue, plan.second)
+    if first.isNil or second.isNil: return nil
+    result = newNimNode(nnkTupleConstr)
+    result.add(first)
+    result.add(second)
+    return
+  of bakList, bakVector:
+    let element = genSym(nskForVar,
+      if plan.kind == bakList: "boundaryListElement" else: "boundaryElement")
+    let convertedElement = emitBoundaryAdapter(element, plan.first)
+    if convertedElement.isNil: return nil
+    let index = genSym(nskForVar,
+      if plan.kind == bakList: "boundaryListIndex" else: "boundaryIndex")
+    let converted = genSym(nskVar,
+      if plan.kind == bakList: "boundaryList" else: "boundarySequence")
+    let actualLength = genSym(nskLet,
+      if plan.kind == bakList: "boundaryListLength" else: "boundaryActualLength")
+    var statements = newStmtList()
+    if plan.kind == bakVector:
+      let expected = genSym(nskLet, "boundaryExpectedLength")
+      let message = newTree(nnkInfix, ident"&",
+        newTree(nnkInfix, ident"&",
+          newLit("repr Vec length mismatch: expected "),
+          newCall(ident"$", expected)),
+        newTree(nnkInfix, ident"&",
+          newLit(", got "), newCall(ident"$", actualLength)))
+      statements.add(newLetStmt(expected, copyNimTree(plan.expectedLength)))
+      statements.add(newLetStmt(actualLength,
+        newCall(bindSym"len", copyNimTree(value))))
+      statements.add(newTree(nnkIfStmt,
+        newTree(nnkElifBranch,
+          newTree(nnkInfix, ident"!=", actualLength, expected),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(ident"newException", ident"ValueError", message))))))
+    else:
+      statements.add(newLetStmt(actualLength,
+        newCall(bindSym"len", copyNimTree(value))))
+    let newSeqType = newTree(nnkBracketExpr, ident"newSeq",
+      copyNimTree(plan.outputElementType))
+    let init = newCall(newSeqType, actualLength)
+    let target = newTree(nnkBracketExpr, converted, index)
+    let loop = newTree(nnkForStmt, index, element, copyNimTree(value),
+      newStmtList(newAssignment(target, convertedElement)))
+    statements.add(newVarStmt(converted, init))
+    statements.add(loop)
+    statements.add(converted)
+    return newTree(nnkBlockExpr, newEmptyNode(), statements)
+  of bakOption:
+    let item = genSym(nskLet, "boundaryOptionElement")
+    let convertedElement = emitBoundaryAdapter(item, plan.first)
+    if convertedElement.isNil: return nil
+    let converted = newCall(bindSym"some", convertedElement)
+    let absent = newCall(bindSym"none",
+      copyNimTree(plan.outputElementType))
+    return newTree(nnkIfExpr,
+      newTree(nnkElifBranch,
+        newDotExpr(copyNimTree(value), ident"isSome"),
+        newStmtList(newLetStmt(item,
+          newDotExpr(copyNimTree(value), ident"get")), converted)),
+      newTree(nnkElse, newStmtList(absent)))
 
 proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          bindings: seq[HostPostulateBinding],
@@ -6057,6 +6079,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   var useRepr = compiledReprName.len > 0 and
     (slotAlignmentMatches or partialFunctionResult)
   var unsupportedBoundaryPath = ""
+  var argAdapterPlans = newSeq[BoundaryAdapterPlan](argNimTypes.len)
+  var resultAdapterPlan: BoundaryAdapterPlan = nil
   if useRepr:
     # Compare against the runtime slots only: the repr signature erases
     # q0 binders, while the surface formals still declare them.
@@ -6086,10 +6110,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       for i in 0 ..< argNimTypes.len:
         let slot = generic.genericNames.len + i
         if slot >= piRuntimeSlots.len or not piRuntimeSlots[slot]: continue
-        if not nimTypeMatchesRepr(reprArgNimTypes[i], wantTypes[wantArg]) and
-            (partialFunctionResult or not boundaryAdapterSupported(
-              argEponymTypes[i], reprArgNimTypes[i], wantTypes[wantArg],
-              toRepr = true, overrides = wrapperIndexOverrides)):
+        let directTypeMatches = nimTypeMatchesRepr(reprArgNimTypes[i],
+          wantTypes[wantArg])
+        let adapterPlan = if directTypeMatches: nil else:
+          boundaryAdapterPlan(argEponymTypes[i], reprArgNimTypes[i],
+            wantTypes[wantArg], toRepr = true,
+            overrides = wrapperIndexOverrides)
+        if (partialFunctionResult and not directTypeMatches) or
+            (not directTypeMatches and adapterPlan.isNil):
           useRepr = false
           if wantArg < analyzedArgPaths.len:
             unsupportedBoundaryPath = "argument '" &
@@ -6097,6 +6125,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           elif i < argNames.len:
             unsupportedBoundaryPath = "argument '" & argNames[i] & "'"
           break
+        argAdapterPlans[i] = adapterPlan
         inc wantArg
       if useRepr and partialFunctionResult:
         for nimArgType in returnedArgTypes:
@@ -6106,12 +6135,17 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           inc wantArg
       let reprResultType = if partialFunctionResult:
         returnedResultType else: reprFormal[0]
-      if useRepr and not nimTypeMatchesRepr(reprResultType, wantTypes[^1]):
+      if useRepr:
         let resultEponymType = if partialFunctionResult:
           returnedPi.resultType else: params[0]
-        if partialFunctionResult or not boundaryAdapterSupported(
-            resultEponymType, reprResultType, wantTypes[^1],
-            toRepr = false, overrides = wrapperIndexOverrides):
+        let directTypeMatches = nimTypeMatchesRepr(reprResultType,
+          wantTypes[^1])
+        resultAdapterPlan = if directTypeMatches: nil else:
+          boundaryAdapterPlan(resultEponymType, reprResultType,
+            wantTypes[^1], toRepr = false,
+            overrides = wrapperIndexOverrides)
+        if (partialFunctionResult and not directTypeMatches) or
+            (not directTypeMatches and resultAdapterPlan.isNil):
           useRepr = false
           unsupportedBoundaryPath = "result"
   if requireCompiled and not useRepr:
@@ -6252,9 +6286,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
         if not partialFunctionResult and
             reprArgIndex < directReprTypes.len - 1:
-          let adaptedArg = boundaryAdapterExpr(argSym, argEponymTypes[i],
-            reprArgNimTypes[i], directReprTypes[reprArgIndex], toRepr = true,
-            overrides = wrapperIndexOverrides)
+          let adaptedArg = emitBoundaryAdapter(argSym, argAdapterPlans[i])
           reprCall.add(if adaptedArg.isNil: argSym else: adaptedArg)
         else:
           reprCall.add(argSym)
@@ -6308,9 +6340,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         reprStatements.add(matrixResultGuard)
       let adaptedResult = if not partialFunctionResult and
           directReprTypes.len > 0:
-        boundaryAdapterExpr(reprResult, params[0], reprFormal[0],
-          directReprTypes[^1], toRepr = false,
-          overrides = wrapperIndexOverrides)
+        emitBoundaryAdapter(reprResult, resultAdapterPlan)
       else:
         nil
       reprStatements.add(if adaptedResult.isNil: reprResult else: adaptedResult)
