@@ -221,6 +221,8 @@ for (path, expected) in [
      "function codomain mentions the bound value in a live index position"),
     ("tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim",
      "only appears in Vec length positions, so it compiled as a static parameter"),
+    ("tests/fixtures/embedded_err_require_compiled_option_vec_erased_index.nim",
+     "Vec length index mentions an erased binder"),
     ("tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
      "Sigma codomain mentions the bound value in a live index position"),
     ("tests/fixtures/embedded_err_require_compiled_dynamic.nim",

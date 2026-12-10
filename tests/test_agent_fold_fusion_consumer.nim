@@ -11,7 +11,7 @@ import sha256
 
 const RepoRoot = parentDir(parentDir(currentSourcePath()))
 const FoldPolicyDigest =
-  "89cd9eb7f60bb08dcfa608a2534b2e8efde16aeb1f9aab2a9816d8af901e3a8b"
+  "a28d8858f0cf29f10a4c05304982d21a10be2c591eb4a2a2d865c23697158ddf"
 
 proc check(cond: bool, label: string) =
   if cond: echo "ok: ", label

@@ -2,7 +2,7 @@ Definition callbackAndArray
 Eponym:
   (f : (values : Vec Int 3) -> Int) -> (values : Vec Int 3) -> (values : Vec Int 3) -> Int
 Nim boundary:
-  unavailable (Value tier; Phase 2 unavailable: Vec length inside a composite parameter has no entry check site)
+  unavailable (Value tier; Phase 2 unavailable: Vec length inside an unsupported callback parameter)
 runtime checks:
   none (no additional generated entry checks)
 Trust:
@@ -11,4 +11,4 @@ notes:
   q0 binders are erased and have no Nim formal.
   Nat uses int; variable Vec A n uses seq[A] and an O(1) entry length check; literal Vec A 3 uses array[3, A] in params, results, and Sigma fields when built coherently.
   Sig maps to a host tuple; opaque families use their declared host type.
-  compilation tier: Value (Phase 2 unavailable: Vec length inside a composite parameter has no entry check site).
+  compilation tier: Value (Phase 2 unavailable: Vec length inside an unsupported callback parameter).
