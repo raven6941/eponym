@@ -422,6 +422,30 @@ check(not extraImportOk and
   "consumer rejects a document importing an unpinned .ep file: " &
     extraImportReport)
 
+# A document that introduces its own unchecked assumption (here an
+# embedded postulate, with a refreshed receipt digest) must not ride on
+# the proof's acceptance: postulates in the pinned .ep closure are
+# governed by the policy's allowed assumptions, but one declared in the
+# document itself was never checked against that policy.
+var docPostulate = parseJson($bundle)
+let docPostulateDoc = proposedSource.replace(
+  "  runtimeValue(mapThenLength)",
+  "  postulate smuggledAssumption : Nat\n" &
+  "  runtimeValue(mapThenLength)")
+docPostulate["document"]["source"] = %docPostulateDoc
+docPostulate["producerReceipt"]["sourceDigests"][0]["sha256"] =
+  %sha256Hex(docPostulateDoc)
+let docPostulatePath = producerDir / "bundle-document-postulate.json"
+writeFile(docPostulatePath, $docPostulate)
+let (docPostOk, docPostReport) = acceptBundle(docPostulatePath,
+  scratch / "consumer-document-postulate", FoldPolicyDigest)
+check(not docPostOk and
+    docPostReport.contains("unchecked assumption") and
+    docPostReport.contains("postulate") and
+    not dirExists(scratch / "consumer-document-postulate"),
+  "consumer rejects a document postulate with a refreshed receipt: " &
+    docPostReport)
+
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
 # materialized document through ordinary Nim now fails, because the proof

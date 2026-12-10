@@ -270,7 +270,12 @@ check is a structural binding, not a compile of the document). The bundled
 `sourceHashes` — no extra unpinned source, none missing, hashes matching —
 and every `.ep` file the document imports must belong to that closure, so
 unchecked definitions cannot be materialized or imported under cover of an
-accepted proof. The exporter applies the same checks producer-side. Caller
+accepted proof. The document also may not introduce its own unchecked
+assumptions: a `postulate` declared in the document itself, or a trusted
+runtime directive (`runtimePairTrusted`/`runtimeRecordTrusted`), is
+rejected even with a refreshed receipt digest, because the policy's
+allowed assumptions govern only the pinned `.ep` closure. The exporter
+applies the same checks producer-side. Caller
 authorization comes from outside the bundle: the bundled policy counts only
 if its SHA-256 equals the caller-pinned digest, and that policy in turn pins
 the artifact, spec, source closure, checker identity, claim, and exact

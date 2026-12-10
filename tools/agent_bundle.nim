@@ -334,6 +334,28 @@ proc checkBundlePins*(bundle: Bundle) =
       raise newException(ValueError,
         "bundle document imports an .ep file outside the bundled " &
           "policy-pinned closure: " & spelling)
+  # The document also may not introduce its own unchecked assumptions.
+  # Postulates inside the pinned .ep closure are governed by the policy's
+  # allowed assumptions, but a `postulate` declared in the Nim document
+  # itself (or a trusted runtime directive, which asserts a host mapping
+  # without the usual validation) was never checked against that policy:
+  # with a refreshed receipt digest it would ride on the proof's
+  # acceptance. Like the import scan this is textual and fails closed —
+  # the spelling in a comment or string is rejected too.
+  for assumption in ["postulate", "runtimePairTrusted",
+      "runtimeRecordTrusted"]:
+    var at = bundle.document.source.find(assumption)
+    while at >= 0:
+      let beforeOk = at == 0 or
+        bundle.document.source[at - 1] notin IdentChars
+      let afterAt = at + assumption.len
+      let afterOk = afterAt >= bundle.document.source.len or
+        bundle.document.source[afterAt] notin IdentChars
+      if beforeOk and afterOk:
+        raise newException(ValueError,
+          "bundle document introduces an unchecked assumption not " &
+            "covered by the policy: " & assumption)
+      at = bundle.document.source.find(assumption, at + 1)
 
 proc bundleFileToJson*(f: BundleFile): JsonNode =
   %*{"path": f.path, "source": f.source}
