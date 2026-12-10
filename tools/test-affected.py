@@ -11,11 +11,16 @@ How it works
    step's command (the single source of truth for the matrix — nothing is
    duplicated here).
 2. For each step, compute the files it depends on:
-   * Nim import closure — ``import``/``from``/``include``/``export``
+   * Python script and unittest steps are parsed too. Known commands declare
+     their source/data inputs; an unrecognized Python command selects
+     conservatively rather than aborting step enumeration.
+   * Nim import closure — ``import``/``from``/``include``
      statements are parsed and resolved against the step's ``--path`` flags
      (P or XP, mirroring ci-local.sh). Unresolvable non-stdlib imports make
      the driver depend on everything (fail-safe; the --self-test asserts
-     this never happens on a clean tree).
+     this never happens on a clean tree). ``export`` does not add a
+     dependency; re-exported modules are already imports, while exported
+     procedures and types are not module paths.
    * Macro-time ``.ep`` inputs — the eponymBlock macro reads ``import
      "x.ep"`` files at compile time, so quoted ``.ep`` references in driver
      sources are resolved (relative to the referencing file) and followed
@@ -105,7 +110,10 @@ UNRESOLVED = "<unresolved>"
 # Nim import parsing
 
 _re_from = re.compile(r"^\s*from\s+([A-Za-z0-9_./]+)\s+import\b")
-_re_stmt = re.compile(r"^\s*(?:import|include|export)\s+(.+?)\s*$")
+# `export` names public declarations as well as modules, and it does not add
+# a new dependency: a module being re-exported must already be imported. Do
+# not resolve exported procedure/type names as module files.
+_re_stmt = re.compile(r"^\s*(?:import|include)\s+(.+?)\s*$")
 _re_alias = re.compile(r"\s+as\s+[A-Za-z_]\w*$")
 
 
@@ -310,7 +318,7 @@ class Step:
     def __init__(self, idx, cmd):
         self.idx = idx          # 1-based, matches ci-local.sh step order
         self.cmd = cmd
-        self.kind = None        # 'nim' | 'sh'
+        self.kind = None        # 'nim' | 'sh' | 'python' | 'unknown'
         self.driver = None      # repo-relative .nim / .sh path
         self.pset = "P"
         self.nim_deps = set()   # repo-relative paths (Nim closure)
@@ -354,7 +362,21 @@ def parse_step(step):
         step.kind = "sh"
         step.driver = os.path.normpath(toks[1])
         return True
-    return False
+    if toks[0] in ("python", "python3"):
+        step.kind = "python"
+        # CI currently uses both `python3 path/to/check.py` and
+        # `python3 -m unittest path/to/test.py`. Keep unknown Python command
+        # forms parseable; compute_step_deps will conservatively select all.
+        candidates = toks[3:] if toks[1:3] == ["-m", "unittest"] else toks[1:]
+        script = next((t for t in candidates if t.endswith(".py")), None)
+        if script is not None:
+            step.driver = os.path.normpath(script)
+        return True
+    # Keep a future CI command from making the selector unusable or silently
+    # under-selecting. select() treats this as a reason to run the full matrix.
+    step.kind = "unknown"
+    step.flags.add("all_steps")
+    return True
 
 
 def compute_step_deps(step):
@@ -393,6 +415,25 @@ def compute_step_deps(step):
             step.unresolved = sorted(unres)
             step.extra.add("examples/embedded/sheds_demo.nim")
             step.flags.add("editors_all")
+    elif step.kind == "python":
+        if step.driver is None:
+            step.flags.add("all_steps")
+        else:
+            step.extra.add(step.driver)
+            if step.driver == "tools/check-doc-limitations.py":
+                # This script reads all docs/*.md, examples/README.md, and
+                # examples/embedded/*.nim before checking cited issue states.
+                step.flags.update({"docs_all", "examples_readme",
+                                   "embedded_examples_all"})
+            elif step.driver == "tests/test_calculation_comparison_bundles.py":
+                step.extra.add("tools/prepare_calculation_comparison.py")
+                step.flags.update({"starter_bundles_all", "lib_all"})
+            elif step.driver == "tests/test_calculation_comparison_records.py":
+                step.extra.add("tools/validate_calculation_comparison_records.py")
+            else:
+                # A new Python matrix command may read files we do not know
+                # how to model. Prefer extra work to a false negative.
+                step.flags.add("all_steps")
     if step.unresolved:
         # Fail-safe: the closure is incomplete, so the step always runs.
         step.flags.add("all")
@@ -425,7 +466,7 @@ def resolve_base(base):
 
 
 INERT_SUFFIXES = (".md",)
-INERT_PREFIXES = ("bench/", "docs/", ".vscode/")
+INERT_PREFIXES = ("bench/", ".vscode/")
 INERT_FILES = {".gitignore", ".gitattributes", "LICENSE", "LICENSE.md"}
 ALL_PREFIXES = ("tools/", ".github/")
 ALL_SUFFIXES = (".cfg", ".nims")
@@ -444,6 +485,16 @@ def match_step(step, changed):
     c = changed
     if c in step.extra:
         return "step input"
+    if "docs_all" in step.flags and c.startswith("docs/"):
+        return "doc limitation scan"
+    if "examples_readme" in step.flags and c == "examples/README.md":
+        return "doc limitation scan"
+    if ("embedded_examples_all" in step.flags and
+            c.startswith("examples/embedded/")):
+        return "doc limitation scan"
+    if ("starter_bundles_all" in step.flags and
+            c.startswith("experiments/calculation-comparison/starter-bundles/")):
+        return "starter bundle inputs"
     if c.endswith(".nim") and c in step.nim_deps:
         return "Nim import closure"
     if c.endswith(".ep"):
@@ -470,6 +521,13 @@ def match_step(step, changed):
 
 def classify(changed):
     """'inert' | 'all' | 'dep' — how to treat a changed path."""
+    # The doc limitation checker reads all Markdown under docs/ and the
+    # example README, so these paths are inputs even though most docs do not
+    # affect compiled Nim tests.
+    if changed.startswith("docs/") and changed.endswith(".md"):
+        return "dep"
+    if changed == "examples/README.md":
+        return "dep"
     if changed in INERT_FILES or changed.endswith(INERT_SUFFIXES) \
             or changed.startswith(INERT_PREFIXES):
         if changed == "docs/tutorial.md":
@@ -484,9 +542,20 @@ def classify(changed):
 def select(steps, changed_files):
     for step in steps:
         step.reasons = []
+    if any("all_steps" in step.flags for step in steps):
+        for changed in changed_files:
+            for step in steps:
+                step.reasons.append((changed, "unclassified CI command"))
+        return [s for s in steps if s.reasons], [s for s in steps if not s.reasons]
     for c in changed_files:
         kind = classify(c)
         if kind == "inert":
+            # Fully unknown Python commands may read any repository path,
+            # including otherwise-inert documentation. Keep their fallback
+            # genuinely conservative.
+            for step in steps:
+                if step.kind == "python" and "all" in step.flags:
+                    step.reasons.append((c, "unclassified Python step"))
             continue
         if kind == "all":
             for step in steps:
@@ -573,7 +642,7 @@ def self_test(steps):
             failures.append(name)
 
     check("steps enumerated", len(steps) > 50, "got %d" % len(steps))
-    bad = [s for s in steps if s.kind not in ("nim", "sh")]
+    bad = [s for s in steps if s.kind not in ("nim", "sh", "python")]
     check("every step parsed", not bad,
           "unparsed: %s" % [s.cmd for s in bad][:3])
 
@@ -631,9 +700,55 @@ def self_test(steps):
     if prelude:
         aff, _ = select(steps, ["docs/tutorial.md"])
         check("docs/tutorial.md selects prelude-install", prelude[0] in aff)
-    inert, _ = select(steps, ["README.md", "docs/known-limitations.md"])
-    check("docs changes select nothing", not inert,
+    inert, _ = select(steps, ["README.md"])
+    check("root README change selects nothing", not inert,
           str([s.driver for s in inert][:3]))
+
+    # Python script and unittest commands in ci-local.sh must be recognized
+    # and selected by the files they actually read.
+    doc_check = by_driver("tools/check-doc-limitations.py")
+    check("Python script step parsed", len(doc_check) == 1 and
+          doc_check[0].kind == "python")
+    if doc_check:
+        aff = selected_for(["docs/known-limitations.md"])
+        check("docs input selects Python limitation check",
+              doc_check[0] in aff)
+        aff = selected_for(["examples/embedded/sheds_demo.nim"])
+        check("embedded example selects Python limitation check",
+              doc_check[0] in aff)
+
+    bundles = by_driver("tests/test_calculation_comparison_bundles.py")
+    check("Python unittest step parsed", len(bundles) == 1 and
+          bundles[0].kind == "python")
+    if bundles:
+        aff = selected_for([
+            "experiments/calculation-comparison/starter-bundles/reversal/bundle.json"
+        ])
+        check("starter bundle input selects its unittest", bundles[0] in aff)
+
+    records = by_driver("tests/test_calculation_comparison_records.py")
+    check("second Python unittest step parsed", len(records) == 1 and
+          records[0].kind == "python")
+    if records:
+        aff = selected_for(["tests/test_calculation_comparison_records.py"])
+        check("unittest source selects its own step", records[0] in aff)
+
+    unknown_python = Step(0, "python3 -m coverage run")
+    parsed_unknown = parse_step(unknown_python)
+    if parsed_unknown:
+        compute_step_deps(unknown_python)
+    check("unknown Python command fails safe",
+          parsed_unknown and "all_steps" in unknown_python.flags)
+    if parsed_unknown:
+        other_step = Step(1, "nim c test.nim")
+        unknown_selected, _ = select([unknown_python, other_step], ["README.md"])
+        check("unknown Python command selects the full matrix",
+              unknown_python in unknown_selected and other_step in unknown_selected)
+
+    unknown_command = Step(0, "ruby tests/check.rb")
+    parsed_command = parse_step(unknown_command)
+    check("unknown CI command fails safe",
+          parsed_command and "all_steps" in unknown_command.flags)
 
     print("%d check(s) failed" % len(failures) if failures
           else "self-test: all checks passed")
