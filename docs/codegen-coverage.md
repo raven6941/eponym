@@ -99,6 +99,10 @@ strict public-wrapper paths for `List` and `Option` eliminators are covered by
 `List[Option[Nat]]` and `List[Option[Sig(Nat, Bool)]]` compositions, including
 nested Nat/Bool boundary checks and the Bool/int adapter, are covered by
 [`test_list_option_composition.nim`](../tests/test_list_option_composition.nim);
+recursive List/Option nesting and products with nested List/Option fields,
+including negative Nat rejection through typed and direct wrappers, are
+covered by
+[`test_nested_list_option_composition.nim`](../tests/test_nested_list_option_composition.nim);
 `List[Pi(Nat, Nat)]` callback elements, including an Eponym `lam` stored in
 the List and invoked by `listElim`, are covered by
 [`test_list_callable_composition.nim`](../tests/test_list_callable_composition.nim);

@@ -101,6 +101,14 @@ convention, but remains an R1 slice: the shared runtime plan is not yet the
 single source for carrier selection, recursive adapters, operations, trust,
 and diagnostics.
 
+Collection element admission now recurses through already representable
+List, Option, Vec, nondependent Sigma, and callable descriptors instead of
+requiring a specific outer nesting pattern. `test_nested_list_option_composition.nim`
+checks nested List/Option and product payloads through typed and direct
+boundaries, including malformed negative Nat values. This is finite-composition
+evidence; it does not close the general operation, callback-result, imported
+generic, or dependent-index obligations below.
+
 ## Current boundary and exclusions
 
 - `runtimeType`, `runtimeTypeWitness`, `runtimeCodec`, and postulate bindings

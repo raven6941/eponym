@@ -41,7 +41,7 @@
       "genericImportBehavior": "Generic A transport and selected generic helper specializations are tested locally; complete cross-module generic closure is not established.",
       "trustDependencies": ["explicit child mappings or witnesses", "Nim callback behavior when a host closure is invoked"],
       "selectedBackend": "Direct representation for tested collection operations; a representable seq alone does not imply every eliminator/motive is supported.",
-      "evidence": ["tests/test_codegen_generic_list.nim", "tests/test_list_option_composition.nim", "tests/test_list_callable_composition.nim", "tests/test_list_option_callable_composition.nim"],
+      "evidence": ["tests/test_codegen_generic_list.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_list_callable_composition.nim", "tests/test_list_option_callable_composition.nim"],
       "knownGaps": ["shared recursive operation/adapter plan", "all admitted child shapes and motives", "general imported generic call chains"]
     },
     {
@@ -55,7 +55,7 @@
       "genericImportBehavior": "Option payloads compose with selected generic and container paths; unrestricted imported generic propagation is not established.",
       "trustDependencies": ["explicit child mappings or witnesses", "Nim callback behavior for callable payloads"],
       "selectedBackend": "Direct representation for the tested Option fragment; dependent callback payloads remain rejected.",
-      "evidence": ["tests/test_codegen_phase2_option.nim", "tests/test_list_option_composition.nim", "tests/test_option_callable_composition.nim", "tests/test_list_option_callable_composition.nim"],
+      "evidence": ["tests/test_codegen_phase2_option.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_option_callable_composition.nim", "tests/test_list_option_callable_composition.nim"],
       "knownGaps": ["uniform recursive child-plan consumption across all operations", "dependent Pi payloads"]
     },
     {
@@ -83,7 +83,7 @@
       "genericImportBehavior": "Concrete structural instantiations and some generic witnessed carriers are tested; arbitrary dependent field interpretation is not.",
       "trustDependencies": ["field mapping/order", "runtimeTypeWitness for ambiguous host carriers", "custom codec implementations"],
       "selectedBackend": "Direct representation for the tested nondependent fragment; dependent Sigma support is separately bounded.",
-      "evidence": ["tests/test_codegen_strict_forms.nim", "tests/test_list_option_composition.nim", "tests/test_codegen_generic_list.nim", "tests/test_checked_list_sigma.nim"],
+      "evidence": ["tests/test_codegen_strict_forms.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_codegen_generic_list.nim", "tests/test_checked_list_sigma.nim"],
       "knownGaps": ["general recursive product analysis", "dependent fields whose representation changes with prior values"]
     },
     {

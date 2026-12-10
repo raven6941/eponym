@@ -540,6 +540,10 @@ eponymBlock:
 boundaries recursively reject negative Nat payloads inside `some`. The strict
 fixture covers both `listElim` and malformed host values:
 [`test_list_option_composition.nim`](../tests/test_list_option_composition.nim).
+Further finite List/Option nests, including `List[List[Nat]]`,
+`Option[List[Nat]]`, and nondependent products containing those structures,
+are covered by
+[`test_nested_list_option_composition.nim`](../tests/test_nested_list_option_composition.nim).
 The List representation also accepts already-supported nondependent Pi
 closures, such as `List[Pi(Nat, Nat)]`. Nim closure values cross the typed
 wrapper and a checked Eponym `lam` can be built into the List and called by
