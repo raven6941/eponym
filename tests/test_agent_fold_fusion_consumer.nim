@@ -216,6 +216,14 @@ let (dupExportOk, dupExportReport) = exportBundle(producerDir,
 check(not dupExportOk and dupExportReport.contains("duplicate bundle path") and
     not fileExists(producerDir / "bundle-duplicate-export.json"),
   "exporter rejects a duplicate source path: " & dupExportReport)
+writeFile(producerDir / "lib" / "extra.ep", "postulate extraAssumption : Nat\n")
+let (extraExportOk, extraExportReport) = exportBundle(producerDir,
+  producerDir / "bundle-extra-export.json", @["lib/extra.ep"])
+check(not extraExportOk and
+    extraExportReport.contains("not in the policy-pinned source closure") and
+    not fileExists(producerDir / "bundle-extra-export.json"),
+  "exporter rejects a source outside the policy-pinned closure: " &
+    extraExportReport)
 writeFile(nimFile, proposedSource & "\n# edited after receipt\n")
 let (staleOk, staleReport) = exportBundle(producerDir,
   producerDir / "bundle-stale-export.json")
@@ -305,10 +313,11 @@ check(not weakOk and weakReport.contains(
   "consumer rejects a weakened spec with refreshed bundle hashes: " &
     weakReport)
 # Even with the original policy, the weakened proof source fails the
-# policy's spec pin inside the strict verifier. The rejection happens
-# after materialization, so it must clean the consumer root back to
-# empty: nothing rejected is left behind to compile, and the same root
-# accepts a corrected bundle on retry.
+# policy-pinned closure hash in shared bundle validation, before
+# materialization. The consumer root must stay empty: nothing rejected
+# is left behind to compile, and the same root accepts a corrected
+# bundle on retry. (Rejection after materialization, with cleanup, is
+# exercised by the strict verifier path in the acceptance tool.)
 var weakened2 = parseJson($bundle)
 weakened2["proofSource"]["source"] = %weakenedSpec
 let weakened2Path = producerDir / "bundle-weakened2.json"
@@ -321,7 +330,7 @@ if weak2RootEmpty:
   for _ in walkDir(scratch / "consumer-weakened2"):
     weak2RootEmpty = false
 check(not weak2Ok and weak2Report.contains(
-    "source SHA-256 mismatch: examples/refinement-fold-fusion.ep") and
+    "does not match policy-pinned hash: examples/refinement-fold-fusion.ep") and
     weak2RootEmpty,
   "consumer rejects a weakened spec and leaves the consumer root empty: " &
     weak2Report)
@@ -330,6 +339,22 @@ let (retryOk, retryReport) = acceptBundle(bundlePath,
 check(retryOk and retryReport.contains("\"status\":\"accepted\""),
   "consumer root accepts a corrected bundle after a rejection: " &
     retryReport)
+
+# A rejection after materialization (here: an artifact whose bytes no
+# longer match the policy pin, caught by the strict verifier) removes
+# the materialized files again, root included when the tool created it.
+var alteredArtifact = parseJson($bundle)
+alteredArtifact["artifact"]["source"] =
+  %(alteredArtifact["artifact"]["source"].getStr() & "\n")
+let alteredArtifactPath = producerDir / "bundle-altered-artifact.json"
+writeFile(alteredArtifactPath, $alteredArtifact)
+let (alteredOk, alteredReport) = acceptBundle(alteredArtifactPath,
+  scratch / "consumer-altered-artifact", FoldPolicyDigest)
+check(not alteredOk and alteredReport.contains(
+    "refinement artifact SHA-256 does not match policy pin") and
+    not dirExists(scratch / "consumer-altered-artifact"),
+  "consumer cleans up materialized files after a verifier rejection: " &
+    alteredReport)
 
 # A swapped document with a refreshed receipt digest must not ride on the
 # proof's acceptance: the document has to import the bundled proof source.
@@ -347,6 +372,55 @@ check(not swapOk and swapReport.contains(
     not dirExists(scratch / "consumer-swapped"),
   "consumer rejects a swapped document with a refreshed receipt: " &
     swapReport)
+
+# The bundled closure must be exactly the policy-pinned closure: an extra
+# unpinned .ep source, or a missing pinned one, is a malformed export even
+# though the proof itself is untouched.
+var extraSource = parseJson($bundle)
+extraSource["sources"].add(%*{"path": "lib/extra.ep",
+  "source": "postulate extraAssumption : Nat\n"})
+let extraSourcePath = producerDir / "bundle-extra-source.json"
+writeFile(extraSourcePath, $extraSource)
+let (extraOk, extraReport) = acceptBundle(extraSourcePath,
+  scratch / "consumer-extra-source", FoldPolicyDigest)
+check(not extraOk and
+    extraReport.contains("not in the policy-pinned source closure") and
+    not dirExists(scratch / "consumer-extra-source"),
+  "consumer rejects an extra unpinned bundle source: " & extraReport)
+var missingSource = parseJson($bundle)
+var keptSources = newJArray()
+for entry in missingSource["sources"]:
+  if entry["path"].getStr() != "lib/eq.ep":
+    keptSources.add(entry)
+missingSource["sources"] = keptSources
+let missingSourcePath = producerDir / "bundle-missing-source.json"
+writeFile(missingSourcePath, $missingSource)
+let (missingOk, missingReport) = acceptBundle(missingSourcePath,
+  scratch / "consumer-missing-source", FoldPolicyDigest)
+check(not missingOk and
+    missingReport.contains("missing a policy-pinned source: lib/eq.ep") and
+    not dirExists(scratch / "consumer-missing-source"),
+  "consumer rejects a bundle missing a pinned source: " & missingReport)
+
+# A document that also imports an .ep file outside the pinned closure
+# (with a refreshed receipt digest) must not ride on the proof's
+# acceptance: those definitions were never checked against the policy.
+var extraImport = parseJson($bundle)
+let extraImportDoc = proposedSource.replace(
+  "import \"examples/refinement-fold-fusion.ep\"",
+  "import \"examples/refinement-fold-fusion.ep\"\n  import \"lib/extra.ep\"")
+extraImport["document"]["source"] = %extraImportDoc
+extraImport["producerReceipt"]["sourceDigests"][0]["sha256"] =
+  %sha256Hex(extraImportDoc)
+let extraImportPath = producerDir / "bundle-extra-import.json"
+writeFile(extraImportPath, $extraImport)
+let (extraImportOk, extraImportReport) = acceptBundle(extraImportPath,
+  scratch / "consumer-extra-import", FoldPolicyDigest)
+check(not extraImportOk and
+    extraImportReport.contains("outside the bundled") and
+    not dirExists(scratch / "consumer-extra-import"),
+  "consumer rejects a document importing an unpinned .ep file: " &
+    extraImportReport)
 
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the

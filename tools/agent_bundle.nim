@@ -240,6 +240,21 @@ proc relativeBundlePath(fromDir, toPath: string): string =
   parts.add(toParts[common .. ^1])
   parts.join("/")
 
+proc resolveBundleImport(docDir, spelling: string): string =
+  ## Normalize an `import "..."` spelling against the document's bundle
+  ## directory. Returns "" when the spelling escapes the bundle root.
+  var parts: seq[string] = @[]
+  let joined = if docDir.len == 0: spelling else: docDir & "/" & spelling
+  for part in joined.split('/'):
+    if part.len == 0 or part == ".":
+      continue
+    elif part == "..":
+      if parts.len == 0: return ""
+      discard parts.pop()
+    else:
+      parts.add(part)
+  parts.join("/")
+
 proc checkBundlePins*(bundle: Bundle) =
   ## The artifact and policy inside the bundle must name the bundled
   ## artifact/proof paths they pin; a mismatch is a malformed export, not
@@ -256,6 +271,28 @@ proc checkBundlePins*(bundle: Bundle) =
   if artifact["spec"]["file"].getStr() != bundle.proofSource.path:
     raise newException(ValueError,
       "bundle proof source path does not match artifact spec")
+  # The bundled `.ep` closure must be exactly the closure the policy pins
+  # in `sourceHashes`: no extra unpinned source materialized into the
+  # consumer root (where the document could import unchecked definitions
+  # the verdict never covered), and no pinned source missing. Hashes are
+  # checked here too so the exporter refuses a stale closure; the strict
+  # verifier re-checks them consumer-side regardless.
+  let pinned = policy["sourceHashes"]
+  if pinned.kind != JObject:
+    raise newException(ValueError, "bundle policy sourceHashes must be an object")
+  var bundled = initHashSet[string]()
+  for f in @[bundle.proofSource] & bundle.sources:
+    bundled.incl(f.path)
+    if f.path notin pinned:
+      raise newException(ValueError,
+        "bundle source is not in the policy-pinned source closure: " & f.path)
+    if pinned[f.path].getStr() != sha256Hex(f.source):
+      raise newException(ValueError,
+        "bundle source does not match policy-pinned hash: " & f.path)
+  for path in pinned.keys:
+    if path notin bundled:
+      raise newException(ValueError,
+        "bundle is missing a policy-pinned source: " & path)
   # The document must at least name the bundled proof source as an import
   # (spelled as the bundle path or relative to the document's directory).
   # Without this, a producer could swap in an unrelated Nim document and
@@ -274,6 +311,29 @@ proc checkBundlePins*(bundle: Bundle) =
     raise newException(ValueError,
       "bundle document does not import the bundled proof source: " &
         bundle.proofSource.path)
+  # Symmetrically, every `.ep` file the document imports must be part of
+  # the bundled, policy-pinned closure. An import of anything else names
+  # unchecked definitions acceptance never covered (or a file that will
+  # not exist in the consumer root). The scan is textual and fails
+  # closed: an `import "...ep"` spelling in a comment or string is
+  # rejected too, rather than parsed around.
+  let docDirStr = if docDir.len > 1: docDir[0] else: ""
+  var scanPos = 0
+  while true:
+    let at = bundle.document.source.find("import \"", scanPos)
+    if at < 0: break
+    let start = at + len("import \"")
+    let stop = bundle.document.source.find('"', start)
+    if stop < 0: break
+    let spelling = bundle.document.source[start ..< stop]
+    scanPos = stop + 1
+    if not spelling.endsWith(".ep"):
+      continue
+    if spelling notin bundled and
+        resolveBundleImport(docDirStr, spelling) notin bundled:
+      raise newException(ValueError,
+        "bundle document imports an .ep file outside the bundled " &
+          "policy-pinned closure: " & spelling)
 
 proc bundleFileToJson*(f: BundleFile): JsonNode =
   %*{"path": f.path, "source": f.source}

@@ -265,7 +265,12 @@ keys, unknown or missing fields, non-relative or traversing paths, duplicate
 paths, a receipt that does not name this exact document, and a document that
 does not import the bundled proof source (so a swapped document with a
 refreshed receipt digest cannot ride on the proof's acceptance; the import
-check is a structural binding, not a compile of the document). Caller
+check is a structural binding, not a compile of the document). The bundled
+`.ep` closure must also be exactly the closure the policy pins in
+`sourceHashes` — no extra unpinned source, none missing, hashes matching —
+and every `.ep` file the document imports must belong to that closure, so
+unchecked definitions cannot be materialized or imported under cover of an
+accepted proof. The exporter applies the same checks producer-side. Caller
 authorization comes from outside the bundle: the bundled policy counts only
 if its SHA-256 equals the caller-pinned digest, and that policy in turn pins
 the artifact, spec, source closure, checker identity, claim, and exact
