@@ -476,6 +476,35 @@ check(not docPostOk and
   "consumer rejects a document postulate with a refreshed receipt: " &
     docPostReport)
 
+# The same hole one step removed: a `bindPostulate*` directive binds a
+# Nim procedure to a postulate as a block-level axiom. Even binding a
+# policy-allowed postulate to an unauthorized host adapter must not ride
+# on the proof's acceptance with a refreshed receipt digest.
+for directive in ["bindPostulate(smuggledAdapter, hostProc)",
+    "bindPostulateValue(smuggledAdapter, hostProc)",
+    "bindPostulateMutable(smuggledAdapter, hostProc, Nat, Nat)",
+    "bindPostulatePair(smuggledAdapter, hostProc, Nat, Nat, Nat)",
+    "bindPostulatePairTrusted(smuggledAdapter, hostProc, Nat, Nat, Nat)"]:
+  let name = directive.split('(')[0]
+  var docBind = parseJson($bundle)
+  let docBindDoc = proposedSource.replace(
+    "  runtimeValue(mapThenLength)",
+    "  " & directive & "\n" &
+    "  runtimeValue(mapThenLength)")
+  docBind["document"]["source"] = %docBindDoc
+  docBind["producerReceipt"]["sourceDigests"][0]["sha256"] =
+    %sha256Hex(docBindDoc)
+  let docBindPath = producerDir / ("bundle-document-" & name & ".json")
+  writeFile(docBindPath, $docBind)
+  let (docBindOk, docBindReport) = acceptBundle(docBindPath,
+    scratch / ("consumer-document-" & name), FoldPolicyDigest)
+  check(not docBindOk and
+      docBindReport.contains("unchecked assumption") and
+      docBindReport.contains(name) and
+      not dirExists(scratch / ("consumer-document-" & name)),
+    "consumer rejects a document " & name &
+      " adapter with a refreshed receipt: " & docBindReport)
+
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
 # materialized document through ordinary Nim now fails, because the proof
