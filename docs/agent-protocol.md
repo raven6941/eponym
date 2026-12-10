@@ -225,11 +225,32 @@ consumer-facing path.
 producer-to-consumer slice under #811. The producer applies the caller-pinned
 `mapThenLengthProof` to a Nim goal (a rejected lemma application first leaves
 the accepted source unchanged), adopts and recompiles the result, commits it,
-and persists a bundle. The bundle schema,
+and persists a bundle through the public exporter tool. The bundle schema,
 `eponym.agent-refinement-bundle/v1`, is the public handoff format: the exact
 Nim `document`, `proofSource`, refinement `artifact`, trust `policy`, the
 full `.ep` source closure in `sources`, and the `producerReceipt`, each file
 as a relative materialization `path` plus its exact `source` text.
+
+`tools/export_agent_bundle.nim` is the producer side. Given a producer
+root whose layout already matches the artifact and policy pins, it reads
+the exact document, proof source, artifact, policy, `.ep` source closure,
+and checked-state receipt files, validates them through the same
+`tools/agent_bundle.nim` module the consumer uses (relative
+non-traversing paths, no duplicate paths, a receipt naming this exact
+document, artifact/policy pins matching the bundled paths), refuses to
+overwrite an existing bundle, and writes the bundle JSON. Its summary
+prints the policy SHA-256 for the caller to compare against the policy
+they authorized; export itself establishes no trust, and a consumer must
+pin the digest from a trusted source outside the bundle, never from the
+bundle or the export summary alone:
+
+```sh
+nim c -r --path:src --path:src/eponym --path:tools \
+  tools/export_agent_bundle.nim <producer-root> <bundle-out.json> \
+  --document=<relative .nim path> --proof-source=<relative .ep path> \
+  --artifact=<relative .json path> --policy=<relative .json path> \
+  --receipt=<relative .json path> [--source=<relative .ep path> ...]
+```
 
 `tools/accept_agent_bundle.nim` is the consumer side:
 
