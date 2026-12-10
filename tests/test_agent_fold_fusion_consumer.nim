@@ -429,7 +429,13 @@ for (label, spelling) in [
     ("spaced", "import \"examples/refinement-fold-fusion.ep\"\n" &
       "  import  \"lib/extra.ep\""),
     ("comma", "import \"examples/refinement-fold-fusion.ep\", " &
-      "\"lib/extra.ep\"")]:
+      "\"lib/extra.ep\""),
+    # The macro reads the decoded strVal, so an escaped dot still names
+    # lib/extra.ep while an undecoded scan sees no `.ep` suffix.
+    ("escaped", "import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  import \"lib/extra\\x2eep\""),
+    ("unicode-escaped", "import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  import \"lib/extra\\u002eep\"")]:
   var variant = parseJson($bundle)
   let variantDoc = proposedSource.replace(
     "import \"examples/refinement-fold-fusion.ep\"", spelling)
