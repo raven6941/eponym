@@ -7109,11 +7109,18 @@ type
     ## later adapters can consume the same binder analysis.
     sourceName: string
     directName: string
+    reprSignature: seq[ReprType]
     args: seq[RuntimeDirectArgPlan]
     loweredResultArgs: seq[ReprType]
     checkedResultType: NimNode
     hostResultType: NimNode
     resultRepresentation: ReprType
+
+var runtimeDirectBoundaryPlans {.compileTime.} =
+  initTable[string, RuntimeDirectBoundaryPlan]()
+
+proc runtimeDirectBoundaryPlanKey(source, name: string): string =
+  source & "\x00" & name
 
 proc directHostTypeMatchesRepr(n: NimNode, reprType: ReprType): bool =
   ## `sink T` changes ownership/move behavior of a generated parameter, not
@@ -7154,6 +7161,7 @@ proc analyzeRuntimeDirectBoundaryPlan(globals: Globals, sourceName,
   ## cross this host boundary.
   result.sourceName = sourceName
   result.directName = directName
+  result.reprSignature = reprTypes
   let checkedParams = sourceDecl[3]
   let directParams = directProc[3]
   let piValueSlots = runtimePiValueSlotsForDecl(globals, sourceName,
@@ -8365,7 +8373,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     if valueProc == "" and reprProc == "": continue
     crossBlockExports[info.origin & "\x00" & d.name] =
       CrossBlockExport(valueProc: valueProc, reprProc: reprProc,
-                       sigSummary: sigSummary)
+                       sigSummary: sigSummary,
+                       reprTypes: info.reprTypes)
 
   if requireCompiled:
     # Issue #518: name the real conceptual mistake when the failing
@@ -8530,6 +8539,19 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     # representation from the block that emitted it. It has no local NimNode
     # to rewrite here, so register the already-analyzed entry and continue.
     if cgBlock.report.getOrDefault(d.name).crossBlockFrom.len > 0:
+      let planKey = runtimeDirectBoundaryPlanKey(d.loc.source, d.name)
+      if planKey notin runtimeDirectBoundaryPlans:
+        error("eponymBlock runtime plan for '" & d.name &
+          "': reused cross-block export has no originating boundary plan",
+          body)
+      let priorPlan = runtimeDirectBoundaryPlans[planKey]
+      let directName = cgBlock.compiledRepr[d.name]
+      let currentSignature = cgBlock.reprTypes.getOrDefault(d.name, @[])
+      if priorPlan.directName != directName or
+          not sameReprSignature(priorPlan.reprSignature, currentSignature):
+        error("eponymBlock runtime plan for '" & d.name &
+          "': reused cross-block export disagrees with its analyzed " &
+          "representation plan", body)
       plannedDirectExports.incl(d.name)
       continue
     var procDecl: NimNode = nil
@@ -8569,6 +8591,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       d.name, directName, runtimeDeclGenericBinderNames(procDecl),
       cgBlock.reprTypes.getOrDefault(d.name, @[]), procDecl,
       result[directIndex])
+    runtimeDirectBoundaryPlans[runtimeDirectBoundaryPlanKey(d.loc.source,
+      d.name)] = directPlan
     directBoundaryPlans.add((directIndex: directIndex, plan: directPlan,
       codecMappings: generic.codecMappings,
       applyGenericGuards: generic.typeNames.len > 0))

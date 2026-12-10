@@ -86,9 +86,12 @@ export, retaining each recursive `ReprType` descriptor and checking it
 against the emitted argument/result types. Only after all exports have an
 analysis result does it attach the current witness-backed scalar guards.
 Same-module cross-block exports reuse the already-analyzed declaration from
-the block that emitted it. This is an entry-plan slice; typed wrappers and the
-remaining conversion, operation, trust, and indexed-family analyses have not
-yet been migrated to this plan.
+the block that emitted it. The compile-time export registry carries that
+boundary plan across blocks, and cross-block reuse compares checked Eponym
+type identities and recursive representation shape as well as the rendered
+host signature. This is an entry-plan slice; typed wrappers and the remaining
+conversion, operation, trust, and indexed-family analyses have not yet been
+migrated to this plan.
 
 This removes dependence on the later wrapper-emission pass and on a naming
 convention, but remains an R1 slice: the shared runtime plan is not yet the

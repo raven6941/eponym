@@ -4238,6 +4238,8 @@
   preventing q0 formals from bypassing runtime boundary validation. The pass
   now analyzes all generated direct exports before attaching guards, uses the
   code generator's export-name registry, retains recursive =ReprType=
-  descriptors, and checks the emitted signature. This is still a partial
-  entry-plan slice, not the authoritative shared runtime plan required by #805;
-  typed wrappers and recursive conversion/operation analyses remain separate.
+  descriptors, and checks the emitted signature. Cross-block reuse carries
+  the originating plan and compares checked identities and recursive layout.
+  This is still a partial entry-plan slice, not the authoritative shared
+  runtime plan required by #805; typed wrappers and recursive
+  conversion/operation analyses remain separate.
