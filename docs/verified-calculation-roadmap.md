@@ -2,7 +2,8 @@
 
 This roadmap records the ordering, dependencies, and decision gates for the
 verified-calculation issues (#583–#593) and their follow-ups. Status reflects
-the public issue states and merged work through 2026-12-09.
+`main` at `ba7041e` and public issue/PR states checked on 2026-12-10. Open
+pull requests are identified as pending and are not treated as landed work.
 
 For the current runtime/codegen support contract and evidence, use
 [`docs/runtime-fragment-contract.md`](runtime-fragment-contract.md) and
@@ -15,8 +16,8 @@ tracks the verified-calculation workflow and its dependencies.
 | --- | --- | --- |
 | #583 | Closed | Reversal calculation and executable example landed in PR #605. |
 | #584 | Closed | Refinement artifacts and v1.1 projection emitter landed in PRs #607 and #610. |
-| #585 | In progress | Merged support includes lemma application, named equality rewrite, checked definition proposals, source-only replay, an in-memory accepted-root commit (#644), an end-to-end stdio define-to-commit flow (#659), a checked-source receipt (#692), and lemma-citation provenance in transition DAGs (#754). The receipt is not an artifact-verification result; broader protocol capabilities remain open. |
-| #586 | Open | Strict verification covers pinned reversal v1.1/v1.2 and one concrete fold-fusion v1.1 profile (#662); #665 pins checker source and Nim-version identity in every profile. #692 adds a checked-source receipt but does not connect commits to the strict verifier. General artifact policy, adapters, and host-semantics enforcement remain open. |
+| #585 | In progress | Merged support includes lemma application (#760), parameterized equality rewrites (#762), checked definition proposals, source-only replay, an in-memory accepted-root commit (#644), an end-to-end stdio define-to-commit flow (#659), a checked-source receipt (#692), lemma-citation provenance in transition DAGs (#754), and malformed commit/replay envelope rejection (#793). The receipt is not an artifact-verification result; broader protocol capabilities remain open. |
+| #586 | In progress | Strict verification covers pinned reversal v1.1/v1.2 and one concrete fold-fusion v1.1 profile (#662). #665 pins checker and Nim identity in every profile; #775/#778/#785 reject open steps, adapter declarations, and unknown fields; #806 requires the exact reachable-assumption set; #808 rejects duplicate JSON keys; #812 pins the full checker source closure; and #814 embeds that identity at compile time so a stale verifier cannot claim a newer source identity. #692's checked-source receipt still does not connect commits to the strict verifier. General artifact policy, adapters, and host-semantics enforcement remain open. |
 | #587 | Open | Research extension; hold for the comparison gate in #588. |
 | #588 | Open | Comparison protocol, machine-side rehearsal, and hash-pinned solution-hidden starter bundles/materializer (#755) are in `docs/calculation-comparison.md` and `tests/fixtures/calculation-comparison/`; paired model runs and human review remain pending. |
 | #589 | Closed (issue state) | PR #643 adds short-circuit semantics for translated Nim `and`/`or`; PR #761 adds a checked double-negation/identity example; PR #765 adds a checked Boolean policy refactoring. These are narrow examples; they do not establish the broader pure Nim subset or settle evaluation order, overflow, exceptions, and effects. Any further work needs a follow-up issue and remains coordinated with #581. |
@@ -25,15 +26,18 @@ tracks the verified-calculation workflow and its dependencies.
 | #592 | Closed | Fresh consumer harness landed in #638; it verifies without producer worktree state or `.git` metadata. Follow-up #662 adds the same independent-consumer shape for fold fusion. |
 | #593 | Open | This is the roadmap spine; linked issues now point back here. The program still awaits #588's empirical gate. |
 | #609 | Closed | Checked v1.2 generalize transition landed in #641; strict policy support covers the pinned reversal generalization plus the separate fold-fusion v1.1 profile. Other shapes remain closed by default. |
-| #581 | In progress | Runtime coverage remains partial and compositionality is the current priority. Use the runtime-fragment contract and codegen inventory as the support source of truth; #802 orders the shared runtime-plan work and persistent agent-to-consumer milestone, with R0 tracked by #803. The generated logistic AST structure is executable, while numeric primitives and LBFGS remain host implementations. |
+| #581 | In progress | Runtime coverage remains partial and compositionality is the current priority. Use the runtime-fragment contract and codegen inventory as the support source of truth; #802 orders the shared runtime-plan work and persistent agent-to-consumer milestone, with R0 tracked by #803. R1 slices for checked representation identity, q0-aware generic alignment, boundary-plan registration/exports, and typed-wrapper signature consumption landed in #807, #810, #813, #815, #816, and #818 under #805. The generated logistic AST structure is executable, while numeric primitives and LBFGS remain host implementations. |
 | #662 | Closed | Added a fail-closed `cataMapFusion` profile with pinned checker/source identity, refreshed-pin mutation rejection, and fresh-consumer verification. |
+| #811 | Open | Adds the missing persisted producer-to-consumer acceptance slice: develop through #585, enforce the caller's exact claim/policy through #586, then restart a fresh consumer and execute the accepted Nim implementation. It is intentionally distinct from #592's fixed-artifact consumer demo and overlaps the active #585/#586 work. |
 
 The strict verifier applies the existing checked-definition
 dependency graph and reports exact `.ep` import hashes, policy, checker,
 and reachable postulates for the exact profiles it accepts: reversal v1.1,
 reversal v1.2 generalization, and `cataMapFusion` fold fusion v1.1. PR #665
-also pins checker source and Nim-version identity in each profile. The LSP
-source replay from #636 remains explicitly source-only and unverified; the
+also pins checker source and Nim-version identity in each profile; PR #814
+makes the source-closure identity reflect the verifier binary's compile-time
+sources rather than whichever source files happen to be present at run time.
+The LSP source replay from #636 remains explicitly source-only and unverified; the
 strict verifier does not change that response. PR #645 also requires the
 artifact's specification hash to match the pinned source-closure hash and
 reports that identity in the verifier result. The broader #586 policy still
@@ -115,4 +119,10 @@ program by default.
 
 ## Ticket synchronization
 
-The participating issues link back to this roadmap from their descriptions.
+All ten issue descriptions from #583 through #592 link back to this roadmap;
+this was checked against GitHub on 2026-12-10. No issue-description link is
+currently missing. The related #811 acceptance slice links to #585, #586,
+#592, and #802, but its description does not link back to this roadmap. The
+#811 roadmap link remains an issue-description follow-up; we have not edited
+that description in this documentation-only update. The roadmap issue #593
+itself remains open for program acceptance after the #588 comparison gate.
