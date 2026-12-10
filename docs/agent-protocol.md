@@ -221,24 +221,49 @@ refinement artifact, and its accepted-root record is lost when the server
 exits. The strict refinement artifact verifier is a separate
 consumer-facing path.
 
-`tests/test_agent_fold_fusion_consumer.nim` is a first agent-produced
+`tests/test_agent_fold_fusion_consumer.nim` is the agent-produced
 producer-to-consumer slice under #811. The producer applies the caller-pinned
-`mapThenLengthProof` to a Nim goal, adopts and recompiles the result, commits
-it, and persists the source, artifact, policy and receipt in a versioned test
-bundle. A fresh directory without `.git` reloads that bundle and runs the
-strict verifier in a separate process with the trusted policy digest supplied
-outside the bundle. The test mutates the specification source and confirms the
-caller pin rejects it. The verifier reports the proof relative to policy and
-keeps host runtime semantics explicitly unverified.
+`mapThenLengthProof` to a Nim goal (a rejected lemma application first leaves
+the accepted source unchanged), adopts and recompiles the result, commits it,
+and persists a bundle. The bundle schema,
+`eponym.agent-refinement-bundle/v1`, is the public handoff format: the exact
+Nim `document`, `proofSource`, refinement `artifact`, trust `policy`, the
+full `.ep` source closure in `sources`, and the `producerReceipt`, each file
+as a relative materialization `path` plus its exact `source` text.
 
-This bundle schema is currently a test fixture, not a stable public export
-format. The test also compiles and runs `mapThenLength` and `lengthAfterMap`
-through the existing Nim `runtimeValue` bridge, then changes `mapThenLength`
-to return `zero`; the fresh consumer rejects the mutant because the pinned
-proof no longer checks. This exercises one narrow runtime result and mutant.
-The bridge is test-only and does not establish strict direct Nim code
-generation or host runtime semantics. A stable public handoff format and
-broader runtime coverage remain in #811's scope.
+`tools/accept_agent_bundle.nim` is the consumer side:
+
+```sh
+nim c -r --path:src --path:src/eponym --path:tools \
+  tools/accept_agent_bundle.nim <bundle.json> <consumer-root> \
+  <expected-policy-sha256>
+```
+
+The bundle is untrusted producer output. The tool rejects duplicate JSON
+keys, unknown or missing fields, non-relative or traversing paths, duplicate
+paths, and a receipt that does not name this exact document. Caller
+authorization comes from outside the bundle: the bundled policy counts only
+if its SHA-256 equals the caller-pinned digest, and that policy in turn pins
+the artifact, spec, source closure, checker identity, claim, and exact
+allowed assumptions. The consumer root must be new or empty — no producer
+cache, `.git` metadata, or stale files — and the tool materializes the bundle
+there and runs the strict verifier, which re-checks the actual proof against
+the pinned claim. A producer that weakens the specification and refreshes
+every hash and status inside the bundle is still rejected, because the
+pinned policy digest never came from the bundle. The verdict is one JSON
+object (`eponym.agent-bundle-acceptance/v1`, exit 0 accepted / 1 rejected)
+keeping three things distinct: proof validity relative to the pinned policy,
+the producer receipt (`trustedForAcceptance: false`), and host runtime
+semantics (unverified).
+
+The test then compiles and runs the materialized `mapThenLength` and
+`lengthAfterMap` through the existing Nim `runtimeValue` bridge, and changes
+`mapThenLength` to return one more than the checked result; recompiling the materialized document
+rejects the mutant because the pinned proof no longer checks. This exercises
+one narrow runtime result and mutant. The bridge is test-only and does not
+establish strict direct Nim code generation or host runtime semantics;
+broader runtime coverage and profiles beyond the strict verifier's remain in
+#811's scope.
 
 ## Decisions
 

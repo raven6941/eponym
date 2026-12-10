@@ -13,6 +13,8 @@ const RepoRoot = parentDir(parentDir(currentSourcePath()))
 const FoldPolicyDigest =
   "8eb5e9fc3305e7d3d93cbdc158a10b0b0f26aac7e4edccbce620d8d21bab9ccc"
 
+var scratch = ""
+
 proc check(cond: bool, label: string) =
   if cond: echo "ok: ", label
   else:
@@ -32,33 +34,45 @@ proc compileFixture(path, scratch: string; run = false;
   let (output, code) = execCmdEx(cmd, workingDir = sourceRoot)
   (code == 0, output & "\n[nim exit code: " & $code & "]")
 
-proc copyConsumerRuntime(root: string) =
-  createDir(root / "src")
-  createDir(root / "tools")
-  createDir(root / "lib")
-  createDir(root / "examples" / "trust-policies")
-  copyDir(RepoRoot / "src" / "eponym", root / "src" / "eponym")
-  for tool in ["verify_refinement_artifact.nim", "emit_refinement_ep.nim"]:
-    copyFile(RepoRoot / "tools" / tool, root / "tools" / tool)
-  for lib in ["bool", "calc", "eq", "list", "nat", "schemes"]:
-    copyFile(RepoRoot / "lib" / (lib & ".ep"), root / "lib" / (lib & ".ep"))
-  copyFile(RepoRoot / "examples" / "refinement-fold-fusion.json",
-    root / "examples" / "refinement-fold-fusion.json")
-  copyFile(RepoRoot / "examples" / "trust-policies" / "fold-fusion-v1.json",
-    root / "examples" / "trust-policies" / "fold-fusion-v1.json")
+proc acceptBundle(bundlePath, consumerRoot, policyDigest: string):
+    tuple[ok: bool, output: string] =
+  ## Run the public consumer acceptance tool in a separate process, built
+  ## from this checkout (the consumer's own toolchain), against a bundle
+  ## file and a fresh consumer root.
+  let nim = findExe("nim")
+  if nim.len == 0: return (false, "nim not on PATH")
+  let binary = scratch / "accept_agent_bundle"
+  if not fileExists(binary):
+    let buildCmd = quoteShell(nim) & " c --hints:off" &
+      " --nimcache:" & quoteShell(scratch / "accept-nimcache") &
+      " --path:" & quoteShell(RepoRoot / "src") &
+      " --path:" & quoteShell(RepoRoot / "src" / "eponym") &
+      " --path:" & quoteShell(RepoRoot / "tools") &
+      " -o:" & quoteShell(binary) & " " &
+      quoteShell(RepoRoot / "tools" / "accept_agent_bundle.nim")
+    let (buildOutput, buildCode) = execCmdEx(buildCmd, workingDir = RepoRoot)
+    if buildCode != 0: return (false, buildOutput)
+  let (output, code) = execCmdEx(quoteShell(binary) & " " &
+    quoteShell(bundlePath) & " " & quoteShell(consumerRoot) & " " &
+    policyDigest, workingDir = RepoRoot)
+  (code == 0, output)
 
-let scratch = getTempDir() / "eponym_agent_fold_fusion_consumer"
+scratch = getTempDir() / "eponym_agent_fold_fusion_consumer"
 removeDir(scratch)
 createDir(scratch)
 let producerDir = scratch / "producer"
 let consumerDir = scratch / "consumer"
 createDir(producerDir)
 createDir(consumerDir)
-let epFile = producerDir / "refinement-fold-fusion.ep"
+createDir(producerDir / "examples")
+createDir(producerDir / "lib")
+let epFile = producerDir / "examples" / "refinement-fold-fusion.ep"
 copyFile(RepoRoot / "examples" / "refinement-fold-fusion.ep", epFile)
+for lib in ["bool", "eq", "list", "nat", "schemes"]:
+  copyFile(RepoRoot / "lib" / (lib & ".ep"), producerDir / "lib" / (lib & ".ep"))
 let nimFile = producerDir / "agent_fold_fusion.nim"
 let source = "import eponym_mac\n\neponymRuntimeBridgeTestBlock:\n" &
-  "  import \"" & epFile.replace("\\", "/") & "\"\n" &
+  "  import \"examples/refinement-fold-fusion.ep\"\n" &
   "  runtimeType(Nat, int)\n" &
   "  runtimeList(List)\n" &
   "  compileTimeOnly(agentFoldResult)\n" &
@@ -90,6 +104,17 @@ for goal in boot["goals"]:
   if goal["name"].getStr() == "foldFusionGoal":
     goalId = goal["goalId"].getStr()
 check(goalId.len > 0, "agent receives a stable fold-fusion goal ID")
+
+let rejected = handleMessage(producer, %*{"jsonrpc": "2.0", "id": 20,
+  "method": "eponym/applyLemmaShed", "params": {
+    "textDocument": {"uri": uri}, "stateId": boot["stateId"].getStr(),
+    "goalId": goalId,
+    "lemma": {"file": (RepoRoot / "examples" / "refinement-fold-fusion.ep"),
+      "proc": "lengthAfterMap", "arguments": ["xs"]},
+    "nodes": boot["nodes"]}})
+check("error" in rejected and readFile(nimFile) == source and
+    producer.documents[uri] == source,
+  "rejected agent action leaves the accepted source unchanged")
 
 let applied = handleMessage(producer, %*{"jsonrpc": "2.0", "id": 2,
   "method": "eponym/applyLemmaShed", "params": {
@@ -129,12 +154,17 @@ check(receipt["schema"].getStr() == "eponym.checked-state-receipt/v1",
 let epSource = readFile(epFile)
 let artifactSource = readFile(RepoRoot / "examples" / "refinement-fold-fusion.json")
 let policySource = readFile(RepoRoot / "examples" / "trust-policies" / "fold-fusion-v1.json")
+var bundleSources = newJArray()
+for lib in ["bool", "eq", "list", "nat", "schemes"]:
+  bundleSources.add(%*{"path": "lib/" & lib & ".ep",
+    "source": readFile(RepoRoot / "lib" / (lib & ".ep"))})
 let bundle = %*{
   "schema": "eponym.agent-refinement-bundle/v1",
   "document": {"path": "agent_fold_fusion.nim", "source": proposedSource},
   "proofSource": {"path": "examples/refinement-fold-fusion.ep", "source": epSource},
   "artifact": {"path": "examples/refinement-fold-fusion.json", "source": artifactSource},
   "policy": {"path": "examples/trust-policies/fold-fusion-v1.json", "source": policySource},
+  "sources": bundleSources,
   "producerReceipt": receipt
 }
 let bundlePath = producerDir / "agent-refinement-bundle.json"
@@ -149,54 +179,99 @@ check(sha256Hex(importedBundle["document"]["source"].getStr()) ==
   "bundle source matches the producer receipt")
 
 # Rehydrate the bundle into a new directory with no producer cache or .git
-# metadata, then use the ordinary strict verifier in a separate Nim process.
-copyConsumerRuntime(consumerDir)
+# metadata. The public acceptance tool materializes the bundle and runs the
+# strict verifier against the caller-pinned policy digest, which lives
+# outside the bundle.
 check(not dirExists(consumerDir / ".git"), "consumer has no producer Git metadata")
-let consumerDoc = importedBundle["document"]["source"].getStr().replace(
-  epFile.replace("\\", "/"),
-  (consumerDir / importedBundle["proofSource"]["path"].getStr()).replace("\\", "/"))
-let consumerEp = importedBundle["proofSource"]["source"].getStr()
-writeFile(consumerDir / "agent_fold_fusion.nim", consumerDoc)
-writeFile(consumerDir / importedBundle["proofSource"]["path"].getStr(), consumerEp)
-writeFile(consumerDir / importedBundle["artifact"]["path"].getStr(),
-  importedBundle["artifact"]["source"].getStr())
-writeFile(consumerDir / importedBundle["policy"]["path"].getStr(),
-  importedBundle["policy"]["source"].getStr())
-let nim = findExe("nim")
-let verifyCmd = quoteShell(nim) & " c -r --hints:off" &
-  " --nimcache:" & quoteShell(consumerDir / "nimcache") &
-  " --path:src --path:src/eponym --path:tools" &
-  " tools/verify_refinement_artifact.nim ." &
-  " examples/refinement-fold-fusion.json" &
-  " examples/trust-policies/fold-fusion-v1.json " & FoldPolicyDigest
-let (report, verifyCode) = execCmdEx(verifyCmd, workingDir = consumerDir)
-check(verifyCode == 0 and report.contains(
-    "\"status\":\"verified-kernel-checked-relative-to-policy\""),
-  "fresh consumer independently verifies the agent bundle: " & report)
+let (accepted, report) = acceptBundle(bundlePath, consumerDir, FoldPolicyDigest)
+check(accepted and report.contains("\"status\":\"accepted\"") and
+    report.contains(
+      "\"status\":\"verified-kernel-checked-relative-to-policy\""),
+  "fresh consumer independently accepts the agent bundle: " & report)
 check(report.contains("\"profile\":\"fold-fusion-v1\"") and
-  report.contains("\"runtimeSemantics\":\"not-verified; host adapters remain a separate trust boundary\""),
-  "consumer keeps the proof result separate from unverified host semantics")
+  report.contains("\"trustedForAcceptance\":false") and
+  report.contains("host adapters remain a separate trust boundary"),
+  "consumer keeps proof, producer receipt, and host semantics distinct")
 let runtime = compileFixture(consumerDir / "agent_fold_fusion.nim", consumerDir,
-  run = true, sourceRoot = consumerDir)
+  run = true, sourceRoot = RepoRoot)
 check(runtime.ok and runtime.output.contains(
     "ok: accepted fold-fusion implementation runs through runtimeValue"),
   "fresh consumer compiles and runs the accepted implementation through Nim runtimeValue wrappers: " &
     runtime.output)
 
-# A producer cannot weaken the pinned spec and self-authorize it by replacing
-# source and artifact hashes inside the persisted bundle.
-let changedSpec = consumerEp.replace(
+# Malformed exports are rejected before materialization: unknown fields,
+# duplicate keys, and path traversal never reach the consumer root.
+var unknownField = parseJson($bundle)
+unknownField["producerStatus"] = %"verified"
+let unknownPath = producerDir / "bundle-unknown-field.json"
+writeFile(unknownPath, $unknownField)
+let (unknownOk, unknownReport) = acceptBundle(unknownPath,
+  scratch / "consumer-unknown", FoldPolicyDigest)
+check(not unknownOk and unknownReport.contains("unknown field in bundle") and
+    not dirExists(scratch / "consumer-unknown"),
+  "consumer rejects a malformed bundle with an unknown field: " & unknownReport)
+let dupPath = producerDir / "bundle-duplicate-key.json"
+writeFile(dupPath, ($bundle).replace("\"schema\":",
+  "\"schema\":\"eponym.agent-refinement-bundle/v1\",\"schema\":"))
+let (dupOk, dupReport) = acceptBundle(dupPath, scratch / "consumer-dup",
+  FoldPolicyDigest)
+check(not dupOk and dupReport.contains("duplicate key in bundle") and
+    not dirExists(scratch / "consumer-dup"),
+  "consumer rejects a bundle with duplicate keys: " & dupReport)
+var traversal = parseJson($bundle)
+traversal["proofSource"]["path"] = %"../refinement-fold-fusion.ep"
+let traversalPath = producerDir / "bundle-traversal.json"
+writeFile(traversalPath, $traversal)
+let (travOk, travReport) = acceptBundle(traversalPath,
+  scratch / "consumer-traversal", FoldPolicyDigest)
+check(not travOk and travReport.contains("invalid bundle path") and
+    not dirExists(scratch / "consumer-traversal"),
+  "consumer rejects a bundle path escaping the consumer root: " & travReport)
+
+# A producer that weakens the spec and refreshes every hash and status
+# inside the bundle still fails: the caller-pinned policy digest is outside
+# the bundle, and the pinned policy pins the original spec source.
+var weakened = parseJson($bundle)
+let weakenedSpec = epSource.replace(
   "length Nat (map Nat Nat suc xs)", "zero")
-writeFile(consumerDir / bundle["proofSource"]["path"].getStr(), changedSpec)
-let (rejectedReport, rejectedCode) = execCmdEx(verifyCmd,
-  workingDir = consumerDir)
-check(rejectedCode != 0 and rejectedReport.contains(
+weakened["proofSource"]["source"] = %weakenedSpec
+var weakenedPolicy = parseJson(policySource)
+weakenedPolicy["spec"]["sha256"] = %sha256Hex(weakenedSpec)
+weakenedPolicy["sourceHashes"]["examples/refinement-fold-fusion.ep"] =
+  %sha256Hex(weakenedSpec)
+weakened["policy"]["source"] = %($weakenedPolicy)
+let weakenedPath = producerDir / "bundle-weakened.json"
+writeFile(weakenedPath, $weakened)
+let (weakOk, weakReport) = acceptBundle(weakenedPath,
+  scratch / "consumer-weakened", FoldPolicyDigest)
+check(not weakOk and weakReport.contains(
+    "does not match caller-pinned digest") and
+    not dirExists(scratch / "consumer-weakened"),
+  "consumer rejects a weakened spec with refreshed bundle hashes: " &
+    weakReport)
+# Even with the original policy, the weakened proof source fails the
+# policy's spec pin inside the strict verifier.
+var weakened2 = parseJson($bundle)
+weakened2["proofSource"]["source"] = %weakenedSpec
+let weakened2Path = producerDir / "bundle-weakened2.json"
+writeFile(weakened2Path, $weakened2)
+let (weak2Ok, weak2Report) = acceptBundle(weakened2Path,
+  scratch / "consumer-weakened2", FoldPolicyDigest)
+check(not weak2Ok and weak2Report.contains(
     "source SHA-256 mismatch: examples/refinement-fold-fusion.ep"),
-  "consumer rejects a changed spec under its caller-pinned policy")
+  "consumer rejects a weakened spec under its caller-pinned policy: " &
+    weak2Report)
+
+# Behavior mutant: change the accepted implementation to return one more
+# than the checked result while keeping the pinned proof. Compiling the
+# materialized document through ordinary Nim now fails, because the proof
+# no longer checks against the mutated definition.
+let mutantEp = consumerDir / "examples" / "refinement-fold-fusion.ep"
+writeFile(mutantEp, readFile(mutantEp).replace(
+  "length Nat (map Nat Nat suc xs)", "suc (length Nat (map Nat Nat suc xs))"))
 let mutant = compileFixture(consumerDir / "agent_fold_fusion.nim", consumerDir,
-  sourceRoot = consumerDir)
-check(not mutant.ok and mutant.output.contains("eponymBlock elaboration error") and
-    mutant.output.contains("linear variable 'xs' passed to an erased"),
+  sourceRoot = RepoRoot)
+check(not mutant.ok and mutant.output.contains("eponymBlock elaboration error"),
   "consumer rejects a behavior mutant that no longer proves the checked claim: " &
     mutant.output)
 
