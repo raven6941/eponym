@@ -1,0 +1,259 @@
+## Shared validation for the public agent refinement bundle (#811).
+##
+## Schema `eponym.agent-refinement-bundle/v1` is the producer-to-consumer
+## handoff: the exact Nim document, proof/spec source, refinement artifact,
+## trust policy, the full `.ep` source closure, and the producer's
+## checked-state receipt, each file as a relative materialization `path`
+## plus its exact `source` text. Both the producer exporter
+## (`tools/export_agent_bundle.nim`) and the consumer acceptance tool
+## (`tools/accept_agent_bundle.nim`) validate through this module so the
+## two sides cannot drift on what a well-formed bundle is. Validation here
+## is structural only: it establishes neither proof validity nor caller
+## authorization, which the consumer establishes against a policy digest
+## pinned outside the bundle.
+
+import std/[json, os, sets, strutils, unicode]
+import sha256
+
+const BundleSchema* = "eponym.agent-refinement-bundle/v1"
+
+type
+  BundleFile* = object
+    path*: string
+    source*: string
+  Bundle* = object
+    document*: BundleFile
+    proofSource*: BundleFile
+    artifact*: BundleFile
+    policy*: BundleFile
+    sources*: seq[BundleFile]
+    receipt*: JsonNode
+
+# Duplicate keys are rejected before parsing: Nim's JSON parser silently
+# keeps the last value, which would let a producer smuggle a second policy
+# or source past a reader that sees the first.
+type DupScanner = object
+  bytes: string
+  pos: int
+
+proc skipWs(s: var DupScanner) =
+  while s.pos < s.bytes.len and s.bytes[s.pos] in {' ', '\t', '\n', '\r'}:
+    inc s.pos
+
+proc scanString(s: var DupScanner): string =
+  if s.pos >= s.bytes.len or s.bytes[s.pos] != '"':
+    raise newException(ValueError, "malformed bundle JSON: expected string")
+  inc s.pos
+  while s.pos < s.bytes.len:
+    let c = s.bytes[s.pos]
+    if c == '"':
+      inc s.pos
+      return
+    if c == '\\':
+      if s.pos + 1 >= s.bytes.len:
+        raise newException(ValueError, "malformed bundle JSON: bad escape")
+      let esc = s.bytes[s.pos + 1]
+      if esc == 'u':
+        if s.pos + 5 >= s.bytes.len:
+          raise newException(ValueError, "malformed bundle JSON: bad \\u escape")
+        let code = parseHexInt(s.bytes[s.pos + 2 .. s.pos + 5])
+        result.add(Rune(code).toUTF8)
+        s.pos += 6
+      else:
+        result.add(case esc
+          of '"': "\""
+          of '\\': "\\"
+          of '/': "/"
+          of 'b': "\b"
+          of 'f': "\f"
+          of 'n': "\n"
+          of 'r': "\r"
+          of 't': "\t"
+          else: raise newException(ValueError,
+            "malformed bundle JSON: bad escape"))
+        s.pos += 2
+    else:
+      result.add(c)
+      inc s.pos
+  raise newException(ValueError, "malformed bundle JSON: unterminated string")
+
+proc scanValue(s: var DupScanner)
+
+proc scanObject(s: var DupScanner) =
+  inc s.pos # '{'
+  var seen = initHashSet[string]()
+  s.skipWs()
+  if s.pos < s.bytes.len and s.bytes[s.pos] == '}':
+    inc s.pos
+    return
+  while true:
+    s.skipWs()
+    let key = s.scanString()
+    if key in seen:
+      raise newException(ValueError, "duplicate key in bundle: " & key)
+    seen.incl(key)
+    s.skipWs()
+    if s.pos >= s.bytes.len or s.bytes[s.pos] != ':':
+      raise newException(ValueError, "malformed bundle JSON: expected ':'")
+    inc s.pos
+    s.scanValue()
+    s.skipWs()
+    if s.pos < s.bytes.len and s.bytes[s.pos] == ',':
+      inc s.pos
+    elif s.pos < s.bytes.len and s.bytes[s.pos] == '}':
+      inc s.pos
+      return
+    else:
+      raise newException(ValueError, "malformed bundle JSON: expected ',' or '}'")
+
+proc scanArray(s: var DupScanner) =
+  inc s.pos # '['
+  s.skipWs()
+  if s.pos < s.bytes.len and s.bytes[s.pos] == ']':
+    inc s.pos
+    return
+  while true:
+    s.scanValue()
+    s.skipWs()
+    if s.pos < s.bytes.len and s.bytes[s.pos] == ',':
+      inc s.pos
+    elif s.pos < s.bytes.len and s.bytes[s.pos] == ']':
+      inc s.pos
+      return
+    else:
+      raise newException(ValueError, "malformed bundle JSON: expected ',' or ']'")
+
+proc scanValue(s: var DupScanner) =
+  s.skipWs()
+  if s.pos >= s.bytes.len:
+    raise newException(ValueError, "malformed bundle JSON: unexpected end")
+  case s.bytes[s.pos]
+  of '{': s.scanObject()
+  of '[': s.scanArray()
+  of '"': discard s.scanString()
+  else:
+    while s.pos < s.bytes.len and
+        s.bytes[s.pos] notin {' ', '\t', '\n', '\r', ',', '}', ']'}:
+      inc s.pos
+
+proc rejectDuplicateKeys*(bytes: string) =
+  var s = DupScanner(bytes: bytes)
+  s.scanValue()
+  s.skipWs()
+  if s.pos != s.bytes.len:
+    raise newException(ValueError, "malformed bundle JSON: trailing content")
+
+proc exactFields*(node: JsonNode, where: string, fields: openArray[string]) =
+  if node.kind != JObject:
+    raise newException(ValueError, where & " must be a JSON object")
+  for key in node.keys:
+    if key notin fields:
+      raise newException(ValueError, "unknown field in " & where & ": " & key)
+  for field in fields:
+    if field notin node:
+      raise newException(ValueError, "missing field in " & where & ": " & field)
+
+proc checkedPath*(path, where, suffix: string): string =
+  ## Bundle paths are materialization paths inside the consumer root:
+  ## relative, forward-slash, no traversal, no hidden producer state.
+  if path.len == 0 or path.isAbsolute or '\\' in path or
+      path.startsWith("./") or path.endsWith("/"):
+    raise newException(ValueError, "invalid bundle path for " & where & ": " & path)
+  for part in path.split('/'):
+    if part.len == 0 or part == "." or part == ".." or part == ".git":
+      raise newException(ValueError,
+        "invalid bundle path for " & where & ": " & path)
+  if not path.endsWith(suffix):
+    raise newException(ValueError,
+      "bundle path for " & where & " must end in " & suffix & ": " & path)
+  path
+
+proc bundleFile*(node: JsonNode, where, suffix: string): BundleFile =
+  exactFields(node, where, ["path", "source"])
+  if node["path"].kind != JString or node["source"].kind != JString:
+    raise newException(ValueError, where & " path and source must be strings")
+  result.path = checkedPath(node["path"].getStr(), where, suffix)
+  result.source = node["source"].getStr()
+  if result.source.len == 0:
+    raise newException(ValueError, where & " source must not be empty")
+
+proc checkReceipt*(receipt: JsonNode, documentSource: string)
+
+proc parseBundle*(bytes: string): Bundle =
+  rejectDuplicateKeys(bytes)
+  let root = parseJson(bytes)
+  exactFields(root, "bundle", ["schema", "document", "proofSource",
+    "artifact", "policy", "sources", "producerReceipt"])
+  if root["schema"].kind != JString or root["schema"].getStr() != BundleSchema:
+    raise newException(ValueError, "unsupported bundle schema")
+  result.document = bundleFile(root["document"], "document", ".nim")
+  result.proofSource = bundleFile(root["proofSource"], "proofSource", ".ep")
+  result.artifact = bundleFile(root["artifact"], "artifact", ".json")
+  result.policy = bundleFile(root["policy"], "policy", ".json")
+  if root["sources"].kind != JArray:
+    raise newException(ValueError, "bundle sources must be an array")
+  for i, entry in root["sources"].elems:
+    result.sources.add(bundleFile(entry, "sources[" & $i & "]", ".ep"))
+  var paths = initHashSet[string]()
+  for f in @[result.document, result.proofSource, result.artifact,
+      result.policy] & result.sources:
+    if f.path in paths:
+      raise newException(ValueError, "duplicate bundle path: " & f.path)
+    paths.incl(f.path)
+  checkReceipt(root["producerReceipt"], result.document.source)
+  result.receipt = root["producerReceipt"]
+
+proc checkReceipt*(receipt: JsonNode, documentSource: string) =
+  ## The receipt is producer evidence only. It must at least be the versioned
+  ## checked-state receipt for this exact document; neither export nor
+  ## acceptance relies on it for proof validity or caller authorization.
+  exactFields(receipt, "producerReceipt", ["schema", "stateId",
+    "sourceDigests", "assurance", "strictArtifactVerified"])
+  if receipt["schema"].getStr() != "eponym.checked-state-receipt/v1" or
+      receipt["assurance"].getStr() != "server-checked-state-only" or
+      receipt["strictArtifactVerified"].kind != JBool or
+      receipt["strictArtifactVerified"].getBool():
+    raise newException(ValueError, "unsupported producer receipt")
+  if receipt["sourceDigests"].kind != JArray:
+    raise newException(ValueError, "producer receipt sourceDigests must be an array")
+  var documentDigest = ""
+  for entry in receipt["sourceDigests"]:
+    if entry.kind == JObject and entry.getOrDefault("role").getStr() == "document":
+      documentDigest = entry.getOrDefault("sha256").getStr()
+  if documentDigest != sha256Hex(documentSource):
+    raise newException(ValueError,
+      "bundle document does not match producer receipt digest")
+
+proc checkBundlePins*(bundle: Bundle) =
+  ## The artifact and policy inside the bundle must name the bundled
+  ## artifact/proof paths they pin; a mismatch is a malformed export, not
+  ## something the consumer should have to discover. This does not
+  ## authorize the policy: the consumer still compares its digest against
+  ## a caller-pinned value from outside the bundle.
+  let policy = parseJson(bundle.policy.source)
+  let artifact = parseJson(bundle.artifact.source)
+  if policy["artifact"]["path"].getStr() != bundle.artifact.path:
+    raise newException(ValueError, "bundle artifact path does not match policy pin")
+  if policy["spec"]["file"].getStr() != bundle.proofSource.path:
+    raise newException(ValueError,
+      "bundle proof source path does not match policy spec pin")
+  if artifact["spec"]["file"].getStr() != bundle.proofSource.path:
+    raise newException(ValueError,
+      "bundle proof source path does not match artifact spec")
+
+proc bundleFileToJson*(f: BundleFile): JsonNode =
+  %*{"path": f.path, "source": f.source}
+
+proc bundleToJson*(bundle: Bundle): JsonNode =
+  var sources = newJArray()
+  for f in bundle.sources:
+    sources.add(bundleFileToJson(f))
+  %*{
+    "schema": BundleSchema,
+    "document": bundleFileToJson(bundle.document),
+    "proofSource": bundleFileToJson(bundle.proofSource),
+    "artifact": bundleFileToJson(bundle.artifact),
+    "policy": bundleFileToJson(bundle.policy),
+    "sources": sources,
+    "producerReceipt": bundle.receipt
+  }

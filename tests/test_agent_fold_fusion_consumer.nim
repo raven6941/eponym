@@ -57,6 +57,37 @@ proc acceptBundle(bundlePath, consumerRoot, policyDigest: string):
     policyDigest, workingDir = RepoRoot)
   (code == 0, output)
 
+proc exportBundle(producerRoot, bundleOut: string,
+    extraSources: seq[string] = @[]): tuple[ok: bool, output: string] =
+  ## Run the public producer exporter in a separate process against the
+  ## producer root layout the artifact and policy pins already name.
+  let nim = findExe("nim")
+  if nim.len == 0: return (false, "nim not on PATH")
+  let binary = scratch / "export_agent_bundle"
+  if not fileExists(binary):
+    let buildCmd = quoteShell(nim) & " c --hints:off" &
+      " --nimcache:" & quoteShell(scratch / "export-nimcache") &
+      " --path:" & quoteShell(RepoRoot / "src") &
+      " --path:" & quoteShell(RepoRoot / "src" / "eponym") &
+      " --path:" & quoteShell(RepoRoot / "tools") &
+      " -o:" & quoteShell(binary) & " " &
+      quoteShell(RepoRoot / "tools" / "export_agent_bundle.nim")
+    let (buildOutput, buildCode) = execCmdEx(buildCmd, workingDir = RepoRoot)
+    if buildCode != 0: return (false, buildOutput)
+  var cmd = quoteShell(binary) & " " & quoteShell(producerRoot) & " " &
+    quoteShell(bundleOut) &
+    " --document=agent_fold_fusion.nim" &
+    " --proof-source=examples/refinement-fold-fusion.ep" &
+    " --artifact=examples/refinement-fold-fusion.json" &
+    " --policy=examples/trust-policies/fold-fusion-v1.json" &
+    " --receipt=producer-receipt.json"
+  for lib in ["bool", "eq", "list", "nat", "schemes"]:
+    cmd.add(" --source=lib/" & lib & ".ep")
+  for extra in extraSources:
+    cmd.add(" --source=" & extra)
+  let (output, code) = execCmdEx(cmd, workingDir = RepoRoot)
+  (code == 0, output)
+
 scratch = getTempDir() / "eponym_agent_fold_fusion_consumer"
 removeDir(scratch)
 createDir(scratch)
@@ -149,26 +180,50 @@ let receipt = committed["result"]["receipt"]
 check(receipt["schema"].getStr() == "eponym.checked-state-receipt/v1",
   "commit returns a versioned checked-source receipt")
 
-# Persist only caller-visible contents and the producer receipt. The trusted
-# policy digest remains a consumer-side constant below, outside the bundle.
+# Persist only caller-visible contents and the producer receipt, through
+# the public exporter tool in a separate process. The trusted policy
+# digest remains a consumer-side constant below, outside the bundle; the
+# exporter's printed digest is checked against it, never trusted as the
+# pin itself.
 let epSource = readFile(epFile)
 let artifactSource = readFile(RepoRoot / "examples" / "refinement-fold-fusion.json")
 let policySource = readFile(RepoRoot / "examples" / "trust-policies" / "fold-fusion-v1.json")
-var bundleSources = newJArray()
-for lib in ["bool", "eq", "list", "nat", "schemes"]:
-  bundleSources.add(%*{"path": "lib/" & lib & ".ep",
-    "source": readFile(RepoRoot / "lib" / (lib & ".ep"))})
-let bundle = %*{
-  "schema": "eponym.agent-refinement-bundle/v1",
-  "document": {"path": "agent_fold_fusion.nim", "source": proposedSource},
-  "proofSource": {"path": "examples/refinement-fold-fusion.ep", "source": epSource},
-  "artifact": {"path": "examples/refinement-fold-fusion.json", "source": artifactSource},
-  "policy": {"path": "examples/trust-policies/fold-fusion-v1.json", "source": policySource},
-  "sources": bundleSources,
-  "producerReceipt": receipt
-}
+createDir(producerDir / "examples" / "trust-policies")
+writeFile(producerDir / "examples" / "refinement-fold-fusion.json", artifactSource)
+writeFile(producerDir / "examples" / "trust-policies" / "fold-fusion-v1.json",
+  policySource)
+writeFile(producerDir / "producer-receipt.json", $receipt)
 let bundlePath = producerDir / "agent-refinement-bundle.json"
-writeFile(bundlePath, $bundle)
+let (exported, exportReport) = exportBundle(producerDir, bundlePath)
+check(exported and exportReport.contains("\"status\":\"exported\"") and
+    exportReport.contains("\"policySha256\":\"" & FoldPolicyDigest & "\""),
+  "producer exporter writes the bundle and reports the policy digest: " &
+    exportReport)
+let bundle = parseJson(readFile(bundlePath))
+# Exporter negatives: it refuses to overwrite, to bundle a traversing or
+# duplicate source path, and to export a document edited after the
+# receipt was issued.
+let (overwriteOk, overwriteReport) = exportBundle(producerDir, bundlePath)
+check(not overwriteOk and overwriteReport.contains("already exists"),
+  "exporter refuses to overwrite an existing bundle: " & overwriteReport)
+let (travExportOk, travExportReport) = exportBundle(producerDir,
+  producerDir / "bundle-traversal-export.json", @["../outside.ep"])
+check(not travExportOk and travExportReport.contains("invalid bundle path") and
+    not fileExists(producerDir / "bundle-traversal-export.json"),
+  "exporter rejects a traversing source path: " & travExportReport)
+let (dupExportOk, dupExportReport) = exportBundle(producerDir,
+  producerDir / "bundle-duplicate-export.json", @["lib/nat.ep"])
+check(not dupExportOk and dupExportReport.contains("duplicate bundle path") and
+    not fileExists(producerDir / "bundle-duplicate-export.json"),
+  "exporter rejects a duplicate source path: " & dupExportReport)
+writeFile(nimFile, proposedSource & "\n# edited after receipt\n")
+let (staleOk, staleReport) = exportBundle(producerDir,
+  producerDir / "bundle-stale-export.json")
+check(not staleOk and
+    staleReport.contains("does not match producer receipt digest") and
+    not fileExists(producerDir / "bundle-stale-export.json"),
+  "exporter rejects a document edited after its receipt: " & staleReport)
+writeFile(nimFile, proposedSource)
 let importedBundle = parseJson(readFile(bundlePath))
 check(importedBundle["schema"].getStr() ==
     "eponym.agent-refinement-bundle/v1",
