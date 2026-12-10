@@ -5876,7 +5876,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                            initTable[string, seq[ReprType]](),
                          requireCompiled = false,
                          forceValueBackend = false,
-                         analyzedReprTypes: seq[ReprType] = @[]): NimNode =
+                         analyzedReprTypes: seq[ReprType] = @[],
+                         analyzedArgPaths: seq[string] = @[]): NimNode =
   ## Emit concrete Nim wrappers for first-order types, including generic type
   ## variables represented as opaque host boxes.
   if decl.kind != nnkProcDef:
@@ -6055,6 +6056,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                         else: compiledReprTypes.getOrDefault(defName, @[])
   var useRepr = compiledReprName.len > 0 and
     (slotAlignmentMatches or partialFunctionResult)
+  var unsupportedBoundaryPath = ""
   if useRepr:
     # Compare against the runtime slots only: the repr signature erases
     # q0 binders, while the surface formals still declare them.
@@ -6065,6 +6067,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           allowDependentSigma)
         if nimArgType.isNil:
           useRepr = false
+          unsupportedBoundaryPath = "returned function argument " &
+            $returnedArgTypes.len
           break
         returnedArgTypes.add(nimArgType)
       returnedResultType = runtimeNimType(returnedPi.resultType,
@@ -6087,6 +6091,11 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
               argEponymTypes[i], reprArgNimTypes[i], wantTypes[wantArg],
               toRepr = true, overrides = wrapperIndexOverrides)):
           useRepr = false
+          if wantArg < analyzedArgPaths.len:
+            unsupportedBoundaryPath = "argument '" &
+              analyzedArgPaths[wantArg] & "'"
+          elif i < argNames.len:
+            unsupportedBoundaryPath = "argument '" & argNames[i] & "'"
           break
         inc wantArg
       if useRepr and partialFunctionResult:
@@ -6104,6 +6113,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
             resultEponymType, reprResultType, wantTypes[^1],
             toRepr = false, overrides = wrapperIndexOverrides):
           useRepr = false
+          unsupportedBoundaryPath = "result"
   if requireCompiled and not useRepr:
     # Issue #515: a `[n: Nat]`-style static binder used as a runtime value is
     # the classic `[n]`/`(n)` confusion. The wrapper declares the binder
@@ -6203,7 +6213,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           "' computationally so it stays a runtime value", decl)
     error("eponymBlock requireCompiled: definition '" & defName &
       "' was checked successfully, but no supported Nim runtime representation " &
-      "matches its compiled representation", decl)
+      "matches its compiled representation" &
+      (if unsupportedBoundaryPath.len > 0:
+        " at " & unsupportedBoundaryPath else: ""), decl)
   if useRepr:
     if piRuntimeSlots.len != generic.genericNames.len + argSyms.len:
       if not partialFunctionResult: useRepr = false
@@ -7105,6 +7117,7 @@ type
     ## q0 binders are absent; their positions are accounted for during
     ## analysis using the checked Pi telescope.
     checkedType: NimNode
+    sourcePath: string
     hostName: NimNode
     hostType: NimNode
     representation: ReprType
@@ -7133,6 +7146,12 @@ proc analyzedDirectReprTypes(source, name: string): seq[ReprType] =
   if key in runtimeDirectBoundaryPlans:
     return runtimeDirectBoundaryPlans[key].reprSignature
   @[]
+
+proc analyzedDirectArgPaths(source, name: string): seq[string] =
+  let key = runtimeDirectBoundaryPlanKey(source, name)
+  if key in runtimeDirectBoundaryPlans:
+    for arg in runtimeDirectBoundaryPlans[key].args:
+      result.add(arg.sourcePath)
 
 proc directHostTypeMatchesRepr(n: NimNode, reprType: ReprType): bool =
   ## `sink T` changes ownership/move behavior of a generated parameter, not
@@ -7247,7 +7266,8 @@ proc analyzeRuntimeDirectBoundaryPlan(globals: Globals, sourceName,
             not genericTypeBinders[genericSlot]:
           let directArg = directArgs[directArgIndex]
           result.args.add(RuntimeDirectArgPlan(
-            checkedType: genericParam[^2], hostName: directArg.name,
+            checkedType: genericParam[^2],
+            sourcePath: binderName(genericParam[j]), hostName: directArg.name,
             hostType: directArg.reprType,
             representation: reprTypes[directArgIndex]))
           inc directArgIndex
@@ -7261,7 +7281,8 @@ proc analyzeRuntimeDirectBoundaryPlan(globals: Globals, sourceName,
       let directArg = directArgs[directArgIndex]
       inc directArgIndex
       result.args.add(RuntimeDirectArgPlan(
-        checkedType: checkedArg[^2], hostName: directArg.name,
+        checkedType: checkedArg[^2], sourcePath: binderName(checkedArg[j]),
+        hostName: directArg.name,
         hostType: directArg.reprType,
         representation: reprTypes[directArgIndex - 1]))
   result.checkedResultType = checkedParams[0]
@@ -8665,7 +8686,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           d.name in trustedRuntimePairs,
           cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes, false,
           d.name in runtimeValueNames,
-          analyzedDirectReprTypes(d.loc.source, d.name))
+          analyzedDirectReprTypes(d.loc.source, d.name),
+          analyzedDirectArgPaths(d.loc.source, d.name))
         if not tw.isNil:
           result.add(gateWrapperProc(tw, reason))
         else:
@@ -8821,7 +8843,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         bindings, runtimeTypes, checkedGlobals, records, allowDependentSigma,
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
         requireCompiled, d.name in runtimeValueNames,
-        analyzedDirectReprTypes(d.loc.source, d.name))
+        analyzedDirectReprTypes(d.loc.source, d.name),
+        analyzedDirectArgPaths(d.loc.source, d.name))
       if not typedWrapper.isNil:
         result.add(typedWrapper)
       else:
@@ -8891,6 +8914,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             baseDir, wrapperSrc, requested, bindings, runtimeTypes, checkedGlobals,
             records, false, initTable[string, string](),
             analyzedReprTypes = analyzedDirectReprTypes(importedDef.loc.source,
+              requested),
+            analyzedArgPaths = analyzedDirectArgPaths(importedDef.loc.source,
               requested))
           if not typedImportedWrapper.isNil:
             result.add(typedImportedWrapper)
