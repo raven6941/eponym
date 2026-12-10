@@ -1,5 +1,5 @@
-## #811 first producer-to-consumer slice: agent action, checked-state receipt,
-## persisted bundle, then independent strict verification in a clean process.
+## #811 producer-to-consumer slice: agent action, checked-state receipt,
+## persisted bundle, independent verification, runtime execution, and mutant.
 import json
 import os
 import osproc
@@ -19,15 +19,17 @@ proc check(cond: bool, label: string) =
     echo "FAIL: ", label
     quit(1)
 
-proc compileFixture(path, scratch: string): tuple[ok: bool, output: string] =
+proc compileFixture(path, scratch: string; run = false;
+    sourceRoot = RepoRoot): tuple[ok: bool, output: string] =
   let nim = findExe("nim")
   if nim.len == 0: return (false, "nim not on PATH")
-  let cmd = quoteShell(nim) & " c --hints:off -d:eponymRuntimeBridgeTests" &
+  let action = if run: " c -r" else: " c"
+  let cmd = quoteShell(nim) & action & " --hints:off -d:eponymRuntimeBridgeTests" &
     " --nimcache:" & quoteShell(scratch / "nimcache") &
-    " --path:" & quoteShell(RepoRoot / "src") &
-    " --path:" & quoteShell(RepoRoot / "src" / "eponym") &
+    " --path:" & quoteShell(sourceRoot / "src") &
+    " --path:" & quoteShell(sourceRoot / "src" / "eponym") &
     " -o:" & quoteShell(scratch / "producer") & " " & quoteShell(path)
-  let (output, code) = execCmdEx(cmd)
+  let (output, code) = execCmdEx(cmd, workingDir = sourceRoot)
   (code == 0, output & "\n[nim exit code: " & $code & "]")
 
 proc copyConsumerRuntime(root: string) =
@@ -57,9 +59,17 @@ copyFile(RepoRoot / "examples" / "refinement-fold-fusion.ep", epFile)
 let nimFile = producerDir / "agent_fold_fusion.nim"
 let source = "import eponym_mac\n\neponymRuntimeBridgeTestBlock:\n" &
   "  import \"" & epFile.replace("\\", "/") & "\"\n" &
+  "  runtimeType(Nat, int)\n" &
+  "  runtimeList(List)\n" &
   "  compileTimeOnly(agentFoldResult)\n" &
   "  proc agentFoldResult (xs: List Nat) : " &
-    "Eq Nat (mapThenLength xs) (lengthAfterMap xs) = ![foldFusionGoal]\n"
+    "Eq Nat (mapThenLength xs) (lengthAfterMap xs) = ![foldFusionGoal]\n" &
+  "  runtimeValue(mapThenLength)\n" &
+  "  runtimeValue(lengthAfterMap)\n" &
+  "\nwhen isMainModule:\n" &
+  "  doAssert mapThenLength(@[1, 2, 3]) == 3\n" &
+  "  doAssert lengthAfterMap(@[1, 2, 3]) == 3\n" &
+  "  echo \"ok: accepted fold-fusion implementation runs through runtimeValue\"\n"
 writeFile(nimFile, source)
 let uri = "file://" & nimFile
 let compiledBefore = compileFixture(nimFile, producerDir)
@@ -142,7 +152,9 @@ check(sha256Hex(importedBundle["document"]["source"].getStr()) ==
 # metadata, then use the ordinary strict verifier in a separate Nim process.
 copyConsumerRuntime(consumerDir)
 check(not dirExists(consumerDir / ".git"), "consumer has no producer Git metadata")
-let consumerDoc = importedBundle["document"]["source"].getStr()
+let consumerDoc = importedBundle["document"]["source"].getStr().replace(
+  epFile.replace("\\", "/"),
+  (consumerDir / importedBundle["proofSource"]["path"].getStr()).replace("\\", "/"))
 let consumerEp = importedBundle["proofSource"]["source"].getStr()
 writeFile(consumerDir / "agent_fold_fusion.nim", consumerDoc)
 writeFile(consumerDir / importedBundle["proofSource"]["path"].getStr(), consumerEp)
@@ -164,6 +176,12 @@ check(verifyCode == 0 and report.contains(
 check(report.contains("\"profile\":\"fold-fusion-v1\"") and
   report.contains("\"runtimeSemantics\":\"not-verified; host adapters remain a separate trust boundary\""),
   "consumer keeps the proof result separate from unverified host semantics")
+let runtime = compileFixture(consumerDir / "agent_fold_fusion.nim", consumerDir,
+  run = true, sourceRoot = consumerDir)
+check(runtime.ok and runtime.output.contains(
+    "ok: accepted fold-fusion implementation runs through runtimeValue"),
+  "fresh consumer compiles and runs the accepted implementation through Nim runtimeValue wrappers: " &
+    runtime.output)
 
 # A producer cannot weaken the pinned spec and self-authorize it by replacing
 # source and artifact hashes inside the persisted bundle.
@@ -175,5 +193,11 @@ let (rejectedReport, rejectedCode) = execCmdEx(verifyCmd,
 check(rejectedCode != 0 and rejectedReport.contains(
     "source SHA-256 mismatch: examples/refinement-fold-fusion.ep"),
   "consumer rejects a changed spec under its caller-pinned policy")
+let mutant = compileFixture(consumerDir / "agent_fold_fusion.nim", consumerDir,
+  sourceRoot = consumerDir)
+check(not mutant.ok and mutant.output.contains("eponymBlock elaboration error") and
+    mutant.output.contains("linear variable 'xs' passed to an erased"),
+  "consumer rejects a behavior mutant that no longer proves the checked claim: " &
+    mutant.output)
 
-echo "ok: agent-produced fold-fusion result reached a fresh strict consumer"
+echo "ok: agent-produced fold-fusion result reached a fresh strict consumer and ran in Nim"

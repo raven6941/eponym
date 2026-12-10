@@ -221,8 +221,8 @@ refinement artifact, and its accepted-root record is lost when the server
 exits. The strict refinement artifact verifier is a separate
 consumer-facing path.
 
-`tests/test_agent_fold_fusion_consumer.nim` is a first, proof-only producer to
-consumer slice under #811. The producer applies the caller-pinned
+`tests/test_agent_fold_fusion_consumer.nim` is a first agent-produced
+producer-to-consumer slice under #811. The producer applies the caller-pinned
 `mapThenLengthProof` to a Nim goal, adopts and recompiles the result, commits
 it, and persists the source, artifact, policy and receipt in a versioned test
 bundle. A fresh directory without `.git` reloads that bundle and runs the
@@ -232,8 +232,13 @@ caller pin rejects it. The verifier reports the proof relative to policy and
 keeps host runtime semantics explicitly unverified.
 
 This bundle schema is currently a test fixture, not a stable public export
-format. This slice does not run the exported implementation or test a
-deliberate behavior mutant; both remain in #811's acceptance scope.
+format. The test also compiles and runs `mapThenLength` and `lengthAfterMap`
+through the existing Nim `runtimeValue` bridge, then changes `mapThenLength`
+to return `zero`; the fresh consumer rejects the mutant because the pinned
+proof no longer checks. This exercises one narrow runtime result and mutant.
+The bridge is test-only and does not establish strict direct Nim code
+generation or host runtime semantics. A stable public handoff format and
+broader runtime coverage remain in #811's scope.
 
 ## Decisions
 
