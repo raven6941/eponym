@@ -123,6 +123,8 @@ eponymBlock:
       Option[Vec[Nat, 2]] = value
   proc keepNestedVectors(value: Vec[Vec[Nat, 2], 2]):
       Vec[Vec[Nat, 2], 2] = value
+  proc keepInterleavedVectors(value: Vec[Option[Vec[Nat, 2]], 2]):
+      Vec[Option[Vec[Nat, 2]], 2] = value
   requireCompiled()
 
 doAssert keepOptionalVector(none(seq[int])) == none(seq[int])
@@ -171,3 +173,29 @@ doAssert rejectedNestedVectors,
   "direct nested Vec boundary validates each inner Vec length"
 
 echo "test_vec_option_composition: nested Option Vec shapes passed"
+
+## A new composition exercises recursive closure across both Option and Vec.
+let validInterleavedVectors = [some(@[1, 2]), none(seq[int])]
+doAssert keepInterleavedVectors(validInterleavedVectors) ==
+  validInterleavedVectors
+doAssert eponymCompiledRepr_keepInterleavedVectors(validInterleavedVectors) ==
+  validInterleavedVectors
+
+let malformedInterleavedVectors = [some(@[1]), none(seq[int])]
+var rejectedInterleavedVectors = false
+try:
+  discard keepInterleavedVectors(malformedInterleavedVectors)
+except ValueError as err:
+  rejectedInterleavedVectors = err.msg.contains("repr Vec length mismatch")
+doAssert rejectedInterleavedVectors,
+  "typed Vec[Option[Vec]] boundary validates the nested Vec length"
+
+rejectedInterleavedVectors = false
+try:
+  discard eponymCompiledRepr_keepInterleavedVectors(malformedInterleavedVectors)
+except ValueError as err:
+  rejectedInterleavedVectors = err.msg.contains("repr Vec length mismatch")
+doAssert rejectedInterleavedVectors,
+  "direct Vec[Option[Vec]] boundary validates the nested Vec length"
+
+echo "test_vec_option_composition: interleaved Vec Option Vec shapes passed"
