@@ -108,7 +108,9 @@ and diagnostics.
   it cannot infer arbitrary structure or dependent meaning from Nim types.
 - Typed wrappers and public `eponymCompiledRepr_*` entries are both host
   boundaries. Their carriers can differ, so conversion and validation are
-  reported separately. Identity layout does not imply zero validation cost.
+  reported separately. Strict wrapper failures identify the source argument
+  or result when a specific boundary adapter is unsupported. Identity layout
+  does not imply zero validation cost.
 - Supported collection operations must state their child, callback, motive,
   accumulator, and result requirements. A direct representation of a
   container is insufficient evidence for its eliminator.
