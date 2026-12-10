@@ -294,8 +294,48 @@ proc documentImportSpellings(source: string): seq[string] =
       var spelling = ""
       while pos < source.len and source[pos] != '"':
         if source[pos] == '\\' and pos + 1 < source.len:
-          spelling.add(source[pos + 1])
-          pos += 2
+          # Decode escapes the way Nim does: the macro reads the decoded
+          # strVal, so `import "lib/extra\x2eep"` names lib/extra.ep
+          # while an undecoded scan sees no `.ep` suffix at all.
+          let esc = source[pos + 1]
+          case esc
+          of 'x':
+            if pos + 3 < source.len and
+                source[pos + 2] in HexDigits and
+                source[pos + 3] in HexDigits:
+              spelling.add(char(parseHexInt(source[pos + 2 .. pos + 3])))
+              pos += 4
+            else:
+              spelling.add(esc)
+              pos += 2
+          of 'u':
+            if pos + 2 < source.len and source[pos + 2] == '{':
+              let close = source.find('}', pos + 3)
+              if close > pos + 3 and close - pos <= 10:
+                try:
+                  spelling.add(Rune(parseHexInt(
+                    source[pos + 3 ..< close])).toUTF8)
+                  pos = close + 1
+                except ValueError:
+                  spelling.add(esc)
+                  pos += 2
+              else:
+                spelling.add(esc)
+                pos += 2
+            elif pos + 5 < source.len and
+                source[pos + 2 .. pos + 5].allCharsInSet(HexDigits):
+              spelling.add(Rune(parseHexInt(
+                source[pos + 2 .. pos + 5])).toUTF8)
+              pos += 6
+            else:
+              spelling.add(esc)
+              pos += 2
+          of 'n': spelling.add('\n'); pos += 2
+          of 'r': spelling.add('\r'); pos += 2
+          of 't': spelling.add('\t'); pos += 2
+          else:
+            spelling.add(esc)
+            pos += 2
         else:
           spelling.add(source[pos])
           inc pos
@@ -366,7 +406,11 @@ proc checkBundlePins*(bundle: Bundle) =
   # a line break) and a second comma-separated import
   # (`import "a.ep", "b.ep"`) elaborate exactly like `import "x.ep"`
   # while evading an exact-spelling search. Collect every string literal
-  # in import position, however spelled.
+  # in import position, however spelled, with Nim escapes decoded:
+  # `import "lib/extra\x2eep"` names lib/extra.ep to the macro (it reads
+  # the decoded strVal) but shows no `.ep` suffix to an undecoded scan.
+  # Raw and triple-quoted spellings need no handling — the macro rejects
+  # them as import paths.
   let docDir = bundle.document.path.rsplit('/', maxsplit = 1)
   let docDirStr = if docDir.len > 1: docDir[0] else: ""
   let proofSpellings = [bundle.proofSource.path,
