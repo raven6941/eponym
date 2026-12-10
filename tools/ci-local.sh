@@ -325,6 +325,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_option_sigma_composition.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_option_sigma_bool_int.nim"
 # Option values as List elements compose collection representations (#771).
 run_step nim c -r $NC --hints:off $P "tests/test_list_option_composition.nim"
+# Nested List/Option/product representations use recursive child admission.
+run_step nim c -r $NC --hints:off $P "tests/test_nested_list_option_composition.nim"
 # Option values as Vec elements compose collection representations (#773).
 run_step nim c -r $NC --hints:off $P "tests/test_vec_option_composition.nim"
 # Generic List[A] operations and helper composition with structural values (#751/#789)

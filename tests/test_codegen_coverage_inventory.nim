@@ -46,6 +46,7 @@ const focusedFixtures = [
   "tests/test_checked_list_sigma.nim",
   "tests/test_checked_list_sigma_bool_int.nim",
   "tests/test_codegen_generic_list.nim",
+  "tests/test_nested_list_option_composition.nim",
   "tests/test_embedded_macro_forms.nim",
   "tests/test_embedded_error_path.nim",
   "tests/test_sheds.nim",

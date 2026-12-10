@@ -1595,42 +1595,51 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
 proc sameReprType(a, b: ReprType): bool
 proc reprTypeMentionsMarker(t: Term, markerRefId: int): bool
 
-proc nestedVecScalarRepr(rt: ReprType): bool =
-  ## Runtime vectors can be nested to any finite depth when every leaf is a
-  ## directly represented scalar or opaque host value.
+proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
+    ty: Term): bool =
+  ## A collection constructor may contain another supported constructor.
+  ## Keep the Eponym family and ReprType descriptor aligned at every step;
+  ## do not infer List/Vec identity from their shared `seq` carrier.
+  if ty.isNil: return false
   case rt.kind
   of repInt, repBool, repOpaque:
-    true
-  of repSeq:
-    rt.isVector and not rt.elem.isNil and nestedVecScalarRepr(rt.elem[])
+    return true
+  of repFunc:
+    # `reprTypeOf` has already established the function's direct signature and
+    # rejected codomains with live dependencies. Callable values have their
+    # own collection operation and wrapper rules.
+    return not rt.funcDom.isNil and not rt.funcCod.isNil
+  of repOption, repSeq:
+    if (rt.kind == repOption and rt.elem.isNil) or
+        (rt.kind == repSeq and rt.elem.isNil):
+      return false
+    var head = ty
+    var args: seq[Term] = @[]
+    while head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if head.kind != tR or head.refId notin ctx.reps: return false
+    let mapping = ctx.reps[head.refId]
+    if rt.kind == repOption:
+      return mapping.isRuntimeOption and args.len == 1 and
+        compositionalCollectionElemSupported(ctx, rt.elem[], args[0])
+    if rt.isVector:
+      return mapping.isRuntimeVector and args.len == 2 and
+        compositionalCollectionElemSupported(ctx, rt.elem[], args[0])
+    return mapping.isRuntimeList and args.len == 1 and
+      compositionalCollectionElemSupported(ctx, rt.elem[], args[0])
+  of repSigma:
+    if rt.sigmaFields.len != 2 or ty.kind != tSi: return false
+    let secondType = subst(ty.scope.bdy, 0,
+      Term(kind: tR, refId: sigmaMarkerRefId))
+    if reprTypeMentionsMarker(secondType, sigmaMarkerRefId): return false
+    compositionalCollectionElemSupported(ctx, rt.sigmaFields[0], ty.dom) and
+      compositionalCollectionElemSupported(ctx, rt.sigmaFields[1], secondType)
   else:
+    # Indexed families and fixed arrays retain their separately checked
+    # admission rules; this recursive closure does not erase those contracts.
     false
-
-proc collectionSigmaScalarRepr(rt: ReprType, ty: Term): bool =
-  ## A List or Option element may be a non-dependent pair with directly
-  ## represented scalar or opaque fields. These collection layers do not yet
-  ## admit composite Sigma fields.
-  if rt.kind != repSigma or rt.sigmaFields.len != 2 or ty.isNil or
-      ty.kind != tSi:
-    return false
-  let secondType = subst(ty.scope.bdy, 0,
-    Term(kind: tR, refId: sigmaMarkerRefId))
-  not reprTypeMentionsMarker(secondType, sigmaMarkerRefId) and
-    rt.sigmaFields.allIt(it.kind in {repInt, repBool, repOpaque})
-
-proc vecSigmaComposedRepr(rt: ReprType, ty: Term): bool =
-  ## A collection element may be a non-dependent Sigma pair whose fields are
-  ## directly represented scalars/opaque values or nested vectors ending in
-  ## those leaves. This is the structural composition used by Vec-of-Sigma
-  ## boundaries; dependent Sigma remains outside this slice.
-  if rt.kind != repSigma or rt.sigmaFields.len != 2 or ty.isNil or
-      ty.kind != tSi:
-    return false
-  let secondType = subst(ty.scope.bdy, 0,
-    Term(kind: tR, refId: sigmaMarkerRefId))
-  not reprTypeMentionsMarker(secondType, sigmaMarkerRefId) and
-    rt.sigmaFields.allIt(it.kind in {repInt, repBool, repOpaque} or
-      nestedVecScalarRepr(it))
 
 proc reprTypeVarsAtEnv(ctx: CodegenCtx, env: seq[NimNode]): seq[NimNode] =
   ## Add slots for locally opened term binders that are visible to the
@@ -1641,52 +1650,23 @@ proc reprTypeVarsAtEnv(ctx: CodegenCtx, env: seq[NimNode]): seq[NimNode] =
 
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
                          typeVars: seq[NimNode] = @[]): ReprType =
-  ## Collection elements may be directly represented scalars, opaque host
-  ## values, nested Vecs ending in those leaves, non-dependent two-field
-  ## Sigma pairs over scalar/opaque fields, or an already-supported Option
-  ## representation inside Vec/List. Vec and List additionally accept
-  ## already-supported non-dependent callable closures as elements, and
-  ## Option accepts one optional callable payload. Nested vector lengths are
-  ## checked at callable boundaries.
+  ## Require a recursively supported descriptor for every collection child.
+  ## This lets existing constructors compose without adding a whitelist case
+  ## for each List/Option/Vec nesting, while preserving separate indexed and
+  ## dependent-Sigma admission rules.
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
   result = ctx.reprTypeOf(t, typeVars = typeVars)
-  let recursiveVecElements = what == "Vec" or
-    what == "eliminator 'vecElim'"
-  let recursiveListElements = what == "List" or
-    what == "eliminator 'listElim'"
-  let optionalElements = what == "Option" or
-    what == "eliminator 'optionElim'"
-  let nestedScalarVec = result.kind == repSeq and result.isVector and
-    not result.elem.isNil and
-    (if recursiveVecElements: nestedVecScalarRepr(result)
-     else: result.elem.kind in {repInt, repBool, repOpaque})
-  let composedSigma = recursiveVecElements and vecSigmaComposedRepr(result, t)
-  let scalarSigma = recursiveListElements and
-    collectionSigmaScalarRepr(result, t)
-  let optionSigma = optionalElements and
-    collectionSigmaScalarRepr(result, t)
-  # Option has its own recursive validation for the payload representation.
-  # Allow it as a Vec/List element once that inner representation was accepted.
-  let collectionOption =
-    (recursiveListElements or recursiveVecElements) and
-    result.kind == repOption
-  let callableElements =
-    (recursiveListElements or recursiveVecElements or optionalElements) and
-    result.kind == repFunc
-  if recursiveVecElements and result.kind == repSigma and t.kind == tSi and
-      not composedSigma and
+  if result.kind == repSigma and t.kind == tSi and
       reprTypeMentionsMarker(subst(t.scope.bdy, 0,
         Term(kind: tR, refId: sigmaMarkerRefId)), sigmaMarkerRefId):
     raise newException(CgUnsupported,
       what & " element Sigma depends on its first field; direct collection " &
-      "codegen requires a non-dependent pair of scalar, opaque, or nested Vec fields")
-  if result.kind notin {repInt, repBool, repOpaque} and not nestedScalarVec and
-      not composedSigma and not scalarSigma and not optionSigma and
-      not collectionOption and not callableElements:
+      "codegen requires a non-dependent pair")
+  if not compositionalCollectionElemSupported(ctx, result, t):
     raise newException(CgUnsupported,
-      what & " element type outside the scalar representation fragment")
+      what & " element type outside the compositional representation fragment")
 
 proc reprTypeMentionsMarker(t: Term, markerRefId: int): bool =
   ## Does the marker reference survive anywhere in `t`? Used to detect a
