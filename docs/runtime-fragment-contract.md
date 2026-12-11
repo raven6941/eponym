@@ -160,7 +160,16 @@ explicitly selected carrier mapping. The diagnostic names the rule and
 the alternative (a runtime-denoted length crosses as `seq` on both
 sides; a `cons`-built Vec selects `seq` at construction).
 `test_vec_callback_signature.nim` and
-`test_array_seq_callback_mismatch.sh` are the evidence.
+`test_array_seq_callback_mismatch.sh` are the evidence. The same
+invocation adapter now also wraps any callback whose signature mentions
+a plain-int scalar domain (Nat nonnegativity, Bool-as-int canonicality —
+the only restricted carriers; Int is unrestricted and Float/String/Char
+and user opaque mappings are identity representations), wherever the
+callable sits, validating arguments and result on each call. Previously
+a noncanonical Bool returned by a host callback was caught only if it
+flowed to the definition's exit; consumed internally it was silently
+accepted, and a checked lambda handed to host code could be called with
+a negative Nat. `test_callback_scalar_validation.nim` is the evidence.
 
 A dependent Sigma `Sig(n: Nat, Vec[T, n])` now crosses typed and direct
 boundaries as `(int, seq[T])` with the Vec length validated against the

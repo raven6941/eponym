@@ -5,6 +5,14 @@
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 
+- Plain-int scalar domains (Nat nonnegativity, Bool-as-int canonicality)
+  now validate through callback signatures at host boundaries, as they
+  already did through Sigma/List/Option/Vec payloads and postulate
+  forwarders. A host callback returning a noncanonical Bool that checked
+  code consumes internally, and a checked lambda called by host code
+  with a negative Nat, are rejected on the call instead of being caught
+  only if the value reached the definition's exit.
+
 - Array/seq Vec crossings at callback positions (a literal/static-length
   array Vec flowing into a seq-based callback, a returned callback with a
   literal/static Vec domain, a callback result flowing into a

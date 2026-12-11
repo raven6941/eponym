@@ -625,6 +625,19 @@ The direct boundary still rejects a host callback returning a noncanonical
 Bool encoding. Dependent callback shapes keep their dedicated adapters and
 are not claimed by this mechanism. See
 [`test_callback_bool_int_adaptation.nim`](../tests/test_callback_bool_int_adaptation.nim).
+More generally, plain-int scalar domains — `Nat` nonnegativity and
+Bool-as-int canonicality, the only carriers with a domain restriction
+(`Int` is unrestricted; `Float`/`String`/`Char` and user opaque mappings
+are identity representations with no canonical form to check) — validate
+through Pi as they do through Sigma/List/Option/Vec payloads and postulate
+forwarders: any callback whose signature mentions such a domain, wherever
+the callable sits (argument, product/list/option element, definition
+result, nested callback), crosses behind an invocation adapter that
+validates its arguments and result on each call. A noncanonical Bool
+consumed internally (by `boolElim`, another callback, or a container
+projection) and a checked lambda called by host code with a negative `Nat`
+are rejected, not only values that flow to the definition's exit. See
+[`test_callback_scalar_validation.nim`](../tests/test_callback_scalar_validation.nim).
 Curried callback telescopes (`Bool -> Bool -> Bool`) and parenthesized
 higher-order arguments (`(Bool -> Bool) -> Bool`) adapt the same way: the
 wrapper reads an unparenthesized arrow chain as Eponym's right-associative

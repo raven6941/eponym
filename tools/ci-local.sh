@@ -343,6 +343,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_list_option_callable_compositio
 run_step nim c -r $NC --hints:off $P "tests/test_ctor_function_value.nim"
 # Callback argument/result adaptation across Bool-as-int boundary (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_callback_bool_int_adaptation.nim"
+# Plain-int scalar domains validate through Pi at host boundaries (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_callback_scalar_validation.nim"
 # Curried/higher-order callback telescopes adapt at the boundary (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_curried_callback_adaptation.nim"
 # Lambda argument to a higher-order callback binder (#805).

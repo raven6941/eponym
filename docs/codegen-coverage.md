@@ -56,6 +56,11 @@ Exported `eponymCompiledRepr_*` procedures validate `Nat` and Bool-as-`int`
 arguments and results, including calls that bypass ordinary typed wrappers.
 `Int` remains unrestricted. Focused embedded coverage is in
 [`test_runtime_direct_scalar_boundary.nim`](../tests/test_runtime_direct_scalar_boundary.nim).
+The same scalar validation recurses through Sigma/List/Option/Vec payloads,
+postulate forwarders, and — via a generated invocation adapter — callback
+signatures wherever the callable sits, so a noncanonical value is rejected
+on the call even when checked code consumes it internally; see
+[`test_callback_scalar_validation.nim`](../tests/test_callback_scalar_validation.nim).
 
 Typed boundary adapters are compositional: identity-mapped element types keep
 the direct `seq[T]` path, and a supported element conversion is lifted through
