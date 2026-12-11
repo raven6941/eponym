@@ -170,7 +170,15 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_generic_dependent_record_untrusted.nim",
      "eponymBlock requireCompiled does not emit runtimeValue wrappers"),
     ("tests/fixtures/embedded_err_dependent_record_runtime.nim",
-     "eponymBlock requireCompiled: no typed runtime wrapper for 'pointId'"),
+     "eponymBlock requireCompiled: no typed runtime wrapper for 'pointId': " &
+     "result type 'Point': record 'Point' field 'values' of type " &
+     "'Vec[Nat, length]' depends on earlier field 'length'"),
+    ("tests/fixtures/embedded_err_typed_wrapper_callback_record.nim",
+     "eponymBlock requireCompiled: no typed runtime wrapper for " &
+     "'callPoint': result type 'Point': record 'Point' field 'values'"),
+    ("tests/fixtures/embedded_err_typed_wrapper_generic_record.nim",
+     "eponymBlock requireCompiled: no typed runtime wrapper for " &
+     "'pointIdN': result type 'Point': record 'Point' field 'values'"),
     ("tests/fixtures/embedded_err_bool_without_prelude.nim",
      "Bool constructor 'true' is not declared; import bool.ep"),
     ("tests/fixtures/embedded_err_generic_runtime_index.nim",

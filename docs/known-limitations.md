@@ -572,7 +572,10 @@ closure: macro expansion fails unless each runtime definition and call is
 compiled to direct Nim representation code and its typed wrapper is direct
 too. Unsupported definitions never fall back to the interpreter or `Value`
 runtime. `requireCompiled()` remains accepted as a redundant compatibility
-marker. The backend supports
+marker. When no typed wrapper can be emitted for a definition, the
+diagnostic names the rejected position and shape (parameter or result,
+the offending type, and why it has no runtime representation) rather
+than reporting a bare wrapper failure. The backend supports
 `int`, `seq[element]` (`Vec`/`List`), and `Option[element]` representations
 for scalar int and opaque host elements, plus —
 since #401 — opaque identity representations and dependent `Sig` tuples:
