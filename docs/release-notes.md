@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Computed Vec length indices in callback signatures now validate at
+  both boundaries: `mul(n, m)`/`add(n, m)` arithmetic and `fst`/`snd`
+  projections over denoted binders, and a `boolElim` conditional over a
+  denoted Bool binder. Previously a signature-only `mul` index failed
+  closed at the direct boundary (the callee was registered only from
+  the body closure) while the typed wrapper admitted it, and the
+  conditional was admitted direct but not typed. An index mentioning a
+  binder quantity inference erased remains fail-closed; the diagnostic
+  now names the fix (compute with the binder in the body, or use a
+  literal/static length).
+
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 

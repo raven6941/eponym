@@ -412,7 +412,10 @@ definition's boundary shape and use of its length:
   checks nonnegative `n`, input length, and output length in the generated
   Phase 2 procedure. More generally, a callback whose signature mentions a
   `Vec` in a domain or result position (literal length, a preceding runtime
-  length binder, or an earlier callback domain) crosses `seq`-based behind
+  length binder, an earlier callback domain, or a computed index —
+  `suc`/`add`/`mul` arithmetic and `fst`/`snd` projections over denoted
+  binders, or a `boolElim` conditional over a denoted Bool binder) crosses
+  `seq`-based behind
   a generated invocation adapter that validates every Vec argument and
   result length, and scalar element domains such as Bool-as-int, on each
   call; this composes through containers of callbacks and Bool element
@@ -420,8 +423,11 @@ definition's boundary shape and use of its length:
   Nim callback's semantics and purity remain trusted. A first-order
   literal/static-length Vec value (an `array`) still cannot flow into a
   `seq`-based callback position without a coercion, and a callback length
-  index with no runtime or static denotation in the direct signature
-  remains fail-closed, as does a returned callback whose literal/static
+  index mentioning a binder quantity inference erased (used only in
+  types, so no host value denotes it) remains fail-closed with a
+  diagnostic naming the fix — compute with the binder in the body, or
+  use a literal or static length — as does a returned callback whose
+  literal/static
   Vec domain would need the array formal. Adapting these crossings in the
   invocation adapter would copy the Vec (an O(n) conversion), which the
   boundary rules forbid — the Bool-as-int adapter is not a precedent,

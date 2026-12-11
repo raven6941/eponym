@@ -223,6 +223,10 @@ for (path, expected) in [
      "only appears in Vec length positions, so it compiled as a static parameter"),
     ("tests/fixtures/embedded_err_require_compiled_option_vec_erased_index.nim",
      "Vec length index mentions an erased binder"),
+    # Pure-length binder: static array first-order Vec cannot flow into
+    # the seq-based callback; diagnostic names runtime denotation.
+    ("tests/fixtures/embedded_err_require_compiled_callback_erased_index.nim",
+     "denoting the length at runtime"),
     ("tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
      "dependent Sigma admission covers Vec length indices computed by " &
      "Nat arithmetic (suc/add/mul) over a runtime Nat first component, " &
