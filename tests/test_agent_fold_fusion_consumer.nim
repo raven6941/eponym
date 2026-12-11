@@ -609,7 +609,13 @@ for (label, doc) in [
       "# mapThenLength\nimport eponym_mac\n\neponymBlock:\n" &
       "  import \"examples/refinement-fold-fusion.ep\"\n" &
       "  proc unrelated (n: Nat) : Nat = suc n\n" &
-      "echo \"mapThenLength\"\n")]:
+      "echo \"mapThenLength\"\n"),
+    # A `##[` documentation block comment is still a comment: blanking
+    # only its first line would leave the mention below scanned as code.
+    ("doc-comment-entry",
+      "##[\nmapThenLength\n]##\nimport eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n")]:
   var mismatched = parseJson($bundle)
   mismatched["document"]["source"] = %doc
   mismatched["producerReceipt"]["sourceDigests"][0]["sha256"] =
