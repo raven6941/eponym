@@ -308,6 +308,20 @@ type
       ## `array` it builds in first-order positions. This is
       ## representation selection at the construction site, not an
       ## array/sequence coercion of an existing value.
+    expectedRepr: ReprType
+    hasExpectedRepr: bool
+      ## Issue #805: the representation descriptor of the position
+      ## currently being compiled, when the enclosing construction
+      ## knows it (a Sigma component from the pair's codomain scope, a
+      ## container element, a callback/formal domain, a closure
+      ## codomain). A dependent Sigma `Sig(k: Nat, Vec[T, k])` denotes
+      ## the host tuple `(int, seq[T])` even when the first component
+      ## is a literal, so a literal-length `cons` chain in the second
+      ## component must build a `seq`, not the `array` its literal
+      ## length would select in a first-order position. Constructors
+      ## (`cons`/`nil`/`some`/pair) consume and refine this descriptor
+      ## for their children; it never licenses coercing an existing
+      ## value between array and seq representations.
 
 proc registerBinderReprType(ctx: var CodegenCtx, node: NimNode,
                             rt: ReprType) =
@@ -336,6 +350,82 @@ proc rejectArraySeqVecMismatch(ctx: CodegenCtx, arg: Term,
     raise newException(CgUnsupported,
       "Vec value crosses between array and seq-based callback " &
       "representations without a coercion")
+
+proc existingValueRepr(ctx: CodegenCtx, t: Term,
+                       env: seq[NimNode]): tuple[found: bool, rt: ReprType] =
+  ## The representation of a term that denotes an already-existing host
+  ## value (a binder, a Sigma projection of one, a call of a compiled
+  ## definition or of a callback binder), as opposed to a constructor
+  ## application whose representation is still selectable at the
+  ## construction site. `found = false` when the shape is not one of
+  ## these or its representation was never registered.
+  if t.isNil: return (false, ReprType(kind: repInt))
+  case t.kind
+  of tV:
+    if t.idx < 0 or t.idx >= env.len:
+      return (false, ReprType(kind: repInt))
+    ctx.binderReprType(env[t.idx])
+  of tFst, tSnd:
+    let (found, sub) = ctx.existingValueRepr(t.sub, env)
+    if not found or sub.kind != repSigma or sub.sigmaFields.len != 2:
+      return (false, ReprType(kind: repInt))
+    (true, sub.sigmaFields[if t.kind == tFst: 0 else: 1])
+  of tR:
+    if t.refId in ctx.reprProcs and ctx.reprProcs[t.refId].arity == 0 and
+        ctx.reprProcs[t.refId].sig.len > 0:
+      (true, ctx.reprProcs[t.refId].sig[^1])
+    else:
+      (false, ReprType(kind: repInt))
+  of tApp:
+    var head = t
+    var argc = 0
+    while not head.isNil and head.kind == tApp:
+      inc argc
+      head = head.fn
+    if head.isNil: return (false, ReprType(kind: repInt))
+    if head.kind == tR and head.refId in ctx.reprProcs and
+        ctx.reprProcs[head.refId].sig.len > 0:
+      return (true, ctx.reprProcs[head.refId].sig[^1])
+    # A callback binder (possibly projected out of a Sigma) applied to
+    # its full flattened arity returns its codomain representation.
+    let (found, headRt) = ctx.existingValueRepr(head, env)
+    if not found or headRt.kind != repFunc:
+      return (false, ReprType(kind: repInt))
+    var cur = headRt
+    var doms = 0
+    while cur.kind == repFunc:
+      inc doms
+      cur = cur.funcCod[]
+    if argc == doms:
+      (true, cur)
+    else:
+      (false, ReprType(kind: repInt))
+  else:
+    (false, ReprType(kind: repInt))
+
+proc rejectExistingArraySeqMismatch(ctx: CodegenCtx, t: Term,
+                                    env: seq[NimNode], expected: ReprType,
+                                    position: string) =
+  ## An existing array/seq Vec value placed where the descriptor
+  ## expects the other representation would need a coercion, which
+  ## the boundary rules forbid; fail closed with a named reason
+  ## instead of emitting ill-typed Nim. Constructor applications are
+  ## not existing values: they select the expected representation at
+  ## the construction site and never reach this check as a mismatch.
+  let (found, rt) = ctx.existingValueRepr(t, env)
+  if not found: return
+  # Only a literal-length array descriptor is certainly an array host
+  # shape: a static-length (`arrayLen < 0`) descriptor also covers
+  # definitions whose length binder turned out to be a runtime
+  # parameter with the seq representation, so seq values flowing into
+  # those positions are the existing coherent paths, not mismatches.
+  if (rt.kind == repArray and rt.arrayLen >= 0 and
+        expected.kind == repSeq and expected.isVector) or
+      (rt.kind == repSeq and rt.isVector and expected.kind == repArray and
+        expected.arrayLen >= 0):
+    raise newException(CgUnsupported,
+      "existing Vec value crosses between array and seq " &
+      "representations in " & position & " without a coercion")
 
 proc cgName*(defName: string): string =
   ## The emitted proc name for a compiled definition.
@@ -3503,7 +3593,15 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
     bodyCode = call
   else:
     formal.insert(nimReprType(remaining), 0)
+    let savedExpected = ctx.expectedRepr
+    let savedHasExpected = ctx.hasExpectedRepr
+    ctx.rejectExistingArraySeqMismatch(cur, innerEnv, remaining,
+      "a closure result")
+    ctx.expectedRepr = remaining
+    ctx.hasExpectedRepr = true
     bodyCode = cgRepr(ctx, cur, innerEnv)
+    ctx.expectedRepr = savedExpected
+    ctx.hasExpectedRepr = savedHasExpected
   result = newProc(params = formal,
     pragmas = if capturesOuter or forceClosure:
                 newTree(nnkPragma, ident"closure")
@@ -3554,7 +3652,13 @@ proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
     fullArgs.add(shiftN(arg, k))
   for j in 0 ..< k:
     fullArgs.add(vv(k - 1 - j))
+  let savedExpected = ctx.expectedRepr
+  let savedHasExpected = ctx.hasExpectedRepr
+  ctx.expectedRepr = cod
+  ctx.hasExpectedRepr = true
   let bodyCode = cgReprCtor(ctx, r, fullArgs, env2)
+  ctx.expectedRepr = savedExpected
+  ctx.hasExpectedRepr = savedHasExpected
   var formal: seq[NimNode] = @[nimReprType(cod)]
   for j in 0 ..< k:
     formal.add(newIdentDefs(paramSyms[j], nimReprType(doms[j]),
@@ -3637,6 +3741,13 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
   var appArgs: seq[Term] = @[]
   for i in countdown(argTerms.high, 0):
     appArgs.add(argTerms[i])
+  # The enclosing expected descriptor describes this application's
+  # result, not its arguments: constructor heads consume it, a
+  # beta-reduced body inherits it, and every other head's arguments
+  # compile under their own formal descriptors (or none).
+  let savedExpected = ctx.expectedRepr
+  let savedHasExpected = ctx.hasExpectedRepr
+  ctx.hasExpectedRepr = false
   if head.kind == tPrim:
     # A repr-tier body only ever applies primops to ints (the signature
     # check admits only int-typed binders), so direct arithmetic is sound.
@@ -3676,6 +3787,8 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         return acc
       return cgReprElim(ctx, rh, appArgs, env)
     if rh.kind == cgkCtor:
+      ctx.expectedRepr = savedExpected
+      ctx.hasExpectedRepr = savedHasExpected
       return cgReprCtor(ctx, rh, appArgs, env)
     if rh.kind == cgkPostulate and head.refId in ctx.postulateReprAdapters:
       # Issue #409 slice 3: a fully-applied call to a
@@ -3761,6 +3874,17 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
               calleeSig[sigPos].kind == repFunc:
             args.add(cgReprFuncValue(ctx, appArgs[argIdx], env,
               calleeSig[sigPos]))
+          elif sigPos < calleeSig.len - 1:
+            # The argument compiles under the callee formal's
+            # descriptor, so a constructor chain selects the formal's
+            # array/seq shape; an existing value of the other shape
+            # fails closed by name.
+            ctx.rejectExistingArraySeqMismatch(appArgs[argIdx], env,
+              calleeSig[sigPos], "a compiled definition argument")
+            ctx.expectedRepr = calleeSig[sigPos]
+            ctx.hasExpectedRepr = true
+            args.add(cgReprArg(ctx, appArgs[argIdx], env))
+            ctx.hasExpectedRepr = false
           else:
             args.add(cgReprArg(ctx, appArgs[argIdx], env))
           inc sigPos
@@ -3843,8 +3967,11 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         else:
           let savedExpectSeqVec = ctx.expectSeqVec
           ctx.expectSeqVec = doms[i].kind == repSeq and doms[i].isVector
+          ctx.expectedRepr = doms[i]
+          ctx.hasExpectedRepr = true
           let argCode = cgReprArg(ctx, appArgs[i], env)
           ctx.expectSeqVec = savedExpectSeqVec
+          ctx.hasExpectedRepr = false
           call.add(argCode)
       if appArgs.len == doms.len:
         return call
@@ -3905,7 +4032,13 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
     # over-applied. (A tR head is a defn reference and stays callable.)
     # Unreachable in well-typed bodies; falls back to the Phase 1 backend.
     raise newException(CgUnsupported, "over-applied lambda in repr body")
+  if argIdx == appArgs.len:
+    # Fully beta-reduced: the body is in the enclosing expected
+    # position.
+    ctx.expectedRepr = savedExpected
+    ctx.hasExpectedRepr = savedHasExpected
   let h = cgRepr(ctx, head, curEnv)
+  ctx.hasExpectedRepr = false
   var final: NimNode
   if argIdx < appArgs.len:
     var call = newCall(h)
@@ -6253,10 +6386,23 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       if appArgs.len != 1:
         raise newException(CgUnsupported,
           "nil applied to " & $appArgs.len & " args, needs 1")
-      newTree(nnkCall,
-        newTree(nnkBracketExpr, ident"newSeq",
-          nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName,
-            ctx.reprTypeVarsAtEnv(env)))))
+      if ctx.hasExpectedRepr and ctx.expectedRepr.kind == repArray and
+          ctx.expectedRepr.arrayLen == 0:
+        # A non-dependent literal-length Sigma component (or another
+        # array-descriptor position) expects `array[0, T]`, not a seq:
+        # select the array shape at the construction site.
+        let nilSym = genSym(nskLet, "cgVecNilArray")
+        var stmts = newStmtList()
+        stmts.add(newTree(nnkLetSection,
+          newIdentDefs(nilSym, nimReprType(ctx.expectedRepr),
+            newNimNode(nnkBracket))))
+        stmts.add(nilSym)
+        newTree(nnkBlockExpr, newEmptyNode(), stmts)
+      else:
+        newTree(nnkCall,
+          newTree(nnkBracketExpr, ident"newSeq",
+            nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName,
+              ctx.reprTypeVarsAtEnv(env)))))
     of "cons":
       let (xArg, xsArg) =
         if m.isRuntimeVector:
@@ -6274,7 +6420,23 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       var prefix = newStmtList()
       var xCode: NimNode
       let savedExpectSeqVec = ctx.expectSeqVec
+      let savedExpected = ctx.expectedRepr
+      let savedHasExpected = ctx.hasExpectedRepr
       ctx.expectSeqVec = false
+      # The element compiles under the descriptor's element type when
+      # the enclosing position supplied one (e.g. a Vec of dependent
+      # Sigma pairs, or of seq-based Vecs). Without one, no descriptor
+      # is invented: the constructor argument's element type alone
+      # does not decide array vs seq (a nested literal-length Vec
+      # element of an array Vec stays an array).
+      if savedHasExpected and savedExpected.kind in {repSeq, repArray} and
+          not savedExpected.elem.isNil:
+        ctx.rejectExistingArraySeqMismatch(xArg, env, savedExpected.elem[],
+          "a collection element")
+        ctx.expectedRepr = savedExpected.elem[]
+        ctx.hasExpectedRepr = true
+      else:
+        ctx.hasExpectedRepr = false
       if elementRt.kind == repFunc:
         let closureSym = genSym(nskLet, "cgListClosure")
         prefix.add(newTree(nnkLetSection,
@@ -6285,9 +6447,25 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       else:
         xCode = cgRepr(ctx, xArg, env)
       ctx.expectSeqVec = savedExpectSeqVec
+      # The tail's descriptor is the enclosing one shortened by the
+      # head element (array[2] cons expects an array[1] tail, whose
+      # own tail is array[0]); a seq descriptor is unchanged.
+      var tailExpected = savedExpected
+      if savedHasExpected and tailExpected.kind == repArray and
+          tailExpected.arrayLen > 0:
+        tailExpected.arrayLen -= 1
+      ctx.expectedRepr = tailExpected
+      ctx.hasExpectedRepr = savedHasExpected
+      if savedHasExpected:
+        ctx.rejectExistingArraySeqMismatch(xsArg, env, tailExpected,
+          "a Vec cons tail")
       let xsCode = cgRepr(ctx, xsArg, env)
+      ctx.expectedRepr = savedExpected
+      ctx.hasExpectedRepr = savedHasExpected
       if m.isRuntimeVector and appArgs[1].kind == tNatLit and
-          not ctx.expectSeqVec:
+          not ctx.expectSeqVec and
+          not (savedHasExpected and savedExpected.kind == repSeq and
+               savedExpected.isVector):
         # A literal index fixes the result length. Bind the tail first so it
         # is evaluated even for k=0, then construct an array from elements;
         # Nim has no array overload for `&`. Indexing works for either seq or
@@ -6323,26 +6501,48 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       if appArgs.len != 1:
         raise newException(CgUnsupported,
           "none applied to " & $appArgs.len & " args, needs 1")
-      newCall(ident"none",
-        nimReprType(ctx.collectionElemRepr(appArgs[0], m.eponymName,
-          ctx.reprTypeVarsAtEnv(env))))
+      # The descriptor's element type decides the host Option shape
+      # when the enclosing position supplied one (Option[array] vs
+      # Option[seq] for a literal-length Vec element).
+      let noneElemRt =
+        if ctx.hasExpectedRepr and ctx.expectedRepr.kind == repOption and
+            not ctx.expectedRepr.elem.isNil:
+          ctx.expectedRepr.elem[]
+        else:
+          ctx.collectionElemRepr(appArgs[0], m.eponymName,
+            ctx.reprTypeVarsAtEnv(env))
+      newCall(ident"none", nimReprType(noneElemRt))
     of "some":
       if appArgs.len != 2:
         raise newException(CgUnsupported,
           "some applied to " & $appArgs.len & " args, needs 2")
       let elementRt = ctx.collectionElemRepr(appArgs[0], m.eponymName,
         ctx.reprTypeVarsAtEnv(env))
-      if elementRt.kind == repFunc:
-        let closureSym = genSym(nskLet, "cgOptionClosure")
-        var stmts = newStmtList()
-        stmts.add(newTree(nnkLetSection,
-          newIdentDefs(closureSym, nimReprType(elementRt),
-            cgReprFuncValue(ctx, appArgs[1], env, elementRt,
-              forceClosure = true))))
-        stmts.add(newCall(ident"some", closureSym))
-        newTree(nnkBlockExpr, newEmptyNode(), stmts)
+      let savedExpected = ctx.expectedRepr
+      let savedHasExpected = ctx.hasExpectedRepr
+      if savedHasExpected and savedExpected.kind == repOption and
+          not savedExpected.elem.isNil:
+        ctx.rejectExistingArraySeqMismatch(appArgs[1], env,
+          savedExpected.elem[], "an Option element")
+        ctx.expectedRepr = savedExpected.elem[]
+        ctx.hasExpectedRepr = true
       else:
-        newCall(ident"some", cgRepr(ctx, appArgs[1], env))
+        ctx.hasExpectedRepr = false
+      let someCode =
+        if elementRt.kind == repFunc:
+          let closureSym = genSym(nskLet, "cgOptionClosure")
+          var stmts = newStmtList()
+          stmts.add(newTree(nnkLetSection,
+            newIdentDefs(closureSym, nimReprType(elementRt),
+              cgReprFuncValue(ctx, appArgs[1], env, elementRt,
+                forceClosure = true))))
+          stmts.add(newCall(ident"some", closureSym))
+          newTree(nnkBlockExpr, newEmptyNode(), stmts)
+        else:
+          newCall(ident"some", cgRepr(ctx, appArgs[1], env))
+      ctx.expectedRepr = savedExpected
+      ctx.hasExpectedRepr = savedHasExpected
+      someCode
     else:
       raise newException(CgUnsupported, "constructor '" & r.name &
         "' of '" & m.eponymName & "' outside the representation fragment")
@@ -6483,6 +6683,11 @@ proc tryChainLift(ctx: var CodegenCtx, t: Term,
     raise newException(ChainNotLiftable, "no liftable binding")
   let cv = genSym(nskVar, "cgChainVar")
   var stmts = newStmtList()
+  # Chain bindings are not in the enclosing expected position; the
+  # remainder is.
+  let savedExpected = ctx.expectedRepr
+  let savedHasExpected = ctx.hasExpectedRepr
+  ctx.hasExpectedRepr = false
   stmts.add(newVarStmt(cv, cgRepr(ctx, vals[0], env)))
   # In `cmSeq` the step moves the dead buffer; in `cmInt` the previous
   # accumulator is a plain value copy.
@@ -6497,7 +6702,11 @@ proc tryChainLift(ctx: var CodegenCtx, t: Term,
   # to cv is unobservable), and outer indices stay aligned.
   var restEnv = newSeq[NimNode](k)
   for i in 0 ..< k: restEnv[i] = cv
+  ctx.expectedRepr = savedExpected
+  ctx.hasExpectedRepr = savedHasExpected
   stmts.add(cgRepr(ctx, rests[k-1], restEnv & env))
+  ctx.expectedRepr = savedExpected
+  ctx.hasExpectedRepr = savedHasExpected
   var blk = newNimNode(nnkBlockStmt)
   blk.add(newEmptyNode())
   blk.add(stmts)
@@ -6552,8 +6761,55 @@ proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
     # Issue #493: Sigma values over representation-supported components are
     # host tuples. `fst`/`snd` already project those tuples; compile the
     # matching pair constructor so Eponym Vec folds can accumulate tuples.
-    let first = cgRepr(ctx, t.pFst, env)
-    let second = cgRepr(ctx, t.pSnd, env)
+    # Issue #805: each component compiles under its Sigma descriptor.
+    # The enclosing descriptor wins when present; otherwise the second
+    # component's descriptor comes from the pair's own codomain scope,
+    # opened with the Sigma marker exactly as `reprTypeOf` opens a
+    # `Sig` type — so `Sig(k: Nat, Vec[T, k])` expects a `seq` second
+    # component even when the first component is a literal and the
+    # second is a literal-length `cons` chain, while a non-dependent
+    # literal-length component keeps its `array` descriptor.
+    let savedExpected = ctx.expectedRepr
+    let savedHasExpected = ctx.hasExpectedRepr
+    var first: NimNode
+    if savedHasExpected and savedExpected.kind == repSigma and
+        savedExpected.sigmaFields.len == 2:
+      ctx.rejectExistingArraySeqMismatch(t.pFst, env,
+        savedExpected.sigmaFields[0], "a Sigma first component")
+      ctx.expectedRepr = savedExpected.sigmaFields[0]
+      ctx.hasExpectedRepr = true
+      first = cgRepr(ctx, t.pFst, env)
+    else:
+      ctx.hasExpectedRepr = false
+      first = cgRepr(ctx, t.pFst, env)
+    var secondExpected: ReprType
+    var haveSecondExpected = false
+    if savedHasExpected and savedExpected.kind == repSigma and
+        savedExpected.sigmaFields.len == 2:
+      secondExpected = savedExpected.sigmaFields[1]
+      haveSecondExpected = true
+    elif not t.pScope.bdy.isNil:
+      try:
+        let opened = subst(t.pScope.bdy, 0,
+          Term(kind: tR, refId: sigmaMarkerRefId))
+        secondExpected = ctx.reprTypeOf(opened, allowArray = true,
+          typeVars = newSeq[NimNode](1) & ctx.reprTypeVarsAtEnv(env),
+          markerDepth = 1)
+        haveSecondExpected = true
+      except CgUnsupported:
+        haveSecondExpected = false
+    var second: NimNode
+    if haveSecondExpected:
+      ctx.rejectExistingArraySeqMismatch(t.pSnd, env, secondExpected,
+        "a Sigma second component")
+      ctx.expectedRepr = secondExpected
+      ctx.hasExpectedRepr = true
+      second = cgRepr(ctx, t.pSnd, env)
+    else:
+      ctx.hasExpectedRepr = false
+      second = cgRepr(ctx, t.pSnd, env)
+    ctx.expectedRepr = savedExpected
+    ctx.hasExpectedRepr = savedHasExpected
     newTree(nnkTupleConstr, first, second)
   of tLet:
     # Issue #413: a straight-line chain of linear lets over seq or int
@@ -6574,12 +6830,21 @@ proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         ctx.registerBinderReprType(vsym, letRt)
       except CgUnsupported:
         discard
+    # The bound value is not in the enclosing expected position; the
+    # body is.
+    let savedExpected = ctx.expectedRepr
+    let savedHasExpected = ctx.hasExpectedRepr
+    ctx.hasExpectedRepr = false
     let vcode =
       if haveLetRt and letRt.kind == repFunc:
         cgReprFuncValue(ctx, t.letVal, env, letRt)
       else:
         cgRepr(ctx, t.letVal, env)
+    ctx.expectedRepr = savedExpected
+    ctx.hasExpectedRepr = savedHasExpected
     let bcode = cgRepr(ctx, t.letScope.bdy, @[vsym] & env)
+    ctx.expectedRepr = savedExpected
+    ctx.hasExpectedRepr = savedHasExpected
     var blk = newNimNode(nnkBlockStmt)
     blk.add(newEmptyNode())
     var stmts = newStmtList()
@@ -7370,9 +7635,19 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     appendRuntimeScalarChecks(ctx, check.eponymType, check.psym, prologue)
   let savedTypeVars = ctx.reprTypeVars
   ctx.reprTypeVars = if etaExpanded: bodyReprTypeVars else: reprTypeVars
+  # The body is in the result descriptor's position: a constructor
+  # chain selects the result's array/seq shape (a dependent Sigma
+  # result's seq second component, a literal-length array result),
+  # and an existing value of the other shape fails closed by name.
+  let savedExpected = ctx.expectedRepr
+  let savedHasExpected = ctx.hasExpectedRepr
   var bodyCode: NimNode
   try:
     try:
+      ctx.rejectExistingArraySeqMismatch(body, env, sig[^1],
+        "a definition result")
+      ctx.expectedRepr = sig[^1]
+      ctx.hasExpectedRepr = true
       let recordProjection = cgReprRecordProjection(d.name, env, sig)
       if not recordProjection.isNil:
         bodyCode = recordProjection
@@ -7389,6 +7664,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       return nil
   finally:
     ctx.reprTypeVars = savedTypeVars
+    ctx.expectedRepr = savedExpected
+    ctx.hasExpectedRepr = savedHasExpected
   if etaExpanded:
     var appliedBody = newCall(bodyCode)
     for etaParam in etaParams:

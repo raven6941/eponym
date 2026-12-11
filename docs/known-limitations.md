@@ -379,7 +379,13 @@ definition's boundary shape and use of its length:
   Vec length against the first component's value at typed and direct entries.
   This composes through `Vec`/`Option` elements, nested dependent Sigma
   (`Sig(n, Sig(m, Vec[T, add(n, m)]))`), callbacks stored in or taking the
-  pair, and Bool-as-int element adaptation. Dependent Sigma over a non-`Nat`
+  pair, and Bool-as-int element adaptation. Construction follows the Sigma
+  descriptor: with a literal first component, a literal-length `cons` chain
+  in the second component builds the descriptor's `seq` (composing through
+  `Option` and nested Sigma), while a non-dependent literal-length component
+  keeps its `array`; an existing array/seq Vec value placed where the
+  descriptor expects the other shape remains fail-closed by name, with no
+  coercion inserted. Dependent Sigma over a non-`Nat`
   first component, or with the bound value in an indexed-family index or
   another live position, remains fail-closed. See
   `test_dependent_sigma_boundary.nim`, `test_option_sigma_composition.nim`,
@@ -422,9 +428,9 @@ type; the host procedure is called directly. There are no O(n)
 sequence/array conversions at any boundary.
 
 `vecElim` remains variable-length code: its literal-Vec results stay `seq`
-and cannot cross as arrays. A standalone `nil` at a literal Vec type is not
-supported (the polymorphic `nil` has no length information); direct `cons`
-with index zero is supported because it never indexes its tail. Nested
+and cannot cross as arrays. A standalone `vecnil` in a position whose
+descriptor is `array[0, T]` (a literal-length result or Sigma component)
+builds that array; elsewhere it builds a `seq`. Nested
 function types/callbacks remain seq-based. Collection elements beyond finite
 nested `Vec` types over supported scalar or opaque leaves and the two-field
 Sigma slices described above remain outside this representation
