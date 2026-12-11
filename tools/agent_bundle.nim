@@ -434,10 +434,17 @@ proc checkBundlePins*(bundle: Bundle) =
   # itself (or a trusted runtime directive, which asserts a host mapping
   # without the usual validation) was never checked against that policy:
   # with a refreshed receipt digest it would ride on the proof's
-  # acceptance. Like the import scan this is textual and fails closed —
-  # the spelling in a comment or string is rejected too.
-  for assumption in ["postulate", "runtimePairTrusted",
-      "runtimeRecordTrusted"]:
+  # acceptance. The `bindPostulate*` family is the same hole one step
+  # removed: block-level axioms binding a Nim procedure to a postulate
+  # (raw-value and mutable variants included), so an unauthorized adapter
+  # must be rejected even when the postulate it binds is policy-allowed.
+  # Like the import scan this is textual and fails closed — the spelling
+  # in a comment or string is rejected too. Longer names first so the
+  # error names the exact directive (`bindPostulate` is a prefix of the
+  # rest of its family).
+  for assumption in ["bindPostulatePairTrusted", "bindPostulateMutable",
+      "bindPostulateValue", "bindPostulatePair", "bindPostulate",
+      "postulate", "runtimePairTrusted", "runtimeRecordTrusted"]:
     var at = bundle.document.source.find(assumption)
     while at >= 0:
       let beforeOk = at == 0 or

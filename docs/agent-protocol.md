@@ -275,10 +275,13 @@ a second comma-separated import, or an escaped spelling such as
 `import "lib/extra\x2eep"` (the macro reads the decoded string) elaborates
 identically through the embedded block macro, so it is rejected
 identically. The document also may not introduce its own unchecked
-assumptions: a `postulate` declared in the document itself, or a trusted
-runtime directive (`runtimePairTrusted`/`runtimeRecordTrusted`), is
-rejected even with a refreshed receipt digest, because the policy's
-allowed assumptions govern only the pinned `.ep` closure. The exporter
+assumptions: a `postulate` declared in the document itself, a trusted
+runtime directive (`runtimePairTrusted`/`runtimeRecordTrusted`), or a
+`bindPostulate*` host adapter (`bindPostulate`, `bindPostulateValue`,
+`bindPostulateMutable`, `bindPostulatePair`,
+`bindPostulatePairTrusted`) is rejected even with a refreshed receipt
+digest, because the policy's allowed assumptions govern only the pinned
+`.ep` closure and never authorize a document-side adapter. The exporter
 applies the same checks producer-side. Caller
 authorization comes from outside the bundle: the bundled policy counts only
 if its SHA-256 equals the caller-pinned digest, and that policy in turn pins
