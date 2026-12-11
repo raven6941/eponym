@@ -555,7 +555,10 @@ flowing into a callback position remains fail-closed rather than coerced
 (an adapter copy would be an O(n) conversion, forbidden at every
 boundary; the diagnostic names the rule and the runtime-length
 alternative). `tests/test_vec_callback_signature.nim` and
-`tests/test_array_seq_callback_mismatch.sh` are the evidence.
+`tests/test_array_seq_callback_mismatch.sh` are the evidence. Whether a
+position needs that invocation adapter is one shared predicate over
+the representation plan's recorded validation capability, consulted
+by the direct entry and recorded by the typed adapter plan.
 These checks enforce only the runtime shape;
 Nim callback semantics and purity remain trusted. Definitions explicitly
 requested with `runtimeValue(name)` keep their typed wrapper on the existing

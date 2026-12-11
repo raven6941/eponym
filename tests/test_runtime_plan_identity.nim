@@ -24,6 +24,8 @@ proc idBool (x: Bool): Bool = x
 proc idBoolList (xs: List[Bool]): List[Bool] = xs
 proc idSig (p: Sig(n: Nat, List[Bool])): Sig(n: Nat, List[Bool]) = p
 proc applyCb (f: Nat -> Bool): Bool = f(0)
+proc applyIntCb (f: Int -> Int): Int = f(0)
+proc applyCbList (fs: List[Nat -> Bool]): List[Nat -> Bool] = fs
 proc idColour (c: Colour): Colour = c
 proc idBox (b: Box): Box = b
 """
@@ -137,6 +139,18 @@ proc idBox (b: Box): Box = b
     cbSig[0].conversion == rconvAdapting and
     rcapInvoke in cbSig[0].capabilities and
     rcapValidate in cbSig[0].capabilities
+  # Shared invocation-adapter predicate (#805 adapter unification):
+  # derived from plan fields, consulted by both boundaries.
+  doAssert reprPlanNeedsInvocationAdapter(cbSig[0])
+  let intCbSig = ctx.reprSigOfType(defType("applyIntCb"))
+  doAssert intCbSig[0].conversion == rconvIdentity and
+    rcapValidate notin intCbSig[0].capabilities and
+    not reprPlanNeedsInvocationAdapter(intCbSig[0])
+  let cbListSig = ctx.reprSigOfType(defType("applyCbList"))
+  doAssert reprPlanNeedsInvocationAdapter(cbListSig[0])
+  # Data positions validate without an invocation adapter.
+  doAssert not reprPlanNeedsInvocationAdapter(natSig[0])
+  doAssert not reprPlanNeedsInvocationAdapter(boolListSig[0])
   # Opaque host mapping of a checked data type: transport only.
   let colourSig = ctx.reprSigOfType(defType("idColour"))
   doAssert colourSig[0].trustClass == rtcOpaqueHost and
