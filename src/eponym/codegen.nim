@@ -7459,21 +7459,106 @@ proc reprTypeNeedsCallbackAdapt(ctx: CodegenCtx, rt: ReprType,
       reprTypeNeedsCallbackAdapt(ctx, rt.sigmaFields[1], secondType)
   else: false
 
-proc cgVecIndexExpr(ctx: var CodegenCtx, indexTerm: Term,
-                    env: seq[NimNode]): NimNode =
-  ## Evaluate a Vec length index against the boundary-check
-  ## environment (#805). The arithmetic index language — literals,
-  ## denoted binders, `suc`/`add`/`mul`, and `fst`/`snd` projections
-  ## of denoted Sigma values — lowers to checked host arithmetic
-  ## directly, the same language the typed wrapper's
-  ## `runtimeNatIndexExpr` and the dependent-Sigma gate admit. It must
-  ## not depend on whether the definition body happens to call `add`
-  ## or `mul`: those callees are registered for compilation from the
-  ## body closure, so a signature-only `mul(n, m)` index previously
-  ## failed closed while the identical typed boundary admitted it.
-  ## Any other index shape (a conditional, a defined function) falls
-  ## back to compiling the term itself, which succeeds exactly when
-  ## its callees are compiled definitions over denoted binders.
+type
+  NatIndexPlanKind* = enum
+    nipLiteral  # a literal length
+    nipLeaf     # a denoted binder / record field, already resolved to
+                # its host expression by the classifying analysis
+    nipSucc, nipAdd, nipMul  # checked host arithmetic
+    nipProject  # `fst`/`snd` of a denoted Sigma value
+    nipIf       # conditional over a denoted Bool (typed surface only;
+                # the direct analysis compiles the eliminator term)
+    nipCall     # a defined helper's compiled representation proc
+                # (typed surface only, same reason)
+    nipHost     # a host expression the direct analysis compiled from
+                # the checked index term itself (conditional, defined
+                # function, or any other compilable shape)
+
+  NatIndexPlan* = ref object
+    ## The one Vec length-index language both boundary analyses admit
+    ## (#805 consolidation). The direct analysis classifies the checked
+    ## index `Term`; the typed analysis classifies the surface AST;
+    ## both produce this plan and `lowerNatIndexPlan` is the only
+    ## lowering to checked host arithmetic. Before this, each analysis
+    ## carried its own index language and they drifted: a signature-only
+    ## `mul(n, m)` index was admitted typed and rejected direct (#858),
+    ## a `boolElim` conditional the reverse, and a parenthesized index
+    ## `Vec[Nat, (n)]` elaborated and direct-compiled while the typed
+    ## wrapper rejected it as undenoted. A shape added to the language
+    ## now lands in one classifier per input syntax plus this lowering,
+    ## and a disagreement between the boundaries is a classifier bug,
+    ## not a second language.
+    case kind*: NatIndexPlanKind
+    of nipLiteral:
+      literal*: int
+    of nipLeaf, nipHost:
+      hostExpr*: NimNode
+    of nipSucc:
+      operand*: NatIndexPlan
+    of nipAdd, nipMul:
+      left*, right*: NatIndexPlan
+    of nipProject:
+      base*: NatIndexPlan
+      component*: int
+    of nipIf:
+      condition*: NimNode
+      thenPlan*, elsePlan*: NatIndexPlan
+    of nipCall:
+      callee*: string
+      args*: seq[NatIndexPlan]
+
+proc litNatIndexPlan*(value: int): NatIndexPlan =
+  NatIndexPlan(kind: nipLiteral, literal: value)
+
+proc leafNatIndexPlan*(hostExpr: NimNode): NatIndexPlan =
+  NatIndexPlan(kind: nipLeaf, hostExpr: hostExpr)
+
+proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
+  ## The single lowering of the index language to checked host
+  ## arithmetic. Nil plan lowers to nil (the typed analysis's
+  ## fail-closed signal).
+  if plan.isNil: return nil
+  case plan.kind
+  of nipLiteral:
+    newLit(plan.literal)
+  of nipLeaf, nipHost:
+    copyNimTree(plan.hostExpr)
+  of nipSucc:
+    newCall(bindSym"natIndexSucc", lowerNatIndexPlan(plan.operand))
+  of nipAdd:
+    newCall(bindSym"natIndexAdd", lowerNatIndexPlan(plan.left),
+      lowerNatIndexPlan(plan.right))
+  of nipMul:
+    newCall(bindSym"natIndexMul", lowerNatIndexPlan(plan.left),
+      lowerNatIndexPlan(plan.right))
+  of nipProject:
+    newTree(nnkBracketExpr, lowerNatIndexPlan(plan.base),
+      newLit(plan.component))
+  of nipIf:
+    newTree(nnkIfExpr,
+      newTree(nnkElifExpr, copyNimTree(plan.condition),
+        lowerNatIndexPlan(plan.thenPlan)),
+      newTree(nnkElseExpr, lowerNatIndexPlan(plan.elsePlan)))
+  of nipCall:
+    var call = newCall(ident(plan.callee))
+    for arg in plan.args:
+      call.add(lowerNatIndexPlan(arg))
+    call
+
+proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
+                          env: seq[NimNode]): NatIndexPlan =
+  ## Classify a checked Vec length index term into the shared plan
+  ## against the boundary-check environment (#805). The arithmetic
+  ## index language — literals, denoted binders, `suc`/`add`/`mul`,
+  ## and `fst`/`snd` projections of denoted Sigma values — classifies
+  ## directly. It must not depend on whether the definition body
+  ## happens to call `add` or `mul`: those callees are registered for
+  ## compilation from the body closure, so a signature-only `mul(n, m)`
+  ## index previously failed closed while the identical typed boundary
+  ## admitted it. Any other index shape (a conditional, a defined
+  ## function) falls back to compiling the term itself, which succeeds
+  ## exactly when its callees are compiled definitions over denoted
+  ## binders.
   if indexTerm.isNil:
     raise newException(CgUnsupported, "nil Vec length index")
   case indexTerm.kind
@@ -7481,17 +7566,17 @@ proc cgVecIndexExpr(ctx: var CodegenCtx, indexTerm: Term,
     if indexTerm.idx < 0 or indexTerm.idx >= env.len:
       raise newException(CgUnsupported,
         "Vec length index binder out of range")
-    return copyNimTree(env[indexTerm.idx])
+    return leafNatIndexPlan(copyNimTree(env[indexTerm.idx]))
   of tNatLit:
-    return newLit(indexTerm.natLitVal)
+    return litNatIndexPlan(indexTerm.natLitVal)
   of tR:
     if indexTerm.refId in ctx.refs and
         ctx.refs[indexTerm.refId].name == "zero":
-      return newLit(0)
+      return litNatIndexPlan(0)
   of tFst, tSnd:
-    let operand = cgVecIndexExpr(ctx, indexTerm.sub, env)
-    return newTree(nnkBracketExpr, operand,
-      newLit(if indexTerm.kind == tFst: 0 else: 1))
+    return NatIndexPlan(kind: nipProject,
+      base: classifyTermNatIndex(ctx, indexTerm.sub, env),
+      component: if indexTerm.kind == tFst: 0 else: 1)
   of tApp:
     var head = indexTerm
     var args: seq[Term] = @[]
@@ -7502,17 +7587,25 @@ proc cgVecIndexExpr(ctx: var CodegenCtx, indexTerm: Term,
     if not head.isNil and head.kind == tR and head.refId in ctx.refs:
       let name = ctx.refs[head.refId].name
       if name == "suc" and args.len == 1:
-        return newCall(bindSym"natIndexSucc",
-          cgVecIndexExpr(ctx, args[0], env))
+        return NatIndexPlan(kind: nipSucc,
+          operand: classifyTermNatIndex(ctx, args[0], env))
       if name in ["add", "mul"] and args.len == 2:
-        return newCall(
-          if name == "add": bindSym"natIndexAdd"
-          else: bindSym"natIndexMul",
-          cgVecIndexExpr(ctx, args[0], env),
-          cgVecIndexExpr(ctx, args[1], env))
+        let left = classifyTermNatIndex(ctx, args[0], env)
+        let right = classifyTermNatIndex(ctx, args[1], env)
+        if name == "add":
+          return NatIndexPlan(kind: nipAdd, left: left, right: right)
+        return NatIndexPlan(kind: nipMul, left: left, right: right)
   else:
     discard
-  cgRepr(ctx, indexTerm, env)
+  NatIndexPlan(kind: nipHost, hostExpr: cgRepr(ctx, indexTerm, env))
+
+proc cgVecIndexExpr(ctx: var CodegenCtx, indexTerm: Term,
+                    env: seq[NimNode]): NimNode =
+  ## Evaluate a Vec length index against the boundary-check
+  ## environment: classify the checked term into the shared
+  ## `NatIndexPlan` and lower it with the one lowering both
+  ## boundaries use.
+  lowerNatIndexPlan(classifyTermNatIndex(ctx, indexTerm, env))
 
 proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
                            eponymType: Term, value: NimNode,

@@ -3142,60 +3142,75 @@ proc runtimeBoolIndexExpr(n: NimNode,
     return newTree(nnkInfix, copyNimTree(n[0]), left, right)
   nil
 
-proc runtimeSigmaProjectionExpr(n: NimNode,
-    overrides: seq[tuple[name: string, value: NimNode]]): NimNode =
-  ## Lower a `fst`/`snd` projection chain rooted at a Sigma binder
-  ## (bound in `overrides` to the first component's host tuple) to the
-  ## corresponding host tuple indexing, e.g. `fst (snd q)` to
-  ## `qValue[1][0]`. This is how a dependent Sigma whose first
-  ## component is itself a Sigma denotes its Vec length (#805):
-  ## `Sig(q: Sig(Nat, Bool), Vec[T, fst q])`.
+proc runtimeSigmaOperandPlan(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]]): NatIndexPlan =
+  ## Classify the operand of a `fst`/`snd` index projection: a Sigma
+  ## binder (bound in `overrides` to the first component's host tuple),
+  ## a projection chain over one, or a record field. This is how a
+  ## dependent Sigma whose first component is itself a Sigma denotes
+  ## its Vec length (#805): `Sig(q: Sig(Nat, Bool), Vec[T, fst q])`
+  ## classifies as a projection of the leaf `q`.
   if n.kind in {nnkStmtListExpr, nnkPar}:
     if n.len != 1: return nil
-    return runtimeSigmaProjectionExpr(n[0], overrides)
+    return runtimeSigmaOperandPlan(n[0], overrides)
   if n.kind in {nnkIdent, nnkSym}:
     for i in countdown(overrides.high, 0):
       if $n == overrides[i].name:
-        return copyNimTree(overrides[i].value)
+        return leafNatIndexPlan(copyNimTree(overrides[i].value))
     # An unbound root is an outer binder whose host value is in scope
     # under its own name (the same fallback as a bare Nat index
     # identifier); adapter/codec emission binds every Sigma binder it
     # crosses, so substitution applies wherever a value is generated.
-    return copyNimTree(n)
+    return leafNatIndexPlan(copyNimTree(n))
+  if n.kind == nnkDotExpr:
+    return leafNatIndexPlan(copyNimTree(n))
   if n.kind in {nnkCall, nnkCommand} and n.len == 2 and
       n[0].kind in {nnkIdent, nnkSym} and $n[0] in ["fst", "snd"]:
-    let operand = runtimeSigmaProjectionExpr(n[1], overrides)
+    let operand = runtimeSigmaOperandPlan(n[1], overrides)
     if operand.isNil: return nil
-    return newTree(nnkBracketExpr, operand,
-      newLit(if $n[0] == "fst": 0 else: 1))
+    return NatIndexPlan(kind: nipProject, base: operand,
+      component: if $n[0] == "fst": 0 else: 1)
   nil
 
-proc runtimeNatIndexExpr(n: NimNode,
-    overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
-  ## Lower supported Nat index expressions to checked Nim int arithmetic,
-  ## substituting nearer Sigma/record binders as ordinary Nim operands.
-  if n.kind == nnkStmtListExpr:
+proc runtimeNatIndexPlan(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]] = @[]):
+    NatIndexPlan =
+  ## Classify a surface Nat index expression into the shared
+  ## `NatIndexPlan` (#805 consolidation), substituting nearer
+  ## Sigma/record binders as ordinary Nim operands. This is the typed
+  ## analysis's half of the one index language: the direct analysis
+  ## classifies the checked term (`classifyTermNatIndex` in
+  ## codegen.nim) and both lower through `lowerNatIndexPlan`, so the
+  ## boundaries cannot drift apart shape by shape. Parenthesized
+  ## indices classify through their contents, matching the checked
+  ## term, which has no parenthesis node — `Vec[Nat, (n)]` previously
+  ## elaborated and direct-compiled while this analysis rejected it.
+  ## Nil is the fail-closed signal for a shape outside the language.
+  if n.kind in {nnkStmtListExpr, nnkPar}:
     if n.len != 1: return nil
-    return runtimeNatIndexExpr(n[0], overrides)
+    return runtimeNatIndexPlan(n[0], overrides)
   if n.kind in {nnkCall, nnkCommand} and n.len == 2 and
       n[0].kind in {nnkIdent, nnkSym} and $n[0] in ["fst", "snd"]:
     # Nat leaf projected from a Sigma first component (#805).
-    return runtimeSigmaProjectionExpr(n, overrides)
+    let operand = runtimeSigmaOperandPlan(n[1], overrides)
+    if operand.isNil: return nil
+    return NatIndexPlan(kind: nipProject, base: operand,
+      component: if $n[0] == "fst": 0 else: 1)
   if n.kind in {nnkIdent, nnkSym}:
     if overrides.len > 0:
       for i in countdown(overrides.high, 0):
         if $n == overrides[i].name:
-          return copyNimTree(overrides[i].value)
-    if $n == "zero": return newLit(0)
-    return copyNimTree(n)
+          return leafNatIndexPlan(copyNimTree(overrides[i].value))
+    if $n == "zero": return litNatIndexPlan(0)
+    return leafNatIndexPlan(copyNimTree(n))
   if n.kind == nnkDotExpr:
-    return copyNimTree(n)
+    return leafNatIndexPlan(copyNimTree(n))
   if n.kind in {nnkIntLit, nnkInt8Lit, nnkInt16Lit, nnkInt32Lit,
                 nnkInt64Lit}:
     if n.intVal < 0: return nil
-    return copyNimTree(n)
+    return litNatIndexPlan(int(n.intVal))
   if n.kind in {nnkIfExpr, nnkIfStmt}:
-    var branches: seq[tuple[condition, value: NimNode]] = @[]
+    var branches: seq[tuple[condition: NimNode, value: NatIndexPlan]] = @[]
     var elseBranch: NimNode = nil
     for branch in n:
       case branch.kind
@@ -3207,7 +3222,7 @@ proc runtimeNatIndexExpr(n: NimNode,
         if valueNode.kind == nnkStmtList:
           if valueNode.len != 1: return nil
           valueNode = valueNode[0]
-        let value = runtimeNatIndexExpr(valueNode, overrides)
+        let value = runtimeNatIndexPlan(valueNode, overrides)
         if value.isNil: return nil
         branches.add((condition, value))
       of nnkElseExpr, nnkElse:
@@ -3219,70 +3234,88 @@ proc runtimeNatIndexExpr(n: NimNode,
     if elseBranch.kind == nnkStmtList:
       if elseBranch.len != 1: return nil
       elseBranch = elseBranch[0]
-    result = runtimeNatIndexExpr(elseBranch, overrides)
+    result = runtimeNatIndexPlan(elseBranch, overrides)
     if result.isNil: return nil
     for i in countdown(branches.high, 0):
-      result = newTree(nnkIfExpr,
-        newTree(nnkElifExpr, branches[i].condition, branches[i].value),
-        newTree(nnkElseExpr, result))
+      result = NatIndexPlan(kind: nipIf, condition: branches[i].condition,
+        thenPlan: branches[i].value, elsePlan: result)
     return
-  if n.kind == nnkCall and n.len >= 2 and n[0].kind == nnkIdent:
+  if n.kind in {nnkCall, nnkCommand} and n.len >= 2 and
+      n[0].kind in {nnkIdent, nnkSym}:
+    # One application spine for both spellings: `add(n, m)` is
+    # nnkCall, `(add n m)` is nnkCommand with the arguments nested in
+    # child Command nodes, flattened exactly as `nimCommandToEponym`
+    # flattens them for the elaborator. Classifying only the call
+    # spelling left the parenthesized command index elaborated and
+    # direct-compiled but rejected here.
+    var argNodes: seq[NimNode] = @[]
+    if n.kind == nnkCall:
+      for i in 1 ..< n.len: argNodes.add(n[i])
+    else:
+      proc appendArg(a: NimNode) =
+        if a.kind == nnkCommand and a.len > 0:
+          appendArg(a[0])
+          for j in 1 ..< a.len:
+            appendArg(a[j])
+        else:
+          argNodes.add(a)
+      for i in 1 ..< n.len:
+        appendArg(n[i])
     case $n[0]
     of "boolElim":
       # Conditional length over a denoted Bool binder (#805):
-      # `boolElim(motive, then, else, cond)` lowers to the same host
-      # conditional the surface `if` index form already admits. The
+      # `boolElim(motive, then, else, cond)` classifies as the same
+      # conditional plan the surface `if` index form admits. The
       # direct boundary compiles the eliminator term itself; without
       # this the typed wrapper rejected a shape the direct entry
       # admitted.
-      if n.len != 5: return nil
-      let condition = runtimeBoolIndexExpr(n[4], overrides)
+      if argNodes.len != 4: return nil
+      let condition = runtimeBoolIndexExpr(argNodes[3], overrides)
       if condition.isNil: return nil
-      let thenValue = runtimeNatIndexExpr(n[2], overrides)
-      let elseValue = runtimeNatIndexExpr(n[3], overrides)
+      let thenValue = runtimeNatIndexPlan(argNodes[1], overrides)
+      let elseValue = runtimeNatIndexPlan(argNodes[2], overrides)
       if thenValue.isNil or elseValue.isNil: return nil
-      return newTree(nnkIfExpr,
-        newTree(nnkElifExpr, condition, thenValue),
-        newTree(nnkElseExpr, elseValue))
+      return NatIndexPlan(kind: nipIf, condition: condition,
+        thenPlan: thenValue, elsePlan: elseValue)
     of "suc":
-      if n.len != 2: return nil
-      let index = runtimeNatIndexExpr(n[1], overrides)
+      if argNodes.len != 1: return nil
+      let index = runtimeNatIndexPlan(argNodes[0], overrides)
       if index.isNil: return nil
-      return newCall(bindSym"natIndexSucc", index)
+      return NatIndexPlan(kind: nipSucc, operand: index)
     of "add", "mul":
-      if n.len != 3: return nil
-      let left = runtimeNatIndexExpr(n[1], overrides)
-      let right = runtimeNatIndexExpr(n[2], overrides)
+      if argNodes.len != 2: return nil
+      let left = runtimeNatIndexPlan(argNodes[0], overrides)
+      let right = runtimeNatIndexPlan(argNodes[1], overrides)
       if left.isNil or right.isNil: return nil
-      return newCall(if $n[0] == "add": bindSym"natIndexAdd" else:
-        bindSym"natIndexMul", left, right)
+      if $n[0] == "add":
+        return NatIndexPlan(kind: nipAdd, left: left, right: right)
+      return NatIndexPlan(kind: nipMul, left: left, right: right)
     else:
       # Defined-function index (#805): `double(n)` denotes a call to
       # the helper's compiled representation proc, matching the
       # direct boundary, which compiles the index term. Only helpers
-      # registered for this block lower; anything else stays
+      # registered for this block classify; anything else stays
       # fail-closed. A nearer binder of the same name shadows the
-      # definition, so it never lowers through the table.
+      # definition, so it never classifies through the table.
       if $n[0] in indexHelperReprProcs:
         for i in countdown(overrides.high, 0):
           if $n[0] == overrides[i].name: return nil
-        var call = newCall(ident(indexHelperReprProcs[$n[0]]))
-        for i in 1 ..< n.len:
-          let arg = runtimeNatIndexExpr(n[i], overrides)
+        var plan = NatIndexPlan(kind: nipCall,
+          callee: indexHelperReprProcs[$n[0]])
+        for argNode in argNodes:
+          let arg = runtimeNatIndexPlan(argNode, overrides)
           if arg.isNil: return nil
-          call.add(arg)
-        return call
-  if n.kind == nnkCommand and n.len >= 2 and
-      n[0].kind in {nnkIdent, nnkSym} and $n[0] in indexHelperReprProcs:
-    for i in countdown(overrides.high, 0):
-      if $n[0] == overrides[i].name: return nil
-    var call = newCall(ident(indexHelperReprProcs[$n[0]]))
-    for i in 1 ..< n.len:
-      let arg = runtimeNatIndexExpr(n[i], overrides)
-      if arg.isNil: return nil
-      call.add(arg)
-    return call
+          plan.args.add(arg)
+        return plan
   nil
+
+proc runtimeNatIndexExpr(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
+  ## Lower a supported Nat index expression to checked Nim int
+  ## arithmetic: classify the surface AST into the shared
+  ## `NatIndexPlan` and lower it with the one lowering both
+  ## boundaries use.
+  lowerNatIndexPlan(runtimeNatIndexPlan(n, overrides))
 
 proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
     mappings: seq[HostRuntimeType],

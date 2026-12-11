@@ -61,6 +61,13 @@ postulate forwarders, and — via a generated invocation adapter — callback
 signatures wherever the callable sits, so a noncanonical value is rejected
 on the call even when checked code consumes it internally; see
 [`test_callback_scalar_validation.nim`](../tests/test_callback_scalar_validation.nim).
+Vec length indices are one language at both boundaries: the direct
+analysis classifies the checked index term and the typed analysis the
+surface AST into a shared `NatIndexPlan`, lowered once to checked host
+arithmetic, so parenthesized/command spellings (`Vec[Nat, (add n m)]`)
+validate typed and direct alike;
+[`test_vec_callback_signature.nim`](../tests/test_vec_callback_signature.nim)
+is the evidence.
 
 Typed boundary adapters are compositional: identity-mapped element types keep
 the direct `seq[T]` path, and a supported element conversion is lifted through

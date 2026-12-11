@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Vec length indices now have one plan and one lowering. The direct
+  analysis classifies the checked index term and the typed analysis
+  classifies the surface AST, both into a shared `NatIndexPlan`
+  (literal, denoted leaf, `suc`/`add`/`mul`, `fst`/`snd` projection,
+  conditional, defined-helper call) lowered by a single
+  `lowerNatIndexPlan` to checked host arithmetic. The two analyses
+  previously carried separate index languages that drifted shape by
+  shape; a parenthesized or command-spelling index such as
+  `Vec[Nat, (n)]` or `Vec[Nat, (add n m)]` elaborated and
+  direct-compiled while the typed wrapper rejected it as undenoted,
+  and now validates at both boundaries.
+
 - Representation descriptors now carry nominal identity and source
   position: each `ReprType` records its checked head name/ref
   (`Nat`, `List`, `Sig`, `Pi`) and, when rooted in a signature plan,
