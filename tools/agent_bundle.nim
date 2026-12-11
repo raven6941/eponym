@@ -471,10 +471,11 @@ proc bindsIdentifier(code, name: string): bool =
   ## comma-separated and tuple-destructured name lists and backtick
   ## quoting, and in a parameter list: a routine's parameters (named,
   ## anonymous, or in the embedded block), its generic parameters, and
-  ## a `lam(...)` binder. Textual and fail-closed like the other
+  ## a `lam(...)` binder, and in an `as` binder: `except E as name`
+  ## and an import alias (`import std/strutils as name`) both bind
+  ## `name` in the document. Textual and fail-closed like the other
   ## document scans: a binding in a dead branch or a nested scope
-  ## counts too. It does not see `except ... as` or import-alias
-  ## binders, so those same-named bindings are not caught.
+  ## counts too.
   const bindingKeywords = ["proc", "func", "template", "macro",
     "iterator", "converter", "method", "let", "var", "const", "type",
     "for"]
@@ -541,7 +542,15 @@ proc bindsIdentifier(code, name: string): bool =
   while pos < code.len:
     if code[pos] in IdentStartChars:
       let word = parseIdent(pos)
-      if word == "lam":
+      if word == "as":
+        # `except E as name` and `import module as name`: in Nim the
+        # identifier after `as` is always a fresh binding, so no
+        # context check is needed (fail-closed like the rest).
+        var at = pos
+        let bound = parseIdent(at)
+        if bound.len > 0 and normalizeIdent(bound) == target:
+          return true
+      elif word == "lam":
         var at = pos
         skipWs(at)
         if at < code.len and code[at] == '(' and
