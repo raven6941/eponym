@@ -455,9 +455,10 @@ definition's boundary shape and use of its length:
 The representation is therefore predictable from the boundary position,
 whether the length is available statically, and whether the body computes
 with that length. `{.boundaryPreview.}` prints the actual generated Nim
-signature and runtime length checks for a definition, so the selected
-`array` or `seq` can be inspected at each representable first-order boundary
-position. Unsupported positions report their fallback reason instead of
+signature, runtime length checks, and per-position plan facts (trust
+class, boundary conversion, admitted capabilities) for a definition, so
+the selected `array` or `seq` can be inspected at each representable
+first-order boundary position. Unsupported positions report their fallback reason instead of
 claiming a Nim representation.
 Values crossing a fixed-array postulate boundary must use the declared array
 type; the host procedure is called directly. There are no O(n)

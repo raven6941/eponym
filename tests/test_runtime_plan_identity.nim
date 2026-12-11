@@ -14,19 +14,27 @@ static:
 import "nat_to_int.ep"
 import "bool.ep"
 import "list.ep"
+data(Colour, Univ) where
+| crimson : Colour
+| verdant : Colour
+postulate(Box, Univ)
 proc idInt (x: Int): Int = x
 proc idNat (x: Nat): Nat = x
 proc idBool (x: Bool): Bool = x
 proc idBoolList (xs: List[Bool]): List[Bool] = xs
 proc idSig (p: Sig(n: Nat, List[Bool])): Sig(n: Nat, List[Bool]) = p
 proc applyCb (f: Nat -> Bool): Bool = f(0)
+proc idColour (c: Colour): Colour = c
+proc idBox (b: Box): Box = b
 """
   let checked = elabCheckDirStateAll(source, repoRoot / "lib")
   let mappings = @[
     HostRuntimeType(eponymName: "Int", nimType: ident"int"),
     HostRuntimeType(eponymName: "Nat", nimType: ident"int"),
     HostRuntimeType(eponymName: "Bool", nimType: ident"int"),
-    HostRuntimeType(eponymName: "List", isRuntimeList: true)
+    HostRuntimeType(eponymName: "List", isRuntimeList: true),
+    HostRuntimeType(eponymName: "Colour", nimType: ident"ColourHost"),
+    HostRuntimeType(eponymName: "Box", nimType: ident"BoxHost")
   ]
   let ctx = buildCodegenCtx(checked.globals, repoRoot / "lib", source,
                             mappings, checked.allDefs)
@@ -104,5 +112,69 @@ proc applyCb (f: Nat -> Bool): Bool = f(0)
   # behaviorally: same kind + carrier, different nominal identity.
   doAssert intSig[0].kind == boolSig[0].kind and
     intSig[0].identityRef != boolSig[0].identityRef
+
+  # Trust class / capabilities / conversion (#805 roadmap item 1):
+  # queryable plan fields, aggregated over children.
+  doAssert intSig[0].trustClass == rtcChecked and
+    intSig[0].conversion == rconvIdentity and
+    intSig[0].capabilities == {rcapTransport, rcapInspect}
+  doAssert natSig[0].trustClass == rtcChecked and
+    natSig[0].conversion == rconvValidating and
+    rcapValidate in natSig[0].capabilities
+  doAssert boolSig[0].conversion == rconvValidating
+  # Aggregation: List[Bool-as-int] validates elements at the boundary.
+  doAssert boolListSig[0].trustClass == rtcChecked and
+    boolListSig[0].conversion == rconvValidating and
+    boolListSig[0].capabilities ==
+      {rcapTransport, rcapInspect, rcapValidate}
+  doAssert boolListSig[0].elem[].conversion == rconvValidating
+  # Sigma aggregates its components.
+  doAssert sigSig[0].conversion == rconvValidating and
+    sigSig[0].sigmaFields[0].conversion == rconvValidating
+  # A callback over validating scalars crosses through an invocation
+  # adapter: conversion adapts, capability invokes.
+  doAssert cbSig[0].trustClass == rtcChecked and
+    cbSig[0].conversion == rconvAdapting and
+    rcapInvoke in cbSig[0].capabilities and
+    rcapValidate in cbSig[0].capabilities
+  # Opaque host mapping of a checked data type: transport only.
+  let colourSig = ctx.reprSigOfType(defType("idColour"))
+  doAssert colourSig[0].trustClass == rtcOpaqueHost and
+    colourSig[0].conversion == rconvIdentity and
+    colourSig[0].capabilities == {rcapTransport}
+  # Postulate-declared type: only host code produces its values.
+  let boxSig = ctx.reprSigOfType(defType("idBox"))
+  doAssert boxSig[0].trustClass == rtcPostulateBound and
+    boxSig[0].conversion == rconvIdentity and
+    boxSig[0].capabilities == {rcapTransport}
+  # Vec length + element validation aggregate at the position.
+  # (Separate source: Vec and List both declare `nil`/`cons`.)
+  let vecSource = """
+import "bool.ep"
+import "vec.ep"
+proc idVec (n: Nat) (xs: Vec[Bool, n]): Vec[Bool, n] = xs
+"""
+  let vecChecked = elabCheckDirStateAll(vecSource, repoRoot / "lib")
+  let vecCtx = buildCodegenCtx(vecChecked.globals, repoRoot / "lib",
+    vecSource, @[
+      HostRuntimeType(eponymName: "Nat", nimType: ident"int"),
+      HostRuntimeType(eponymName: "Bool", nimType: ident"int"),
+      HostRuntimeType(eponymName: "Vec", isRuntimeVector: true)],
+    vecChecked.allDefs)
+  var vecTy: Term
+  for definition in vecChecked.defs:
+    if definition.name == "idVec": vecTy = definition.tyTm
+  let vecSig = vecCtx.reprSigOfType(vecTy)
+  doAssert vecSig[1].trustClass == rtcChecked and
+    vecSig[1].conversion == rconvValidating and
+    rcapValidate in vecSig[1].capabilities and
+    rcapInspect in vecSig[1].capabilities
+  # The summary rendering is what boundary preview prints.
+  doAssert reprPlanSummary(natSig[0]) ==
+    "arg0 Nat: trust=checked conversion=validating " &
+    "capabilities=transport,inspect,validate"
+  doAssert reprPlanSummary(boxSig[0]) ==
+    "arg0 Box: trust=postulate-bound conversion=identity " &
+    "capabilities=transport"
 
 echo "test_runtime_plan_identity: checked identities distinguish shared Nim layouts"

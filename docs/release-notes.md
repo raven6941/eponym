@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Representation descriptors now record trust, capability, and
+  conversion as queryable plan fields. Each `ReprType` carries a trust
+  class (`checked`, `opaque-host`, `postulate-bound`, `codec`), the
+  operations admitted at that position (`transport`, `inspect`,
+  `validate`, `invoke`), and the boundary conversion (`identity`,
+  `validating`, `adapting`), aggregated over children: a Nat or
+  Bool-as-int position is `checked`/`validating`, an opaque host
+  mapping transports only, a postulate-declared type is
+  `postulate-bound`, and a callback over validating scalars is
+  `adapting`/`invoke`. The boundary preview prints a `plan:` line per
+  signature position. Admission is unchanged.
+
 - Vec length indices now have one plan and one lowering. The direct
   analysis classifies the checked index term and the typed analysis
   classifies the surface AST, both into a shared `NatIndexPlan`

@@ -71,13 +71,27 @@ signature plan, its source path (`arg0`, `result.sigma1.elem`,
 cons/some/Sigma/callback descent, and diagnostics can name the plan
 position (the array/seq crossing error does).
 
-This is the first slice of the authoritative runtime plan, not the completed
-plan. The shared object does not yet combine public and
-internal carriers, evaluated index environments, boundary obligations,
-conversions, operation capabilities, trust dependencies, and diagnostics.
-Those remain explicit R1 acceptance work before downstream admission checks
-can be consolidated or relaxed. The scalar and recursive List identity
-regression is recorded in the manifest.
+Each descriptor also records queryable trust, capability, and conversion
+facts: a trust class (`checked`, `opaque-host`, `postulate-bound`, or
+`codec`), the admitted operations (`transport`, `inspect`, `validate`,
+`invoke`), and the boundary conversion (`identity`, `validating`, or
+`adapting`). Composite positions aggregate their children — trust and
+conversion take the strongest contained value, capabilities union — so
+`List[Bool]` under a Bool-as-int mapping is `checked`/`validating` and a
+callback over validating scalars is `adapting`/`invoke`. The boundary
+preview prints these plan facts per signature position. Codec-mapped
+positions do not yet enter the direct representation plan, so the
+`codec` class is recorded by the classifier but not yet reachable
+through admission.
+
+This is still not the completed authoritative runtime plan. The shared
+object does not yet combine public and internal carriers, evaluated
+index environments, and boundary obligations, and the direct and typed
+analyses do not yet consume one plan for carrier selection, recursive
+adapters, and diagnostics. Those remain explicit R1 acceptance work
+before downstream admission checks can be consolidated or relaxed. The
+scalar and recursive List identity regression is recorded in the
+manifest.
 
 The generic direct-entry guard pass runs after staged/codegen declarations
 are registered and before typed/runtime wrappers are emitted. It gets the

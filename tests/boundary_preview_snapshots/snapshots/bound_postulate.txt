@@ -5,6 +5,9 @@ Nim boundary:
   proc use(n: int): int
 runtime checks:
   none (no additional generated entry checks)
+plan:
+  arg0 Nat: trust=checked conversion=validating capabilities=transport,inspect,validate
+  result Nat: trust=checked conversion=validating capabilities=transport,inspect,validate
 Trust:
   bindPostulate(step, hostStep): the Nim adapter behavior is trusted; its signature is checked
   runtimeType(Nat, int): identity int representation; the Eponym/Nim correspondence is trusted

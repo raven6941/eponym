@@ -94,6 +94,31 @@ type
       # Dependency of the codomain on the bound value is erased exactly as
       # for `repSigma`: honestly rejected in live index positions.
 
+  ReprTrustClass* = enum
+    ## What the boundary must trust at one signature position (#805):
+    ## the checked structure itself, a declared host correspondence, a
+    ## postulate-declared type whose values only host code produces, or
+    ## custom codec code. Ordered weakest-last so a composite position
+    ## aggregates to the strongest trust it contains.
+    rtcChecked       # structure/values verified by checked code + plan
+    rtcOpaqueHost    # declared host type correspondence is trusted
+    rtcPostulateBound # postulate-declared type; host produces values
+    rtcCodec         # custom encoder/decoder behavior is trusted
+
+  ReprCapability* = enum
+    ## Operations the plan admits at one signature position (#805).
+    rcapTransport  # value crosses / is stored as its host carrier
+    rcapInspect    # checked code constructs/eliminates the structure
+    rcapValidate   # boundary runs a domain/length check on entry
+    rcapInvoke     # callable; invocation adapter may wrap each call
+
+  ReprConversion* = enum
+    ## What crossing the boundary does to the value (#805). Ordered so
+    ## a composite position aggregates to its strongest conversion.
+    rconvIdentity    # carrier passes unchanged, no check
+    rconvValidating  # carrier passes unchanged after a domain check
+    rconvAdapting    # wrapper/adapter transforms or wraps the value
+
   ReprType* = object
     ## The host representation of one signature position (a non-q0
     ## binder domain or the result type). `checkedType` retains the exact
@@ -120,6 +145,9 @@ type
     funcDom*: ref ReprType  # for repFunc: the domain representation
     funcCod*: ref ReprType  # for repFunc: the codomain representation
     checkedDependentVecCallback*: bool  # wrapper validates each invocation
+    trustClass*: ReprTrustClass  # aggregated over children (#805)
+    capabilities*: set[ReprCapability]  # admitted operations (#805)
+    conversion*: ReprConversion  # boundary conversion (#805)
 
   InternalIndexedVecCallbackSpec = object
     ## Narrow internal-only shape used by a Vec eliminator fold. This is
@@ -263,6 +291,10 @@ type
       ## maps a checked `Univ` binder to its host generic type.
     baseDir*: string
     src*: string
+    postulateRefs*: Table[int, bool]
+      ## refIds declared by `postulate` (vs data/definition), so plan
+      ## classification can distinguish postulate-bound types from
+      ## opaque host mappings of checked data types (#805).
     badElims*: Table[int, bool]   # elim refIds unusable (cycles, bad templates)
     usedElims*: Table[int, bool]  # elim refIds referenced by compiled code
     reps*: Table[int, HostRuntimeType]
@@ -613,7 +645,8 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
   ## is the block's codec mapping (issue #330 representation spec); each
   ## named Eponym type/family resolves to its refId for emitter lookup.
   result = CodegenCtx(refs: initTable[int, CgRef](), baseDir: baseDir,
-    src: src, badElims: initTable[int, bool](),
+    src: src, postulateRefs: initTable[int, bool](),
+    badElims: initTable[int, bool](),
     inlineGenericDefs: initTable[int, ElabDef](),
     reprTypeVars: @[],
     usedElims: initTable[int, bool](),
@@ -634,10 +667,19 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
       let e = globals[mapping.eponymName]
       if e.tm != nil and e.tm.kind == tR:
         result.reps[e.tm.refId] = mapping
+  # Data type formers also carry isPostulate; a family with checked
+  # constructors is not postulate-bound for plan classification.
+  var dataFamilies = initTable[int, bool]()
+  for name, e in globals.pairs:
+    if e.isDataConstructor and e.ty != nil:
+      let fam = familyRefIdOf(e.ty)
+      if fam >= 0: dataFamilies[fam] = true
   for name, e in globals.pairs:
     if e.tm == nil or e.tm.kind != tR:
       continue
     let refId = e.tm.refId
+    if e.isPostulate and refId notin dataFamilies:
+      result.postulateRefs[refId] = true
     if e.isElim and e.tm.refVal != nil and
         e.tm.refVal.whnf.kind == wRed:
       let rule = e.tm.refVal.whnf.rule
@@ -1494,6 +1536,7 @@ proc detectBadElims(ctx: var CodegenCtx) =
     for refId, r in ctx.refs.pairs:
       if r.kind != cgkElim or refId in ctx.badElims: continue
       var dryCtx = CodegenCtx(refs: ctx.refs, baseDir: "", src: "",
+        postulateRefs: ctx.postulateRefs,
         badElims: ctx.badElims, usedElims: initTable[int, bool](),
         reps: ctx.reps,
         reprProcs: initTable[int, tuple[name: string, arity: int, sig: seq[ReprType],
@@ -2337,6 +2380,86 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       "family outside the representation fragment")
   raise newException(CgUnsupported, "type outside the representation fragment")
 
+proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
+  ## Record trust class, admitted capabilities, and boundary conversion
+  ## on the descriptor (#805), aggregating children: trust and
+  ## conversion take the strongest contained value, capabilities union.
+  ## Classification only — admission was already decided by the layout.
+  var trust = rtcChecked
+  var conversion = rconvIdentity
+  var caps: set[ReprCapability] = {rcapTransport}
+  proc absorb(child: ReprType) =
+    if child.trustClass > trust: trust = child.trustClass
+    if child.conversion > conversion: conversion = child.conversion
+    caps = caps + child.capabilities
+  case rt.kind
+  of repSeq, repArray, repOption:
+    caps.incl(rcapInspect)
+    if not rt.elem.isNil:
+      classifyReprPlan(ctx, rt.elem[])
+      absorb(rt.elem[])
+    if rt.kind == repSeq and rt.isVector:
+      # The length index is checked against the seq on entry.
+      conversion = max(conversion, rconvValidating)
+      caps.incl(rcapValidate)
+  of repSigma:
+    caps.incl(rcapInspect)
+    for f in rt.sigmaFields.mitems:
+      classifyReprPlan(ctx, f)
+      absorb(f)
+    if rt.sigmaFields.len == 2 and
+        reprTypeLiveMentionsMarker(rt.sigmaFields[1], rt.sigmaMarker):
+      # Dependent Sigma: second component's length is validated
+      # against the first component at the boundary.
+      conversion = max(conversion, rconvValidating)
+      caps.incl(rcapValidate)
+  of repFunc:
+    caps.incl(rcapInvoke)
+    if not rt.funcDom.isNil:
+      classifyReprPlan(ctx, rt.funcDom[])
+      absorb(rt.funcDom[])
+    if not rt.funcCod.isNil:
+      classifyReprPlan(ctx, rt.funcCod[])
+      absorb(rt.funcCod[])
+    if conversion != rconvIdentity or rt.checkedDependentVecCallback:
+      # A validating domain/codomain crosses through a generated
+      # invocation adapter that wraps the callable itself.
+      conversion = rconvAdapting
+      caps.incl(rcapValidate)
+  of repInt, repBool, repOpaque, repIndexedNat:
+    let mapping = if rt.identityRef in ctx.reps:
+        ctx.reps[rt.identityRef]
+      else:
+        HostRuntimeType()
+    if mapping.isRuntimeCodec or mapping.hasRecordCodec:
+      trust = rtcCodec
+      conversion = rconvAdapting
+    elif rt.kind == repInt and rt.identityName in ["Nat", "Bool"]:
+      # Plain-int Nat/Bool carriers are domain-checked on entry.
+      caps.incl(rcapInspect)
+      caps.incl(rcapValidate)
+      conversion = rconvValidating
+    elif rt.kind in {repInt, repBool} and
+        rt.identityName in ["Nat", "Int", "Bool"]:
+      caps.incl(rcapInspect)
+    elif rt.kind == repIndexedNat:
+      # Transparent indexed family: tag/index inspectable, but the
+      # declared host layout correspondence is trusted.
+      caps.incl(rcapInspect)
+      trust = rtcOpaqueHost
+    else:
+      # Opaque identity mapping, a user type asserted as `int`, or a
+      # type variable: values transport only; checked code cannot
+      # inspect the structure. A postulate-declared type additionally
+      # means only host code produces its values.
+      trust = if rt.identityRef in ctx.postulateRefs:
+          rtcPostulateBound
+        else:
+          rtcOpaqueHost
+  rt.trustClass = trust
+  rt.capabilities = caps
+  rt.conversion = conversion
+
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[],
                 markerDepth = 0): ReprType =
@@ -2362,6 +2485,7 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
   of tSi: result.identityName = "Sig"
   of tPi: result.identityName = "Pi"
   else: discard
+  ctx.classifyReprPlan(result)
 
 proc nimReprType*(rt: ReprType): NimNode =
   ## The Nim type AST for one representation-typed signature position.
@@ -2466,6 +2590,30 @@ proc reprSigSummary*(sig: seq[ReprType]): string =
   if sig.len == 0: return "()"
   "(" & sig[0 ..< ^1].mapIt(posName(it)).join(", ") & ") -> " &
     posName(sig[^1])
+
+proc reprPlanSummary*(rt: ReprType): string =
+  ## One-line queryable plan facts for a signature position (#805):
+  ## nominal identity, trust class, boundary conversion, and admitted
+  ## capabilities, as recorded on the descriptor.
+  let trust = case rt.trustClass
+    of rtcChecked: "checked"
+    of rtcOpaqueHost: "opaque-host"
+    of rtcPostulateBound: "postulate-bound"
+    of rtcCodec: "codec"
+  let conversion = case rt.conversion
+    of rconvIdentity: "identity"
+    of rconvValidating: "validating"
+    of rconvAdapting: "adapting"
+  var caps: seq[string] = @[]
+  if rcapTransport in rt.capabilities: caps.add("transport")
+  if rcapInspect in rt.capabilities: caps.add("inspect")
+  if rcapValidate in rt.capabilities: caps.add("validate")
+  if rcapInvoke in rt.capabilities: caps.add("invoke")
+  let identity = if rt.identityName.len > 0: rt.identityName
+                 else: reprTypeName(rt)
+  let path = if rt.sourcePath.len > 0: rt.sourcePath & " " else: ""
+  path & identity & ": trust=" & trust & " conversion=" & conversion &
+    " capabilities=" & caps.join(",")
 
 proc sameNimTypeName(a, b: NimNode): bool =
   ## Structural equality of two Nim type ASTs for the wrapper
@@ -2796,7 +2944,12 @@ proc demoteNonStaticArrays(rt: var ReprType, binderPos: int,
                       index: rt.arrayLenTerm, elem: rt.elem,
                       checkedType: checkedType,
                       identityName: identityName, identityRef: identityRef,
-                      sourcePath: sourcePath)
+                      sourcePath: sourcePath,
+                      trustClass: rt.trustClass,
+                      capabilities: rt.capabilities + {rcapValidate},
+                      # Demotion trades the type-level length for the
+                      # runtime length check.
+                      conversion: max(rt.conversion, rconvValidating))
   of repSigma:
     for f in rt.sigmaFields.mitems:
       demoteNonStaticArrays(f, binderPos, staticPositions)
@@ -3086,6 +3239,10 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
       inc binderPos
   if checks.len == 0: reportText.add("  none (no additional generated entry checks)\n")
   else: reportText.add(checks.join("\n") & "\n")
+  if tier == cgtRepr and representable:
+    reportText.add("plan:\n")
+    for rt in sig:
+      reportText.add("  " & reprPlanSummary(rt) & "\n")
   reportText.add("Trust:\n")
   if trustLines.len == 0: reportText.add("  none\n")
   else: reportText.add(trustLines.mapIt("  " & it).join("\n") & "\n")

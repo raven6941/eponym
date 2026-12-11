@@ -5,6 +5,9 @@ Nim boundary:
   proc pack(n: int): (int, int)
 runtime checks:
   none (no additional generated entry checks)
+plan:
+  arg0 Nat: trust=checked conversion=validating capabilities=transport,inspect,validate
+  result Sig: trust=checked conversion=validating capabilities=transport,inspect,validate
 Trust:
   runtimeType(Nat, int): identity int representation; the Eponym/Nim correspondence is trusted
 notes:

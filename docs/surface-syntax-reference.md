@@ -719,7 +719,9 @@ Inside an `eponymBlock`, add `{.boundaryPreview.}` to a proc declaration
 (after the return type, as in `proc f(n: Nat): Nat {.boundaryPreview.} = ...`,
 the same position as `{.stagedType.}`) to print its generated Nim boundary,
 including the selected `array` or `seq` at each representable formal and
-result, emitted Vec entry checks, and the selected Value/interpreter or
+result, emitted Vec entry checks, per-position plan facts (trust class,
+boundary conversion, admitted capabilities), and the selected
+Value/interpreter or
 representation tier at macro-expansion time. A length used only in Vec
 indices can become a `static[int]` generic and a fixed array; a length used by
 the runtime body stays a runtime `int` and uses a checked sequence. A callback
