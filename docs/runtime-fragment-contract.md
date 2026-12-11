@@ -130,7 +130,12 @@ arrow-type walker uses the same flattening, including reified runtime
 witness types and curried pair-postulate result extraction;
 `test_runtime_value_bridge.nim` checks that a checked curried value
 validates against a `Nat -> Nat -> Nat` witness and is rejected by a
-`(Nat -> Nat) -> Nat` witness, and vice versa.
+`(Nat -> Nat) -> Nat` witness, and vice versa. A lambda passed to a
+higher-order callback binder compiles at the binder domain's closure
+representation (binder representation types are tracked alongside the
+codegen environment), including curried binders, partial application,
+let/eliminator-case binders, and pair projections;
+`test_lambda_callback_arg.nim` is the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, nondependent Sigma, and callable descriptors instead of
