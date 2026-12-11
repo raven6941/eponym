@@ -111,6 +111,16 @@ fragment; constructor values without an expected function type, and bare
 constructors missing erased type arguments, remain rejected.
 `test_ctor_function_value.nim` is the evidence.
 
+Callback adaptation now recurses through the same boundary adapter plan as
+data payloads: where the typed and direct carriers differ (Bool exposed as
+Nim `bool` over an `int` direct encoding), a callable crossing the boundary
+is wrapped so its arguments convert against the callable's direction and
+its result converts with it, recursively through Sigma/List/Option
+components. This covers callbacks as arguments, product/list elements, and
+definition results, including partially-applied definitions returning a
+callback. `test_callback_bool_int_adaptation.nim` is the evidence; dependent
+callback shapes remain on their dedicated adapters.
+
 Collection element admission now recurses through already representable
 List, Option, Vec, nondependent Sigma, and callable descriptors instead of
 requiring a specific outer nesting pattern. `test_nested_list_option_composition.nim`

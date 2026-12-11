@@ -91,14 +91,14 @@
       "status": "partial",
       "rule": "A Pi layout is admissible only when a supported invocation adapter exists for its domains, result, dependency, and quantity policy.",
       "typeLayout": "Supported nondependent Pi signatures flatten to Nim closure proc types over represented arguments/results; selected dependent Vec callback forms have a dedicated adapter.",
-      "typedBoundary": "Typed wrappers preserve supported host closures and checked lambdas; callback argument/result adaptation is limited to tested signatures.",
+      "typedBoundary": "Typed wrappers preserve supported host closures and checked lambdas; where typed and direct carriers differ (Bool-as-int), callbacks are wrapped so arguments and results adapt recursively through Sigma/List/Option components.",
       "directBoundary": "Direct entries carry represented closure values for tested signatures; future callback results still require explicit validation before treating them as checked values.",
-      "operationCapabilities": ["call", "partial application in tested nondependent forms", "callbacks as List/Option/Vec elements in tested compositions", "bare/partially-applied constructor values eta-expand at expected function positions"],
+      "operationCapabilities": ["call", "partial application in tested nondependent forms", "callbacks as List/Option/Vec elements in tested compositions", "bare/partially-applied constructor values eta-expand at expected function positions", "callback argument/result adaptation across Bool-as-int boundary, including product/list elements and returned callbacks"],
       "genericImportBehavior": "Local checked lambdas, captured Nim closures, and selected generic callback forms are tested; general dependent closures are rejected.",
       "trustDependencies": ["Nim callback implementation, effects, and captured state", "explicit runtime signature mapping"],
       "selectedBackend": "Direct representation for supported flattened signatures and explicit dependent-Vec adapters.",
-      "evidence": ["tests/test_codegen_pi_result.nim", "tests/test_list_callable_composition.nim", "tests/test_option_callable_composition.nim", "tests/test_vec_callable_composition.nim", "tests/test_list_option_callable_composition.nim", "tests/test_ctor_function_value.nim"],
-      "knownGaps": ["general dependent callable signatures", "uniform callback argument/result validation", "callback result boundary tests"]
+      "evidence": ["tests/test_codegen_pi_result.nim", "tests/test_list_callable_composition.nim", "tests/test_option_callable_composition.nim", "tests/test_vec_callable_composition.nim", "tests/test_list_option_callable_composition.nim", "tests/test_ctor_function_value.nim", "tests/test_callback_bool_int_adaptation.nim"],
+      "knownGaps": ["general dependent callable signatures", "uniform callback argument/result validation"]
     },
     {
       "id": "indexed-family",

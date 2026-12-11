@@ -40,7 +40,11 @@ calls use an inert unit witness, while direct representation calls omit it.
 
 For built-in `Bool`, `runtimeType(Bool, int)` retains the direct backend's
 integer encoding (`true = 1`, `false = 0`); typed wrappers expose Nim `bool`
-and convert at the call and result boundary. With `runtimeType(Bool, bool)`,
+and convert at the call and result boundary, including inside callback
+arguments and results wherever the callable sits (argument, product/list
+element, or definition result); see
+[`test_callback_bool_int_adaptation.nim`](../tests/test_callback_bool_int_adaptation.nim).
+With `runtimeType(Bool, bool)`,
 the direct backend uses native Nim `bool`, including for constructors and
 `boolElim`.
 
