@@ -334,6 +334,12 @@ eponymRuntimeBridgeTestBlock:
   proc generatedHigherOrderArrowWitnessProbe[
       callback: (Nat -> Nat) -> Nat](ignored: Int): Int = ignored
   runtimeValue(generatedHigherOrderArrowWitnessProbe)
+  # Doubly higher-order: the parenthesized domain is itself a
+  # higher-order type and must stay one operand, not flatten into
+  # the telescope.
+  proc generatedDoublyHigherOrderArrowWitnessProbe[
+      callback: ((Nat -> Nat) -> Nat) -> Nat](ignored: Int): Int = ignored
+  runtimeValue(generatedDoublyHigherOrderArrowWitnessProbe)
 
 eponymRuntimeBridgeTestBlock:
   postulate(Int, Univ)
@@ -1387,6 +1393,29 @@ proc applyToFive (g : (Nat -> Nat)) : Nat = g 5
   except ValueError:
     higherOrderAsCurriedRejected = true
   doAssert higherOrderAsCurriedRejected
+  let doublyHigherOrderValue = callValueFuncDir(baseDir, """
+import "lib/nat.ep"
+proc applyApplyToFive (g : ((Nat -> Nat) -> Nat)) : Nat = g (lam(x: Nat) => suc x)
+""", "applyApplyToFive", [])
+  let doublyHigherOrderReturned =
+    generatedDoublyHigherOrderArrowWitnessProbeRuntimeValueDynamic(
+      doublyHigherOrderValue, 11)
+  doAssert valueToInt(doublyHigherOrderReturned.value) == 11
+  # One level of higher-orderness must not validate against the other.
+  var higherOrderAsDoublyRejected = false
+  try:
+    discard generatedDoublyHigherOrderArrowWitnessProbeRuntimeValueDynamic(
+      higherOrderValue, 0)
+  except ValueError:
+    higherOrderAsDoublyRejected = true
+  doAssert higherOrderAsDoublyRejected
+  var doublyAsHigherOrderRejected = false
+  try:
+    discard generatedHigherOrderArrowWitnessProbeRuntimeValueDynamic(
+      doublyHigherOrderValue, 0)
+  except ValueError:
+    doublyAsHigherOrderRejected = true
+  doAssert doublyAsHigherOrderRejected
   let sigmaWitnessGlobals = generatedSigmaWitnessSeedRuntimeValue().globals
   let sigmaWitnessToken = runtimeGlobalValue(sigmaWitnessGlobals, "tokenValue")
   let genericNestedSigmaExpressionCases = forAll(

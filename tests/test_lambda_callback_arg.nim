@@ -56,6 +56,18 @@ eponymBlock:
   # Callback projected from a pair binder.
   proc inPair(p: Sig((Nat -> Nat) -> Nat, Nat)): Nat =
     (fst p)(lam(x: Nat) => suc(x))
+  # Doubly higher-order parameter: the lambda argument's expected type
+  # is Pi(Pi(Nat, Nat), Nat), one level deeper than the singly
+  # higher-order shapes above. Arrow-spelled, Pi-spelled, triply
+  # higher-order, and Bool-as-int forms all elaborate and compile.
+  proc doubly(g: ((Nat -> Nat) -> Nat) -> Nat): Nat =
+    g(lam(f: Nat -> Nat) => f(5))
+  proc doublyPi(g: Pi(h: Pi(f: Pi(x: Nat, Nat), Nat), Nat)): Nat =
+    g(lam(f: Nat -> Nat) => f(5))
+  proc triply(g: (((Nat -> Nat) -> Nat) -> Nat) -> Nat): Nat =
+    g(lam(h: (Nat -> Nat) -> Nat) => h(lam(x: Nat) => suc(x)))
+  proc doublyBool(g: ((Bool -> Bool) -> Bool) -> Bool): Bool =
+    g(lam(f: Bool -> Bool) => f(true))
   requireCompiled()
 
 let apply5: proc(g: proc(x: int): int {.closure.}): int {.closure.} =
@@ -111,5 +123,50 @@ doAssert eponymCompiledRepr_betaBound(apply5) == 6
 
 doAssert inPair((apply5, 9)) == 6
 doAssert eponymCompiledRepr_inPair((apply5, 9)) == 6
+
+let doublyHost:
+    proc(g: proc(f: proc(x: int): int {.closure.}): int {.closure.}):
+      int {.closure.} =
+  proc(g: proc(f: proc(x: int): int {.closure.}): int {.closure.}): int =
+    g(proc(x: int): int = x + 1)
+doAssert doubly(doublyHost) == 6
+doAssert eponymCompiledRepr_doubly(doublyHost) == 6
+doAssert doublyPi(doublyHost) == 6
+doAssert eponymCompiledRepr_doublyPi(doublyHost) == 6
+
+let triplyHost:
+    proc(g: proc(h: proc(f: proc(x: int): int {.closure.}): int {.closure.}):
+      int {.closure.}): int {.closure.} =
+  proc(g: proc(h: proc(f: proc(x: int): int {.closure.}): int {.closure.}):
+      int {.closure.}): int =
+    g(proc(f: proc(x: int): int {.closure.}): int = f(5))
+doAssert triply(triplyHost) == 6
+doAssert eponymCompiledRepr_triply(triplyHost) == 6
+
+let doublyBoolHost:
+    proc(g: proc(f: proc(x: bool): bool {.closure.}): bool {.closure.}):
+      bool {.closure.} =
+  proc(g: proc(f: proc(x: bool): bool {.closure.}): bool {.closure.}): bool =
+    g(proc(x: bool): bool = not x)
+let doublyBoolIntHost:
+    proc(g: proc(f: proc(x: int): int {.closure.}): int {.closure.}):
+      int {.closure.} =
+  proc(g: proc(f: proc(x: int): int {.closure.}): int {.closure.}): int =
+    g(proc(x: int): int = 1 - x)
+let doublyBoolBadHost:
+    proc(g: proc(f: proc(x: int): int {.closure.}): int {.closure.}):
+      int {.closure.} =
+  proc(g: proc(f: proc(x: int): int {.closure.}): int {.closure.}): int = 2
+doAssert doublyBool(doublyBoolHost) == false
+doAssert eponymCompiledRepr_doublyBool(doublyBoolIntHost) == 0
+# The direct boundary still rejects a noncanonical Bool encoding
+# returned through the doubly higher-order callback.
+var doublyRejected = false
+try:
+  discard eponymCompiledRepr_doublyBool(doublyBoolBadHost)
+except ValueError as err:
+  doublyRejected = err.msg.contains("Bool")
+doAssert doublyRejected,
+  "direct boundary rejects noncanonical doubly higher-order Bool"
 
 echo "test_lambda_callback_arg: passed"

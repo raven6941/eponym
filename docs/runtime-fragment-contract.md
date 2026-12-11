@@ -134,8 +134,12 @@ validates against a `Nat -> Nat -> Nat` witness and is rejected by a
 higher-order callback binder compiles at the binder domain's closure
 representation (binder representation types are tracked alongside the
 codegen environment), including curried binders, partial application,
-let/eliminator-case binders, and pair projections;
-`test_lambda_callback_arg.nim` is the evidence.
+let/eliminator-case binders, and pair projections. Doubly and triply
+higher-order parameters (`((Nat -> Nat) -> Nat) -> Nat`, arrow- or
+Pi-spelled) are covered the same way, and the bridge witness check
+rejects a singly higher-order value against a doubly higher-order
+witness and vice versa; `test_lambda_callback_arg.nim` and
+`test_runtime_value_bridge.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, nondependent Sigma, and callable descriptors instead of
