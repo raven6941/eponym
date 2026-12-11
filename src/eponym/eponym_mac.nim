@@ -3541,9 +3541,18 @@ proc runtimeProcParts(n: NimNode): RuntimeProcParts =
     result.resultType = n[0][0]
 
 proc runtimeEponymPiParts(n: NimNode): RuntimeProcParts =
+  ## Flatten a Pi/arrow telescope into argument types and a result type.
+  ## Nim parses `A -> B -> C` left-associatively, while Eponym's arrow is
+  ## right-associative (the surface rendering `A -> B -> C` is re-parsed
+  ## that way), so an unparenthesized arrow chain is a curried telescope:
+  ## flatten its left spine. A parenthesized operand such as
+  ## `(A -> B) -> C` stays a single higher-order argument; a parenthesized
+  ## codomain `A -> (B -> C)` continues the same telescope.
   var current = n
   while true:
-    if current.kind in {nnkCall, nnkObjConstr} and current.len >= 3 and
+    if current.kind == nnkPar and current.len == 1:
+      current = current[0]
+    elif current.kind in {nnkCall, nnkObjConstr} and current.len >= 3 and
         current[0].kind in {nnkIdent, nnkSym} and $current[0] == "Pi":
       for i in 1 ..< current.len - 1:
         let binder = current[i]
@@ -3555,9 +3564,18 @@ proc runtimeEponymPiParts(n: NimNode): RuntimeProcParts =
       current = current[^1]
     elif current.kind == nnkInfix and current.len == 3 and
         $current[0] == "->":
-      result.argNames.add("runtimeCallbackArg" & $result.argNames.len)
-      result.argTypes.add(current[1])
-      current = current[2]
+      var operands: seq[NimNode] = @[]
+      proc flattenArrowSpine(node: NimNode, acc: var seq[NimNode]) =
+        if node.kind == nnkInfix and node.len == 3 and $node[0] == "->":
+          flattenArrowSpine(node[1], acc)
+          acc.add(node[2])
+        else:
+          acc.add(node)
+      flattenArrowSpine(current, operands)
+      for i in 0 ..< operands.len - 1:
+        result.argNames.add("runtimeCallbackArg" & $result.argNames.len)
+        result.argTypes.add(operands[i])
+      current = operands[^1]
     else:
       break
   if result.argTypes.len == 0:
@@ -3586,6 +3604,9 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
                     records: seq[HostRecord],
                     allowDependentSigma = false,
                     allowArray = false): NimNode =
+  if n.kind == nnkPar and n.len == 1:
+    return runtimeNimType(n[0], mappings, records, allowDependentSigma,
+      allowArray)
   let procParts = runtimeProcParts(n)
   if not procParts.resultType.isNil:
     if hasRawValuePragma(n): return rawValueCallbackType(n)
@@ -5727,6 +5748,9 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     reprType: ReprType, toRepr: bool,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): BoundaryAdapterPlan =
   if eponymType.isNil or surfaceType.isNil: return nil
+  if eponymType.kind == nnkPar and eponymType.len == 1:
+    return boundaryAdapterPlan(eponymType[0], surfaceType, reprType,
+      toRepr, overrides)
   result = BoundaryAdapterPlan(kind: bakIdentity, toRepr: toRepr)
   if nimTypeMatchesRepr(surfaceType, reprType): return
   if boolIntBoundaryMatch(eponymType, surfaceType, reprType):

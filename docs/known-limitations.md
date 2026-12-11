@@ -586,6 +586,12 @@ The direct boundary still rejects a host callback returning a noncanonical
 Bool encoding. Dependent callback shapes keep their dedicated adapters and
 are not claimed by this mechanism. See
 [`test_callback_bool_int_adaptation.nim`](../tests/test_callback_bool_int_adaptation.nim).
+Curried callback telescopes (`Bool -> Bool -> Bool`) and parenthesized
+higher-order arguments (`(Bool -> Bool) -> Bool`) adapt the same way: the
+wrapper reads an unparenthesized arrow chain as Eponym's right-associative
+telescope, matching the flattened closure ABI, while a parenthesized operand
+stays a single callable argument. See
+[`test_curried_callback_adaptation.nim`](../tests/test_curried_callback_adaptation.nim).
 The same Option representation can be used as a Vec element, including
 `Vec[Option[Sig(Nat, Bool)], n]`; generated boundaries validate nested scalar
 payloads. See

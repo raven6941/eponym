@@ -119,7 +119,13 @@ its result converts with it, recursively through Sigma/List/Option
 components. This covers callbacks as arguments, product/list elements, and
 definition results, including partially-applied definitions returning a
 callback. `test_callback_bool_int_adaptation.nim` is the evidence; dependent
-callback shapes remain on their dedicated adapters.
+callback shapes remain on their dedicated adapters. Curried telescopes and
+parenthesized higher-order arguments use the same plan: the wrapper surface
+parser reads an unparenthesized arrow chain as Eponym's right-associative
+telescope (Nim parses it left-associatively), so `Bool -> Bool -> Bool`
+matches the flattened closure ABI and every Bool position adapts, while
+`(Bool -> Bool) -> Bool` remains one callable argument.
+`test_curried_callback_adaptation.nim` is the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, nondependent Sigma, and callable descriptors instead of
