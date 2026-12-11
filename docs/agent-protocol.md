@@ -274,14 +274,18 @@ mismatched runtime entry, or a mention only in a comment (including a
 A document that binds the entry name itself — its own `let`/`proc` of
 that name, an entry of that name in a section-style
 `let`/`var`/`const`/`type` declaration, an `enum` member of that name,
-a parameter or `lam` binder of that name, or an `as` binder
+a parameter or `lam` binder of that name, an `as` binder
 of that name (`except E as name`, or an import alias such as
-`import std/strutils as name`), in the host
-document or the embedded block, including a style variant such as
-`map_then_length` (Nim identifiers are style-insensitive apart from
-the first letter) — is also rejected: its reference would resolve to
-that unchecked definition, the caller's argument, the caught
-exception, or the aliased module, not the accepted
+`import std/strutils as name`), or an import that binds that name
+(a module of that name — `import name`, `import sub/name`, a
+bracket-list or section-style entry — a symbol brought in by
+`from module import name`, or the module name bound by
+`from name import nil`; renaming on import binds only the alias), in
+the host document or the embedded block, including a style variant
+such as `map_then_length` (Nim identifiers are style-insensitive
+apart from the first letter) — is also rejected: its reference would
+resolve to that unchecked definition, the caller's argument, the
+caught exception, or the imported module or symbol, not the accepted
 implementation. The bundled
 `.ep` closure must also be exactly the closure the policy pins in
 `sourceHashes` — no extra unpinned source, none missing, hashes matching —

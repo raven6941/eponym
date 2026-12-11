@@ -767,7 +767,53 @@ for (label, doc) in [
       "import eponym_mac\n\neponymBlock:\n" &
       "  import \"examples/refinement-fold-fusion.ep\"\n" &
       "type E = enum\n  other = 5,\n  mapThenLength = 9\n" &
-      "echo mapThenLength\n")]:
+      "echo mapThenLength\n"),
+    # An import binds names too: a module whose name is the entry
+    # name (plain, path-qualified, in a bracket list, or in a
+    # section-style import list), a symbol brought in by
+    # `from module import name`, and the module name bound by
+    # `from name import nil` all shadow the accepted
+    # implementation just as an import alias does.
+    ("nim-import-module-shadow",
+      "import mapThenLength\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength.helper()\n"),
+    ("nim-import-path-shadow",
+      "import sub/map_then_length\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength.helper()\n"),
+    ("nim-import-bracket-shadow",
+      "import sub/[other, mapThenLength]\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength.helper()\n"),
+    ("nim-import-section-shadow",
+      "import\n  mapThenLength,\n  std/strutils\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength.helper()\n"),
+    ("nim-from-import-shadow",
+      "from evil import other, mapThenLength\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength(1)\n"),
+    ("nim-from-import-style-shadow",
+      "from evil import map_then_length\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength(1)\n"),
+    ("nim-from-import-section-shadow",
+      "from evil import\n  other,\n  mapThenLength\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength(1)\n"),
+    ("nim-from-import-nil-shadow",
+      "from mapThenLength import nil\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength.helper()\n")]:
   var shadowed = parseJson($bundle)
   shadowed["document"]["source"] = %doc
   shadowed["producerReceipt"]["sourceDigests"][0]["sha256"] =
@@ -782,6 +828,26 @@ for (label, doc) in [
       not dirExists(scratch / ("consumer-" & label)),
     "consumer rejects a " & label &
       " document with a refreshed receipt: " & shadowedReport)
+
+# Renaming on import does not bind the entry name: the alias is the
+# only new binding, so a document that imports the entry name under
+# another name still references the accepted implementation.
+for (label, line) in [
+    ("nim-import-renamed", "import mapThenLength as mtl\n"),
+    ("nim-from-import-renamed",
+      "from evil import mapThenLength as other\n")]:
+  var renamed = parseJson($bundle)
+  let renamedDoc = line & proposedSource
+  renamed["document"]["source"] = %renamedDoc
+  renamed["producerReceipt"]["sourceDigests"][0]["sha256"] =
+    %sha256Hex(renamedDoc)
+  let renamedPath = producerDir / ("bundle-" & label & ".json")
+  writeFile(renamedPath, $renamed)
+  let (renamedOk, renamedReport) = acceptBundle(renamedPath,
+    scratch / ("consumer-" & label), FoldPolicyDigest)
+  check(renamedOk,
+    "consumer accepts a " & label &
+      " document: " & renamedReport)
 
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
