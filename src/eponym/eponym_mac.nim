@@ -5285,6 +5285,41 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
     return newCall(bindSym"valueToNat", value, globals)
   newCall(valueFn, value)
 
+type BinderClassification = object
+  ## Recorded classification of a definition's generic (bracket) binders:
+  ## computed once per (declaration, mappings, records, flags) by
+  ## `classifyBinders` and read by every wrapper/boundary site, instead of
+  ## each site recomputing `genericRuntimeInfo` with its own flag set
+  ## (issue #805). The flags that produced the classification are fields of
+  ## the record, so a site can verify it is reading the variant it asked
+  ## for; flag variants are semantic (e.g. the dynamic wrapper admits
+  ## value binders the typed wrapper rejects), so they remain distinct
+  ## recorded classifications rather than one union classification.
+  allowGenericValues: bool
+  allowUnmappedValues: bool
+  allowDependentSigma: bool
+  allowGenericFunctionValues: bool
+  allowGenericTypeBodyUse: bool
+  genericParams: NimNode
+  typeNames: seq[string]
+  genericNames: seq[NimNode]
+  genericNatArgs: seq[bool]
+  genericBoolArgs: seq[bool]
+  genericIntArgs: seq[bool]
+  genericValueArgs: seq[bool]
+  genericValueTypes: seq[NimNode]
+  genericValueTypeNames: seq[string]
+  genericValueTypeExprs: seq[NimNode]
+  genericMappedTypes: seq[NimNode]
+  genericMappedNimTypes: seq[NimNode]
+  codecMappings: seq[HostRuntimeType]
+  error: string
+
+type BinderClassificationCache = ref object
+  ## Per-block record of binder classifications, created once in
+  ## `eponymBlockExpansion` and threaded to the wrapper emitters.
+  entries: Table[string, BinderClassification]
+
 proc genericRuntimeInfo(decl: NimNode,
                         mappings: seq[HostRuntimeType],
                         records: seq[HostRecord],
@@ -5292,15 +5327,13 @@ proc genericRuntimeInfo(decl: NimNode,
                         allowUnmappedValues = false,
                         allowDependentSigma = false,
                         allowGenericFunctionValues = false,
-                        allowGenericTypeBodyUse = false): tuple[
-    genericParams: NimNode, typeNames: seq[string],
-    genericNames: seq[NimNode], genericNatArgs: seq[bool],
-    genericBoolArgs: seq[bool], genericIntArgs: seq[bool],
-    genericValueArgs: seq[bool], genericValueTypes: seq[NimNode],
-    genericValueTypeNames: seq[string],
-    genericValueTypeExprs: seq[NimNode],
-    genericMappedTypes: seq[NimNode], genericMappedNimTypes: seq[NimNode],
-    codecMappings: seq[HostRuntimeType], error: string] =
+                        allowGenericTypeBodyUse = false):
+    BinderClassification =
+  result.allowGenericValues = allowGenericValues
+  result.allowUnmappedValues = allowUnmappedValues
+  result.allowDependentSigma = allowDependentSigma
+  result.allowGenericFunctionValues = allowGenericFunctionValues
+  result.allowGenericTypeBodyUse = allowGenericTypeBodyUse
   result.genericParams = newEmptyNode()
   result.codecMappings = mappings
   if decl[2].kind == nnkEmpty:
@@ -5449,6 +5482,57 @@ proc genericRuntimeInfo(decl: NimNode,
         result.genericBoolArgs.add(false)
         result.genericIntArgs.add(true)
 
+proc binderClassificationKey(decl: NimNode,
+                             mappings: seq[HostRuntimeType],
+                             records: seq[HostRecord],
+                             allowGenericValues, allowUnmappedValues,
+                             allowDependentSigma, allowGenericFunctionValues,
+                             allowGenericTypeBodyUse: bool): string =
+  ## Identity of one recorded classification: the declaration tree, the
+  ## mapping/record environment it was classified against, and the flags.
+  result = repr(decl)
+  for flag in [allowGenericValues, allowUnmappedValues, allowDependentSigma,
+               allowGenericFunctionValues, allowGenericTypeBodyUse]:
+    result.add(if flag: "|1" else: "|0")
+  for mapping in mappings:
+    result.add("|m:" & mapping.eponymName & "=" & repr(mapping.nimType) &
+      "," & repr(mapping.eponymType) & "," &
+      $mapping.isRuntimeTypeWitness & $mapping.isRuntimeVector &
+      $mapping.isRuntimeList & $mapping.isRuntimeOption &
+      $mapping.isRuntimeVariant & $mapping.isRuntimeIndexedNat &
+      $mapping.isRuntimeIndexedFamily & $mapping.hasRecordCodec)
+  for record in records:
+    result.add("|r:" & record.name & "," & $record.hasDependentField &
+      $record.isVariant & $record.trustDependentFields)
+    for field in record.fields:
+      result.add("," & field.name & "=" & repr(field.eponymType))
+
+proc classifyBinders(cache: BinderClassificationCache, decl: NimNode,
+                     mappings: seq[HostRuntimeType],
+                     records: seq[HostRecord],
+                     allowGenericValues = false,
+                     allowUnmappedValues = false,
+                     allowDependentSigma = false,
+                     allowGenericFunctionValues = false,
+                     allowGenericTypeBodyUse = false):
+    BinderClassification =
+  ## Read the recorded binder classification for `decl` under these flags,
+  ## computing and recording it on first use within the block. A nil cache
+  ## (callers outside a block expansion) computes directly.
+  if cache.isNil:
+    return genericRuntimeInfo(decl, mappings, records, allowGenericValues,
+      allowUnmappedValues, allowDependentSigma, allowGenericFunctionValues,
+      allowGenericTypeBodyUse)
+  let key = binderClassificationKey(decl, mappings, records,
+    allowGenericValues, allowUnmappedValues, allowDependentSigma,
+    allowGenericFunctionValues, allowGenericTypeBodyUse)
+  if key in cache.entries:
+    return cache.entries[key]
+  result = genericRuntimeInfo(decl, mappings, records, allowGenericValues,
+    allowUnmappedValues, allowDependentSigma, allowGenericFunctionValues,
+    allowGenericTypeBodyUse)
+  cache.entries[key] = result
+
 proc callbackCanDeferGenericInference(params: NimNode, paramIndex: int,
     typeNames: seq[string]): bool =
   ## Nim does not revisit an earlier callback argument after it infers a
@@ -5472,15 +5556,8 @@ proc callbackCanDeferGenericInference(params: NimNode, paramIndex: int,
           mentionsName(otherType, genericName):
         return true
 
-proc genericRuntimeValueArgs(generic: tuple[genericParams: NimNode,
-    typeNames: seq[string], genericNames: seq[NimNode],
-    genericNatArgs: seq[bool], genericBoolArgs: seq[bool],
-    genericIntArgs: seq[bool], genericValueArgs: seq[bool],
-    genericValueTypes: seq[NimNode], genericValueTypeNames: seq[string],
-    genericValueTypeExprs: seq[NimNode],
-    genericMappedTypes: seq[NimNode], genericMappedNimTypes: seq[NimNode],
-    codecMappings: seq[HostRuntimeType],
-    error: string], globals: NimNode, mappings: seq[HostRuntimeType],
+proc genericRuntimeValueArgs(generic: BinderClassification,
+    globals: NimNode, mappings: seq[HostRuntimeType],
     records: seq[HostRecord]): seq[NimNode] =
   for i, genericName in generic.genericNames:
     if generic.genericNatArgs[i]:
@@ -6303,7 +6380,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          requireCompiled = false,
                          forceValueBackend = false,
                          analyzedReprTypes: seq[ReprType] = @[],
-                         analyzedArgPaths: seq[string] = @[]):
+                         analyzedArgPaths: seq[string] = @[],
+                         binderCache: BinderClassificationCache = nil):
     tuple[node: NimNode, reason: string] =
   ## Emit concrete Nim wrappers for first-order types, including generic type
   ## variables represented as opaque host boxes. On failure `node` is nil
@@ -6311,7 +6389,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   ## report a reasonless "no typed runtime wrapper" (issue #805).
   if decl.kind != nnkProcDef:
     return (nil, "declaration of '" & defName & "' is not a proc definition")
-  let generic = genericRuntimeInfo(decl, mappings, records,
+  let generic = classifyBinders(binderCache, decl, mappings, records,
     allowDependentSigma = allowDependentSigma,
     allowGenericTypeBodyUse = defName in compiledRepr)
   if generic.error.len > 0: return (nil, generic.error)
@@ -6966,12 +7044,13 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
     records: seq[HostRecord],
     allowDependentSigma = false,
     returnRuntimeValue = false,
-    allowGenericFunctionValues = false): NimNode =
+    allowGenericFunctionValues = false,
+    binderCache: BinderClassificationCache = nil): NimNode =
   ## Emit a sibling wrapper where supported value-indexed generics are
   ## ordinary runtime parameters instead of Nim `static` parameters. For
   ## dependent Sigma values, the caller can request a typed overload whose
   ## codecs are checked against the generated Sigma witness.
-  let generic = genericRuntimeInfo(decl, mappings, records,
+  let generic = classifyBinders(binderCache, decl, mappings, records,
     allowGenericValues = true,
     allowUnmappedValues = true,
     allowDependentSigma = allowDependentSigma,
@@ -7172,13 +7251,15 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
                               checkedGlobals: Globals,
                               records: seq[HostRecord],
                               allowDependentSigma = false,
-                              compiled: Table[string, string]): NimNode =
+                              compiled: Table[string, string],
+                              binderCache: BinderClassificationCache = nil):
+    NimNode =
   ## Emit a typed host-argument overload that returns the checked result as a
   ## Value. This keeps the definition's full Eponym signature while exposing
   ## only codecs explicitly described by runtimeType and the primitive codecs.
   if decl.kind != nnkProcDef:
     return nil
-  let generic = genericRuntimeInfo(decl, mappings, records,
+  let generic = classifyBinders(binderCache, decl, mappings, records,
     allowDependentSigma = allowDependentSigma)
   if generic.error.len > 0: return nil
   let codecMappings = generic.codecMappings
@@ -8272,6 +8353,10 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     if runtimeTypes[i].eponymName in trustedRuntimeRecords:
       runtimeTypes[i].hasRecordCodec = true
   let records = hostRecords(body, trustedRuntimeRecords)
+  # Issue #805: binder classification is computed once per (definition,
+  # flags) and recorded here; wrapper/boundary sites read the record.
+  let binderCache = BinderClassificationCache(
+    entries: initTable[string, BinderClassification]())
 
   # Issue #499 phase 3: residualize marked definitions as an independent
   # artifact. The ordinary wrapper/codegen path below remains responsible
@@ -9092,8 +9177,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           "': no checked source signature is available for its generated " &
           "direct representation", body)
       continue
-    let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
-      allowDependentSigma = d.name in trustedRuntimePairs,
+    let generic = classifyBinders(binderCache, procDecl, runtimeTypes,
+      records, allowDependentSigma = d.name in trustedRuntimePairs,
       allowGenericTypeBodyUse = true)
     let directName = cgBlock.compiledRepr[d.name]
     var directIndex = -1
@@ -9177,7 +9262,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes, false,
           d.name in runtimeValueNames,
           analyzedDirectReprTypes(d.loc.source, d.name),
-          analyzedDirectArgPaths(d.loc.source, d.name))
+          analyzedDirectArgPaths(d.loc.source, d.name),
+          binderCache = binderCache)
         if not tw.node.isNil:
           result.add(gateWrapperProc(tw.node, reason))
         else:
@@ -9187,8 +9273,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     if not procDecl.isNil:
       if d.name in runtimeValueNames:
         let params = procDecl[3]
-        let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
-          allowDependentSigma = d.name in trustedRuntimePairs)
+        let generic = classifyBinders(binderCache, procDecl, runtimeTypes,
+          records, allowDependentSigma = d.name in trustedRuntimePairs)
         var valueArity = 0
         for i in 1 ..< params.len:
           valueArity += params[i].len - 2
@@ -9325,7 +9411,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           let allowDependentSigma = d.name in trustedRuntimePairs
           let typedValueWrapper = typedRuntimeValueWrapper(procDecl,
             baseDir, wrapperSrc, d.name, bindings, runtimeTypes, checkedGlobals,
-            records, allowDependentSigma, cgBlock.compiled)
+            records, allowDependentSigma, cgBlock.compiled,
+            binderCache = binderCache)
           if not typedValueWrapper.isNil:
             result.add(typedValueWrapper)
       let allowDependentSigma = d.name in trustedRuntimePairs
@@ -9334,7 +9421,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
         requireCompiled, d.name in runtimeValueNames,
         analyzedDirectReprTypes(d.loc.source, d.name),
-        analyzedDirectArgPaths(d.loc.source, d.name))
+        analyzedDirectArgPaths(d.loc.source, d.name),
+        binderCache = binderCache)
       if not typedWrapper.node.isNil:
         result.add(typedWrapper.node)
       else:
@@ -9346,7 +9434,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           failureReason = typedWrapper.reason))
       let dynamicWrapper = dynamicGenericRuntimeWrapper(procDecl, baseDir,
         src, d.name, bindings, runtimeTypes, checkedGlobals, records,
-        allowDependentSigma)
+        allowDependentSigma, binderCache = binderCache)
       if not dynamicWrapper.isNil and not requireCompiled:
         result.add(dynamicWrapper)
       let addTypedDynamicGenericValueOverloads =
@@ -9356,18 +9444,19 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         let typedDynamicGenericValueWrapper = dynamicGenericRuntimeWrapper(
           procDecl, baseDir, wrapperSrc, d.name, bindings, runtimeTypes,
           checkedGlobals, records, allowDependentSigma = true,
-          allowGenericFunctionValues = true)
+          allowGenericFunctionValues = true, binderCache = binderCache)
         if not typedDynamicGenericValueWrapper.isNil:
           result.add(typedDynamicGenericValueWrapper)
       if d.name in runtimeValueNames:
         let dynamicRuntimeValueWrapper = dynamicGenericRuntimeWrapper(procDecl,
           baseDir, wrapperSrc, d.name, bindings, runtimeTypes, checkedGlobals,
-          records, allowDependentSigma, returnRuntimeValue = true)
+          records, allowDependentSigma, returnRuntimeValue = true,
+          binderCache = binderCache)
         if not dynamicRuntimeValueWrapper.isNil:
           result.add(dynamicRuntimeValueWrapper)
         else:
-          let generic = genericRuntimeInfo(procDecl, runtimeTypes, records,
-            allowDependentSigma = d.name in trustedRuntimePairs)
+          let generic = classifyBinders(binderCache, procDecl, runtimeTypes,
+            records, allowDependentSigma = d.name in trustedRuntimePairs)
           if generic.error.len > 0:
             error("eponymBlock runtimeValue wrapper '" & d.name & "': " &
               generic.error, procDecl)
@@ -9376,7 +9465,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             dynamicGenericRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
               bindings, runtimeTypes, checkedGlobals, records,
               allowDependentSigma = true, returnRuntimeValue = true,
-              allowGenericFunctionValues = true)
+              allowGenericFunctionValues = true, binderCache = binderCache)
           if not typedDynamicGenericValueRuntimeValueWrapper.isNil:
             result.add(typedDynamicGenericValueRuntimeValueWrapper)
       continue
@@ -9407,12 +9496,13 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             analyzedReprTypes = analyzedDirectReprTypes(importedDef.loc.source,
               requested),
             analyzedArgPaths = analyzedDirectArgPaths(importedDef.loc.source,
-              requested))
+              requested), binderCache = binderCache)
           if not typedImportedWrapper.node.isNil:
             result.add(typedImportedWrapper.node)
           let typedImportedValueWrapper = typedRuntimeValueWrapper(
             importedDecl, baseDir, wrapperSrc, requested, bindings, runtimeTypes,
-            checkedGlobals, records, false, initTable[string, string]())
+            checkedGlobals, records, false, initTable[string, string](),
+            binderCache = binderCache)
           if not typedImportedValueWrapper.isNil:
             result.add(typedImportedValueWrapper)
         result.add(rawRuntimeValueWrapper(baseDir, wrapperSrc, requested,

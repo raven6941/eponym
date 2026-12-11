@@ -84,6 +84,14 @@ positions do not yet enter the direct representation plan, so the
 `codec` class is recorded by the classifier but not yet reachable
 through admission.
 
+Generic binder classification is likewise recorded once per block: a
+`BinderClassification` per (definition, mapping/record environment,
+flags) is computed on first use and read by the typed, dynamic,
+runtimeValue, and direct-boundary sites, with the flags that produced
+it recorded as fields of the record. Flag variants remain distinct
+classifications where admission genuinely differs per surface (the
+dynamic wrapper admits value binders the typed wrapper rejects).
+
 This is still not the completed authoritative runtime plan. The shared
 object does not yet combine public and internal carriers, evaluated
 index environments, and boundary obligations, and the direct and typed

@@ -343,6 +343,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_list_option_callable_compositio
 run_step nim c -r $NC --hints:off $P "tests/test_ctor_function_value.nim"
 # Bare/partially-applied generic helpers eta-expand likewise (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_generic_helper_eta.nim"
+# Binder classification recorded once per block, read by all surfaces (#805).
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_binder_classification_recorded.nim"
 # Callback argument/result adaptation across Bool-as-int boundary (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_callback_bool_int_adaptation.nim"
 # Plain-int scalar domains validate through Pi at host boundaries (#805).
