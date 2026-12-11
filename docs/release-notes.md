@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Representation descriptors now carry nominal identity and source
+  position: each `ReprType` records its checked head name/ref
+  (`Nat`, `List`, `Sig`, `Pi`) and, when rooted in a signature plan,
+  its path (`arg0`, `result.sigma1.elem`, `arg0.cod`). Equal Nim
+  layouts (Int/Nat/Bool-as-int) are distinguishable at the plan level,
+  and the array/seq crossing diagnostic names the plan position.
+  Admission is unchanged.
+
 - Bare and partially-applied generic helpers now eta-expand at
   expected function positions, like constructors: `map[Nat, Nat]` as a
   definition body and `map[Nat, Nat](suc)` awaiting its list compile
