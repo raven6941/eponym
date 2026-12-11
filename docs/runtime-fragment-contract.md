@@ -44,8 +44,10 @@ The intended recursive laws are:
 - `Runtime(A) => Layout(Vec[A,n])` only when the index has a supported static
   or runtime representation and its length obligation can be checked.
 - `Runtime(A) and Runtime(B) => Layout(Sigma(A,B))` for a nondependent
-  product. A dependent field adds an index/validation obligation and is only
-  supported where existing metadata can evaluate it.
+  product. A dependent field adds an index/validation obligation: it is
+  supported when the first component is a runtime `Nat` and the dependence
+  is only in `Vec` length indices, which the boundary plan evaluates
+  against the first component's value.
 - `Runtime(A) and Runtime(B) => Layout(Pi(A,B))` only for a supported
   invocation adapter. Current closure support is bounded; it does not make
   arbitrary dependent callbacks representable.
@@ -153,9 +155,17 @@ denotation in the direct signature, and a returned callback with a
 literal/static Vec domain remain fail-closed with named reasons.
 `test_vec_callback_signature.nim` is the evidence.
 
+A dependent Sigma `Sig(n: Nat, Vec[T, n])` now crosses typed and direct
+boundaries as `(int, seq[T])` with the Vec length validated against the
+first component, composing through containers, nested dependent Sigma,
+callbacks stored in or taking the pair, and Bool-as-int adaptation;
+`test_dependent_sigma_boundary.nim` is the evidence. Dependent Sigma over a
+non-`Nat` first component or with the bound value in an indexed-family index
+remains fail-closed.
+
 Collection element admission now recurses through already representable
-List, Option, Vec, nondependent Sigma, and callable descriptors instead of
-requiring a specific outer nesting pattern. `test_nested_list_option_composition.nim`
+List, Option, Vec, Sigma (including the dependent form above), and callable
+descriptors instead of requiring a specific outer nesting pattern. `test_nested_list_option_composition.nim`
 checks nested List/Option and product payloads through typed and direct
 boundaries, including malformed negative Nat values. This is finite-composition
 evidence; it does not close the general operation, callback-result, imported

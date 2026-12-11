@@ -109,6 +109,8 @@ type
     elem*: ref ReprType  # for repSeq/repArray/repOption: the element representation
     hostType*: NimNode  # for repOpaque: the declared Nim type AST
     sigmaFields*: seq[ReprType]  # for repSigma: the component reprs
+    sigmaMarker*: int  # for repSigma: marker refId naming the first
+      # component inside the second component's checked type/index terms
     funcDom*: ref ReprType  # for repFunc: the domain representation
     funcCod*: ref ReprType  # for repFunc: the codomain representation
     checkedDependentVecCallback*: bool  # wrapper validates each invocation
@@ -1635,7 +1637,7 @@ proc reprScalarBoundaryGuard(ctx: CodegenCtx, eponymType: Term,
     return nil
 
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
-                typeVars: seq[NimNode] = @[]): ReprType
+                typeVars: seq[NimNode] = @[], markerDepth = 0): ReprType
 proc sameReprType(a, b: ReprType): bool
 proc reprTypeMentionsMarker(t: Term, markerRefId: int): bool
 
@@ -1675,9 +1677,11 @@ proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
       compositionalCollectionElemSupported(ctx, rt.elem[], args[0])
   of repSigma:
     if rt.sigmaFields.len != 2 or ty.kind != tSi: return false
+    # Dependent Sigma admission (first component Nat, dependence only in
+    # Vec length indices) is decided when the descriptor is built; the
+    # boundary plan validates the length against the first component.
     let secondType = subst(ty.scope.bdy, 0,
-      Term(kind: tR, refId: sigmaMarkerRefId))
-    if reprTypeMentionsMarker(secondType, sigmaMarkerRefId): return false
+      Term(kind: tR, refId: rt.sigmaMarker))
     compositionalCollectionElemSupported(ctx, rt.sigmaFields[0], ty.dom) and
       compositionalCollectionElemSupported(ctx, rt.sigmaFields[1], secondType)
   else:
@@ -1693,7 +1697,8 @@ proc reprTypeVarsAtEnv(ctx: CodegenCtx, env: seq[NimNode]): seq[NimNode] =
   newSeq[NimNode](localBinders) & ctx.reprTypeVars
 
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
-                         typeVars: seq[NimNode] = @[]): ReprType =
+                         typeVars: seq[NimNode] = @[],
+                         markerDepth = 0): ReprType =
   ## Require a recursively supported descriptor for every collection child.
   ## This lets existing constructors compose without adding a whitelist case
   ## for each List/Option/Vec nesting, while preserving separate indexed and
@@ -1701,13 +1706,7 @@ proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
   if t.isNil:
     raise newException(CgUnsupported,
       what & " element type outside the representation fragment")
-  result = ctx.reprTypeOf(t, typeVars = typeVars)
-  if result.kind == repSigma and t.kind == tSi and
-      reprTypeMentionsMarker(subst(t.scope.bdy, 0,
-        Term(kind: tR, refId: sigmaMarkerRefId)), sigmaMarkerRefId):
-    raise newException(CgUnsupported,
-      what & " element Sigma depends on its first field; direct collection " &
-      "codegen requires a non-dependent pair")
+  result = ctx.reprTypeOf(t, typeVars = typeVars, markerDepth = markerDepth)
   if not compositionalCollectionElemSupported(ctx, result, t):
     raise newException(CgUnsupported,
       what & " element type outside the compositional representation fragment")
@@ -1758,6 +1757,71 @@ proc reprTypeLiveMentionsMarker(rt: ReprType, markerRefId: int): bool =
     reprTypeLiveMentionsMarker(rt.funcDom[], markerRefId) or
       reprTypeLiveMentionsMarker(rt.funcCod[], markerRefId)
   else: false
+
+proc reprLiveMarkerOnlyVecIndices(rt: ReprType, markerRefId: int): bool =
+  ## A dependent Sigma is admitted when its first component is a runtime
+  ## Nat and every live mention of it in the second component is a `Vec`
+  ## length index: the tuple layout is then index-independent (`seq`
+  ## carries no length) and the boundary plan validates each length
+  ## against the first component's value. Indexed-family indices and
+  ## other live positions remain fail-closed.
+  case rt.kind
+  of repSeq:
+    (rt.elem.isNil or reprLiveMarkerOnlyVecIndices(rt.elem[], markerRefId))
+  of repArray, repOption:
+    rt.elem.isNil or reprLiveMarkerOnlyVecIndices(rt.elem[], markerRefId)
+  of repSigma:
+    rt.sigmaFields.allIt(reprLiveMarkerOnlyVecIndices(it, markerRefId))
+  of repFunc:
+    reprLiveMarkerOnlyVecIndices(rt.funcDom[], markerRefId) and
+      reprLiveMarkerOnlyVecIndices(rt.funcCod[], markerRefId)
+  of repIndexedNat:
+    not reprTypeMentionsMarker(rt.index, markerRefId)
+  else:
+    true
+
+type SigmaMarkerEnv* = Table[int, int]
+  ## Marker refId -> position in a boundary-check environment (appended
+  ## after the Pi binders, so existing de Bruijn indices are unchanged).
+  ## Each dependent Sigma node records where its first component's host
+  ## value sits, so Vec length indices mentioning it can be evaluated.
+
+proc resolveSigmaMarkers(t: Term, markers: SigmaMarkerEnv): Term =
+  ## Replace Sigma-bound-variable markers in an index term with the de
+  ## Bruijn positions of the corresponding first-component values.
+  if t.isNil or markers.len == 0: return t
+  case t.kind
+  of tR:
+    if t.refId in markers: vv(markers[t.refId]) else: t
+  of tPi, tSi, tLam:
+    mkBinder(t.kind, resolveSigmaMarkers(t.dom, markers),
+      Scope(adv: t.scope.adv,
+            bdy: resolveSigmaMarkers(t.scope.bdy, markers)),
+      t.impl, t.qty, t.peg)
+  of tPair:
+    tmPair(resolveSigmaMarkers(t.pFst, markers),
+           resolveSigmaMarkers(t.pSnd, markers), t.pScope.adv,
+           resolveSigmaMarkers(t.pScope.bdy, markers))
+  of tApp:
+    tmApp(resolveSigmaMarkers(t.fn, markers),
+          resolveSigmaMarkers(t.arg, markers))
+  of tFst: tmFst(resolveSigmaMarkers(t.sub, markers))
+  of tSnd: tmSnd(resolveSigmaMarkers(t.sub, markers))
+  of tAbsurd: tmAbsurd(resolveSigmaMarkers(t.sub, markers))
+  of tLet:
+    tmLet(resolveSigmaMarkers(t.letVal, markers),
+          resolveSigmaMarkers(t.letTy, markers), t.letScope.adv,
+          resolveSigmaMarkers(t.letScope.bdy, markers))
+  of tMeta:
+    tmMeta(t.metaId, t.metaSpine.mapIt(resolveSigmaMarkers(it, markers)))
+  of tPrim:
+    Term(kind: tPrim, primOp: t.primOp,
+         primTy: resolveSigmaMarkers(t.primTy, markers))
+  else: t
+
+proc offsetSigmaMarkers(markers: SigmaMarkerEnv, by: int): SigmaMarkerEnv =
+  result = initTable[int, int]()
+  for k, v in markers: result[k] = v + by
 
 proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
   ## The indexed-family host layout erases the index, but checked wrappers
@@ -1829,7 +1893,8 @@ proc appendRuntimeScalarChecks(ctx: CodegenCtx, eponymType: Term,
     discard
 
 proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
-                typeVars: seq[NimNode] = @[]): ReprType =
+                typeVars: seq[NimNode] = @[],
+                markerDepth = 0): ReprType =
   ## The host representation of a binder domain or result type: an atomic
   ## `tR` in the int fragment, a fully-applied `Vec`/`List`/`Option`
   ## family over int elements, a concrete `runtimeType` mapping used as an
@@ -1862,18 +1927,34 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
   if t.kind == tSi:
     # Issue #401: `Sig(x: A, B)` maps to the host tuple of the component
     # representations. The codomain is opened with the bound variable
-    # replaced by a marker; the marker may survive only in dropped index
-    # positions (opaque families) — a live index (a `Vec` length) mentioning
-    # the bound value has no host denotation without a runtime check the
-    # tuple boundary cannot express, so it is honestly rejected.
-    let first = ctx.reprTypeOf(t.dom, allowArray, typeVars)
-    let marker = Term(kind: tR, refId: sigmaMarkerRefId)
+    # replaced by a marker; the marker may survive in dropped index
+    # positions (opaque families), and — when the first component is a
+    # runtime Nat — in `Vec` length indices, which the boundary plan
+    # validates against the first component's value (#805). Other live
+    # mentions are honestly rejected.
+    let first = ctx.reprTypeOf(t.dom, allowArray, typeVars, markerDepth)
+    # Distinct marker per Sigma/Pi nesting depth, so a nested dependent
+    # Sigma's bound value is distinguishable from an outer one in the
+    # boundary plan (Sig(n, Sig(m, Vec[T, add(n, m)]))).
+    let markerId = sigmaMarkerRefId - markerDepth
+    let marker = Term(kind: tR, refId: markerId)
     let opened = subst(t.scope.bdy, 0, marker)
-    let second = ctx.reprTypeOf(opened, allowArray, typeVars)
-    if reprTypeLiveMentionsMarker(second, sigmaMarkerRefId):
-      raise newException(CgUnsupported,
-        "Sigma codomain mentions the bound value in a live index position")
-    return ReprType(kind: repSigma, sigmaFields: @[first, second])
+    let second = ctx.reprTypeOf(opened, allowArray, typeVars,
+                                markerDepth + 1)
+    if reprTypeLiveMentionsMarker(second, markerId):
+      # Admitted when the first component is a runtime Nat and the
+      # dependence is only in Vec length indices: the host tuple
+      # `(int, seq[T])` is coherent and the boundary plan checks
+      # `len(second) == first`. Anything else stays fail-closed.
+      let firstIsNat = first.kind == repInt and not t.dom.isNil and
+        t.dom.kind == tR and t.dom.refId in ctx.refs and
+        ctx.refs[t.dom.refId].name == "Nat"
+      if not firstIsNat or
+          not reprLiveMarkerOnlyVecIndices(second, markerId):
+        raise newException(CgUnsupported,
+          "Sigma codomain mentions the bound value in a live index position")
+    return ReprType(kind: repSigma, sigmaFields: @[first, second],
+                    sigmaMarker: markerId)
   if t.kind == tPi:
     # Issue #407 slice 3: a function type denotes a `{.closure.}` proc
     # type. A quantity-0 binder has no host denotation inside a function
@@ -1929,11 +2010,14 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
             funcDom: boxRepr(natRt),
             funcCod: boxRepr(ReprType(kind: repFunc,
               funcDom: boxRepr(domRt), funcCod: boxRepr(codRt))))
-    let domRt = ctx.reprTypeOf(t.dom, typeVars = typeVars)
-    let marker = Term(kind: tR, refId: sigmaMarkerRefId)
+    let domRt = ctx.reprTypeOf(t.dom, typeVars = typeVars,
+                               markerDepth = markerDepth)
+    let markerId = sigmaMarkerRefId - markerDepth
+    let marker = Term(kind: tR, refId: markerId)
     let opened = subst(t.scope.bdy, 0, marker)
-    let codRt = ctx.reprTypeOf(opened, typeVars = typeVars)
-    if reprTypeLiveMentionsMarker(codRt, sigmaMarkerRefId):
+    let codRt = ctx.reprTypeOf(opened, typeVars = typeVars,
+                               markerDepth = markerDepth + 1)
+    if reprTypeLiveMentionsMarker(codRt, markerId):
       raise newException(CgUnsupported,
         "function codomain mentions the bound value in a live index position")
     return ReprType(kind: repFunc, funcDom: boxRepr(domRt),
@@ -1957,7 +2041,8 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       if appArgs.len != 2:
         raise newException(CgUnsupported,
           "Vec application has " & $appArgs.len & " args, needs 2")
-      let elem = ctx.collectionElemRepr(appArgs[0], "Vec", typeVars)
+      let elem = ctx.collectionElemRepr(appArgs[0], "Vec", typeVars,
+                                        markerDepth)
       if allowArray and appArgs[1].kind == tNatLit:
         return ReprType(kind: repArray, arrayLen: appArgs[1].natLitVal,
                         elem: boxRepr(elem))
@@ -1970,13 +2055,15 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       if appArgs.len != 1:
         raise newException(CgUnsupported,
           "List application has " & $appArgs.len & " args, needs 1")
-      let elem = ctx.collectionElemRepr(appArgs[0], "List", typeVars)
+      let elem = ctx.collectionElemRepr(appArgs[0], "List", typeVars,
+                                        markerDepth)
       return ReprType(kind: repSeq, isVector: false, elem: boxRepr(elem))
     if m.isRuntimeOption:
       if appArgs.len != 1:
         raise newException(CgUnsupported,
           "Option application has " & $appArgs.len & " args, needs 1")
-      let elem = ctx.collectionElemRepr(appArgs[0], "Option", typeVars)
+      let elem = ctx.collectionElemRepr(appArgs[0], "Option", typeVars,
+                                        markerDepth)
       return ReprType(kind: repOption, elem: boxRepr(elem))
     if m.isRuntimeIndexedFamily:
       if appArgs.len != 1 or
@@ -2018,11 +2105,12 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
   raise newException(CgUnsupported, "type outside the representation fragment")
 
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
-                typeVars: seq[NimNode] = @[]): ReprType =
+                typeVars: seq[NimNode] = @[],
+                markerDepth = 0): ReprType =
   ## Pair the selected host layout with the checked Eponym type that
   ## justified it. Recursive calls made while building the layout use this
   ## wrapper too, so each child plan retains its own checked type identity.
-  result = ctx.reprTypeLayoutOf(t, allowArray, typeVars)
+  result = ctx.reprTypeLayoutOf(t, allowArray, typeVars, markerDepth)
   result.checkedType = t
 
 proc nimReprType*(rt: ReprType): NimNode =
@@ -6580,7 +6668,9 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
                            eponymType: Term, value: NimNode,
                            env: seq[NimNode], preQtys: seq[Quantity],
                            typeVars: seq[NimNode],
-                           failureReason: var string): NimNode =
+                           failureReason: var string,
+                           markers: SigmaMarkerEnv =
+                             initTable[int, int]()): NimNode =
   ## Build an expression yielding `value` validated (and, for callbacks
   ## and containers of callbacks, wrapped) against its checked type.
   ## `env`/`preQtys`/`typeVars` are innermost-first for the context
@@ -6649,7 +6739,7 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
       for q in preQtys: argQtys.add(q)
       let adapted = adaptVecCallbackValue(ctx, domRt, domTerms[i],
         argSyms[i], argEnv, argQtys, extendedTypeVars(typeVars, i),
-        failureReason)
+        failureReason, offsetSigmaMarkers(markers, i))
       if adapted.isNil: return nil
       let adaptedSym = genSym(nskLet, "cgVecCallbackCheckedArg" & $i)
       body.add(newLetStmt(adaptedSym, adapted))
@@ -6667,7 +6757,8 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
     for q in preQtys: codQtys.add(q)
     let adaptedResult = adaptVecCallbackValue(ctx, codRt, codTerm,
       rawResult, codEnv, codQtys,
-      extendedTypeVars(typeVars, domTerms.len), failureReason)
+      extendedTypeVars(typeVars, domTerms.len), failureReason,
+      offsetSigmaMarkers(markers, domTerms.len))
     if adaptedResult.isNil: return nil
     body.add(newTree(nnkReturnStmt, adaptedResult))
     let closure = newProc(params = formal,
@@ -6689,8 +6780,9 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
       if args.len > 0: elemTerm = args[0]
     var statements = newStmtList()
     if rt.kind == repSeq and rt.isVector:
+      let indexTerm = resolveSigmaMarkers(rt.index, markers)
       var idxVars = initTable[int, bool]()
-      collectTVarIndices(rt.index, idxVars)
+      collectTVarIndices(indexTerm, idxVars)
       for j in idxVars.keys:
         if j < 0 or j >= env.len or j >= preQtys.len:
           failureReason = "Vec length index outside the representation " &
@@ -6704,7 +6796,7 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
           failureReason = "Vec length index mentions an erased binder"
           return nil
       let expected = try:
-        cgRepr(ctx, rt.index, env)
+        cgRepr(ctx, indexTerm, env)
       except CgUnsupported:
         failureReason = "Vec length index outside the representation " &
           "fragment"
@@ -6736,7 +6828,7 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
     if rt.kind == repOption:
       let item = genSym(nskLet, "cgVecCallbackOptionElement")
       let adapted = adaptVecCallbackValue(ctx, rt.elem[], elemTerm, item,
-        env, preQtys, typeVars, failureReason)
+        env, preQtys, typeVars, failureReason, markers)
       if adapted.isNil: return nil
       let converted = newCall(ident"some", adapted)
       let absent = newCall(ident"none", nimReprType(rt.elem[]))
@@ -6750,7 +6842,7 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
     let index = genSym(nskForVar, "cgVecCallbackIndex")
     let item = genSym(nskForVar, "cgVecCallbackElement")
     let adapted = adaptVecCallbackValue(ctx, rt.elem[], elemTerm, item,
-      env, preQtys, typeVars, failureReason)
+      env, preQtys, typeVars, failureReason, markers)
     if adapted.isNil: return nil
     let converted = genSym(nskVar, "cgVecCallbackConverted")
     if rt.kind == repArray:
@@ -6771,16 +6863,22 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
         rt.sigmaFields.len != 2:
       failureReason = "nested Vec has no checked Sigma boundary plan"
       return nil
-    let marker = Term(kind: tR, refId: sigmaMarkerRefId)
+    let marker = Term(kind: tR, refId: rt.sigmaMarker)
     let secondType = subst(eponymType.scope.bdy, 0, marker)
     let first = adaptVecCallbackValue(ctx, rt.sigmaFields[0],
       eponymType.dom,
       newTree(nnkBracketExpr, copyNimTree(value), newLit(0)),
-      env, preQtys, typeVars, failureReason)
+      env, preQtys, typeVars, failureReason, markers)
     if first.isNil: return nil
+    # Dependent Sigma (#805): the second component's Vec lengths and
+    # callback signatures validate against the first component's value,
+    # appended to the check environment under this Sigma's marker.
+    var secondMarkers = markers
+    secondMarkers[rt.sigmaMarker] = env.len
     let second = adaptVecCallbackValue(ctx, rt.sigmaFields[1], secondType,
       newTree(nnkBracketExpr, copyNimTree(value), newLit(1)),
-      env, preQtys, typeVars, failureReason)
+      env & @[newTree(nnkBracketExpr, copyNimTree(value), newLit(0))],
+      preQtys & @[qOmega], typeVars, failureReason, secondMarkers)
     if second.isNil: return nil
     result = newNimNode(nnkTupleConstr)
     result.add(first)
@@ -7131,21 +7229,26 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   proc appendVecShapeChecks(ctx: var CodegenCtx, rt: ReprType,
       eponymType: Term, value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
       prologue: NimNode,
-      failureReason: var string) =
+      failureReason: var string,
+      markers: SigmaMarkerEnv = initTable[int, int]()) =
     if rt.kind == repSigma and eponymType.kind == tSi and
         rt.sigmaFields.len == 2:
-      let marker = Term(kind: tR, refId: sigmaMarkerRefId)
+      let marker = Term(kind: tR, refId: rt.sigmaMarker)
       let secondType = subst(eponymType.scope.bdy, 0, marker)
-      if reprTypeLiveMentionsMarker(rt.sigmaFields[1], sigmaMarkerRefId):
-        failureReason = "Sigma field has a dependent live runtime index"
-        return
       appendVecShapeChecks(ctx, rt.sigmaFields[0], eponymType.dom,
-        newTree(nnkBracketExpr, value, newLit(0)), env, preQtys, prologue,
-        failureReason)
+        newTree(nnkBracketExpr, copyNimTree(value), newLit(0)), env,
+        preQtys, prologue, failureReason, markers)
       if failureReason.len > 0: return
+      # Dependent Sigma (#805): append the first component's host value
+      # to the check environment (existing de Bruijn indices unchanged)
+      # and record its position under this Sigma's marker, so Vec length
+      # indices in the second component evaluate against it.
+      var secondMarkers = markers
+      secondMarkers[rt.sigmaMarker] = env.len
       appendVecShapeChecks(ctx, rt.sigmaFields[1], secondType,
-        newTree(nnkBracketExpr, value, newLit(1)), env, preQtys, prologue,
-        failureReason)
+        newTree(nnkBracketExpr, value, newLit(1)),
+        env & @[newTree(nnkBracketExpr, copyNimTree(value), newLit(0))],
+        preQtys & @[qOmega], prologue, failureReason, secondMarkers)
       return
 
     if rt.kind == repFunc:
@@ -7170,7 +7273,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         let nestedChecks = newStmtList()
         appendVecShapeChecks(ctx, rt.elem[], args[0],
           newDotExpr(copyNimTree(value), ident"get"), env, preQtys,
-          nestedChecks, failureReason)
+          nestedChecks, failureReason, markers)
         if failureReason.len > 0: return
         if nestedChecks.len > 0:
           prologue.add(newTree(nnkIfStmt,
@@ -7187,7 +7290,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         let item = genSym(nskForVar, "cgNestedListElement")
         let nestedChecks = newStmtList()
         appendVecShapeChecks(ctx, rt.elem[], args[0], item, env, preQtys,
-          nestedChecks, failureReason)
+          nestedChecks, failureReason, markers)
         if failureReason.len > 0: return
         if nestedChecks.len > 0:
           prologue.add(newTree(nnkForStmt, item, copyNimTree(value),
@@ -7203,7 +7306,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         let item = genSym(nskForVar, "cgNestedArrayElement")
         let nestedChecks = newStmtList()
         appendVecShapeChecks(ctx, rt.elem[], args[0], item, env, preQtys,
-          nestedChecks, failureReason)
+          nestedChecks, failureReason, markers)
         if failureReason.len > 0: return
         if nestedChecks.len > 0:
           prologue.add(newTree(nnkForStmt, item, copyNimTree(value),
@@ -7219,8 +7322,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         not ctx.reps[head.refId].isRuntimeVector or args.len != 2:
       failureReason = "Vec length has no checked runtime descriptor"
       return
+    let indexTerm = resolveSigmaMarkers(rt.index, markers)
     var idxVars = initTable[int, bool]()
-    collectTVarIndices(rt.index, idxVars)
+    collectTVarIndices(indexTerm, idxVars)
     for j in idxVars.keys:
       if j < 0 or j >= env.len or j >= preQtys.len:
         failureReason = "Vec length index outside the representation fragment"
@@ -7229,7 +7333,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         failureReason = "Vec length index mentions an erased binder"
         return
     let expected = try:
-      cgRepr(ctx, rt.index, env)
+      cgRepr(ctx, indexTerm, env)
     except CgUnsupported:
       failureReason = "Vec length index outside the representation fragment"
       return
@@ -7252,7 +7356,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       let item = genSym(nskForVar, "cgNestedElement")
       let nestedChecks = newStmtList()
       appendVecShapeChecks(ctx, rt.elem[], args[0], item, env, preQtys,
-        nestedChecks, failureReason)
+        nestedChecks, failureReason, markers)
       if failureReason.len > 0:
         return
       prologue.add(newTree(nnkForStmt, item, value, nestedChecks))

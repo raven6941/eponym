@@ -1,0 +1,140 @@
+## Dependent Sigma at runtime boundaries (#805): `Sig(n: Nat, Vec[T, n])`
+## crosses typed and direct wrappers as the host tuple `(int, seq[T])`,
+## and the boundary plan validates the second component's Vec length
+## against the first component's value. This composes through containers
+## (Vec/Option elements), nested dependent Sigma, callbacks stored in or
+## taking the pair, and Bool-as-int element adaptation.
+import std/options
+import std/strutils
+import eponym_mac
+
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/option.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeVector(Vec)
+  runtimeOption(Option)
+
+  proc packLen(p: Sig(n: Nat, Vec[Nat, n])): Nat = fst p
+  proc sumPack(p: Sig(n: Nat, Vec[Nat, n])): Nat =
+    vecElim[Nat, lam(i: Nat) => lam(ys: Vec[Nat, i]) => Nat](
+      zero,
+      lam(i: Nat) => lam(y: Nat) => lam(tail: Vec[Nat, i]) =>
+        lam(ih: Nat) => add y ih,
+      fst p, snd p)
+  proc idPack(p: Sig(n: Nat, Vec[Nat, n])): Sig(n: Nat, Vec[Nat, n]) = p
+  proc sumIndices(m: Nat,
+                  values: Vec[Sig(index: Nat, Vec[Nat, index]), m]): Nat =
+    vecElim[Sig(index: Nat, Vec[Nat, index])](
+      lam(i: Nat) => lam(xs: Vec[Sig(index: Nat, Vec[Nat, index]), i]) => Nat,
+      zero,
+      lam(i: Nat) => lam(value: Sig(index: Nat, Vec[Nat, index])) =>
+        lam(tail: Vec[Sig(index: Nat, Vec[Nat, index]), i]) =>
+          lam(ih: Nat) => add(fst value, ih),
+      m, values)
+  proc optPackLen(p: Option[Sig(n: Nat, Vec[Nat, n])]): Nat =
+    optionElim[Sig(n: Nat, Vec[Nat, n]),
+               lam(x: Option (Sig(n: Nat, Vec[Nat, n]))) => Nat](
+      zero, lam(q: Sig(n: Nat, Vec[Nat, n])) => fst q, p)
+  proc nestedLen(p: Sig(n: Nat, Sig(m: Nat, Vec[Nat, add(n, m)]))): Nat =
+    fst p
+  proc sumPackCallback(p: Sig(n: Nat, Pi(x: Nat, Vec[Nat, n])),
+                       x: Nat): Nat =
+    vecElim[Nat, lam(i: Nat) => lam(ys: Vec[Nat, i]) => Nat](
+      zero,
+      lam(i: Nat) => lam(y: Nat) => lam(tail: Vec[Nat, i]) =>
+        lam(ih: Nat) => add y ih,
+      fst p, snd(p) x)
+  proc applyToPack(f: Pi(p: Sig(n: Nat, Vec[Nat, n]), Nat),
+                   p: Sig(n: Nat, Vec[Nat, n])): Nat =
+    f p
+  requireCompiled()
+
+doAssert packLen((2, @[10, 20])) == 2
+doAssert eponymCompiledRepr_packLen((0, @[])) == 0
+doAssert sumPack((3, @[1, 2, 3])) == 6
+doAssert eponymCompiledRepr_sumPack((3, @[1, 2, 3])) == 6
+doAssert idPack((2, @[1, 2])) == (2, @[1, 2])
+doAssert eponymCompiledRepr_idPack((2, @[1, 2])) == (2, @[1, 2])
+doAssert sumIndices(2, @[(2, @[1, 2]), (1, @[3])]) == 3
+doAssert eponymCompiledRepr_sumIndices(2, @[(2, @[1, 2]), (1, @[3])]) == 3
+doAssert optPackLen(some((2, @[1, 2]))) == 2
+doAssert optPackLen(none((int, seq[int]))) == 0
+doAssert nestedLen((2, (1, @[1, 2, 3]))) == 2
+
+let replicate: proc(x: int): seq[int] {.closure.} =
+  proc(x: int): seq[int] = @[x, x + 1, x + 2]
+let wrongLength: proc(x: int): seq[int] {.closure.} =
+  proc(x: int): seq[int] = @[x]
+doAssert sumPackCallback((3, replicate), 10) == 33
+doAssert eponymCompiledRepr_sumPackCallback((3, replicate), 10) == 33
+
+let packFirst: proc(p: (int, seq[int])): int {.closure.} =
+  proc(p: (int, seq[int])): int = p[0]
+doAssert applyToPack(packFirst, (2, @[1, 2])) == 2
+doAssert eponymCompiledRepr_applyToPack(packFirst, (2, @[1, 2])) == 2
+
+# Mismatched lengths are rejected at typed and direct boundaries, in
+# every composition position.
+for attempt in 0 .. 9:
+  var rejected = false
+  try:
+    case attempt
+    of 0: discard packLen((3, @[1, 2]))
+    of 1: discard eponymCompiledRepr_packLen((3, @[1, 2]))
+    of 2: discard sumPack((1, @[1, 2]))
+    of 3: discard idPack((3, @[1, 2]))
+    of 4: discard sumIndices(2, @[(2, @[1, 2]), (3, @[3])])
+    of 5: discard eponymCompiledRepr_sumIndices(1, @[(2, @[1])])
+    of 6: discard optPackLen(some((3, @[1, 2])))
+    of 7: discard eponymCompiledRepr_optPackLen(some((3, @[1, 2])))
+    of 8: discard nestedLen((2, (1, @[1, 2])))
+    else: discard eponymCompiledRepr_nestedLen((2, (2, @[1, 2, 3])))
+  except ValueError as error:
+    rejected = "repr Vec length mismatch" in error.msg
+  doAssert rejected, "attempt " & $attempt
+
+# A callback stored in the pair validates its result length against the
+# first component on every call.
+var callbackRejected = false
+try:
+  discard sumPackCallback((3, wrongLength), 10)
+except ValueError as error:
+  callbackRejected = "repr Vec length mismatch: expected 3, got 1" in error.msg
+doAssert callbackRejected
+
+# Bool elements under runtimeType(Bool, int): typed wrappers expose
+# seq[bool] inside the pair, the direct boundary takes seq[int] and
+# rejects noncanonical elements and mismatched lengths.
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/bool.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeType(Bool, int)
+  runtimeVector(Vec)
+
+  proc boolPackLen(p: Sig(n: Nat, Vec[Bool, n])): Nat = fst p
+  proc boolIdPack(p: Sig(n: Nat, Vec[Bool, n])): Sig(n: Nat, Vec[Bool, n]) = p
+  requireCompiled()
+
+doAssert boolPackLen((2, @[true, false])) == 2
+doAssert boolIdPack((2, @[true, false])) == (2, @[true, false])
+doAssert eponymCompiledRepr_boolIdPack((2, @[1, 0])) == (2, @[1, 0])
+
+var boolRejected = false
+try:
+  discard boolPackLen((3, @[true, false]))
+except ValueError as error:
+  boolRejected = "repr Vec length mismatch" in error.msg
+doAssert boolRejected
+
+boolRejected = false
+try:
+  discard eponymCompiledRepr_boolPackLen((2, @[1, 2]))
+except ValueError as error:
+  boolRejected = "must be 0 or 1" in error.msg
+doAssert boolRejected
+
+echo "test_dependent_sigma_boundary: dependent Sigma boundary checks passed"
