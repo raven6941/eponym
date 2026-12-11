@@ -440,7 +440,13 @@ proc checkBundlePins*(bundle: Bundle) =
   # must be rejected even when the postulate it binds is policy-allowed.
   # A manual `elim` is a postulate-like constant — a Pi type with no
   # definition — and `red` adds computation rules trusted like an axiom,
-  # so both are unchecked assumptions too; they are matched in call form
+  # so both are unchecked assumptions too. A document `runtimeCodec`
+  # trusts its custom encoder/decoder behavior and a
+  # `runtimeTypeWitness` trusts the Eponym-type/host-carrier
+  # correspondence it selects (docs/trust-model.md), so both are
+  # unauthorized adapters in a document the policy never covered;
+  # `runtimeType`/`runtimeValue` stay allowed because the demonstrated
+  # bundle document uses them. `elim`/`red` are matched in call form
   # (`elim(` / `red(`, any spacing) because the bare words are ordinary
   # identifiers a document may legitimately use. Like the import scan
   # this is textual and fails closed — the spelling in a comment or
@@ -449,7 +455,8 @@ proc checkBundlePins*(bundle: Bundle) =
   # family).
   for assumption in ["bindPostulatePairTrusted", "bindPostulateMutable",
       "bindPostulateValue", "bindPostulatePair", "bindPostulate",
-      "postulate", "runtimePairTrusted", "runtimeRecordTrusted"]:
+      "postulate", "runtimePairTrusted", "runtimeRecordTrusted",
+      "runtimeCodec", "runtimeTypeWitness"]:
     var at = bundle.document.source.find(assumption)
     while at >= 0:
       let beforeOk = at == 0 or

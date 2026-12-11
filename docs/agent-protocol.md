@@ -278,10 +278,12 @@ identically. The document also may not introduce its own unchecked
 assumptions: a `postulate` declared in the document itself, a manual
 eliminator or computation rule (`elim(...)`/`red(...)` — a Pi-typed
 constant with no definition, plus rules trusted like an axiom), a trusted
-runtime directive (`runtimePairTrusted`/`runtimeRecordTrusted`), or a
+runtime directive (`runtimePairTrusted`/`runtimeRecordTrusted`), a
 `bindPostulate*` host adapter (`bindPostulate`, `bindPostulateValue`,
 `bindPostulateMutable`, `bindPostulatePair`,
-`bindPostulatePairTrusted`) is rejected even with a refreshed receipt
+`bindPostulatePairTrusted`), a `runtimeCodec` (its custom encoder/decoder
+behavior is trusted), or a `runtimeTypeWitness` (the Eponym-type/host-carrier
+correspondence it selects is trusted) is rejected even with a refreshed receipt
 digest, because the policy's allowed assumptions govern only the pinned
 `.ep` closure and never authorize a document-side adapter. The exporter
 applies the same checks producer-side. Caller
