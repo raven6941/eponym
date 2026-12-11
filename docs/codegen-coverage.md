@@ -116,6 +116,10 @@ through typed/direct boundaries and `optionElim`, covered by
 payloads through typed/direct boundaries, including a checked lambda called
 through nested eliminators, covered by
 [`test_list_option_callable_composition.nim`](../tests/test_list_option_callable_composition.nim);
+bare and partially-applied constructor values (`suc` passed to `map`,
+`cons Nat x` awaiting its tail) eta-expand at expected function positions,
+covered by
+[`test_ctor_function_value.nim`](../tests/test_ctor_function_value.nim);
 the same Option payloads are supported as Vec elements, with dynamic-length
 wrappers and nested scalar validation covered by
 [`test_vec_option_composition.nim`](../tests/test_vec_option_composition.nim);

@@ -3194,6 +3194,9 @@ proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                        env: seq[NimNode]): NimNode  # forward
 proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                 env: seq[NimNode]): NimNode  # forward
+proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
+                     expected: ReprType,
+                     forceClosure = false): NimNode  # forward
 
 proc sameReprType(a, b: ReprType): bool =
   ## Structural equality of two representation types: same host Nim type.
@@ -3326,9 +3329,12 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
   ## binders; quantity is enforced by the checked term and does not require a
   ## second runtime representation.
   var cur = t
-  let flattened = flattenFuncType(expected)
-  let resultRt = flattened.cod
-  var formal: seq[NimNode] = @[nimReprType(resultRt)]
+  # The expected type remaining after the lambda spine actually present:
+  # a curried lambda may stop early and return a function value (e.g.
+  # `lam(u: Nat) => suc`), in which case the closure returns a closure
+  # rather than the fully-flattened codomain.
+  var remaining = expected
+  var formal: seq[NimNode] = @[]
   var innerEnv = env
   var localDepth = 0
   while not cur.isNil and cur.kind == tLam:
@@ -3341,16 +3347,87 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
       let psym = nextCodegenSym(ctx, nskParam, "cgClosureArg")
       formal.add(newIdentDefs(psym, nimReprType(rt), newEmptyNode()))
       innerEnv = @[psym] & innerEnv
+    if remaining.kind == repFunc:
+      remaining = remaining.funcCod[]
     inc localDepth
     cur = cur.scope.bdy
   if cur.isNil:
     raise newException(CgUnsupported, "nil closure body")
   let capturesOuter = termMentionsClosureOuter(cur, localDepth)
+  var bodyCode: NimNode
+  if remaining.kind == repFunc:
+    # Flattened closure ABI: eta-expand the returned function value over
+    # the remaining domains so the emitted proc matches the expected
+    # flattened type (`lam(u: Nat) => suc` becomes `proc(u, y) = suc y`).
+    let (doms, cod) = flattenFuncType(remaining)
+    formal.insert(nimReprType(cod), 0)
+    var call = newCall(cgReprFuncValue(ctx, cur, innerEnv, remaining))
+    for dom in doms:
+      let psym = nextCodegenSym(ctx, nskParam, "cgClosureEtaArg")
+      formal.add(newIdentDefs(psym, nimReprType(dom), newEmptyNode()))
+      call.add(psym)
+    bodyCode = call
+  else:
+    formal.insert(nimReprType(remaining), 0)
+    bodyCode = cgRepr(ctx, cur, innerEnv)
   result = newProc(params = formal,
     pragmas = if capturesOuter or forceClosure:
                 newTree(nnkPragma, ident"closure")
               else: newEmptyNode(),
-    body = newStmtList(newTree(nnkReturnStmt, cgRepr(ctx, cur, innerEnv))))
+    body = newStmtList(newTree(nnkReturnStmt, bodyCode)))
+
+proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
+                     expected: ReprType, forceClosure = false): NimNode =
+  ## Compile a term at a position whose expected representation is a
+  ## function type (#805). Lambdas use the existing closure path. A bare or
+  ## partially-applied constructor (e.g. `suc` passed to `map`, or
+  ## `cons Nat x` awaiting its tail) eta-expands into a typed closure whose
+  ## parameters are the expected runtime domains and whose body is the
+  ## saturated constructor compiled by `cgReprCtor`; provided arguments are
+  ## weakened under the new binders. The expected type comes from the
+  ## checked binder/formal/element, so the remaining constructor telescope
+  ## is known to match it up to the erased type/index arguments the
+  ## saturated path already handles: if the saturated arity does not line
+  ## up (a bare `some`/`cons` still missing its type argument),
+  ## `cgReprCtor` raises its named unsupported diagnostic instead of
+  ## guessing. Anything else compiles as before.
+  if t.isNil:
+    raise newException(CgUnsupported, "nil function value")
+  if t.kind == tLam:
+    return cgReprClosure(ctx, t, env, expected, forceClosure)
+  var argTerms: seq[Term] = @[]
+  var head = t
+  while not head.isNil and head.kind == tApp:
+    argTerms.add(head.arg)
+    head = head.fn
+  if head.isNil or head.kind != tR or head.refId notin ctx.refs or
+      ctx.refs[head.refId].kind != cgkCtor or expected.kind != repFunc:
+    return cgRepr(ctx, t, env)
+  let r = ctx.refs[head.refId]
+  var appArgs: seq[Term] = @[]
+  for i in countdown(argTerms.high, 0):
+    appArgs.add(argTerms[i])
+  let (doms, cod) = flattenFuncType(expected)
+  let k = doms.len
+  var paramSyms: seq[NimNode] = @[]
+  for j in 0 ..< k:
+    paramSyms.add(genSym(nskParam, "cgCtorEtaArg"))
+  var env2 = env
+  for j in 0 ..< k:
+    env2 = @[paramSyms[j]] & env2
+  var fullArgs: seq[Term] = @[]
+  for arg in appArgs:
+    fullArgs.add(shiftN(arg, k))
+  for j in 0 ..< k:
+    fullArgs.add(vv(k - 1 - j))
+  let bodyCode = cgReprCtor(ctx, r, fullArgs, env2)
+  var formal: seq[NimNode] = @[nimReprType(cod)]
+  for j in 0 ..< k:
+    formal.add(newIdentDefs(paramSyms[j], nimReprType(doms[j]),
+      newEmptyNode()))
+  newProc(params = formal,
+    pragmas = newTree(nnkPragma, ident"closure"),
+    body = newStmtList(newTree(nnkReturnStmt, bodyCode)))
 
 proc cgReprInternalIndexedVecCallback(ctx: var CodegenCtx, t: Term,
     env: seq[NimNode], spec: InternalIndexedVecCallbackSpec,
@@ -3546,8 +3623,9 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
                   ctx.refs[argTm.refId].name &
                   "' as a function value needs eta-expansion (outside the " &
                   "representation fragment)")
-          if appArgs[argIdx].kind == tLam and sigPos < calleeSig.len - 1:
-            args.add(cgReprClosure(ctx, appArgs[argIdx], env,
+          if sigPos < calleeSig.len - 1 and
+              calleeSig[sigPos].kind == repFunc:
+            args.add(cgReprFuncValue(ctx, appArgs[argIdx], env,
               calleeSig[sigPos]))
           else:
             args.add(cgReprArg(ctx, appArgs[argIdx], env))
@@ -3618,8 +3696,8 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         raise newException(CgUnsupported, "non-atomic binder domain")
       let psym = genSym(nskLet, "cgReprBeta")
       let argCode =
-        if appArgs[argIdx].kind == tLam and binderRt.kind == repFunc:
-          cgReprClosure(ctx, appArgs[argIdx], env, binderRt)
+        if binderRt.kind == repFunc:
+          cgReprFuncValue(ctx, appArgs[argIdx], env, binderRt)
         else:
           cgReprArg(ctx, appArgs[argIdx], env)
       preStmts.add(newLetStmt(psym, argCode))
@@ -5984,11 +6062,11 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         ctx.reprTypeVarsAtEnv(env))
       var prefix = newStmtList()
       var xCode: NimNode
-      if xArg.kind == tLam and elementRt.kind == repFunc:
+      if elementRt.kind == repFunc:
         let closureSym = genSym(nskLet, "cgListClosure")
         prefix.add(newTree(nnkLetSection,
           newIdentDefs(closureSym, nimReprType(elementRt),
-            cgReprClosure(ctx, xArg, env, elementRt,
+            cgReprFuncValue(ctx, xArg, env, elementRt,
               forceClosure = true))))
         xCode = closureSym
       else:
@@ -6039,12 +6117,12 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           "some applied to " & $appArgs.len & " args, needs 2")
       let elementRt = ctx.collectionElemRepr(appArgs[0], m.eponymName,
         ctx.reprTypeVarsAtEnv(env))
-      if appArgs[1].kind == tLam and elementRt.kind == repFunc:
+      if elementRt.kind == repFunc:
         let closureSym = genSym(nskLet, "cgOptionClosure")
         var stmts = newStmtList()
         stmts.add(newTree(nnkLetSection,
           newIdentDefs(closureSym, nimReprType(elementRt),
-            cgReprClosure(ctx, appArgs[1], env, elementRt,
+            cgReprFuncValue(ctx, appArgs[1], env, elementRt,
               forceClosure = true))))
         stmts.add(newCall(ident"some", closureSym))
         newTree(nnkBlockExpr, newEmptyNode(), stmts)
@@ -6443,6 +6521,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var bodyEnvOuterToInner: seq[NimNode] = @[]
   var bodyReprTypeVars: seq[NimNode] = @[]
   var etaExpanded = false
+  var etaExpected: ReprType
   var sigIdx = 0
   var ty = d.tyTm
   var binderPos = 0
@@ -6516,6 +6595,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         failureReason = "returned function representation has unmatched Pi domains"
         return nil
       etaExpanded = true
+      etaExpected = returnedFunc
       break
     if body.qty != ty.qty:
       failureReason = "checked lambda structure does not match its Pi type"
@@ -6779,8 +6859,12 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         bodyCode = recordProjection
       else:
         let recordTuple = cgReprRecordTuple(ctx, body, env, sig[^1])
-        bodyCode = if recordTuple.isNil: cgRepr(ctx, body, env)
-                   else: recordTuple
+        bodyCode = if not recordTuple.isNil: recordTuple
+                   elif etaExpanded:
+                     cgReprFuncValue(ctx, body, env, etaExpected)
+                   elif sig[^1].kind == repFunc:
+                     cgReprFuncValue(ctx, body, env, sig[^1])
+                   else: cgRepr(ctx, body, env)
     except CgUnsupported as e:
       failureReason = e.msg
       return nil
