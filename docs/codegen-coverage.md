@@ -44,6 +44,9 @@ and convert at the call and result boundary, including inside callback
 arguments and results wherever the callable sits (argument, product/list
 element, or definition result); see
 [`test_callback_bool_int_adaptation.nim`](../tests/test_callback_bool_int_adaptation.nim).
+Curried callback telescopes (`Bool -> Bool -> Bool`) and parenthesized
+higher-order arguments adapt through the same plan; see
+[`test_curried_callback_adaptation.nim`](../tests/test_curried_callback_adaptation.nim).
 With `runtimeType(Bool, bool)`,
 the direct backend uses native Nim `bool`, including for constructors and
 `boolElim`.
