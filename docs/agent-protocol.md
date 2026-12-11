@@ -304,13 +304,17 @@ the producer receipt (`trustedForAcceptance: false`), and host runtime
 semantics (unverified).
 
 The test then compiles and runs the materialized `mapThenLength` and
-`lengthAfterMap` through the existing Nim `runtimeValue` bridge, and changes
-`mapThenLength` to return one more than the checked result; recompiling the materialized document
-rejects the mutant because the pinned proof no longer checks. This exercises
-one narrow runtime result and mutant. The bridge is test-only and does not
-establish strict direct Nim code generation or host runtime semantics;
-broader runtime coverage and profiles beyond the strict verifier's remain in
-#811's scope.
+`lengthAfterMap` two ways: through the existing Nim `runtimeValue` bridge,
+and through strict direct Nim code generation — an ordinary `eponymBlock`
+importing the materialized proof source with `requireCompiled()`, no
+runtime bridge and no interpreter-backed wrapper (the accepted definition
+passes bare `suc` to `map`, which eta-expands at the function-typed
+position). It then changes `mapThenLength` to return one more than the
+checked result; recompiling either the materialized document or the strict
+direct fixture rejects the mutant because the pinned proof no longer
+checks. This exercises one narrow runtime result and mutant; the
+`runtimeValue` bridge remains test-only, and broader runtime coverage and
+profiles beyond the strict verifier's remain in #811's scope.
 
 ## Decisions
 
