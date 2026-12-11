@@ -63,6 +63,23 @@ eponymBlock:
     let p: Sig(k: Nat, Vec[Nat, k]) = (n, xs)
     fst p
   proc dupNat(n: Nat): Sig(a: Nat, Nat) = (n, n)
+  # Literal first component with a literal-length cons chain (#805):
+  # the Sigma descriptor is `(int, seq[int])` even though the length
+  # is literal, so the chain builds a seq at the construction site
+  # instead of the array a first-order Vec[Nat, 2] would cross as.
+  # The same selection composes through Option and nested Sigma,
+  # while a non-dependent literal-length component keeps its array.
+  proc makeLit(): Sig(k: Nat, Vec[Nat, k]) =
+    (2, cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())))
+  proc makeLitZero(): Sig(k: Nat, Vec[Nat, k]) = (0, vecnil[Nat]())
+  proc makeLitOpt(): Sig(k: Nat, Option[Vec[Nat, k]]) =
+    (2, some[Vec[Nat, 2]](
+      cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]()))))
+  proc makeLitNested(n: Nat): Sig(k: Nat, Sig(j: Nat, Vec[Nat, j])) =
+    (n, (2, cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]()))))
+  proc makeLitFixed(): Sig(k: Nat, Vec[Nat, 2]) =
+    (7, cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())))
+  proc makeLitFixedZero(): Sig(k: Nat, Vec[Nat, 0]) = (7, vecnil[Nat]())
   requireCompiled()
 
 doAssert makePack(2, @[10, 20]) == (2, @[10, 20])
@@ -73,6 +90,19 @@ doAssert eponymCompiledRepr_makeNested(2, 1, @[1, 2, 3]) == (2, (1, @[1, 2, 3]))
 doAssert useArg(2, @[10, 20]) == 2
 doAssert useLetAnn(2, @[10, 20]) == 2
 doAssert dupNat(3) == (3, 3)
+doAssert makeLit() == (2, @[10, 20])
+doAssert eponymCompiledRepr_makeLit() == (2, @[10, 20])
+doAssert makeLitZero() == (0, @[])
+doAssert eponymCompiledRepr_makeLitZero() == (0, @[])
+doAssert makeLitOpt() == (2, some(@[10, 20]))
+doAssert eponymCompiledRepr_makeLitOpt() == (2, some(@[10, 20]))
+doAssert makeLitNested(5) == (5, (2, @[10, 20]))
+doAssert eponymCompiledRepr_makeLitNested(5) == (5, (2, @[10, 20]))
+doAssert makeLitFixed() == (7, [10, 20])
+doAssert eponymCompiledRepr_makeLitFixed() == (7, [10, 20])
+doAssert makeLitFixedZero() == (7, default(array[0, int]))
+doAssert eponymCompiledRepr_makeLitFixedZero() ==
+  (7, default(array[0, int]))
 
 doAssert packLen((2, @[10, 20])) == 2
 doAssert eponymCompiledRepr_packLen((0, @[])) == 0

@@ -5,6 +5,12 @@
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 
+- Strict codegen of a dependent Sigma result whose second component is a
+  literal-length `cons` chain now builds the Sigma descriptor's `seq`
+  shape (composing through `Option` and nested Sigma) instead of
+  mismatching host array/seq shapes; an existing Vec value of the other
+  shape in such a component fails closed with a named diagnostic.
+
 - Pair construction against a dependent `Sig` expected type now elaborates
   in definition result position (as it already did in argument and
   annotated-let positions): `(n, xs)` checks at `Sig(k: Nat, Vec[Nat, k])`,

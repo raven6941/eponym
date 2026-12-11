@@ -158,7 +158,10 @@ literal/static Vec domain remain fail-closed with named reasons.
 A dependent Sigma `Sig(n: Nat, Vec[T, n])` now crosses typed and direct
 boundaries as `(int, seq[T])` with the Vec length validated against the
 first component, composing through containers, nested dependent Sigma,
-callbacks stored in or taking the pair, and Bool-as-int adaptation;
+callbacks stored in or taking the pair, and Bool-as-int adaptation.
+Construction is descriptor-directed: a literal-length `cons` chain under a
+dependent Sigma builds the descriptor's `seq`, while an existing array/seq
+Vec value in a component expecting the other shape fails closed by name;
 `test_dependent_sigma_boundary.nim` is the evidence. Dependent Sigma over a
 non-`Nat` first component or with the bound value in an indexed-family index
 remains fail-closed.

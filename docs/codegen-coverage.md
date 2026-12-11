@@ -240,7 +240,12 @@ component mentions it only in `Vec` length indices — `Sig(n: Nat, Vec[T, n])`
 — is supported as the host tuple `(int, seq[T])`: typed and direct boundaries
 validate the Vec length against the first component's value, composing
 through `Vec`/`Option` elements, nested dependent Sigma, callbacks stored in
-or taking the pair, and Bool-as-int element adaptation.
+or taking the pair, and Bool-as-int element adaptation. Pair construction
+compiles each component under its Sigma descriptor, so a literal first
+component with a literal-length `cons` chain builds the descriptor's `seq`
+second component (through `Option` and nested Sigma), a non-dependent
+literal-length component keeps its `array`, and an existing Vec value of
+the other shape fails closed by name instead of being coerced.
 [`tests/test_dependent_sigma_boundary.nim`](../tests/test_dependent_sigma_boundary.nim)
 is the evidence. Dependent Sigma over a non-`Nat` first component remains a
 named compile-time rejection in
