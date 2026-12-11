@@ -139,7 +139,19 @@ higher-order parameters (`((Nat -> Nat) -> Nat) -> Nat`, arrow- or
 Pi-spelled) are covered the same way, and the bridge witness check
 rejects a singly higher-order value against a doubly higher-order
 witness and vice versa; `test_lambda_callback_arg.nim` and
-`test_runtime_value_bridge.nim` are the evidence.
+`test_runtime_value_bridge.nim` are the evidence. A callback whose
+signature mentions a `Vec` in a domain or result position now crosses
+`seq`-based behind a generated invocation adapter in the direct procedure:
+every Vec argument and result length is validated against the checked
+length (literal, preceding runtime binder, static length binder, or
+earlier callback domain) on each call, together with scalar element
+domains, composing through containers of callbacks and Bool-as-int
+element adaptation at the typed wrapper. No array/sequence coercion is
+inserted: a first-order literal/static-length Vec array value flowing
+into a `seq`-based callback position, a callback length index with no
+denotation in the direct signature, and a returned callback with a
+literal/static Vec domain remain fail-closed with named reasons.
+`test_vec_callback_signature.nim` is the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, nondependent Sigma, and callable descriptors instead of

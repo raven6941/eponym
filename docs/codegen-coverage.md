@@ -498,9 +498,14 @@ representations. A dependent callback of shape
 direct scalar representation (`Int` or an explicit opaque mapping such as
 `Float`). The input and output element representations may differ. Each
 generated direct-repr procedure checks the callback's Nat and both Vec
-lengths on every invocation. These checks enforce only the runtime shape;
-Nim callback semantics and purity remain trusted. Other dependent callback
-shapes remain unsupported. Definitions explicitly
+lengths on every invocation. The same invocation-adapter mechanism now
+covers Vec mentions in general callback domain/result positions (literal
+lengths, preceding runtime length binders, earlier callback domains),
+composing through containers of callbacks and Bool-as-int element
+adaptation; callbacks stay `seq`-based, so a first-order array Vec value
+flowing into a callback position remains fail-closed rather than coerced.
+These checks enforce only the runtime shape;
+Nim callback semantics and purity remain trusted. Definitions explicitly
 requested with `runtimeValue(name)` keep their typed wrapper on the existing
 Value-backed, sequence-based path.
 Other generic definitions keep call-site specialization when their body

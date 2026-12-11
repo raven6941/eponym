@@ -347,6 +347,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_callback_bool_int_adaptation.ni
 run_step nim c -r $NC --hints:off $P "tests/test_curried_callback_adaptation.nim"
 # Lambda argument to a higher-order callback binder (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_lambda_callback_arg.nim"
+# Vec inside a callback signature validates lengths per invocation (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_vec_callback_signature.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_float64_add_semantics.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"
