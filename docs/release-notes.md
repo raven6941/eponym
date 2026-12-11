@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Bare and partially-applied generic helpers now eta-expand at
+  expected function positions, like constructors: `map[Nat, Nat]` as a
+  definition body and `map[Nat, Nat](suc)` awaiting its list compile
+  under strict compilation (definition/closure results, List/Option
+  callable elements, function-typed arguments), with the saturated
+  application's validation preserved at both boundaries. Previously
+  these beta-reduced to an unapplied lambda outside the representation
+  fragment. A remaining erased binder the expected type cannot fill
+  remains rejected.
+
 - Registration now follows the signature closure. A representable
   helper mentioned only in a definition's type — an imported
   `double` computing a `Vec[Nat, double(n)]` length index, never

@@ -638,6 +638,16 @@ expected function type (an unannotated `let` or beta-reduced body), and a bare
 constructor still missing an erased type argument (`some`/`cons` with no type
 argument supplied), remain outside the fragment. See
 [`test_ctor_function_value.nim`](../tests/test_ctor_function_value.nim).
+The same eta-expansion covers bare and partially-applied definitions at
+expected function positions, in particular an inline generic helper with
+only its type arguments supplied (`map[Nat, Nat]` as a definition body)
+and a partially-applied generic (`map[Nat, Nat](suc)` awaiting its list)
+returned from a closure, stored as a List/Option callable element, or
+passed at a function-typed argument, provided the remaining telescope is
+exactly the expected runtime domains; a remaining erased binder that the
+expected type cannot fill keeps the existing diagnostic. Validation of
+the saturated application is preserved at both boundaries. See
+[`test_generic_helper_eta.nim`](../tests/test_generic_helper_eta.nim).
 With `runtimeType(Bool, int)`, a callback whose argument or result mentions
 Bool adapts across the typed (`bool`) and direct (`int`) boundary the same
 way data payloads do: the typed wrapper wraps the host closure, converting

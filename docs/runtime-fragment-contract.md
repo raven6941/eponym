@@ -112,7 +112,14 @@ over the saturated constructor, preserving its validation. This is the
 operation-side counterpart of recursive admission for the constructor
 fragment; constructor values without an expected function type, and bare
 constructors missing erased type arguments, remain rejected.
-`test_ctor_function_value.nim` is the evidence.
+`test_ctor_function_value.nim` is the evidence. Bare and
+partially-applied definitions eta-expand through the same mechanism when
+the remaining telescope is exactly the expected runtime domains — an
+inline generic helper with only type arguments supplied (`map[Nat, Nat]`
+as a body) or partially applied (`map[Nat, Nat](suc)`) no longer
+beta-reduces to an unapplied lambda outside the fragment; a remaining
+erased binder the expected type cannot fill remains rejected.
+`test_generic_helper_eta.nim` is the evidence.
 
 Callback adaptation now recurses through the same boundary adapter plan as
 data payloads: where the typed and direct carriers differ (Bool exposed as
