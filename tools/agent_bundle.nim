@@ -977,6 +977,40 @@ proc bindsIdentifier(code, name: string): bool =
       inc pos
   false
 
+proc includesUncheckedFile(code: string): bool =
+  ## Whether `code` (comments/strings already blanked) contains a Nim
+  ## `include` statement. `include` splices another file's contents
+  ## into the document as if written there, and that file is never in
+  ## the bundle — the bundle carries exactly one document — so an
+  ## included definition (including one binding the accepted entry
+  ## name) would ride on the proof's acceptance unchecked, or resolve
+  ## against whatever file the consumer's environment happens to
+  ## provide. Statement position only: the keyword at the start of a
+  ## line (section-style included), or after `;`/`:` (`echo 1; include
+  ## evil`, `when true: include evil`), followed by a module name, a
+  ## string path (blanked to `""` by `documentCode`), or the indented
+  ## section entries. A backtick-quoted `` `include` `` is an ordinary
+  ## identifier, and a mention in a comment or string is blanked
+  ## before this scan, so neither counts. Textual and fail-closed
+  ## like the other document scans.
+  var at = code.find("include")
+  while at >= 0:
+    let afterAt = at + "include".len
+    let afterOk = afterAt >= code.len or code[afterAt] notin IdentChars
+    var before = at - 1
+    while before >= 0 and code[before] in {' ', '\t', '\r'}:
+      dec before
+    let statementPos = before < 0 or code[before] in {'\n', ';', ':'}
+    var next = afterAt
+    while next < code.len and code[next] in {' ', '\t', '\r'}:
+      inc next
+    let itemPos = next < code.len and
+      (code[next] in IdentStartChars or code[next] in {'"', '\n'})
+    if afterOk and statementPos and itemPos:
+      return true
+    at = code.find("include", at + 1)
+  false
+
 proc checkBundlePins*(bundle: Bundle) =
   ## The artifact and policy inside the bundle must name the bundled
   ## artifact/proof paths they pin; a mismatch is a malformed export, not
@@ -1088,6 +1122,16 @@ proc checkBundlePins*(bundle: Bundle) =
     raise newException(ValueError,
       "bundle document shadows the policy-pinned accepted " &
         "implementation: " & entry)
+  # An `include` splices a file that is never in the bundle into the
+  # document: its definitions — including one binding the entry name —
+  # are unchecked by the policy, and in the consumer root the include
+  # resolves against whatever the environment provides. There is no
+  # legitimate include target in a bundle (exactly one document is
+  # carried), so the statement itself is rejected.
+  if includesUncheckedFile(docCode):
+    raise newException(ValueError,
+      "bundle document includes a file outside the bundled " &
+        "policy-pinned closure")
   # The document also may not introduce its own unchecked assumptions.
   # Postulates inside the pinned .ep closure are governed by the policy's
   # allowed assumptions, but a `postulate` declared in the Nim document

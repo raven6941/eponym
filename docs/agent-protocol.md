@@ -286,7 +286,12 @@ such as `map_then_length` (Nim identifiers are style-insensitive
 apart from the first letter) — is also rejected: its reference would
 resolve to that unchecked definition, the caller's argument, the
 caught exception, or the imported module or symbol, not the accepted
-implementation. The bundled
+implementation. A document containing a Nim `include` statement
+(plain, string-path, section-style, or nested after `when …:`/`;`) is
+also rejected: `include` splices a file that is never in the bundle
+into the document, so its definitions are unchecked and resolve
+against whatever the consumer environment provides; a mention in a
+comment or string is not a statement and stays accepted. The bundled
 `.ep` closure must also be exactly the closure the policy pins in
 `sourceHashes` — no extra unpinned source, none missing, hashes matching —
 and every `.ep` file the document imports must belong to that closure, so
