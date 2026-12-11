@@ -74,7 +74,14 @@ the direct `seq[T]` path, and a supported element conversion is lifted through
 `Vec` while retaining its direct representation. For example, with
 `runtimeType(Bool, bool)`, the wrapper and generated direct code both use
 `Vec[Bool,n]` as `seq[bool]`, so the boundary is an identity conversion. The
-dynamic vector length check is retained. End-to-end coverage is in
+dynamic vector length check is retained, with one authority: the direct
+entry checks each Vec length once (data positions in its shape checks,
+callback positions in the invocation adapter), and the typed wrapper's
+elementwise conversion -- which rebuilds into a seq of the input's length,
+so it creates no new length obligation -- does not re-check it. Wrong
+lengths still reject at the typed wrapper, raised by the direct entry.
+`tests/test_vec_length_authority.nim` pins the generated-code counts and
+both boundaries' rejection; end-to-end coverage is in
 `tests/test_codegen_phase2_vec_e2e.nim`.
 
 ## Core term-kind inventory for direct representation codegen

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Vec length validation now has one authority: the direct entry.
+  The typed wrapper's elementwise Vec conversion (e.g. `seq[bool]` to
+  `seq[int]` under `runtimeType(Bool, int)`) previously re-checked
+  the length the direct entry already checks in its shape checks or
+  invocation adapter, paying a second comparison and index evaluation
+  per Vec per call. The conversion rebuilds into a seq of the
+  input's length, so it creates no new obligation; it no longer
+  re-checks. Wrong lengths still reject at the typed wrapper, raised
+  by the direct entry with the same message, in argument, result,
+  dependent-Sigma, nested-Vec, and callback positions. Admission is
+  unchanged.
+
 - Whether a boundary position contains a callback needing an
   invocation adapter is now one shared plan decision, derived from
   the descriptor's recorded validation capability and consulted by

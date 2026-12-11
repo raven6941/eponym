@@ -5987,11 +5987,18 @@ type
       # decision that no obligation exists.
     first, second: BoundaryAdapterPlan
     sigmaBinderSym: NimNode
-      # bakSigma dependent tail (#805): placeholder bound at emit time to
-      # the first component's value, so Vec length checks in the second
-      # component's plan evaluate against it.
+      # bakSigma dependent tail (#805): placeholder the second
+      # component's plan records length indices against, so plan
+      # construction can prove the index denotes against the first
+      # component. It is not emitted: the direct entry discharges the
+      # length obligation (see bakVector below).
     outputElementType: NimNode
     expectedLength: NimNode
+      # bakVector (#805): the length obligation this position carries,
+      # recorded so plan construction proves the index denotes at the
+      # typed boundary. The check itself is not emitted here -- the
+      # direct entry is the one validation authority (see
+      # emitBoundaryAdapter).
     # bakFunc: flattened callback signature on both sides of the boundary.
     # Argument plans convert in the opposite direction to the callable
     # itself; the result plan converts in the same direction.
@@ -6176,13 +6183,22 @@ proc emitBoundaryAdapter(value: NimNode,
     result = newNimNode(nnkTupleConstr)
     result.add(first)
     result.add(second)
-    if not plan.sigmaBinderSym.isNil:
-      result = newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
-        newLetStmt(copyNimTree(plan.sigmaBinderSym),
-          newTree(nnkBracketExpr, copyNimTree(value), newLit(0))),
-        result))
     return
   of bakList, bakVector:
+    # Vec length validation has one authority (#805): the direct
+    # entry. Every bakVector position reaches it -- data arguments
+    # and results through appendVecShapeChecks, callback arguments
+    # and results through the invocation adapter
+    # (adaptVecCallbackValue), which also recurses through Sigma and
+    # containers -- and this conversion cannot create a new length
+    # obligation: it rebuilds elementwise into a seq of the input's
+    # length, so the typed carrier differs only elementwise (e.g.
+    # seq[bool] vs seq[int]) and the length the direct entry checks
+    # is the length that crossed. Re-checking here paid a second
+    # length comparison (and index evaluation) per Vec per call for
+    # the same obligation; an identity-layout Vec already paid only
+    # the direct check. Wrong lengths still reject at the typed
+    # wrapper, raised by the direct entry with the same message.
     let element = genSym(nskForVar,
       if plan.kind == bakList: "boundaryListElement" else: "boundaryElement")
     let convertedElement = emitBoundaryAdapter(element, plan.first)
@@ -6194,25 +6210,8 @@ proc emitBoundaryAdapter(value: NimNode,
     let actualLength = genSym(nskLet,
       if plan.kind == bakList: "boundaryListLength" else: "boundaryActualLength")
     var statements = newStmtList()
-    if plan.kind == bakVector:
-      let expected = genSym(nskLet, "boundaryExpectedLength")
-      let message = newTree(nnkInfix, ident"&",
-        newTree(nnkInfix, ident"&",
-          newLit("repr Vec length mismatch: expected "),
-          newCall(ident"$", expected)),
-        newTree(nnkInfix, ident"&",
-          newLit(", got "), newCall(ident"$", actualLength)))
-      statements.add(newLetStmt(expected, copyNimTree(plan.expectedLength)))
-      statements.add(newLetStmt(actualLength,
-        newCall(bindSym"len", copyNimTree(value))))
-      statements.add(newTree(nnkIfStmt,
-        newTree(nnkElifBranch,
-          newTree(nnkInfix, ident"!=", actualLength, expected),
-          newStmtList(newTree(nnkRaiseStmt,
-            newCall(ident"newException", ident"ValueError", message))))))
-    else:
-      statements.add(newLetStmt(actualLength,
-        newCall(bindSym"len", copyNimTree(value))))
+    statements.add(newLetStmt(actualLength,
+      newCall(bindSym"len", copyNimTree(value))))
     let newSeqType = newTree(nnkBracketExpr, ident"newSeq",
       copyNimTree(plan.outputElementType))
     let init = newCall(newSeqType, actualLength)

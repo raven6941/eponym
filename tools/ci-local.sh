@@ -356,6 +356,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_curried_callback_adaptation.nim
 run_step nim c -r $NC --hints:off $P "tests/test_lambda_callback_arg.nim"
 # Vec inside a callback signature validates lengths per invocation (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_vec_callback_signature.nim"
+# Vec length validation has one authority: the direct entry (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_vec_length_authority.nim"
 # Dependent Sigma Vec lengths validate against the first component (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_dependent_sigma_boundary.nim"
 # Signature-only helpers register for boundary index validation (#805).
