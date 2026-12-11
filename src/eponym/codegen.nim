@@ -3924,7 +3924,14 @@ proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
   ## saturated path already handles: if the saturated arity does not line
   ## up (a bare `some`/`cons` still missing its type argument),
   ## `cgReprCtor` raises its named unsupported diagnostic instead of
-  ## guessing. Anything else compiles as before.
+  ## guessing. A bare or partially-applied definition — in particular an
+  ## inline generic helper with only its type arguments supplied, e.g.
+  ## `map[Nat, Nat]` as a definition body or `map[Nat, Nat](suc)` awaiting
+  ## its list — eta-expands the same way, provided the remaining telescope
+  ## is exactly the expected runtime domains: a remaining erased (q0)
+  ## binder cannot be filled from the expected type, so that shape keeps
+  ## the existing diagnostic instead of guessing. Anything else compiles
+  ## as before.
   if t.isNil:
     raise newException(CgUnsupported, "nil function value")
   if t.kind == tLam:
@@ -3934,6 +3941,43 @@ proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
   while not head.isNil and head.kind == tApp:
     argTerms.add(head.arg)
     head = head.fn
+  if not head.isNil and head.kind == tR and head.refId in ctx.refs and
+      ctx.refs[head.refId].kind == cgkDefn and expected.kind == repFunc and
+      (head.refId in ctx.inlineGenericDefs or
+       head.refId in ctx.reprProcs):
+    let spine = if head.refId in ctx.inlineGenericDefs:
+                  piQuantities(ctx.inlineGenericDefs[head.refId].tyTm)
+                else: ctx.refs[head.refId].piQuantities
+    let (doms, cod) = flattenFuncType(expected)
+    if argTerms.len <= spine.len:
+      let remaining = spine[argTerms.len .. ^1]
+      if remaining.len == doms.len and remaining.allIt(it != q0):
+        let k = doms.len
+        var paramSyms: seq[NimNode] = @[]
+        for j in 0 ..< k:
+          let psym = nextCodegenSym(ctx, nskParam, "cgDefnEtaArg")
+          ctx.registerBinderReprType(psym, doms[j])
+          paramSyms.add(psym)
+        var env2 = env
+        for j in 0 ..< k:
+          env2 = @[paramSyms[j]] & env2
+        var full = shiftN(t, k)
+        for j in 0 ..< k:
+          full = Term(kind: tApp, fn: full, arg: vv(k - 1 - j))
+        let savedExpected = ctx.expectedRepr
+        let savedHasExpected = ctx.hasExpectedRepr
+        ctx.expectedRepr = cod
+        ctx.hasExpectedRepr = true
+        let bodyCode = cgRepr(ctx, full, env2)
+        ctx.expectedRepr = savedExpected
+        ctx.hasExpectedRepr = savedHasExpected
+        var formal: seq[NimNode] = @[nimReprType(cod)]
+        for j in 0 ..< k:
+          formal.add(newIdentDefs(paramSyms[j], nimReprType(doms[j]),
+            newEmptyNode()))
+        return newProc(params = formal,
+          pragmas = newTree(nnkPragma, ident"closure"),
+          body = newStmtList(newTree(nnkReturnStmt, bodyCode)))
   if head.isNil or head.kind != tR or head.refId notin ctx.refs or
       ctx.refs[head.refId].kind != cgkCtor or expected.kind != repFunc:
     return cgRepr(ctx, t, env)
