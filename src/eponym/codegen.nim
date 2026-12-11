@@ -101,6 +101,12 @@ type
     ## Nim carrier while requiring different boundary obligations.
     kind*: ReprKind
     checkedType*: Term
+    identityName*: string  # nominal head of checkedType ("Nat", "List",
+      # "Sig", "Pi"); "" for a type variable or unheaded term
+    identityRef*: int  # head refId, or -1 when identityName is structural
+    sourcePath*: string  # position in the rooted signature plan, e.g.
+      # "arg0", "result.elem", "arg1.sigma1", "arg0.cod.dom"; "" when the
+      # descriptor was built outside a rooted signature (internal plans)
     isVector*: bool  # for repSeq: from runtimeVector (length-indexed)
     index*: Term  # for repSeq+isVector: the length index term
     arrayLen*: int  # for repArray: the literal length, or -1 when symbolic
@@ -469,10 +475,15 @@ proc rejectExistingArraySeqMismatch(ctx: CodegenCtx, t: Term,
         expected.arrayLen >= 0):
     let rule = arraySeqConversionRule
     let alternative = arraySeqRuntimeLengthAlternative
+    let planPos = if expected.sourcePath.len > 0:
+        " (plan position " & expected.sourcePath &
+          (if expected.identityName.len > 0:
+             ": " & expected.identityName else: "") & ")"
+      else: ""
     raise newException(CgUnsupported,
       "existing Vec value crosses between array and seq " &
       "representations in " & position & " without a coercion: " &
-      rule & "; " & alternative)
+      rule & "; " & alternative & planPos)
 
 proc cgName*(defName: string): string =
   ## The emitted proc name for a compiled definition.
@@ -2334,6 +2345,23 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
   ## wrapper too, so each child plan retains its own checked type identity.
   result = ctx.reprTypeLayoutOf(t, allowArray, typeVars, markerDepth)
   result.checkedType = t
+  result.identityRef = -1
+  case t.kind
+  of tR:
+    result.identityRef = t.refId
+    if t.refId in ctx.refs: result.identityName = ctx.refs[t.refId].name
+    elif t.refId in ctx.reps: result.identityName = ctx.reps[t.refId].eponymName
+  of tApp:
+    var head = t
+    while head.kind == tApp: head = head.fn
+    if head.kind == tR:
+      result.identityRef = head.refId
+      if head.refId in ctx.refs: result.identityName = ctx.refs[head.refId].name
+      elif head.refId in ctx.reps:
+        result.identityName = ctx.reps[head.refId].eponymName
+  of tSi: result.identityName = "Sig"
+  of tPi: result.identityName = "Pi"
+  else: discard
 
 proc nimReprType*(rt: ReprType): NimNode =
   ## The Nim type AST for one representation-typed signature position.
@@ -2601,6 +2629,26 @@ proc nimTypeMatchesRepr*(n: NimNode, rt: ReprType): bool =
 
 proc annotateArrayNames(rt: var ReprType, binderPos: int)
 
+proc annotateSourcePaths*(rt: var ReprType, path: string) =
+  ## Root a descriptor in its signature plan: record the position path
+  ## on this node and every child, so diagnostics and plan consumers can
+  ## name where a representation sits without re-walking the signature.
+  ## Refinement copies descriptors, so the path survives cons/some/Sigma/
+  ## callback descent unchanged.
+  rt.sourcePath = path
+  case rt.kind
+  of repSeq, repArray, repOption:
+    if not rt.elem.isNil: annotateSourcePaths(rt.elem[], path & ".elem")
+  of repSigma:
+    for i, f in rt.sigmaFields.mpairs:
+      annotateSourcePaths(f, path & ".sigma" & $i)
+  of repFunc:
+    if not rt.funcDom.isNil:
+      annotateSourcePaths(rt.funcDom[], path & ".dom")
+    if not rt.funcCod.isNil:
+      annotateSourcePaths(rt.funcCod[], path & ".cod")
+  else: discard
+
 proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   ## Representation types of a Pi telescope's binder domains (outermost
   ## first), followed by the result type. Quantity-0 binders are erased
@@ -2617,6 +2665,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
       try:
         var rt = ctx.reprTypeOf(t.dom, allowArray = true)
         annotateArrayNames(rt, pos)
+        annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
         raise newException(CgUnsupported,
@@ -2625,6 +2674,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
     t = t.scope.bdy
   var res = ctx.reprTypeOf(t, allowArray = true)
   annotateArrayNames(res, pos)
+  annotateSourcePaths(res, "result")
   result.add(res)
 
 proc termUsesBinder(t: Term, target: int, depth = 0): bool =
@@ -2739,9 +2789,14 @@ proc demoteNonStaticArrays(rt: var ReprType, binderPos: int,
       if binder < 0 or binder >= staticPositions.len or
           not staticPositions[binder]:
         let checkedType = rt.checkedType
+        let identityName = rt.identityName
+        let identityRef = rt.identityRef
+        let sourcePath = rt.sourcePath
         rt = ReprType(kind: repSeq, isVector: true,
                       index: rt.arrayLenTerm, elem: rt.elem,
-                      checkedType: checkedType)
+                      checkedType: checkedType,
+                      identityName: identityName, identityRef: identityRef,
+                      sourcePath: sourcePath)
   of repSigma:
     for f in rt.sigmaFields.mitems:
       demoteNonStaticArrays(f, binderPos, staticPositions)
@@ -2781,6 +2836,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
         var rt = ctx.reprTypeOf(cur.dom, allowArray = true,
                                 typeVars = typeVars)
         annotateArrayNames(rt, pos)
+        annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
         raise newException(CgUnsupported,
@@ -2791,6 +2847,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
     cur = cur.scope.bdy
   var rt = ctx.reprTypeOf(cur, allowArray = true, typeVars = typeVars)
   annotateArrayNames(rt, pos)
+  annotateSourcePaths(rt, "result")
   result.add(rt)
 
 proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[

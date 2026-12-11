@@ -64,10 +64,15 @@ The initial R1 implementation keeps the checked Eponym `Term` on each
 preserves distinctions such as `Int`, `Nat`, and `Bool` even when a selected
 Nim mapping gives them the same `int` layout. `sameReprType` continues to mean
 host-layout compatibility; it must not be used as a claim that the checked
-types are identical.
+types are identical. Each descriptor also records its nominal identity
+(head name and refId, `Sig`/`Pi` structural) and, when rooted in a
+signature plan, its source path (`arg0`, `result.sigma1.elem`,
+`arg0.cod`); refinement copies descriptors, so both survive
+cons/some/Sigma/callback descent, and diagnostics can name the plan
+position (the array/seq crossing error does).
 
 This is the first slice of the authoritative runtime plan, not the completed
-plan. The shared object does not yet combine nominal origin, public and
+plan. The shared object does not yet combine public and
 internal carriers, evaluated index environments, boundary obligations,
 conversions, operation capabilities, trust dependencies, and diagnostics.
 Those remain explicit R1 acceptance work before downstream admission checks

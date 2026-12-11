@@ -18,6 +18,8 @@ proc idInt (x: Int): Int = x
 proc idNat (x: Nat): Nat = x
 proc idBool (x: Bool): Bool = x
 proc idBoolList (xs: List[Bool]): List[Bool] = xs
+proc idSig (p: Sig(n: Nat, List[Bool])): Sig(n: Nat, List[Bool]) = p
+proc applyCb (f: Nat -> Bool): Bool = f(0)
 """
   let checked = elabCheckDirStateAll(source, repoRoot / "lib")
   let mappings = @[
@@ -66,5 +68,41 @@ proc idBoolList (xs: List[Bool]): List[Bool] = xs
   doAssert not sameReprSignature(intSig, natSig)
   doAssert not sameReprSignature(intSig, boolSig)
   doAssert not sameReprSignature(natSig, boolSig)
+
+  # Nominal identity + source path (#805 item 3): the descriptor names
+  # its checked head and its position in the rooted signature plan,
+  # recursively, without re-walking the signature.
+  doAssert intSig[0].identityName == "Int" and
+    intSig[0].identityRef == intId and intSig[0].sourcePath == "arg0"
+  doAssert natSig[0].identityName == "Nat" and
+    natSig[0].identityRef == natId and natSig[1].sourcePath == "result"
+  doAssert boolSig[0].identityName == "Bool" and
+    boolSig[0].identityRef == boolId
+  doAssert boolListSig[0].identityName == "List" and
+    boolListSig[0].sourcePath == "arg0" and
+    boolListSig[0].elem[].identityName == "Bool" and
+    boolListSig[0].elem[].sourcePath == "arg0.elem" and
+    boolListSig[1].elem[].sourcePath == "result.elem"
+  let sigSig = ctx.reprSigOfType(defType("idSig"))
+  doAssert sigSig[0].identityName == "Sig" and
+    sigSig[0].identityRef == -1 and sigSig[0].sourcePath == "arg0"
+  doAssert sigSig[0].sigmaFields[0].identityName == "Nat" and
+    sigSig[0].sigmaFields[0].sourcePath == "arg0.sigma0"
+  doAssert sigSig[0].sigmaFields[1].identityName == "List" and
+    sigSig[0].sigmaFields[1].sourcePath == "arg0.sigma1" and
+    sigSig[0].sigmaFields[1].elem[].sourcePath == "arg0.sigma1.elem"
+  doAssert sigSig[1].sigmaFields[1].elem[].identityName == "Bool" and
+    sigSig[1].sigmaFields[1].elem[].sourcePath == "result.sigma1.elem"
+  let cbSig = ctx.reprSigOfType(defType("applyCb"))
+  doAssert cbSig[0].identityName == "Pi" and
+    cbSig[0].sourcePath == "arg0" and
+    cbSig[0].funcDom[].identityName == "Nat" and
+    cbSig[0].funcDom[].sourcePath == "arg0.dom" and
+    cbSig[0].funcCod[].identityName == "Bool" and
+    cbSig[0].funcCod[].sourcePath == "arg0.cod"
+  # Identity distinguishes equal layouts at the plan level, not only
+  # behaviorally: same kind + carrier, different nominal identity.
+  doAssert intSig[0].kind == boolSig[0].kind and
+    intSig[0].identityRef != boolSig[0].identityRef
 
 echo "test_runtime_plan_identity: checked identities distinguish shared Nim layouts"
