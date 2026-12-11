@@ -58,7 +58,9 @@ proc reserveTermRefIds(supply: var Supply, term: Term,
     discard
 
 proc eraseQ0ArgumentsPreserving*(tm: Term,
-                                preserveQ0Apps: HashSet[int]): Term =
+                                preserveQ0Apps: HashSet[int],
+                                natZeroRefId = -1, natSucRefId = -1,
+                                natTypeRefId = -1): Term =
   ## Erase checked, closed core terms. This operation is intended after
   ## elaboration/zonking and quantity checking. It preserves runtime binder
   ## arity, but replaces every q0 application argument with unit, so the
@@ -68,7 +70,15 @@ proc eraseQ0ArgumentsPreserving*(tm: Term,
   ## function type at applications. It fails loudly if the core term is not
   ## sufficiently typed for that recovery.
   checkUsage(tm)
-  var supply = Supply()
+  var supply = Supply(natZeroRefId: natZeroRefId,
+    natSucRefId: natSucRefId, natTypeRefId: natTypeRefId)
+  # The numeral constructor IDs let conversion equate a Nat literal
+  # with its suc-chain (#115) during the inference below. Without
+  # them, an eliminator branch constructing a literal-length Vec
+  # fails inference against a motive spelling the length as a
+  # suc-chain, even though the elaborator checked it. Callers that
+  # know the Nat family (codegen) pass the IDs; the default keeps
+  # literal-to-literal comparison strict.
   var seenRefs = initTable[int, bool]()
   reserveTermRefIds(supply, tm, seenRefs)
   let bindings = initTable[int, Value]()
@@ -120,5 +130,7 @@ proc eraseQ0ArgumentsPreserving*(tm: Term,
 
   walk(tm, @[])
 
-proc eraseQ0Arguments*(tm: Term): Term =
-  eraseQ0ArgumentsPreserving(tm, initHashSet[int]())
+proc eraseQ0Arguments*(tm: Term, natZeroRefId = -1, natSucRefId = -1,
+                       natTypeRefId = -1): Term =
+  eraseQ0ArgumentsPreserving(tm, initHashSet[int](), natZeroRefId,
+    natSucRefId, natTypeRefId)

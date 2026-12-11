@@ -385,7 +385,13 @@ definition's boundary shape and use of its length:
   `Option` and nested Sigma), while a non-dependent literal-length component
   keeps its `array`; an existing array/seq Vec value placed where the
   descriptor expects the other shape remains fail-closed by name, with no
-  coercion inserted. Dependent Sigma over a non-`Nat`
+  coercion inserted. The descriptor also reaches eliminator branch results:
+  a dependent-Sigma component produced by `vecElim`/`listElim`/`optionElim`/
+  `natElim`/`boolElim`/`eqElim` branches constructing literal-length `cons`
+  chains builds the `seq`, a non-dependent component keeps the `array`, and
+  a branch returning an existing value of the other shape (or an
+  indexed-family fold whose methods cannot select the descriptor) fails
+  closed by name. Dependent Sigma over a non-`Nat`
   first component, or with the bound value in an indexed-family index or
   another live position, remains fail-closed. See
   `test_dependent_sigma_boundary.nim`, `test_option_sigma_composition.nim`,

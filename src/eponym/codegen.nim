@@ -323,6 +323,25 @@ type
       ## for their children; it never licenses coercing an existing
       ## value between array and seq representations.
 
+proc eraseQ0ForCodegen(ctx: CodegenCtx, tm: Term,
+                       preserveQ0Apps = initHashSet[int]()): Term =
+  ## Erase with Nat's numeral constructors registered, so conversion
+  ## during erasure inference equates Nat literals with suc-chains
+  ## (#115) exactly as elaboration did. Without this, an eliminator
+  ## branch constructing a literal-length Vec fails erasure against
+  ## a motive spelling the length as a suc-chain and the definition
+  ## never reaches either backend.
+  var zeroId = -1
+  var sucId = -1
+  var natId = -1
+  for refId, r in ctx.refs.pairs:
+    if r.kind == cgkCtor and r.famRefId in ctx.refs and
+        ctx.refs[r.famRefId].name == "Nat":
+      natId = r.famRefId
+      if r.name == "zero": zeroId = refId
+      elif r.name == "suc": sucId = refId
+  eraseQ0ArgumentsPreserving(tm, preserveQ0Apps, zeroId, sucId, natId)
+
 proc registerBinderReprType(ctx: var CodegenCtx, node: NimNode,
                             rt: ReprType) =
   ctx.binderReprTypes.add((node: node, rt: rt))
@@ -1543,7 +1562,7 @@ proc compileDefProcWithReason*(d: ElabDef, ctx: var CodegenCtx,
     failureReason = "definition has no checked body"
     return nil
   let erased =
-    try: eraseQ0Arguments(d.tmTm)
+    try: ctx.eraseQ0ForCodegen(d.tmTm)
     except ValueError as e:
       failureReason = "quantity erasure failed: " & e.msg
       return nil
@@ -2679,7 +2698,7 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
     var preserveQ0Apps = initHashSet[int]()
     for refId in ctx.inlineGenericDefs.keys:
       preserveQ0Apps.incl(refId)
-    result.erasedBody = eraseQ0ArgumentsPreserving(d.tmTm, preserveQ0Apps)
+    result.erasedBody = ctx.eraseQ0ForCodegen(d.tmTm, preserveQ0Apps)
   except ValueError as e:
     raise newException(CgUnsupported, "quantity erasure failed: " & e.msg)
   result.staticPositions = pureLengthBinders(ctx, d.tyTm, result.erasedBody)
@@ -2976,7 +2995,7 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
         referencers.mgetOrPut(refId, @[]).add((d.name, true))
     if d.tmTm.isNil: continue
     var body: Term
-    try: body = eraseQ0Arguments(d.tmTm)
+    try: body = ctx.eraseQ0ForCodegen(d.tmTm)
     except ValueError: body = d.tmTm
     var acc = initTable[int, bool]()
     collectRuntimeRefIds(body, acc)
@@ -3053,7 +3072,7 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
     let d = defsByRefId[refId]
     if d.tmTm.isNil: continue
     var body: Term
-    try: body = eraseQ0Arguments(d.tmTm)
+    try: body = ctx.eraseQ0ForCodegen(d.tmTm)
     except ValueError: body = d.tmTm
     var acc = initTable[int, bool]()
     collectRuntimeRefIds(body, acc)
@@ -3441,6 +3460,160 @@ proc sameReprType(a, b: ReprType): bool =
       sameReprType(a.funcDom[], b.funcDom[]) and
       sameReprType(a.funcCod[], b.funcCod[])
 
+proc motiveCodomain(motive: Term): Term  # forward
+proc motiveTypeVars(ctx: CodegenCtx, motive: Term): seq[NimNode]  # forward
+
+proc selectableExpectedRepr(expected, motiveRt: ReprType,
+                            allowArraySelection = false): bool =
+  ## Can branch constructions for a motive result of representation
+  ## `motiveRt` select the enclosing position's `expected` descriptor at
+  ## the construction site? The one shape change construction can make
+  ## is a literal-length Vec building a `seq` where the descriptor is
+  ## seq-based (a dependent Sigma component); it composes through
+  ## Option, Sigma, function codomains, and container elements. The
+  ## reverse (a seq-based motive result into a fixed array descriptor)
+  ## is selectable only where the caller knows the branch result is
+  ## not a varying-length fold accumulator (`allowArraySelection`):
+  ## a single branch construction can build the array directly, but
+  ## an accumulator whose length varies per step cannot.
+  if sameReprType(expected, motiveRt):
+    return true
+  if expected.kind == repSeq and expected.isVector and
+      motiveRt.kind == repArray and not expected.elem.isNil and
+      not motiveRt.elem.isNil:
+    return selectableExpectedRepr(expected.elem[], motiveRt.elem[],
+      allowArraySelection)
+  if allowArraySelection and expected.kind == repArray and
+      expected.arrayLen >= 0 and motiveRt.kind == repSeq and
+      motiveRt.isVector and not expected.elem.isNil and
+      not motiveRt.elem.isNil:
+    return selectableExpectedRepr(expected.elem[], motiveRt.elem[],
+      allowArraySelection)
+  if expected.kind == motiveRt.kind:
+    case expected.kind
+    of repSeq, repArray, repOption:
+      if expected.kind == repArray and
+          expected.arrayLen != motiveRt.arrayLen:
+        return false
+      if expected.kind == repSeq and
+          expected.isVector != motiveRt.isVector:
+        return false
+      return not expected.elem.isNil and not motiveRt.elem.isNil and
+        selectableExpectedRepr(expected.elem[], motiveRt.elem[],
+          allowArraySelection)
+    of repSigma:
+      if expected.sigmaFields.len != motiveRt.sigmaFields.len:
+        return false
+      for i in 0 ..< expected.sigmaFields.len:
+        if not selectableExpectedRepr(expected.sigmaFields[i],
+            motiveRt.sigmaFields[i], allowArraySelection):
+          return false
+      return true
+    of repFunc:
+      return sameReprType(expected.funcDom[], motiveRt.funcDom[]) and
+        selectableExpectedRepr(expected.funcCod[], motiveRt.funcCod[],
+          allowArraySelection)
+    else:
+      return false
+  false
+
+proc reprContainsVecShape(rt: ReprType): bool  # forward
+
+proc elimBranchRepr(ctx: CodegenCtx, resultRt: ReprType,
+                    elimName: string,
+                    allowArraySelection = false): ReprType =
+  ## The descriptor eliminator branch results compile under: the
+  ## enclosing position's expected descriptor when construction can
+  ## select it (see `selectableExpectedRepr`), otherwise the motive
+  ## result descriptor. An expected descriptor the branches cannot
+  ## select fails closed by name instead of emitting ill-typed Nim
+  ## or inserting an array/seq coercion.
+  if not ctx.hasExpectedRepr:
+    return resultRt
+  if selectableExpectedRepr(ctx.expectedRepr, resultRt,
+      allowArraySelection):
+    return ctx.expectedRepr
+  # A descriptor whose shape is unrelated to the motive result does
+  # not describe this eliminator's result at all (e.g. a closure
+  # codomain descriptor reaching a function-valued fold body):
+  # ignore it rather than rejecting a shape that compiled before
+  # propagation. Related Vec shapes that cannot select fail closed.
+  let expected = ctx.expectedRepr
+  let related = expected.kind == resultRt.kind or
+    (expected.kind in {repSeq, repArray} and
+      resultRt.kind in {repSeq, repArray})
+  if not related or not reprContainsVecShape(expected):
+    return resultRt
+  raise newException(CgUnsupported,
+    "eliminator '" & elimName & "' branch result representation " &
+    reprTypeName(resultRt) & " cannot select the expected " &
+    reprTypeName(ctx.expectedRepr) &
+    " representation at the construction site without a coercion")
+
+proc elimBranchReprOpt(ctx: CodegenCtx, motive: Term,
+                       elimName: string,
+                       allowArraySelection = false):
+                       tuple[found: bool, rt: ReprType] =
+  ## `elimBranchRepr` for eliminators whose motive result was not
+  ## previously required to denote a representation (natElim/boolElim
+  ## enforced only that branch bodies compile). When the motive result
+  ## has no representation and no expected descriptor is present, the
+  ## caller keeps the old descriptor-free branch compilation; with an
+  ## expected descriptor present, branches compile under it directly.
+  var resultRt: ReprType
+  try:
+    resultRt = ctx.reprTypeOf(motiveCodomain(motive),
+      typeVars = ctx.motiveTypeVars(motive))
+  except CgUnsupported:
+    if ctx.hasExpectedRepr:
+      return (true, ctx.expectedRepr)
+    return (false, ReprType(kind: repInt))
+  (true, ctx.elimBranchRepr(resultRt, elimName, allowArraySelection))
+
+proc reprContainsVecShape(rt: ReprType): bool =
+  ## Whether construction-site selection could matter for this
+  ## descriptor: a Vec array/seq choice anywhere inside it.
+  case rt.kind
+  of repSeq, repArray: true
+  of repOption: reprContainsVecShape(rt.elem[])
+  of repSigma: rt.sigmaFields.anyIt(reprContainsVecShape(it))
+  of repFunc: reprContainsVecShape(rt.funcDom[]) or
+      reprContainsVecShape(rt.funcCod[])
+  else: false
+
+proc cgReprElimBranch(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
+                      branchRt: ReprType, elimName: string,
+                      useBranchRt = true): NimNode =
+  ## Compile an eliminator branch result under the branch descriptor:
+  ## constructor chains select its array/seq shape, and an existing
+  ## value of the other shape fails closed by name. With
+  ## `useBranchRt = false` (no descriptor could be established) the
+  ## branch compiles descriptor-free, as before this propagation.
+  let savedExpected = ctx.expectedRepr
+  let savedHasExpected = ctx.hasExpectedRepr
+  if useBranchRt:
+    ctx.rejectExistingArraySeqMismatch(t, env, branchRt,
+      "an eliminator '" & elimName & "' branch result")
+    ctx.expectedRepr = branchRt
+    ctx.hasExpectedRepr = true
+  else:
+    ctx.hasExpectedRepr = false
+  result = cgRepr(ctx, t, env)
+  ctx.expectedRepr = savedExpected
+  ctx.hasExpectedRepr = savedHasExpected
+
+proc cgReprElimScrutinee(ctx: var CodegenCtx, t: Term,
+                         env: seq[NimNode]): NimNode =
+  ## Compile an eliminator scrutinee (or other non-branch argument):
+  ## the enclosing expected descriptor describes the eliminator's
+  ## result, never its scrutinee.
+  let savedExpected = ctx.expectedRepr
+  let savedHasExpected = ctx.hasExpectedRepr
+  ctx.hasExpectedRepr = false
+  result = cgRepr(ctx, t, env)
+  ctx.expectedRepr = savedExpected
+  ctx.hasExpectedRepr = savedHasExpected
+
 proc termAppSpine(t: Term): tuple[head: Term, args: seq[Term]] =
   result.head = t
   while not result.head.isNil and result.head.kind == tApp:
@@ -3725,8 +3898,6 @@ proc cgReprArg(ctx: var CodegenCtx, t: Term,
   else:
     cgRepr(ctx, t, env)
 
-proc motiveCodomain(motive: Term): Term
-
 proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
   ## Compile a `tApp` chain in the repr tier. Primitive Int ops become direct
   ## Nim arithmetic (the interpreter fires them as `x + y` etc. on machine
@@ -3785,6 +3956,12 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         for i in rh.nargs ..< appArgs.len:
           acc = newCall(acc, cgReprArg(ctx, appArgs[i], env))
         return acc
+      # A saturated eliminator's branch results are in the enclosing
+      # expected position: restore the descriptor so the match
+      # compilers can refine it into their branches (scrutinees and
+      # other non-branch arguments compile without it there).
+      ctx.expectedRepr = savedExpected
+      ctx.hasExpectedRepr = savedHasExpected
       return cgReprElim(ctx, rh, appArgs, env)
     if rh.kind == cgkCtor:
       ctx.expectedRepr = savedExpected
@@ -3904,7 +4081,7 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       # a caller's generic type variable, the body is open in that variable;
       # `eraseQ0Arguments` evaluates binder domains in an empty environment
       # and cannot safely process that specialized open term.
-      var genericBody = eraseQ0Arguments(genericDef.tmTm)
+      var genericBody = ctx.eraseQ0ForCodegen(genericDef.tmTm)
       var specializedArgs = appArgs
       while not genericTy.isNil and genericTy.kind == tPi and
           not genericTy.dom.isNil and
@@ -4524,50 +4701,61 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       ctx.reprTypeOf(consLam.dom, typeVars = ctx.reprTypeVars), elemRt):
     raise newException(CgUnsupported,
       "listElim element domain outside the scalar representation fragment")
+  let branchRt = ctx.elimBranchRepr(resultRt, "listElim",
+    ctx.hasExpectedRepr and ctx.expectedRepr.kind == repArray and
+      resultRt.kind == repSeq and not resultRt.index.isNil and
+      resultRt.index.kind == tNatLit and
+      resultRt.index.natLitVal == ctx.expectedRepr.arrayLen)
   let nilCode =
-    if resultRt.kind == repFunc:
-      cgReprClosure(ctx, appArgs[2], env, resultRt)
+    if branchRt.kind == repFunc:
+      cgReprClosure(ctx, appArgs[2], env, branchRt)
     else:
-      cgRepr(ctx, appArgs[2], env)
-  let xsCode = cgRepr(ctx, appArgs[4], env)
+      cgReprElimBranch(ctx, appArgs[2], env, branchRt, "listElim")
+  let xsCode = cgReprElimScrutinee(ctx, appArgs[4], env)
   let xsSym = genSym(nskLet, "cgListXs")
   let accSym = genSym(nskVar, "cgListAcc")
-  ctx.registerBinderReprType(accSym, resultRt)
+  ctx.registerBinderReprType(accSym, branchRt)
   let kSym = genSym(nskForVar, "cgListK")
   let xSym = genSym(nskLet, "cgListX")
   ctx.registerBinderReprType(xSym, elemRt)
   let tlSym = genSym(nskLet, "cgListTl")
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
-  if not dpsHead.isNil and resultRt.kind == repSeq:
+  if not dpsHead.isNil and branchRt.kind == repSeq:
     # #331 destination-passing fold: de Bruijn V0 = ih, V1 = tl are absent
     # by the shape check (the empty nodes are never referenced), V2 = x.
-    let headCode = cgRepr(ctx, dpsHead,
-      @[newEmptyNode(), newEmptyNode(), xSym] & env)
+    # The destination is a seq, so this path requires the branch
+    # descriptor itself to be seq-based; the head element compiles
+    # under the descriptor's element type.
+    let headCode = cgReprElimBranch(ctx, dpsHead,
+      @[newEmptyNode(), newEmptyNode(), xSym] & env, branchRt.elem[],
+      "listElim")
     cgDpsFoldBlock(xsCode, nilCode, headCode,
-      nimReprType(resultRt.elem[]), kSym, xSym, nil)
+      nimReprType(branchRt.elem[]), kSym, xSym, nil)
   else:
     let (filtCond, filtHead) = dpsFilterShape(ctx, ihLam.scope.bdy)
-    if not filtHead.isNil:
+    if not filtHead.isNil and branchRt.kind == repSeq:
       # #331 destination-passing filter: cond and head may mention only x
       # (V2); V0 = ih, V1 = tl are absent by the shape check.
-      let condCode = cgRepr(ctx, filtCond,
+      let condCode = cgReprElimScrutinee(ctx, filtCond,
         @[newEmptyNode(), newEmptyNode(), xSym] & env)
-      let headCode = cgRepr(ctx, filtHead,
-        @[newEmptyNode(), newEmptyNode(), xSym] & env)
-      cgDpsFilterBlock(xsCode, nilCode, condCode, headCode, elemType, kSym, xSym, nil)
+      let headCode = cgReprElimBranch(ctx, filtHead,
+        @[newEmptyNode(), newEmptyNode(), xSym] & env, branchRt.elem[],
+        "listElim")
+      cgDpsFilterBlock(xsCode, nilCode, condCode, headCode,
+        nimReprType(branchRt.elem[]), kSym, xSym, nil)
     else:
       # de Bruijn: V0 = ih (innermost), V1 = tl, V2 = x; env
       # innermost-first.
-      if resultRt.kind == repFunc:
+      if branchRt.kind == repFunc:
         let piHead = dpsPiRebuildHead(ctx, ihLam.scope.bdy)
         if not piHead.isNil:
           # Pi-motive destination-passing fold: the head mentions only x
           # (de Bruijn 3 in the lambda scope), so the loop env pads three
           # binders before xSym.
-          let headCode = cgRepr(ctx, piHead,
+          let headCode = cgReprElimScrutinee(ctx, piHead,
             @[newEmptyNode(), newEmptyNode(), newEmptyNode(), xSym] & env)
           return cgDpsPiFoldBlock(xsCode, nilCode, headCode, elemType,
-            kSym, xSym, resultRt)
+            kSym, xSym, branchRt)
       var stmts = newStmtList()
       stmts.add(newLetStmt(xsSym, xsCode))
       var loopBody = newStmtList()
@@ -4577,7 +4765,7 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         newTree(nnkBracketExpr, xsSym,
           newTree(nnkInfix, ident"..^", newTree(nnkInfix, ident"+", kSym,
             newLit(1)), newLit(1)))))
-      if resultRt.kind == repFunc:
+      if branchRt.kind == repFunc:
         # Function-valued fold: each step wraps the previous accumulator
         # in a closure. A closure literal created in the loop body is
         # wrong here: Nim lifts captured loop-body lets into one env cell
@@ -4590,15 +4778,15 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         # terminates with the right result.
         let stepSym = genSym(nskProc, "cgListStep")
         let stepPrevSym = genSym(nskParam, "cgListStepPrev")
-        ctx.registerBinderReprType(stepPrevSym, resultRt)
+        ctx.registerBinderReprType(stepPrevSym, branchRt)
         let stepXSym = genSym(nskParam, "cgListStepX")
         ctx.registerBinderReprType(stepXSym, elemRt)
         let stepTlSym = genSym(nskParam, "cgListStepTl")
         let stepClosure = cgReprClosure(ctx, ihLam.scope.bdy,
-          @[stepPrevSym, stepTlSym, stepXSym] & env, resultRt)
+          @[stepPrevSym, stepTlSym, stepXSym] & env, branchRt)
         var formal = newNimNode(nnkFormalParams)
-        formal.add(nimReprType(resultRt))
-        formal.add(newIdentDefs(stepPrevSym, nimReprType(resultRt),
+        formal.add(nimReprType(branchRt))
+        formal.add(newIdentDefs(stepPrevSym, nimReprType(branchRt),
           newEmptyNode()))
         formal.add(newIdentDefs(stepXSym, elemType, newEmptyNode()))
         formal.add(newIdentDefs(stepTlSym,
@@ -4616,8 +4804,8 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         loopBody.add(newTree(nnkAsgn, accSym,
           newCall(stepSym, accSym, xSym, tlSym)))
       else:
-        let bodyCode = cgRepr(ctx, ihLam.scope.bdy,
-          @[accSym, tlSym, xSym] & env)
+        let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
+          @[accSym, tlSym, xSym] & env, branchRt, "listElim")
         stmts.add(newVarStmt(accSym, nilCode))
         loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
       stmts.add(newTree(nnkForStmt, kSym,
@@ -4689,39 +4877,49 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           ctx.reprKindOf(lam.dom.refId) != repInt)):
       raise newException(CgUnsupported,
         "vecElim " & what & " domain outside the scalar representation fragment")
+  let branchRt = ctx.elimBranchRepr(resultRt, "vecElim",
+    ctx.hasExpectedRepr and ctx.expectedRepr.kind == repArray and
+      resultRt.kind == repSeq and not resultRt.index.isNil and
+      resultRt.index.kind == tNatLit and
+      resultRt.index.natLitVal == ctx.expectedRepr.arrayLen)
   let nilCode = if hasIndexedVecCallback:
     cgReprInternalIndexedVecCallback(ctx, appArgs[2], env, callbackSpec,
       newLit(0))
   else:
-    cgRepr(ctx, appArgs[2], env)
-  let xsCode = cgRepr(ctx, appArgs[5], env)
+    cgReprElimBranch(ctx, appArgs[2], env, branchRt, "vecElim")
+  let xsCode = cgReprElimScrutinee(ctx, appArgs[5], env)
   let xsSym = genSym(nskLet, "cgVecXs")
   let accSym = genSym(nskVar, "cgVecAcc")
-  ctx.registerBinderReprType(accSym, resultRt)
+  ctx.registerBinderReprType(accSym, branchRt)
   let kSym = genSym(nskForVar, "cgVecK")
   let iSym = genSym(nskLet, "cgVecI")
   let xSym = genSym(nskLet, "cgVecX")
   ctx.registerBinderReprType(xSym, elemRt)
   let tlSym = genSym(nskLet, "cgVecTl")
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
-  if not dpsHead.isNil and resultRt.kind == repSeq:
+  if not dpsHead.isNil and branchRt.kind == repSeq:
     # #331 destination-passing fold: de Bruijn V0 = ih, V1 = xs2 are
     # absent by the shape check (the empty nodes are never referenced),
-    # V2 = x, V3 = i.
-    let headCode = cgRepr(ctx, dpsHead,
-      @[newEmptyNode(), newEmptyNode(), xSym, iSym] & env)
+    # V2 = x, V3 = i. The destination is a seq, so this path requires
+    # the branch descriptor itself to be seq-based; the head element
+    # compiles under the descriptor's element type.
+    let headCode = cgReprElimBranch(ctx, dpsHead,
+      @[newEmptyNode(), newEmptyNode(), xSym, iSym] & env, branchRt.elem[],
+      "vecElim")
     cgDpsFoldBlock(xsCode, nilCode, headCode,
-      nimReprType(resultRt.elem[]), kSym, xSym, iSym)
+      nimReprType(branchRt.elem[]), kSym, xSym, iSym)
   else:
     let (filtCond, filtHead) = dpsFilterShape(ctx, ihLam.scope.bdy)
-    if not filtHead.isNil:
+    if not filtHead.isNil and branchRt.kind == repSeq:
       # #331 destination-passing filter: cond and head may mention only x
       # (V2) and i (V3); V0 = ih, V1 = xs2 are absent by the shape check.
-      let condCode = cgRepr(ctx, filtCond,
+      let condCode = cgReprElimScrutinee(ctx, filtCond,
         @[newEmptyNode(), newEmptyNode(), xSym, iSym] & env)
-      let headCode = cgRepr(ctx, filtHead,
-        @[newEmptyNode(), newEmptyNode(), xSym, iSym] & env)
-      cgDpsFilterBlock(xsCode, nilCode, condCode, headCode, elemType, kSym, xSym, iSym)
+      let headCode = cgReprElimBranch(ctx, filtHead,
+        @[newEmptyNode(), newEmptyNode(), xSym, iSym] & env, branchRt.elem[],
+        "vecElim")
+      cgDpsFilterBlock(xsCode, nilCode, condCode, headCode,
+        nimReprType(branchRt.elem[]), kSym, xSym, iSym)
     else:
       # de Bruijn: V0 = ih, V1 = xs2, V2 = x, V3 = i; env innermost-first.
       var stmts = newStmtList()
@@ -4745,7 +4943,7 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         # runtime length of the tail being folded.
         let stepSym = genSym(nskProc, "cgVecCallbackStep")
         let stepPrevSym = genSym(nskParam, "cgVecCallbackPrev")
-        ctx.registerBinderReprType(stepPrevSym, resultRt)
+        ctx.registerBinderReprType(stepPrevSym, branchRt)
         let stepISym = genSym(nskParam, "cgVecCallbackTailIndex")
         let stepXSym = genSym(nskParam, "cgVecCallbackX")
         ctx.registerBinderReprType(stepXSym, elemRt)
@@ -4756,8 +4954,8 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           callbackSpec,
           newTree(nnkInfix, ident"+", stepISym, newLit(1)))
         var stepFormal = newNimNode(nnkFormalParams)
-        stepFormal.add(nimReprType(resultRt))
-        stepFormal.add(newIdentDefs(stepPrevSym, nimReprType(resultRt),
+        stepFormal.add(nimReprType(branchRt))
+        stepFormal.add(newIdentDefs(stepPrevSym, nimReprType(branchRt),
           newEmptyNode()))
         stepFormal.add(newIdentDefs(stepISym, ident"int", newEmptyNode()))
         stepFormal.add(newIdentDefs(stepXSym, elemType, newEmptyNode()))
@@ -4773,12 +4971,12 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         stepProc.add(newStmtList(newTree(nnkReturnStmt, stepClosure)))
         stmts.add(stepProc)
         stmts.add(newTree(nnkVarSection,
-          newIdentDefs(accSym, nimReprType(resultRt), nilCode)))
+          newIdentDefs(accSym, nimReprType(branchRt), nilCode)))
         loopBody.add(newTree(nnkAsgn, accSym,
           newCall(stepSym, accSym, iSym, xSym, tlSym)))
       else:
-        let bodyCode = cgRepr(ctx, ihLam.scope.bdy,
-          @[accSym, tlSym, xSym, iSym] & env)
+        let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
+          @[accSym, tlSym, xSym, iSym] & env, branchRt, "vecElim")
         stmts.add(newVarStmt(accSym, nilCode))
         loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
       stmts.add(newTree(nnkForStmt, kSym,
@@ -4814,13 +5012,18 @@ proc cgReprOptionElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         typeVars = ctx.reprTypeVars), elemRt):
     raise newException(CgUnsupported,
       "optionElim value domain outside the supported representation fragment")
-  let noneCode = cgRepr(ctx, appArgs[2], env)
-  let oCode = cgRepr(ctx, appArgs[4], env)
+  let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[1]),
+    typeVars = ctx.motiveTypeVars(appArgs[1]))
+  let branchRt = ctx.elimBranchRepr(resultRt, "optionElim", true)
+  let noneCode = cgReprElimBranch(ctx, appArgs[2], env, branchRt,
+    "optionElim")
+  let oCode = cgReprElimScrutinee(ctx, appArgs[4], env)
   let noneSym = genSym(nskLet, "cgOptNone")
   let oSym = genSym(nskLet, "cgOptO")
   let vSym = genSym(nskLet, "cgOptV")
   ctx.registerBinderReprType(vSym, elemRt)
-  let someCode = cgRepr(ctx, someLam.scope.bdy, @[vSym] & env)
+  let someCode = cgReprElimBranch(ctx, someLam.scope.bdy, @[vSym] & env,
+    branchRt, "optionElim")
   var stmts = newStmtList()
   stmts.add(newLetStmt(noneSym, noneCode))
   stmts.add(newLetStmt(oSym, oCode))
@@ -4868,12 +5071,20 @@ proc cgReprNatElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   # The ih domain is `motive p` (not atomic); ih is bound at int and the
   # body must denote an int computation — cgRepr enforces that, so the
   # induction below stays within the fragment by construction.
-  let zCode = cgRepr(ctx, appArgs[1], env)
-  let nCode = cgRepr(ctx, nArg, env)
+  let (haveBranchRt, branchRt) = ctx.elimBranchReprOpt(appArgs[0],
+    "natElim", true)
+  let zCode = cgReprElimBranch(ctx, appArgs[1], env, branchRt, "natElim",
+    haveBranchRt)
+  let nCode = cgReprElimScrutinee(ctx, nArg, env)
   let zSym = genSym(nskLet, "cgNatZ")
   let nSym = genSym(nskLet, "cgNatN")
   let accSym = genSym(nskVar, "cgNatAcc")
-  if not ihLam.dom.isNil:
+  # The accumulator holds branch results, so its registered
+  # representation is the branch descriptor (the expected shape when
+  # construction selected it), not the motive's own.
+  if haveBranchRt:
+    ctx.registerBinderReprType(accSym, branchRt)
+  elif not ihLam.dom.isNil:
     try:
       ctx.registerBinderReprType(accSym,
         ctx.reprTypeOf(ihLam.dom, typeVars = ctx.reprTypeVarsAtEnv(env)))
@@ -4881,7 +5092,8 @@ proc cgReprNatElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       discard
   let kSym = genSym(nskVar, "cgNatK")
   # de Bruijn: V0 = ih (innermost), V1 = p; env is innermost-first.
-  let bodyCode = cgRepr(ctx, ihLam.scope.bdy, @[accSym, kSym] & env)
+  let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
+    @[accSym, kSym] & env, branchRt, "natElim", haveBranchRt)
   var stmts = newStmtList()
   stmts.add(newLetStmt(zSym, zCode))
   stmts.add(newLetStmt(nSym, nCode))
@@ -4907,9 +5119,13 @@ proc cgReprBoolElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   ## evaluation (a diverging branch diverges the eliminator on both
   ## sides). The motive is skipped, as for `natElim`.
   checkElimCases(r, "boolElim", [0, 0])
-  let tCode = cgRepr(ctx, appArgs[1], env)
-  let fCode = cgRepr(ctx, appArgs[2], env)
-  let bCode = cgRepr(ctx, appArgs[3], env)
+  let (haveBranchRt, branchRt) = ctx.elimBranchReprOpt(appArgs[0],
+    "boolElim", true)
+  let tCode = cgReprElimBranch(ctx, appArgs[1], env, branchRt, "boolElim",
+    haveBranchRt)
+  let fCode = cgReprElimBranch(ctx, appArgs[2], env, branchRt, "boolElim",
+    haveBranchRt)
+  let bCode = cgReprElimScrutinee(ctx, appArgs[3], env)
   let tSym = genSym(nskLet, "cgBoolT")
   let fSym = genSym(nskLet, "cgBoolF")
   let bSym = genSym(nskLet, "cgBoolB")
@@ -4947,8 +5163,9 @@ proc cgReprEqElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let resultTy = motiveCodomain(motive)
   if resultTy.isNil:
     raise newException(CgUnsupported, "eqElim motive has no result type")
-  discard ctx.reprTypeOf(resultTy, typeVars = ctx.reprTypeVars)
-  cgRepr(ctx, appArgs[3], env)
+  let resultRt = ctx.reprTypeOf(resultTy, typeVars = ctx.reprTypeVars)
+  let branchRt = ctx.elimBranchRepr(resultRt, "eqElim", true)
+  cgReprElimBranch(ctx, appArgs[3], env, branchRt, "eqElim")
 
 proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                 env: seq[NimNode]): NimNode =
@@ -4967,6 +5184,36 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   of "listElim": cgReprListElim(ctx, r, appArgs, env)
   of "optionElim": cgReprOptionElim(ctx, r, appArgs, env)
   else:
+    # Indexed-family/CExpr/indexed-Nat fold methods compile into
+    # separate fold procedures with the motive's own result
+    # representation; they do not yet consume the expected
+    # descriptor. Fail closed by name where selection could matter
+    # instead of letting the descriptor leak into scrutinee or
+    # method compilation.
+    if ctx.hasExpectedRepr and reprContainsVecShape(ctx.expectedRepr):
+      # No selection is needed when the motive result already denotes
+      # the expected shape (e.g. a Vec-valued indexed fold in a seq
+      # position); only a shape the fold methods would have to select
+      # at construction sites fails closed.
+      var motiveMatches = false
+      if appArgs.len > 0:
+        try:
+          let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[0]),
+            typeVars = ctx.motiveTypeVars(appArgs[0]))
+          motiveMatches = sameReprType(ctx.expectedRepr, resultRt)
+        except CgUnsupported:
+          motiveMatches = false
+      if not motiveMatches:
+        raise newException(CgUnsupported, "eliminator '" & r.name &
+          "' branch result representation cannot select the expected " &
+          reprTypeName(ctx.expectedRepr) &
+          " representation at the construction site without a coercion")
+    let savedHasExpected = ctx.hasExpectedRepr
+    let savedExpected = ctx.expectedRepr
+    ctx.hasExpectedRepr = false
+    defer:
+      ctx.hasExpectedRepr = savedHasExpected
+      ctx.expectedRepr = savedExpected
     var familyMapping: HostRuntimeType
     var found = false
     for ctorId, _ in r.cases.pairs:
@@ -8291,7 +8538,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       phase1Failures[d.name] = "definition has no checked body"
       continue
     try:
-      erasedTerms[d.name] = eraseQ0Arguments(d.tmTm)
+      erasedTerms[d.name] = ctx.eraseQ0ForCodegen(d.tmTm)
     except ValueError as e:
       phase1Failures[d.name] = "quantity erasure failed: " & e.msg
   # Dependency graph over block-local defs (self-edges excluded).
