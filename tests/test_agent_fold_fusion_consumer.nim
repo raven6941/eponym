@@ -594,6 +594,37 @@ for directive in ["runtimeCodec(Nat, int, encNat, decNat)",
     "consumer rejects a document " & name &
       " adapter with a refreshed receipt: " & docAdapterReport)
 
+# A document that imports the pinned proof source but never references
+# the policy-pinned accepted implementation (`projection.term`, here
+# `mapThenLength`) is a mismatched runtime entry: acceptance of the proof
+# must not read as acceptance of an unrelated document, even with a
+# refreshed receipt digest. A mention in a comment or string is not a
+# reference.
+for (label, doc) in [
+    ("absent-entry",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n"),
+    ("comment-entry",
+      "# mapThenLength\nimport eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n" &
+      "echo \"mapThenLength\"\n")]:
+  var mismatched = parseJson($bundle)
+  mismatched["document"]["source"] = %doc
+  mismatched["producerReceipt"]["sourceDigests"][0]["sha256"] =
+    %sha256Hex(doc)
+  let mismatchedPath = producerDir / ("bundle-" & label & ".json")
+  writeFile(mismatchedPath, $mismatched)
+  let (mismatchedOk, mismatchedReport) = acceptBundle(mismatchedPath,
+    scratch / ("consumer-" & label), FoldPolicyDigest)
+  check(not mismatchedOk and
+      mismatchedReport.contains("does not reference") and
+      mismatchedReport.contains("mapThenLength") and
+      not dirExists(scratch / ("consumer-" & label)),
+    "consumer rejects a " & label &
+      " document with a refreshed receipt: " & mismatchedReport)
+
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
 # materialized document through ordinary Nim now fails, because the proof
