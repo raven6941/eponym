@@ -265,7 +265,12 @@ keys, unknown or missing fields, non-relative or traversing paths, duplicate
 paths, a receipt that does not name this exact document, and a document that
 does not import the bundled proof source (so a swapped document with a
 refreshed receipt digest cannot ride on the proof's acceptance; the import
-check is a structural binding, not a compile of the document). The bundled
+check is a structural binding, not a compile of the document), and a
+document that imports the proof source but never references the
+policy-pinned accepted implementation (`projection.term` — `mapThenLength`
+for fold-fusion-v1, `revAcc` for the reversal profiles) in code: a
+mismatched runtime entry, or a mention only in a comment or string, is
+rejected the same way. The bundled
 `.ep` closure must also be exactly the closure the policy pins in
 `sourceHashes` — no extra unpinned source, none missing, hashes matching —
 and every `.ep` file the document imports must belong to that closure, so

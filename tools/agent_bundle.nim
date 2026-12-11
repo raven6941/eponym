@@ -350,6 +350,84 @@ proc documentImportSpellings(source: string): seq[string] =
         break
     scanPos = max(scanPos, pos)
 
+proc documentCode(source: string): string =
+  ## The document with comments and string/char literals blanked out, so
+  ## a positive identifier requirement cannot be satisfied by a mention
+  ## in a comment or string. Stripped regions become a single space to
+  ## preserve identifier boundaries. Unterminated literals strip to the
+  ## end: such a document does not compile anyway, and failing closed
+  ## here only rejects it earlier.
+  var pos = 0
+  while pos < source.len:
+    let c = source[pos]
+    if c == '#' and pos + 1 < source.len and source[pos + 1] == '[':
+      var depth = 1
+      pos += 2
+      while pos < source.len and depth > 0:
+        if source[pos] == '#' and pos + 1 < source.len and
+            source[pos + 1] == '[':
+          inc depth
+          pos += 2
+        elif source[pos] == ']' and pos + 1 < source.len and
+            source[pos + 1] == '#':
+          dec depth
+          pos += 2
+        else:
+          inc pos
+      result.add(' ')
+    elif c == '#':
+      while pos < source.len and source[pos] != '\n':
+        inc pos
+      result.add(' ')
+    elif c == '"' and source.continuesWith("\"\"\"", pos):
+      let close = source.find("\"\"\"", pos + 3)
+      pos = if close < 0: source.len else: close + 3
+      result.add(' ')
+    elif c == 'r' and pos + 1 < source.len and source[pos + 1] == '"' and
+        (pos == 0 or source[pos - 1] notin IdentChars):
+      # Raw string: no escapes, ends at the next quote.
+      let close = source.find('"', pos + 2)
+      pos = if close < 0: source.len else: close + 1
+      result.add(' ')
+    elif c == '"':
+      inc pos
+      while pos < source.len and source[pos] != '"':
+        if source[pos] == '\\': inc pos
+        inc pos
+      if pos < source.len: inc pos
+      result.add(' ')
+    elif c == '\'' and (pos == 0 or
+        source[pos - 1] notin IdentChars + Digits):
+      # Char literal ('x', '\n'); an apostrophe after an identifier or
+      # number is a type suffix (1'i32), not a literal start.
+      var endPos = pos + 1
+      if endPos < source.len and source[endPos] == '\\':
+        endPos += 2
+        while endPos < source.len and source[endPos] in HexDigits:
+          inc endPos
+      elif endPos < source.len:
+        inc endPos
+      if endPos < source.len and source[endPos] == '\'':
+        pos = endPos + 1
+        result.add(' ')
+      else:
+        result.add(c)
+        inc pos
+    else:
+      result.add(c)
+      inc pos
+
+proc referencesIdentifier(code, name: string): bool =
+  var at = code.find(name)
+  while at >= 0:
+    let beforeOk = at == 0 or code[at - 1] notin IdentChars
+    let afterAt = at + name.len
+    let afterOk = afterAt >= code.len or code[afterAt] notin IdentChars
+    if beforeOk and afterOk:
+      return true
+    at = code.find(name, at + 1)
+  false
+
 proc checkBundlePins*(bundle: Bundle) =
   ## The artifact and policy inside the bundle must name the bundled
   ## artifact/proof paths they pin; a mismatch is a malformed export, not
@@ -428,6 +506,23 @@ proc checkBundlePins*(bundle: Bundle) =
     raise newException(ValueError,
       "bundle document does not import the bundled proof source: " &
         bundle.proofSource.path)
+  # Importing the proof source is not enough: the document must also
+  # reference the policy-pinned accepted implementation
+  # (`projection.term`). Otherwise a document that imports the proof but
+  # runs something unrelated entirely — a mismatched runtime entry, with
+  # a refreshed receipt digest — would ride on the proof's acceptance.
+  # The reference must be in code: a mention in a comment or string does
+  # not count. Like the import check this is structural only; it does
+  # not compile the document or verify that the reference is the entry
+  # point actually run.
+  let entry = policy.getOrDefault("projection").getOrDefault("term").getStr()
+  if entry.len == 0 or not entry.allCharsInSet(IdentChars):
+    raise newException(ValueError,
+      "bundle policy projection.term must name the accepted implementation")
+  if not referencesIdentifier(documentCode(bundle.document.source), entry):
+    raise newException(ValueError,
+      "bundle document does not reference the policy-pinned accepted " &
+        "implementation: " & entry)
   # The document also may not introduce its own unchecked assumptions.
   # Postulates inside the pinned .ep closure are governed by the policy's
   # allowed assumptions, but a `postulate` declared in the Nim document
