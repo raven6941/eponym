@@ -616,6 +616,13 @@ for (label, doc) in [
       "##[\nmapThenLength\n]##\nimport eponym_mac\n\neponymBlock:\n" &
       "  import \"examples/refinement-fold-fusion.ep\"\n" &
       "  proc unrelated (n: Nat) : Nat = suc n\n"),
+    # A `]#` does not close a `##[` documentation block comment in Nim
+    # (only `]##` does): treating the closers as interchangeable would
+    # leave the mention below scanned as code.
+    ("doc-comment-plain-close-entry",
+      "##[\n]#\nmapThenLength\n]##\nimport eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n"),
     # A raw long string is still a string: stopping the raw-string scan
     # at the first quote of the opening triple would leave the mention
     # below scanned as code.
