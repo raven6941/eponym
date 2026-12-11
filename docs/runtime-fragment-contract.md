@@ -239,7 +239,21 @@ the input's length and does not re-check the length the direct entry
 checks, so a Vec pays one length comparison per crossing whether its
 layout is identity or element-converted; wrong lengths still reject at
 the typed wrapper with the direct entry's message.
-`test_vec_length_authority.nim` is the evidence.
+`test_vec_length_authority.nim` is the evidence. Data-position
+container rebuild has one identity decision in the typed adapter
+plan: a container (`seq`, `Option`, `Sig`, literal/static-length
+array) rebuilds elementwise only when some contained plan converts;
+identity-layout subtrees pass through unchanged and the direct entry
+validates them. The array was the one container kind the plan did
+not recurse into, so a converting element inside a literal/static-
+length Vec (e.g. `array[3, bool]` against `array[3, int]`) rejected
+the definition while the same element inside a `seq` adapted; the
+plan now rebuilds elementwise into an array of the same static
+length, with no sequence coercion and no length obligation,
+composing through nested Vecs and Sigma components.
+`test_identity_container_rebuild.nim` pins the generated code
+(identity containers emit no rebuild loop) and both boundaries'
+rejection.
 
 A dependent Sigma `Sig(n: Nat, Vec[T, n])` now crosses typed and direct
 boundaries as `(int, seq[T])` with the Vec length validated against the
