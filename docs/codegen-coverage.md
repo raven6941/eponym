@@ -158,7 +158,10 @@ children, nominal identity fields, signature source paths, and the
 queryable trust-class/capability/conversion plan fields (aggregated over
 children, printed by the boundary preview) is checked by
 [`test_runtime_plan_identity.nim`](../tests/test_runtime_plan_identity.nim)
-and the boundary-preview snapshots.
+and the boundary-preview snapshots. Binder classification recorded
+once per block and read consistently by the typed, dynamic, and
+runtimeValue surfaces is checked by
+[`test_binder_classification_recorded.nim`](../tests/test_binder_classification_recorded.nim).
 unit constants remain explicitly unsupported as runtime values and are
 rejected under `requireCompiled` by
 [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).

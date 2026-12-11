@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Generic binder classification is now recorded once per block. The
+  typed, dynamic, runtimeValue, and direct-boundary sites previously
+  each recomputed a definition's generic-binder classification with
+  site-local flags; they now read a recorded `BinderClassification`
+  (flags included as fields) computed on first use per definition and
+  flag variant. Admission is unchanged.
+
 - Representation descriptors now record trust, capability, and
   conversion as queryable plan fields. Each `ReprType` carries a trust
   class (`checked`, `opaque-host`, `postulate-bound`, `codec`), the
