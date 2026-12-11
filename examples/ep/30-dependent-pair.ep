@@ -1,0 +1,19 @@
+# Dependent pair construction: a pair checked against a dependent
+# Sigma type checks its first component against the Sigma domain and
+# its second against the codomain instantiated with the first, so
+# `(n, xs)` elaborates at `Sig(k: Nat, Vec[Nat, k])` even though
+# inference alone would give it a non-dependent Sigma type.
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+proc makePack (n : Nat) (xs : Vec[Nat, n]) : Sig(k: Nat, Vec[Nat, k]) =
+  (n, xs)
+proc makeNested (n : Nat) (m : Nat) (ys : Vec[Nat, add(n, m)]) :
+    Sig(k: Nat, Sig(j: Nat, Vec[Nat, add(k, j)])) =
+  (n, (m, ys))
+proc packLen (p : Sig(k: Nat, Vec[Nat, k])) : Nat =
+  fst p
+proc useArg (n : Nat) (xs : Vec[Nat, n]) : Nat =
+  packLen((n, xs))
+proc twoPack (xs : Vec[Nat, 2]) : Sig(k: Nat, Vec[Nat, k]) =
+  (2, xs)

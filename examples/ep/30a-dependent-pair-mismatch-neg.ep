@@ -1,0 +1,9 @@
+# The second component is checked against the codomain instantiated
+# with the first component: `xs : Vec[Nat, m]` does not check against
+# `Vec[Nat, n]`, so this dependent pair construction is rejected.
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+proc badPack (n : Nat) (m : Nat) (xs : Vec[Nat, m]) :
+    Sig(k: Nat, Vec[Nat, k]) =
+  (n, xs)

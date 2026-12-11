@@ -49,7 +49,30 @@ eponymBlock:
   proc applyToPack(f: Pi(p: Sig(n: Nat, Vec[Nat, n]), Nat),
                    p: Sig(n: Nat, Vec[Nat, n])): Nat =
     f p
+  # Pair construction against a dependent Sigma expected type (#805):
+  # the first component checks against the Sigma domain and the second
+  # against the codomain instantiated with it. Result position goes
+  # through the quantity-first retry in checking mode; argument and
+  # annotated-let positions reach checking mode directly.
+  proc makePack(n: Nat, xs: Vec[Nat, n]): Sig(k: Nat, Vec[Nat, k]) = (n, xs)
+  proc makeNested(n: Nat, m: Nat, ys: Vec[Nat, add(n, m)]):
+      Sig(k: Nat, Sig(j: Nat, Vec[Nat, add(k, j)])) =
+    (n, (m, ys))
+  proc useArg(n: Nat, xs: Vec[Nat, n]): Nat = packLen((n, xs))
+  proc useLetAnn(n: Nat, xs: Vec[Nat, n]): Nat =
+    let p: Sig(k: Nat, Vec[Nat, k]) = (n, xs)
+    fst p
+  proc dupNat(n: Nat): Sig(a: Nat, Nat) = (n, n)
   requireCompiled()
+
+doAssert makePack(2, @[10, 20]) == (2, @[10, 20])
+doAssert eponymCompiledRepr_makePack(2, @[10, 20]) == (2, @[10, 20])
+doAssert makePack(0, @[]) == (0, @[])
+doAssert makeNested(2, 1, @[1, 2, 3]) == (2, (1, @[1, 2, 3]))
+doAssert eponymCompiledRepr_makeNested(2, 1, @[1, 2, 3]) == (2, (1, @[1, 2, 3]))
+doAssert useArg(2, @[10, 20]) == 2
+doAssert useLetAnn(2, @[10, 20]) == 2
+doAssert dupNat(3) == (3, 3)
 
 doAssert packLen((2, @[10, 20])) == 2
 doAssert eponymCompiledRepr_packLen((0, @[])) == 0

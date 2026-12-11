@@ -1988,6 +1988,9 @@ type MetaSnapshot = object
   qvarSols: seq[QtySol]
   qvarPending: Table[string, seq[tuple[varName: string, loc: Loc]]]
   extDischarges: int
+  deferred: seq[DeferredGoal]
+  warningsLen: int
+  abNext: int
 
 proc snapshotMeta(ms: MetaStore): MetaSnapshot =
   ## Capture the mutable state. The qvarPending table is deep-copied: a
@@ -1998,12 +2001,16 @@ proc snapshotMeta(ms: MetaStore): MetaSnapshot =
   MetaSnapshot(entries: ms.entries, nextId: ms.nextId, holesLen: ms.holes.len,
                namedHoles: ms.namedHoles,
                qvarNames: ms.qvarNames, qvarSols: ms.qvarSols,
-               qvarPending: pending, extDischarges: ms.extDischarges)
+               qvarPending: pending, extDischarges: ms.extDischarges,
+               deferred: ms.deferred, warningsLen: ms.elabWarnings.len,
+               abNext: ms.abNext)
 
 proc restoreMeta(ms: var MetaStore, snap: MetaSnapshot) =
   ## Roll back to a snapshot. Abandoned trial metas vanish (their ids are
   ## recycled via nextId) so they can never surface as spurious
   ## "unsolved metavariable" errors; trial hole records are truncated.
+  ## Deferred goals and warnings from the abandoned attempt are dropped
+  ## too, so they cannot surface at declaration-final flush.
   ms.entries = snap.entries
   ms.nextId = snap.nextId
   ms.holes.setLen(snap.holesLen)
@@ -2012,6 +2019,9 @@ proc restoreMeta(ms: var MetaStore, snap: MetaSnapshot) =
   ms.qvarSols = snap.qvarSols
   ms.qvarPending = snap.qvarPending
   ms.extDischarges = snap.extDischarges
+  ms.deferred = snap.deferred
+  ms.elabWarnings.setLen(snap.warningsLen)
+  ms.abNext = snap.abNext
 
 proc inferTm*(pre: PreTerm, ctx: Ctx, globals: Globals,
               ms: var MetaStore, supply: var Supply,
@@ -2509,7 +2519,11 @@ proc elabDefDecl(d: SurfDef, globals: var Globals, supply: var Supply,
   let qtyFirst = sharesQtyVar(tyPre, tmPre) and not bodyNeedsCheck(tmPre)
   var tmT0: Term
   var tmTy0: Term
+  # Snapshot before quantity-first inference so a conversion failure can
+  # roll back and retry in checking mode (see step 2).
+  var qtySnap: MetaSnapshot
   if qtyFirst:
+    qtySnap = snapshotMeta(ms)
     let inferred = inferTm(tmPre, @[], globals, ms, supply, ab)
     tmT0 = inferred.tm
     # Issues #84/#371: reconcile the inference with the ascribed type before
@@ -2519,34 +2533,57 @@ proc elabDefDecl(d: SurfDef, globals: var Globals, supply: var Supply,
     # conflicts with the binder named and the usage sites.
     reconcileInferredQty(tyPre, tmPre, tmT0, inferred.ty, ms)
     tmTy0 = zonk(ms, inferred.ty)
-  let (tyTm0, tyTy) = inferTm(tyPre, @[], globals, ms, supply, ab)
-  ensureIsUniverse(ms, supply, tyTy, d.loc, "the type of '" & d.name & "'")
-  let tyT = zonk(ms, tyTm0)
-  let ru = findUnsolved(ms, tyT)
-  if ru.found and not ms.allowHoles:
-    raise elabErr(ru.loc, "unsolved metavariable ?m" & $ru.id &
-      " in the type of '" & d.name & "'" & unsolvedMetaHint())
-  let tyV =
-    if ru.found:
-      # allowHoles (issue #58): the type mentions holes, so the core
-      # cannot value it; registration is skipped below and this dummy
-      # is never read.
-      vStar()
-    else:
-      # Issues #84/#371: the ascribed type is elaborator output (its nested
-      # applications were validated with directional quantity subsumption
-      # subsumption), so the well-formedness audit uses the same relation.
-      try: check(supply, vStar(), tyT, qtySubsumption = true)
-      except ValueError as e:
-        raise elabErr(d.loc,
-          "ill-formed type of '" & d.name & "': " & sanitizeKernelMsg(e.msg))
+  var tyT: Term
+  var tyV: Value
+  var ru: tuple[found: bool, id: int, loc: Loc]
+  template elabDeclaredTy() =
+    let (tyTm0, tyTy) = inferTm(tyPre, @[], globals, ms, supply, ab)
+    ensureIsUniverse(ms, supply, tyTy, d.loc, "the type of '" & d.name & "'")
+    tyT = zonk(ms, tyTm0)
+    ru = findUnsolved(ms, tyT)
+    if ru.found and not ms.allowHoles:
+      raise elabErr(ru.loc, "unsolved metavariable ?m" & $ru.id &
+        " in the type of '" & d.name & "'" & unsolvedMetaHint())
+    tyV =
+      if ru.found:
+        # allowHoles (issue #58): the type mentions holes, so the core
+        # cannot value it; registration is skipped below and this dummy
+        # is never read.
+        vStar()
+      else:
+        # Issues #84/#371: the ascribed type is elaborator output (its nested
+        # applications were validated with directional quantity subsumption
+        # subsumption), so the well-formedness audit uses the same relation.
+        try: check(supply, vStar(), tyT, qtySubsumption = true)
+        except ValueError as e:
+          raise elabErr(d.loc,
+            "ill-formed type of '" & d.name & "': " & sanitizeKernelMsg(e.msg))
+  elabDeclaredTy()
   # 2. elaborate the body against the type; zonk; reject leftovers
   if qtyFirst:
     # Issue #46: the expected type is the elaboration of tyPre, so its
     # source location is the expected-type origin for the error message.
     # (Issue #84: inferred/ascribed quantity reconciliation already ran
     # above, before zonking.)
-    discard convElab(ms, supply, tmTy0, tyT, d.loc, @[], globals, tmC(cStar), tyPre.loc)
+    try:
+      discard convElab(ms, supply, tmTy0, tyT, d.loc, @[], globals, tmC(cStar), tyPre.loc)
+    except ElabError:
+      # Issue #805: inference cannot give a pair a dependent Sigma type
+      # (`(n, xs)` infers the non-dependent `Sig(_: Nat, Vec[Nat, n])`,
+      # which never converts against `Sig(k: Nat, Vec[Nat, k])`), and
+      # checking-only constructs in general need the expected type to
+      # reach them. Roll the quantity-first attempt back and retry the
+      # body in checking mode against the declared type, where pair
+      # construction is bidirectional: the first component checks
+      # against the Sigma domain and the second against the codomain
+      # instantiated with it. Programs that already elaborated keep the
+      # quantity-first path (and its quantity inference) untouched; a
+      # retried body inherits binder quantities from the declared type
+      # instead of solving them from usage. If checking also fails, its
+      # error stands: it names the component that mismatches.
+      restoreMeta(ms, qtySnap)
+      elabDeclaredTy()
+      tmT0 = checkTm(tmPre, @[], globals, ms, supply, tyT, ab, tyPre.loc)
   else:
     # Issue #46: the expected type is the elaboration of tyPre, so its
     # source location is the expected-type origin for the error message.

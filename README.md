@@ -277,7 +277,7 @@ session. A scripted session is exercised in CI (`tests/repl_session.sh`).
 Three kinds, reflecting the project's dual nature as both a standalone
 elaborator and an embedded Nim library:
 
-- **`examples/ep/`** — 57 documented `.ep` surface-syntax programs,
+- **`examples/ep/`** — 59 documented `.ep` surface-syntax programs,
   the elaborator's regression suite (run by `tests/run_examples.nim`),
   from basic `twice` through indexed `Vec` with `append` to
   negative cases for the session-type and borrow demos.

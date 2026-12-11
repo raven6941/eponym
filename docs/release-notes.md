@@ -5,6 +5,13 @@
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 
+- Pair construction against a dependent `Sig` expected type now elaborates
+  in definition result position (as it already did in argument and
+  annotated-let positions): `(n, xs)` checks at `Sig(k: Nat, Vec[Nat, k])`,
+  with the second component checked against the codomain instantiated with
+  the first. The kernel audit gained the matching expected-directed
+  pair/lambda rules.
+
 - Strict codegen composes `Option` with supported nondependent Pi closures.
   Nim callbacks and checked Eponym lambdas can cross typed/direct boundaries;
   `optionElim` can invoke them. Dependent callable shapes remain fail-closed.

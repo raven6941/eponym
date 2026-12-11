@@ -1362,32 +1362,77 @@ proc subsumeSing*(s: var Supply, inf, exp: Value, natVal: Value): bool =
     return subsumeSing(s, iw.tscope.fn(x), ew.tscope.fn(x), natVal)
   false
 
+proc checkDirected(s: var Supply, ty: Value, t: Term,
+                   qtySubsumption: bool): Value =
+  ## Expected-directed kernel check for pair and lambda terms (#805).
+  ## Synthesis cannot type every pair the elaborator accepts: a pair's
+  ## synthesized Sigma is non-dependent, so `(n, xs)` never converts
+  ## against `Sig(k: Nat, Vec[Nat, k])`, and a literal first component
+  ## has no synthesized type at all. Checking the components against
+  ## the expected Sigma (second against the codomain instantiated with
+  ## the first) is the bidirectional rule; the pair's own stored
+  ## codomain scope must still agree with the expected one, so the
+  ## audit is not weakened. Lambdas recurse so a pair under a binder
+  ## is reached. Only invoked when synth+convert has already failed,
+  ## so previously accepted terms take the unchanged path.
+  if t.kind == tPair and ty.whnf.kind == wSi:
+    let x = freshPara(s, ty.whnf.dom)
+    areEqual(s, vStar(), eval(instantiate(t.pScope, x), @[]),
+             ty.whnf.tscope.fn(x), qtySubsumption)
+    let fstV = check(s, ty.whnf.dom, t.pFst, qtySubsumption)
+    discard check(s, ty.whnf.tscope.fn(fstV), t.pSnd, qtySubsumption)
+    return eval(t, @[])
+  if t.kind == tLam and ty.whnf.kind == wPi:
+    let qtyFits = t.qty == ty.whnf.qty or
+      (qtySubsumption and ty.whnf.qty == qOmega and
+       t.qty in {q0, q1})
+    if not qtyFits:
+      raise newException(ValueError, "quantity mismatch: " & $t.qty &
+        " vs " & $ty.whnf.qty)
+    discard check(s, vStar(), t.dom, qtySubsumption)
+    areEqual(s, vStar(), eval(t.dom, @[]), ty.whnf.dom)
+    let x = freshPara(s, ty.whnf.dom)
+    discard check(s, ty.whnf.tscope.fn(x), instantiate(t.scope, x),
+                  qtySubsumption)
+    return eval(t, @[])
+  raise newException(ValueError,
+    "no expected-directed rule for this term against " & $ty.syn)
+
 proc check*(s: var Supply, ty: Value, t: Term, qtySubsumption = false): Value =
   profilePhase(epKernel):
       # Experiment 11: primitives are trusted from the elaborator; the
       # elaborator already assigned the correct type (Int or Int->Int->Int).
       if t.kind == tInt or t.kind == tPrim or t.kind == tNatLit:
         return eval(t, @[])
-      let r = synth(s, t, qtySubsumption)
-      # Issues #74/#52: definitional subsumption (subsumes) in place of
-      # the bare symmetric check. #74: a term whose inferred type is a
-      # singleton (or a Pi/Sigma built over one) checks against the
-      # widened expected type. #52: universe cumulativity (`Type i` <:
-      # `Type j` for i <= j; the internal legacy sort admits any universe) is a
-      # subsumption rule too. When subsumption fails, areEqual raises the
-      # standard mismatch error, so failure behavior is unchanged.
-      # Issue #84: with qtySubsumption, fall back to the directional
-      # q0 <= w rule in (inferred, expected) order (a synthesized-erased
-      # binder against an unrestricted ascription). Acceptance is the
-      # union: subsumes is tried first so cumulativity and singleton
-      # widening keep working on the quantity-aware path too; without
-      # the flag the comparison stays exact.
-      if not subsumes(s, r.typ, ty):
-        if qtySubsumption:
-          areEqual(s, vStar(), r.typ, ty, qtySubsumption = true)
-        else:
-          areEqual(s, vStar(), ty, r.typ)
-      r.val
+      try:
+        let r = synth(s, t, qtySubsumption)
+        # Issues #74/#52: definitional subsumption (subsumes) in place of
+        # the bare symmetric check. #74: a term whose inferred type is a
+        # singleton (or a Pi/Sigma built over one) checks against the
+        # widened expected type. #52: universe cumulativity (`Type i` <:
+        # `Type j` for i <= j; the internal legacy sort admits any universe) is a
+        # subsumption rule too. When subsumption fails, areEqual raises the
+        # standard mismatch error, so failure behavior is unchanged.
+        # Issue #84: with qtySubsumption, fall back to the directional
+        # q0 <= w rule in (inferred, expected) order (a synthesized-erased
+        # binder against an unrestricted ascription). Acceptance is the
+        # union: subsumes is tried first so cumulativity and singleton
+        # widening keep working on the quantity-aware path too; without
+        # the flag the comparison stays exact.
+        if not subsumes(s, r.typ, ty):
+          if qtySubsumption:
+            areEqual(s, vStar(), r.typ, ty, qtySubsumption = true)
+          else:
+            areEqual(s, vStar(), ty, r.typ)
+        r.val
+      except ValueError as e:
+        # Issue #805: synth+convert cannot audit dependent pair
+        # construction; try the expected-directed pair/lambda rules
+        # before giving up. Their failure re-raises the original error.
+        try:
+          checkDirected(s, ty, t, qtySubsumption)
+        except ValueError:
+          raise e
 
 proc structuralEq(s: var Supply, a, b: Value, qtySubsumption = false) =
   ## structural equality on weak-head forms, with eta for lambdas vs neutrals
