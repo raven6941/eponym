@@ -162,9 +162,12 @@ length (literal, preceding runtime binder, static length binder,
 earlier callback domain, or a computed index: `suc`/`add`/`mul`
 arithmetic and `fst`/`snd` projections over denoted binders, a
 `boolElim` conditional over a denoted Bool binder, or a defined
-function applied to denoted binders — evaluated by one
-shared index-expression lowering at both boundaries, independent of
-whether the body calls `add`/`mul`) on each call, together with scalar element
+function applied to denoted binders — classified by each analysis
+into one shared `NatIndexPlan` and evaluated by its single lowering
+at both boundaries, independent of whether the body calls
+`add`/`mul`; parenthesized and command spellings such as
+`Vec[Nat, (add n m)]` classify through their contents, matching the
+checked term) on each call, together with scalar element
 domains, composing through containers of callbacks and Bool-as-int
 element adaptation at the typed wrapper. No array/sequence coercion is
 inserted: a first-order literal/static-length Vec array value flowing

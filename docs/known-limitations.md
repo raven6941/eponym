@@ -416,7 +416,8 @@ definition's boundary shape and use of its length:
   `suc`/`add`/`mul` arithmetic and `fst`/`snd` projections over denoted
   binders, a `boolElim` conditional over a denoted Bool binder, or a
   defined function applied to denoted binders, such as
-  `Vec[Nat, double(n)]`) crosses
+  `Vec[Nat, double(n)]`; parenthesized and command spellings such as
+  `Vec[Nat, (add n m)]` denote the same index) crosses
   `seq`-based behind
   a generated invocation adapter that validates every Vec argument and
   result length, and scalar element domains such as Bool-as-int, on each

@@ -228,4 +228,56 @@ for attempt in 0 .. 5:
     rejected = "repr Vec length mismatch" in error.msg
   doAssert rejected
 
+# Parenthesized and command-spelling indices (#805 consolidation): the
+# checked term has no parenthesis or command node, so `Vec[Nat, (n)]`
+# and `Vec[Nat, (add n m)]` elaborated and direct-compiled while the
+# typed wrapper's separate index language rejected them as undenoted.
+# Both analyses now classify into the shared NatIndexPlan and lower
+# through the one lowering, so the spellings agree at both boundaries.
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeVector(Vec)
+
+  proc applyParenVecCallback(n: Nat, g: Pi(ys: Vec[Nat, (n)], Nat),
+                             xs: Vec[Nat, (n)]): Nat =
+    add (g xs) (add n zero)
+  proc applyParenAddVecCallback(n: Nat, m: Nat,
+      g: Pi(ys: Vec[Nat, (add n m)], Nat),
+      xs: Vec[Nat, (add n m)]): Nat =
+    add (g xs) (add n (add m zero))
+  proc applyParenSucVecCallback(n: Nat,
+      g: Pi(ys: Vec[Nat, (suc n)], Nat), xs: Vec[Nat, (suc n)]): Nat =
+    add (g xs) (add n zero)
+  requireCompiled()
+
+doAssert applyParenVecCallback(2, sumSeq, @[10, 20]) == 32
+doAssert eponymCompiledRepr_applyParenVecCallback(2, sumSeq,
+  @[10, 20]) == 32
+doAssert applyParenAddVecCallback(1, 2, sumSeq, @[10, 20, 30]) == 63
+doAssert eponymCompiledRepr_applyParenAddVecCallback(1, 2, sumSeq,
+  @[10, 20, 30]) == 63
+doAssert applyParenSucVecCallback(2, sumSeq, @[10, 20, 30]) == 62
+doAssert eponymCompiledRepr_applyParenSucVecCallback(2, sumSeq,
+  @[10, 20, 30]) == 62
+
+# Wrong lengths against parenthesized indices are rejected typed and
+# direct, with the same mismatch diagnostic as the call spelling.
+for attempt in 0 .. 5:
+  var rejected = false
+  try:
+    case attempt
+    of 0: discard applyParenVecCallback(2, sumSeq, @[10])
+    of 1: discard eponymCompiledRepr_applyParenVecCallback(2, sumSeq, @[10])
+    of 2: discard applyParenAddVecCallback(1, 2, sumSeq, @[10, 20])
+    of 3: discard eponymCompiledRepr_applyParenAddVecCallback(1, 2,
+            sumSeq, @[10, 20])
+    of 4: discard applyParenSucVecCallback(2, sumSeq, @[10, 20])
+    else: discard eponymCompiledRepr_applyParenSucVecCallback(2, sumSeq,
+            @[10, 20])
+  except ValueError as error:
+    rejected = "repr Vec length mismatch" in error.msg
+  doAssert rejected
+
 echo "test_vec_callback_signature: Vec callback adapter checks passed"
