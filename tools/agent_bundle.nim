@@ -401,9 +401,16 @@ proc documentCode(source: string): string =
       result.add(' ')
     elif c == 'r' and pos + 1 < source.len and source[pos + 1] == '"' and
         (pos == 0 or source[pos - 1] notin IdentChars):
-      # Raw string: no escapes, ends at the next quote.
-      let close = source.find('"', pos + 2)
-      pos = if close < 0: source.len else: close + 1
+      if source.continuesWith("\"\"\"", pos + 1):
+        # Raw long string: no escapes, ends at the next triple quote.
+        # Stopping at the first quote of the opening triple would leave
+        # the string body to be scanned as code.
+        let close = source.find("\"\"\"", pos + 4)
+        pos = if close < 0: source.len else: close + 3
+      else:
+        # Raw string: no escapes, ends at the next quote.
+        let close = source.find('"', pos + 2)
+        pos = if close < 0: source.len else: close + 1
       result.add(' ')
     elif c == '"':
       inc pos

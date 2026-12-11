@@ -615,6 +615,14 @@ for (label, doc) in [
     ("doc-comment-entry",
       "##[\nmapThenLength\n]##\nimport eponym_mac\n\neponymBlock:\n" &
       "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n"),
+    # A raw long string is still a string: stopping the raw-string scan
+    # at the first quote of the opening triple would leave the mention
+    # below scanned as code.
+    ("raw-long-string-entry",
+      "let mention = r\"\"\"\nmapThenLength\n\"\"\"\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
       "  proc unrelated (n: Nat) : Nat = suc n\n")]:
   var mismatched = parseJson($bundle)
   mismatched["document"]["source"] = %doc
