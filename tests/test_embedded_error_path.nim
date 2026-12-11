@@ -224,7 +224,9 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_require_compiled_option_vec_erased_index.nim",
      "Vec length index mentions an erased binder"),
     ("tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
-     "Sigma codomain mentions the bound value in a live index position"),
+     "dependent Sigma admission covers Vec length indices computed by " &
+     "Nat arithmetic (suc/add/mul) over a runtime Nat first component, " &
+     "or over Nat leaves projected (fst/snd) from a Sigma first component"),
     ("tests/fixtures/embedded_err_require_compiled_dynamic.nim",
      "eponymBlock requireCompiled does not emit runtimeValue wrappers"),
     ("tests/fixtures/embedded_err_staged_type_staging.nim",

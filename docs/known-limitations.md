@@ -373,10 +373,14 @@ definition's boundary shape and use of its length:
   boundaries.
   A non-dependent Sigma may also contain nested `Vec`s over scalar or opaque
   leaves; nested lengths and scalar guards are checked recursively. A
-  dependent Sigma whose first component is a runtime `Nat` and whose second
-  component mentions it only in `Vec` length indices — `Sig(n: Nat, Vec[T, n])`
-  — crosses as the host tuple `(int, seq[T])`, and the boundary validates the
-  Vec length against the first component's value at typed and direct entries.
+  dependent Sigma whose second component mentions the first only in `Vec`
+  length indices the boundary can evaluate from it — Nat arithmetic
+  (`suc`/`add`/`mul`) over a runtime `Nat` first component
+  (`Sig(n: Nat, Vec[T, n])` crosses as `(int, seq[T])`), or over `Nat`
+  leaves projected (`fst`/`snd`) from a Sigma first component
+  (`Sig(q: Sig(Nat, Bool), Vec[T, fst q])` crosses as `((int, bool), seq[T])`)
+  — and the boundary validates the first component itself recursively, then
+  the Vec length against the projected leaf, at typed and direct entries.
   This composes through `Vec`/`Option` elements, nested dependent Sigma
   (`Sig(n, Sig(m, Vec[T, add(n, m)]))`), callbacks stored in or taking the
   pair, and Bool-as-int element adaptation. Construction follows the Sigma
@@ -391,9 +395,11 @@ definition's boundary shape and use of its length:
   chains builds the `seq`, a non-dependent component keeps the `array`, and
   a branch returning an existing value of the other shape (or an
   indexed-family fold whose methods cannot select the descriptor) fails
-  closed by name. Dependent Sigma over a non-`Nat`
-  first component, or with the bound value in an indexed-family index or
-  another live position, remains fail-closed. See
+  closed by name. Dependent Sigma whose length index would require running
+  an eliminator or a stored callback over the bound value (a Bool-first
+  conditional length, a record projection function), or with the bound
+  value in an indexed-family index or another live position, remains
+  fail-closed with a diagnostic naming the admitted shapes. See
   `test_dependent_sigma_boundary.nim`, `test_option_sigma_composition.nim`,
   and `test_option_sigma_bool_int.nim` for Sigma coverage.
   See `tests/test_checked_vec_sigma.nim`,

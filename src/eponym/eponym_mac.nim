@@ -3131,6 +3131,34 @@ proc runtimeBoolIndexExpr(n: NimNode,
     return newTree(nnkInfix, copyNimTree(n[0]), left, right)
   nil
 
+proc runtimeSigmaProjectionExpr(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]]): NimNode =
+  ## Lower a `fst`/`snd` projection chain rooted at a Sigma binder
+  ## (bound in `overrides` to the first component's host tuple) to the
+  ## corresponding host tuple indexing, e.g. `fst (snd q)` to
+  ## `qValue[1][0]`. This is how a dependent Sigma whose first
+  ## component is itself a Sigma denotes its Vec length (#805):
+  ## `Sig(q: Sig(Nat, Bool), Vec[T, fst q])`.
+  if n.kind in {nnkStmtListExpr, nnkPar}:
+    if n.len != 1: return nil
+    return runtimeSigmaProjectionExpr(n[0], overrides)
+  if n.kind in {nnkIdent, nnkSym}:
+    for i in countdown(overrides.high, 0):
+      if $n == overrides[i].name:
+        return copyNimTree(overrides[i].value)
+    # An unbound root is an outer binder whose host value is in scope
+    # under its own name (the same fallback as a bare Nat index
+    # identifier); adapter/codec emission binds every Sigma binder it
+    # crosses, so substitution applies wherever a value is generated.
+    return copyNimTree(n)
+  if n.kind in {nnkCall, nnkCommand} and n.len == 2 and
+      n[0].kind in {nnkIdent, nnkSym} and $n[0] in ["fst", "snd"]:
+    let operand = runtimeSigmaProjectionExpr(n[1], overrides)
+    if operand.isNil: return nil
+    return newTree(nnkBracketExpr, operand,
+      newLit(if $n[0] == "fst": 0 else: 1))
+  nil
+
 proc runtimeNatIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
   ## Lower supported Nat index expressions to checked Nim int arithmetic,
@@ -3138,6 +3166,10 @@ proc runtimeNatIndexExpr(n: NimNode,
   if n.kind == nnkStmtListExpr:
     if n.len != 1: return nil
     return runtimeNatIndexExpr(n[0], overrides)
+  if n.kind in {nnkCall, nnkCommand} and n.len == 2 and
+      n[0].kind in {nnkIdent, nnkSym} and $n[0] in ["fst", "snd"]:
+    # Nat leaf projected from a Sigma first component (#805).
+    return runtimeSigmaProjectionExpr(n, overrides)
   if n.kind in {nnkIdent, nnkSym}:
     if overrides.len > 0:
       for i in countdown(overrides.high, 0):
@@ -3588,7 +3620,8 @@ proc runtimeSigmaComponentsForCodec(n: NimNode,
     tuple[first, second: NimNode, binder: string] =
   ## A dependent pair can omit the trust opt-in only when the dependency is
   ## enforced by registered structural codecs: the preceding field must be
-  ## Nat, and its name may occur only in index expressions where encoding
+  ## Nat, or a Sigma whose Nat leaves the index projects (`fst`/`snd`),
+  ## and its name may occur only in index expressions where encoding
   ## checks the corresponding host values.
   result = runtimeSigmaComponents(n, allowDependentSigma)
   if not result.first.isNil or allowDependentSigma:
@@ -3596,7 +3629,10 @@ proc runtimeSigmaComponentsForCodec(n: NimNode,
   let dependent = runtimeSigmaComponents(n, allowDependent = true)
   if dependent.first.isNil or dependent.binder.len == 0:
     return
-  if (simpleRuntimeCodec(dependent.first) == "nat" and
+  let firstIsNatOrSigma = simpleRuntimeCodec(dependent.first) == "nat" or
+    not runtimeSigmaComponents(dependent.first,
+      allowDependent = true).first.isNil
+  if (firstIsNatOrSigma and
       runtimeIndexDependencyCodecSupports(dependent.second, dependent.binder,
         mappings)) or
       runtimeOpaqueIndexDependencyOnly(dependent.second, dependent.binder,

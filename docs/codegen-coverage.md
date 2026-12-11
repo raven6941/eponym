@@ -84,7 +84,7 @@ table and add a strict-codegen fixture (issue #699).
 | `tR` | Supported for a mapped runtime value, emitted definition/postulate forwarder, or recognized constructor/eliminator. Bare eliminators without a result motive and unmapped references fail with named diagnostics. |
 | `tInt`, `tNatLit` | Integer and natural literals lower to Nim `int` literals when the expected representation is `repInt`. |
 | `tPrim` | `addInt`, `subInt`, and `mulInt` lower to Nim arithmetic when fully applied to `repInt` operands. |
-| `tPair`, `tFst`, `tSnd` | Supported as Nim tuples/projections for representable Sigma components; a dependent `Sig(n: Nat, Vec[T, n])` validates the Vec length against the first component at the boundary, while other live dependent indices are rejected. |
+| `tPair`, `tFst`, `tSnd` | Supported as Nim tuples/projections for representable Sigma components; a dependent `Sig(n: Nat, Vec[T, n])` (or `Sig(q: Sig(Nat, Bool), Vec[T, fst q])`, projecting a Nat leaf) validates the Vec length against the first component at the boundary, while other live dependent indices are rejected by name. |
 | `tLet` | Supported when the bound value and body are representable. Linear straight-line `int`/non-Vec sequence chains may use the destination-passing optimization; other lets keep ordinary bindings. |
 | `tApp` | Supported for representable direct calls, primitive applications, beta-reduced lambdas, and eliminators whose exact representation/motive/method shape has a lowering. Other applications fail closed. |
 | `tLam` | Supported only when a closure representation is known or the lambda is immediately applied. That includes a lambda argument to a higher-order callback binder, whose domain representation supplies the expected closure type. An untyped lambda argument without an expected closure type is rejected. |
@@ -240,10 +240,13 @@ wrapper converts the `Some` payload while the direct representation keeps
 canonical integer Bool values. Coverage is in
 [`tests/test_option_sigma_composition.nim`](../tests/test_option_sigma_composition.nim)
 and [`tests/test_option_sigma_bool_int.nim`](../tests/test_option_sigma_bool_int.nim).
-A dependent Sigma whose first component is a runtime `Nat` and whose second
-component mentions it only in `Vec` length indices — `Sig(n: Nat, Vec[T, n])`
-— is supported as the host tuple `(int, seq[T])`: typed and direct boundaries
-validate the Vec length against the first component's value, composing
+A dependent Sigma whose second component mentions the first only in `Vec`
+length indices the boundary can evaluate from it — Nat arithmetic over a
+runtime `Nat` first component (`Sig(n: Nat, Vec[T, n])` as `(int, seq[T])`),
+or over `Nat` leaves projected (`fst`/`snd`) from a Sigma first component
+(`Sig(q: Sig(Nat, Bool), Vec[T, fst q])` as `((int, bool), seq[T])`, first
+component validated recursively) — is supported: typed and direct
+boundaries validate the Vec length against the projected leaf, composing
 through `Vec`/`Option` elements, nested dependent Sigma, callbacks stored in
 or taking the pair, and Bool-as-int element adaptation. Pair construction
 compiles each component under its Sigma descriptor, so a literal first
@@ -260,8 +263,10 @@ array descriptor fails closed by name, and indexed-family/CExpr/indexed-Nat fold
 closed by name where the descriptor contains a Vec shape they cannot
 select.
 [`tests/test_dependent_sigma_boundary.nim`](../tests/test_dependent_sigma_boundary.nim)
-is the evidence. Dependent Sigma over a non-`Nat` first component remains a
-named compile-time rejection in
+is the evidence. Dependent Sigma whose length index requires an eliminator
+or stored-callback application over the bound value (a Bool-first
+conditional length) remains a named compile-time rejection, naming the
+admitted shapes, in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim),
 as do bound values in indexed-family indices and other structural collection
 elements outside the supported fragment.

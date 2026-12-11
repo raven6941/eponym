@@ -75,16 +75,16 @@
     {
       "id": "nondependent-product",
       "status": "partial",
-      "rule": "Runtime(A) and Runtime(B) can yield a Sigma/product if both component layouts, conversions, and operations are supported; a dependent tail is admitted when the first component is a runtime Nat and the dependence is only in Vec length indices.",
-      "typeLayout": "Two-field Sigma values use tested tuple carriers, including dependent Sig(n: Nat, Vec[T, n]) as (int, seq[T]); selected records use declared object field mappings.",
+      "rule": "Runtime(A) and Runtime(B) can yield a Sigma/product if both component layouts, conversions, and operations are supported; a dependent tail is admitted when the dependence is only in Vec length indices computable from the first component: Nat arithmetic over a runtime Nat, or over Nat leaves projected (fst/snd) from a Sigma first component.",
+      "typeLayout": "Two-field Sigma values use tested tuple carriers, including dependent Sig(n: Nat, Vec[T, n]) as (int, seq[T]) and Sig(q: Sig(Nat, Bool), Vec[T, fst q]) as ((int, bool), seq[T]); selected records use declared object field mappings.",
       "typedBoundary": "Supported tuple/object fields are checked recursively in declared order; dependent Vec lengths validate against the first component, with Bool-as-int adaptation inside the pair.",
       "directBoundary": "Supported direct tuple fields preserve their selected carrier and recursively validate scalar/container obligations, including dependent Vec lengths against the first component.",
       "operationCapabilities": ["pair construction", "first/second projection", "selected structural values nested in List/Option/Vec"],
       "genericImportBehavior": "Concrete structural instantiations and some generic witnessed carriers are tested; arbitrary dependent field interpretation is not.",
       "trustDependencies": ["field mapping/order", "runtimeTypeWitness for ambiguous host carriers", "custom codec implementations"],
-      "selectedBackend": "Direct representation for the tested Sigma fragment, including Nat-first dependent Sigma with Vec-length dependence.",
+      "selectedBackend": "Direct representation for the tested Sigma fragment, including dependent Sigma with Vec-length dependence on a Nat or projected Nat leaf.",
       "evidence": ["tests/test_codegen_strict_forms.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_codegen_generic_list.nim", "tests/test_checked_list_sigma.nim", "tests/test_dependent_sigma_boundary.nim"],
-      "knownGaps": ["general recursive product analysis", "dependent fields whose representation changes with prior values", "dependent Sigma over non-Nat first components or indexed-family indices"]
+      "knownGaps": ["general recursive product analysis", "dependent fields whose representation changes with prior values", "dependent Sigma whose length index needs an eliminator/callback application over the bound value, or indexed-family indices"]
     },
     {
       "id": "function",
