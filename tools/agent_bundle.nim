@@ -471,9 +471,11 @@ proc bindsIdentifier(code, name: string): bool =
   ## comma-separated and tuple-destructured name lists and backtick
   ## quoting, and in a parameter list: a routine's parameters (named,
   ## anonymous, or in the embedded block), its generic parameters, and
-  ## a `lam(...)` binder, and in an `as` binder: `except E as name`
-  ## and an import alias (`import std/strutils as name`) both bind
-  ## `name` in the document. Textual and fail-closed like the other
+  ## a `lam(...)` binder, in an `as` binder (`except E as name` and
+  ## an import alias `import std/strutils as name` both bind `name`
+  ## in the document), on an entry line of a section-style
+  ## `let`/`var`/`const`/`type` declaration, and as an `enum`
+  ## member. Textual and fail-closed like the other
   ## document scans: a binding in a dead branch or a nested scope
   ## counts too.
   const bindingKeywords = ["proc", "func", "template", "macro",
@@ -538,10 +540,183 @@ proc bindsIdentifier(code, name: string): bool =
       else:
         inc at
     found and (sawColon or not requireColon)
+  proc lineStartOf(pos: int): int =
+    result = pos
+    while result > 0 and code[result - 1] != '\n':
+      dec result
+  proc indentOf(linePos: int): int =
+    while linePos + result < code.len and
+        code[linePos + result] in {' ', '\t'}:
+      inc result
+  proc skipInline(pos: var int; limit: int) =
+    while pos < limit and code[pos] in {' ', '\t', '\r'}:
+      inc pos
+  proc entryBinds(contentPos, lineEnd: int): bool =
+    ## Whether a section entry line binds the target: a tuple
+    ## destructure, or a comma-separated name list (each name
+    ## optionally exported, generic, or pragma-annotated) followed
+    ## by `:`/`=` or the end of the line. A name followed by anything
+    ## else is an expression, not an entry.
+    var at = contentPos
+    skipInline(at, lineEnd)
+    if at < lineEnd and code[at] == '(':
+      inc at
+      while at < lineEnd and code[at] != ')':
+        if code[at] in IdentStartChars or code[at] == '`':
+          let bound = parseIdent(at)
+          if bound.len > 0 and normalizeIdent(bound) == target:
+            return true
+        else:
+          inc at
+      return false
+    var found = false
+    while at < lineEnd:
+      let bound = parseIdent(at)
+      if bound.len == 0 or at > lineEnd:
+        return false
+      if normalizeIdent(bound) == target:
+        found = true
+      skipInline(at, lineEnd)
+      if at < lineEnd and code[at] == '*':
+        inc at
+        skipInline(at, lineEnd)
+      if at < lineEnd and code[at] == '[':
+        if paramListBinds(at, ']'):
+          found = true
+        var depth = 0
+        while at < lineEnd:
+          if code[at] == '[': inc depth
+          elif code[at] == ']':
+            dec depth
+            if depth == 0:
+              inc at
+              break
+          inc at
+        skipInline(at, lineEnd)
+      if at + 1 < lineEnd and code[at] == '{' and code[at + 1] == '.':
+        while at + 1 < lineEnd and
+            not (code[at] == '.' and code[at + 1] == '}'):
+          inc at
+        at += 2
+        skipInline(at, lineEnd)
+      if at < lineEnd and code[at] == ',':
+        inc at
+        skipInline(at, lineEnd)
+      elif at >= lineEnd or code[at] in {':', '='}:
+        return found
+      else:
+        return false
+    found
+  proc sectionBinds(keywordPos, afterKeyword: int): bool =
+    ## Whether a section-style declaration (`let`/`var`/`const`/
+    ## `type` alone on its line) binds the target on one of its
+    ## indented entry lines. Entries sit at the first entry's
+    ## indent; deeper lines are entry bodies or continuations (an
+    ## object type's fields, a wrapped value) and do not bind here.
+    ## A `when`/`elif`/`else` entry opens a nested entry level.
+    var at = afterKeyword
+    while at < code.len and code[at] in {' ', '\t', '\r'}:
+      inc at
+    if at < code.len and code[at] != '\n':
+      return false
+    let keywordIndent = indentOf(lineStartOf(keywordPos))
+    var stack: seq[int] = @[]
+    var pendingConditional = false
+    var linePos = at + 1
+    while linePos < code.len:
+      var lineEnd = linePos
+      while lineEnd < code.len and code[lineEnd] != '\n':
+        inc lineEnd
+      let ind = indentOf(linePos)
+      let contentPos = linePos + ind
+      if contentPos < lineEnd:
+        if stack.len == 0:
+          if ind <= keywordIndent:
+            return false
+          stack.add(ind)
+        while stack.len > 1 and ind < stack[^1]:
+          discard stack.pop()
+        if ind < stack[0]:
+          return false
+        if ind == stack[^1] or
+            (ind > stack[^1] and pendingConditional):
+          if ind > stack[^1]:
+            stack.add(ind)
+          var wordPos = contentPos
+          let word = parseIdent(wordPos)
+          if word in ["when", "elif", "else"]:
+            pendingConditional = true
+          else:
+            pendingConditional = false
+            if entryBinds(contentPos, lineEnd):
+              return true
+        else:
+          pendingConditional = false
+      linePos = lineEnd + 1
+    false
+  proc enumBinds(enumPos, afterEnum: int): bool =
+    ## Whether an `enum` binds the target as a member. Members are
+    ## comma- or newline-separated, on the `enum` line or on lines
+    ## indented past it, each optionally carrying an `= value` (the
+    ## value's identifiers are references, not members). A dedent
+    ## to the `enum` line's indent ends the member list. Pure-enum
+    ## members are not injected into scope, but are rejected too —
+    ## fail-closed like the rest of the scan.
+    let enumIndent = indentOf(lineStartOf(enumPos))
+    var memberIndent = -1
+    var expectingMember = true
+    var depth = 0
+    var at = afterEnum
+    while at < code.len:
+      let c = code[at]
+      if c == '\n':
+        var nextPos = at + 1
+        while nextPos < code.len:
+          var nextEnd = nextPos
+          while nextEnd < code.len and code[nextEnd] != '\n':
+            inc nextEnd
+          if nextPos + indentOf(nextPos) < nextEnd:
+            break
+          nextPos = nextEnd + 1
+        if nextPos >= code.len:
+          return false
+        let ind = indentOf(nextPos)
+        if ind <= enumIndent:
+          return false
+        if memberIndent < 0 and expectingMember:
+          memberIndent = ind
+        if memberIndent >= 0 and ind == memberIndent:
+          expectingMember = true
+        at = nextPos + ind
+      elif c in {'(', '[', '{'}:
+        inc depth
+        inc at
+      elif c in {')', ']', '}'}:
+        if depth > 0: dec depth
+        inc at
+      elif depth == 0 and c == ',':
+        expectingMember = true
+        inc at
+      elif c in IdentStartChars or c == '`':
+        let bound = parseIdent(at)
+        if depth == 0 and expectingMember and bound.len > 0:
+          if normalizeIdent(bound) == target:
+            return true
+          expectingMember = false
+      else:
+        inc at
+    false
   var pos = 0
   while pos < code.len:
     if code[pos] in IdentStartChars:
+      let wordStart = pos
       let word = parseIdent(pos)
+      if word == "enum":
+        if enumBinds(wordStart, pos):
+          return true
+      elif word in ["let", "var", "const", "type"] and
+          sectionBinds(wordStart, pos):
+        return true
       if word == "as":
         # `except E as name` and `import module as name`: in Nim the
         # identifier after `as` is always a fresh binding, so no
