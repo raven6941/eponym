@@ -416,8 +416,16 @@ definition's boundary shape and use of its length:
   `seq`-based callback position without a coercion, and a callback length
   index with no runtime or static denotation in the direct signature
   remains fail-closed, as does a returned callback whose literal/static
-  Vec domain would need the array formal. See
-  `test_vec_callback_signature.nim`.
+  Vec domain would need the array formal. Adapting these crossings in the
+  invocation adapter would copy the Vec (an O(n) conversion), which the
+  boundary rules forbid — the Bool-as-int adapter is not a precedent,
+  since it canonicalizes a scalar under an explicitly selected
+  `runtimeType(Bool, int)` carrier mapping. The diagnostic names the
+  rule and the alternative: denote the length at runtime (a length
+  binder the body computes with) so the Vec crosses as `seq` on both
+  sides, or build it with `cons` at the call site, which already
+  selects the `seq` shape. See `test_vec_callback_signature.nim` and
+  `test_array_seq_callback_mismatch.sh`.
   `vecElim` results are also sequence-based, including when the surrounding
   type has a literal length. These paths do not get implicit array/sequence
   coercions.

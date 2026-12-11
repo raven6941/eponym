@@ -353,22 +353,47 @@ proc binderReprType(ctx: CodegenCtx,
       return (found: true, rt: ctx.binderReprTypes[i].rt)
   (found: false, rt: ReprType(kind: repInt))
 
+const arraySeqConversionRule =
+  "no O(n) array/sequence conversion is inserted at any boundary: " &
+  "construction sites select the expected shape, but an existing Vec " &
+  "value cannot change representation"
+const arraySeqRuntimeLengthAlternative =
+  "denoting the length at runtime (a length binder the body computes " &
+  "with) makes the Vec cross as seq on both sides, and a cons-built " &
+  "Vec at the call site already selects the seq shape"
+
 proc rejectArraySeqVecMismatch(ctx: CodegenCtx, arg: Term,
                                env: seq[NimNode], dom: ReprType) =
   ## A literal/static-length Vec in a first-order position crosses as a
   ## Nim array, while callback signatures stay `seq`-based. Passing one
   ## representation where the other is expected would need an
-  ## array/sequence coercion, which the boundary rules forbid; fail
-  ## closed with a named reason instead of emitting ill-typed Nim.
+  ## array/sequence conversion, which the boundary rules forbid: unlike
+  ## the explicitly selected Bool-as-int carrier mapping (scalar
+  ## canonicalization at a `runtimeType(Bool, int)` boundary), copying
+  ## an array into a seq (or back) is an O(n) conversion, and there are
+  ## no O(n) sequence/array conversions at any boundary. Fail closed
+  ## naming the rule and the working alternative instead of emitting
+  ## ill-typed Nim or inserting the copy.
   if arg.isNil or arg.kind != tV or arg.idx < 0 or arg.idx >= env.len:
     return
   let (found, argRt) = ctx.binderReprType(env[arg.idx])
   if not found: return
-  if (argRt.kind == repArray and dom.kind == repSeq and dom.isVector) or
-      (argRt.kind == repSeq and argRt.isVector and dom.kind == repArray):
+  if argRt.kind == repArray and dom.kind == repSeq and dom.isVector:
+    let rule = arraySeqConversionRule
+    let alternative = arraySeqRuntimeLengthAlternative
     raise newException(CgUnsupported,
       "Vec value crosses between array and seq-based callback " &
-      "representations without a coercion")
+      "representations without a coercion: callbacks stay seq-based " &
+      "while a literal/static-length first-order Vec crosses as a Nim " &
+      "array, and " & rule & "; " & alternative)
+  if argRt.kind == repSeq and argRt.isVector and dom.kind == repArray:
+    let rule = arraySeqConversionRule
+    raise newException(CgUnsupported,
+      "Vec value crosses between seq-based callback and array " &
+      "representations without a coercion: a seq-based Vec cannot flow " &
+      "into a literal/static-length array position, and " & rule &
+      "; consume it with vecElim, or denote the length at runtime so " &
+      "the position crosses as seq")
 
 proc existingValueRepr(ctx: CodegenCtx, t: Term,
                        env: seq[NimNode]): tuple[found: bool, rt: ReprType] =
@@ -442,9 +467,12 @@ proc rejectExistingArraySeqMismatch(ctx: CodegenCtx, t: Term,
         expected.kind == repSeq and expected.isVector) or
       (rt.kind == repSeq and rt.isVector and expected.kind == repArray and
         expected.arrayLen >= 0):
+    let rule = arraySeqConversionRule
+    let alternative = arraySeqRuntimeLengthAlternative
     raise newException(CgUnsupported,
       "existing Vec value crosses between array and seq " &
-      "representations in " & position & " without a coercion")
+      "representations in " & position & " without a coercion: " &
+      rule & "; " & alternative)
 
 proc cgName*(defName: string): string =
   ## The emitted proc name for a compiled definition.
@@ -3544,11 +3572,14 @@ proc elimBranchRepr(ctx: CodegenCtx, resultRt: ReprType,
       resultRt.kind in {repSeq, repArray})
   if not related or not reprContainsVecShape(expected):
     return resultRt
+  let expectedName = reprTypeName(ctx.expectedRepr)
+  let resultName = reprTypeName(resultRt)
+  let rule = arraySeqConversionRule
   raise newException(CgUnsupported,
     "eliminator '" & elimName & "' branch result representation " &
-    reprTypeName(resultRt) & " cannot select the expected " &
-    reprTypeName(ctx.expectedRepr) &
-    " representation at the construction site without a coercion")
+    resultName & " cannot select the expected " & expectedName &
+    " representation at the construction site without a coercion: " &
+    rule)
 
 proc elimBranchReprOpt(ctx: CodegenCtx, motive: Term,
                        elimName: string,
@@ -5204,10 +5235,13 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         except CgUnsupported:
           motiveMatches = false
       if not motiveMatches:
+        let expectedName = reprTypeName(ctx.expectedRepr)
+        let rule = arraySeqConversionRule
         raise newException(CgUnsupported, "eliminator '" & r.name &
           "' branch result representation cannot select the expected " &
-          reprTypeName(ctx.expectedRepr) &
-          " representation at the construction site without a coercion")
+          expectedName &
+          " representation at the construction site without a " &
+          "coercion: " & rule)
     let savedHasExpected = ctx.hasExpectedRepr
     let savedExpected = ctx.expectedRepr
     ctx.hasExpectedRepr = false

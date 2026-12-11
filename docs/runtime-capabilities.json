@@ -97,8 +97,8 @@
       "genericImportBehavior": "Local checked lambdas, captured Nim closures, and selected generic callback forms are tested; general dependent closures are rejected.",
       "trustDependencies": ["Nim callback implementation, effects, and captured state", "explicit runtime signature mapping"],
       "selectedBackend": "Direct representation for supported flattened signatures and explicit dependent-Vec adapters.",
-      "evidence": ["tests/test_codegen_pi_result.nim", "tests/test_list_callable_composition.nim", "tests/test_option_callable_composition.nim", "tests/test_vec_callable_composition.nim", "tests/test_list_option_callable_composition.nim", "tests/test_ctor_function_value.nim", "tests/test_callback_bool_int_adaptation.nim", "tests/test_curried_callback_adaptation.nim", "tests/test_vec_callback_signature.nim"],
-      "knownGaps": ["general dependent callable signatures", "uniform callback argument/result validation", "first-order array Vec values flowing into seq-based callback positions", "returned callbacks with literal/static Vec domains"]
+      "evidence": ["tests/test_codegen_pi_result.nim", "tests/test_list_callable_composition.nim", "tests/test_option_callable_composition.nim", "tests/test_vec_callable_composition.nim", "tests/test_list_option_callable_composition.nim", "tests/test_ctor_function_value.nim", "tests/test_callback_bool_int_adaptation.nim", "tests/test_curried_callback_adaptation.nim", "tests/test_vec_callback_signature.nim", "tests/test_array_seq_callback_mismatch.sh"],
+      "knownGaps": ["general dependent callable signatures", "uniform callback argument/result validation", "first-order array Vec values flowing into seq-based callback positions (fail-closed by the no-O(n)-conversion rule, diagnostic names the runtime-length alternative)", "returned callbacks with literal/static Vec domains (same rule)"]
     },
     {
       "id": "indexed-family",
