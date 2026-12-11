@@ -386,8 +386,11 @@ proc documentImportSpellings(source: string): seq[string] =
 proc documentCode(source: string): string =
   ## The document with comments and string/char literals blanked out, so
   ## a positive identifier requirement cannot be satisfied by a mention
-  ## in a comment or string. Stripped regions become a single space to
-  ## preserve identifier boundaries. Unterminated literals strip to the
+  ## in a comment or string. Stripped comments become a single space to
+  ## preserve identifier boundaries; stripped literals become `""` so
+  ## a literal in import position stays visible as an import item
+  ## instead of looking like a section-style import whose entries are
+  ## the following indented lines. Unterminated literals strip to the
   ## end: such a document does not compile anyway, and failing closed
   ## here only rejects it earlier.
   var pos = 0
@@ -403,7 +406,7 @@ proc documentCode(source: string): string =
     elif c == '"' and source.continuesWith("\"\"\"", pos):
       let close = source.find("\"\"\"", pos + 3)
       pos = if close < 0: source.len else: close + 3
-      result.add(' ')
+      result.add("\"\"")
     elif c == 'r' and pos + 1 < source.len and source[pos + 1] == '"' and
         (pos == 0 or source[pos - 1] notin IdentChars):
       if source.continuesWith("\"\"\"", pos + 1):
@@ -416,14 +419,14 @@ proc documentCode(source: string): string =
         # Raw string: no escapes, ends at the next quote.
         let close = source.find('"', pos + 2)
         pos = if close < 0: source.len else: close + 1
-      result.add(' ')
+      result.add("\"\"")
     elif c == '"':
       inc pos
       while pos < source.len and source[pos] != '"':
         if source[pos] == '\\': inc pos
         inc pos
       if pos < source.len: inc pos
-      result.add(' ')
+      result.add("\"\"")
     elif c == '\'' and (pos == 0 or
         source[pos - 1] notin IdentChars + Digits):
       # Char literal ('x', '\n'); an apostrophe after an identifier or
@@ -437,7 +440,7 @@ proc documentCode(source: string): string =
         inc endPos
       if endPos < source.len and source[endPos] == '\'':
         pos = endPos + 1
-        result.add(' ')
+        result.add("\"\"")
       else:
         result.add(c)
         inc pos
@@ -475,7 +478,13 @@ proc bindsIdentifier(code, name: string): bool =
   ## an import alias `import std/strutils as name` both bind `name`
   ## in the document), on an entry line of a section-style
   ## `let`/`var`/`const`/`type` declaration, and as an `enum`
-  ## member. Textual and fail-closed like the other
+  ## member, and by an import: a module whose name is the target
+  ## (`import name`, `import sub/name`, a bracket-list or
+  ## section-style entry), a symbol brought in by
+  ## `from module import name`, and the module name bound by
+  ## `from name import nil`. Renaming on import (`import name as
+  ## other`, `from module import name as other`) binds only the
+  ## alias. Textual and fail-closed like the other
   ## document scans: a binding in a dead branch or a nested scope
   ## counts too.
   const bindingKeywords = ["proc", "func", "template", "macro",
@@ -654,6 +663,170 @@ proc bindsIdentifier(code, name: string): bool =
           pendingConditional = false
       linePos = lineEnd + 1
     false
+  proc statementEnd(keywordPos, afterKeyword: int): int =
+    ## End (exclusive) of an `import`/`from` statement starting at
+    ## `keywordPos`: the first line, extended while it ends with a
+    ## comma or an open bracket, and — for a section-style statement
+    ## (`import` alone on its line, or `from module import` with the
+    ## symbol list on following lines) — over the following lines
+    ## indented past the keyword.
+    let keywordIndent = indentOf(lineStartOf(keywordPos))
+    var lineEnd = afterKeyword
+    while lineEnd < code.len and code[lineEnd] != '\n':
+      inc lineEnd
+    var restBlank = true
+    for i in afterKeyword ..< lineEnd:
+      if code[i] notin {' ', '\t', '\r'}:
+        restBlank = false
+    var tail = lineEnd
+    while tail > afterKeyword and code[tail - 1] in {' ', '\t', '\r'}:
+      dec tail
+    var tailStart = tail
+    while tailStart > afterKeyword and
+        code[tailStart - 1] in IdentChars:
+      dec tailStart
+    let section = restBlank or
+      code[tailStart ..< tail] == "import"
+    result = lineEnd
+    while result < code.len:
+      var depth = 0
+      for i in afterKeyword ..< result:
+        if code[i] == '[': inc depth
+        elif code[i] == ']' and depth > 0: dec depth
+      var last = result
+      while last > afterKeyword and
+          code[last - 1] in {' ', '\t', '\r', '\n'}:
+        dec last
+      let continues = depth > 0 or
+        (last > afterKeyword and code[last - 1] == ',')
+      var nextPos = result + 1
+      while nextPos < code.len:
+        var nextEnd = nextPos
+        while nextEnd < code.len and code[nextEnd] != '\n':
+          inc nextEnd
+        if nextPos + indentOf(nextPos) < nextEnd:
+          if continues or
+              (section and indentOf(nextPos) > keywordIndent):
+            result = nextEnd
+            break
+          return result
+        nextPos = nextEnd + 1
+      if nextPos >= code.len:
+        return result
+  proc splitItems(start, limit: int): seq[(int, int)] =
+    ## Comma-separated items in `code[start ..< limit]`, splitting
+    ## only at bracket depth zero.
+    var depth = 0
+    var itemStart = start
+    var at = start
+    while at < limit:
+      let c = code[at]
+      if c in {'(', '[', '{'}:
+        inc depth
+      elif c in {')', ']', '}'}:
+        if depth > 0: dec depth
+      elif c == ',' and depth == 0:
+        result.add((itemStart, at))
+        itemStart = at + 1
+      inc at
+    result.add((itemStart, limit))
+  proc identsIn(start, limit: int): seq[string] =
+    var at = start
+    while at < limit:
+      if code[at] in IdentStartChars or code[at] == '`':
+        let word = parseIdent(at)
+        if word.len > 0:
+          result.add(word)
+        elif at < limit:
+          inc at
+      else:
+        inc at
+  proc importItemBinds(start, limit: int): bool =
+    ## Whether one import item binds the target: its last path
+    ## component, unless renamed with `as` (the alias binds instead,
+    ## caught by the `as` scan) or truncated by `except` (the module
+    ## still binds; the excepted symbols do not).
+    var bracket = -1
+    var at = start
+    while at < limit:
+      if code[at] == '[':
+        bracket = at
+        break
+      inc at
+    if bracket >= 0:
+      var bracketEnd = limit
+      var depth = 0
+      at = bracket
+      while at < limit:
+        if code[at] == '[': inc depth
+        elif code[at] == ']':
+          dec depth
+          if depth == 0:
+            bracketEnd = at
+            break
+        inc at
+      var excepted = false
+      for (subStart, subEnd) in splitItems(bracket + 1, bracketEnd):
+        if excepted:
+          continue
+        let words = identsIn(subStart, subEnd)
+        if "except" in words:
+          excepted = true
+          let before = words[0 ..< words.find("except")]
+          if before.len > 0 and "as" notin before and
+              normalizeIdent(before[^1]) == target:
+            return true
+        elif words.len > 0 and "as" notin words and
+            normalizeIdent(words[^1]) == target:
+          return true
+      return false
+    let words = identsIn(start, limit)
+    if "except" in words:
+      let before = words[0 ..< words.find("except")]
+      return before.len > 0 and "as" notin before and
+        normalizeIdent(before[^1]) == target
+    words.len > 0 and "as" notin words and
+      normalizeIdent(words[^1]) == target
+  proc importBinds(keywordPos, afterKeyword: int): bool =
+    let limit = statementEnd(keywordPos, afterKeyword)
+    var excepted = false
+    for (itemStart, itemEnd) in splitItems(afterKeyword, limit):
+      if excepted:
+        continue
+      if "except" in identsIn(itemStart, itemEnd):
+        excepted = true
+      if importItemBinds(itemStart, itemEnd):
+        return true
+    false
+  proc fromBinds(keywordPos, afterKeyword: int): bool =
+    let limit = statementEnd(keywordPos, afterKeyword)
+    var at = afterKeyword
+    var moduleLast = ""
+    var symbolsStart = -1
+    while at < limit:
+      if code[at] in IdentStartChars or code[at] == '`':
+        let word = parseIdent(at)
+        if word == "import":
+          symbolsStart = at
+          break
+        if word.len > 0:
+          moduleLast = word
+      else:
+        inc at
+    if symbolsStart < 0:
+      return false
+    for (itemStart, itemEnd) in splitItems(symbolsStart, limit):
+      let words = identsIn(itemStart, itemEnd)
+      if words.len == 0:
+        continue
+      if words == @["nil"]:
+        if moduleLast.len > 0 and
+            normalizeIdent(moduleLast) == target:
+          return true
+      elif words.len < 2 or words[1] != "as":
+        if normalizeIdent(words[0]) == target:
+          return true
+    false
   proc enumBinds(enumPos, afterEnum: int): bool =
     ## Whether an `enum` binds the target as a member. Members are
     ## comma- or newline-separated, on the `enum` line or on lines
@@ -717,7 +890,13 @@ proc bindsIdentifier(code, name: string): bool =
       elif word in ["let", "var", "const", "type"] and
           sectionBinds(wordStart, pos):
         return true
-      if word == "as":
+      if word == "import":
+        if importBinds(wordStart, pos):
+          return true
+      elif word == "from":
+        if fromBinds(wordStart, pos):
+          return true
+      elif word == "as":
         # `except E as name` and `import module as name`: in Nim the
         # identifier after `as` is always a fresh binding, so no
         # context check is needed (fail-closed like the rest).
@@ -895,13 +1074,15 @@ proc checkBundlePins*(bundle: Bundle) =
       "bundle document does not reference the policy-pinned accepted " &
         "implementation: " & entry)
   # Referencing the entry name is not enough if the document binds that
-  # name itself (`let mapThenLength = ...`, its own `proc`, or a
-  # parameter/`lam` binder of that name, in the host document or the
-  # embedded block): the reference then resolves to the document's
-  # unchecked definition or the caller's argument and acceptance rides
-  # on code the
-  # proof never covered. Nim identifiers are style-insensitive apart
-  # from the first letter, so a `map_then_length` binding shadows
+  # name itself (`let mapThenLength = ...`, its own `proc`, a
+  # parameter/`lam` binder of that name, or an import that binds it —
+  # a module of that name or `from module import mapThenLength` — in
+  # the host document or the embedded block): the reference then
+  # resolves to the document's unchecked definition, the caller's
+  # argument, or the imported module/symbol and acceptance rides on
+  # code the proof never covered. Nim identifiers are
+  # style-insensitive apart from the first letter, so a
+  # `map_then_length` binding shadows
   # `mapThenLength` just the same and is rejected identically.
   if bindsIdentifier(docCode, entry):
     raise newException(ValueError,
