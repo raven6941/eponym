@@ -469,12 +469,17 @@ proc bindsIdentifier(code, name: string): bool =
   ## declaration: `proc`/`func`/`template`/`macro`/`iterator`/
   ## `converter`/`method`/`let`/`var`/`const`/`type`/`for`, including
   ## comma-separated and tuple-destructured name lists and backtick
-  ## quoting. Textual and fail-closed like the other document scans: a
-  ## binding in a dead branch or a nested scope counts too. It does not
-  ## see parameter binders, so a same-named parameter is not caught.
+  ## quoting, and in a parameter list: a routine's parameters (named,
+  ## anonymous, or in the embedded block), its generic parameters, and
+  ## a `lam(...)` binder. Textual and fail-closed like the other
+  ## document scans: a binding in a dead branch or a nested scope
+  ## counts too. It does not see `except ... as` or import-alias
+  ## binders, so those same-named bindings are not caught.
   const bindingKeywords = ["proc", "func", "template", "macro",
     "iterator", "converter", "method", "let", "var", "const", "type",
     "for"]
+  const routineKeywords = ["proc", "func", "template", "macro",
+    "iterator", "converter", "method"]
   let target = normalizeIdent(name)
   proc skipWs(pos: var int) =
     while pos < code.len and code[pos] in {' ', '\t', '\r', '\n'}:
@@ -491,24 +496,77 @@ proc bindsIdentifier(code, name: string): bool =
       while pos < code.len and code[pos] in IdentChars:
         result.add(code[pos])
         inc pos
+  proc paramListBinds(start: int; closer: char;
+      requireColon = false): bool =
+    ## Whether the bracketed list opening at `start` binds the target
+    ## in name position: an identifier at bracket depth zero before
+    ## its group's `:`/`=`, where groups are separated by top-level
+    ## `;` or by a top-level `,` after a type/default (a `,` before
+    ## any `:` continues a shared-type name list: `a, b: int`).
+    ## Identifiers inside nested brackets — a callback type, a
+    ## `Sig(...)` index, a default value — are not name position.
+    ## `requireColon` (for `lam`) keeps a plain call `lam(entry)`
+    ## from reading as a binder list.
+    var at = start + 1
+    var depth = 0
+    var expectingNames = true
+    var sawColon = false
+    var found = false
+    while at < code.len:
+      let c = code[at]
+      if depth == 0 and c == closer:
+        break
+      elif c in {'(', '[', '{'}:
+        inc depth
+        inc at
+      elif c in {')', ']', '}'}:
+        if depth > 0: dec depth
+        inc at
+      elif depth == 0 and c in {':', '='}:
+        if c == ':': sawColon = true
+        expectingNames = false
+        inc at
+      elif depth == 0 and c in {';', ','}:
+        expectingNames = true
+        inc at
+      elif c in IdentStartChars or c == '`':
+        let bound = parseIdent(at)
+        if depth == 0 and expectingNames and bound.len > 0 and
+            normalizeIdent(bound) == target:
+          found = true
+      else:
+        inc at
+    found and (sawColon or not requireColon)
   var pos = 0
   while pos < code.len:
     if code[pos] in IdentStartChars:
       let word = parseIdent(pos)
-      if word in bindingKeywords:
+      if word == "lam":
+        var at = pos
+        skipWs(at)
+        if at < code.len and code[at] == '(' and
+            paramListBinds(at, ')', requireColon = true):
+          return true
+      elif word in bindingKeywords:
         var at = pos
         skipWs(at)
         if at < code.len and code[at] == '(':
-          inc at
-          while at < code.len and code[at] != ')':
-            let bound = parseIdent(at)
-            if bound.len > 0 and normalizeIdent(bound) == target:
+          if word in routineKeywords:
+            # Anonymous routine (or a routine type): the parenthesized
+            # list is its parameters.
+            if paramListBinds(at, ')'):
               return true
-            skipWs(at)
-            if at < code.len and code[at] == ',':
-              inc at
-            elif bound.len == 0:
-              inc at
+          else:
+            inc at
+            while at < code.len and code[at] != ')':
+              let bound = parseIdent(at)
+              if bound.len > 0 and normalizeIdent(bound) == target:
+                return true
+              skipWs(at)
+              if at < code.len and code[at] == ',':
+                inc at
+              elif bound.len == 0:
+                inc at
         else:
           while true:
             let bound = parseIdent(at)
@@ -523,6 +581,35 @@ proc bindsIdentifier(code, name: string): bool =
               inc at
             else:
               break
+          if word in routineKeywords:
+            # Generic parameters, an optional pragma, then the
+            # parameter list: `proc f[T](x: T)`, `proc f {.inline.}
+            # (x: int)`. A routine with no parameter list binds
+            # nothing here.
+            skipWs(at)
+            if at < code.len and code[at] == '[':
+              if paramListBinds(at, ']'):
+                return true
+              var depth = 0
+              while at < code.len:
+                if code[at] == '[': inc depth
+                elif code[at] == ']':
+                  dec depth
+                  if depth == 0:
+                    inc at
+                    break
+                inc at
+              skipWs(at)
+            if at + 1 < code.len and code[at] == '{' and
+                code[at + 1] == '.':
+              while at + 1 < code.len and
+                  not (code[at] == '.' and code[at + 1] == '}'):
+                inc at
+              at += 2
+              skipWs(at)
+            if at < code.len and code[at] == '(' and
+                paramListBinds(at, ')'):
+              return true
     else:
       inc pos
   false
@@ -624,9 +711,11 @@ proc checkBundlePins*(bundle: Bundle) =
       "bundle document does not reference the policy-pinned accepted " &
         "implementation: " & entry)
   # Referencing the entry name is not enough if the document binds that
-  # name itself (`let mapThenLength = ...`, its own `proc`, in the host
-  # document or the embedded block): the reference then resolves to the
-  # document's unchecked definition and acceptance rides on code the
+  # name itself (`let mapThenLength = ...`, its own `proc`, or a
+  # parameter/`lam` binder of that name, in the host document or the
+  # embedded block): the reference then resolves to the document's
+  # unchecked definition or the caller's argument and acceptance rides
+  # on code the
   # proof never covered. Nim identifiers are style-insensitive apart
   # from the first letter, so a `map_then_length` binding shadows
   # `mapThenLength` just the same and is rejected identically.

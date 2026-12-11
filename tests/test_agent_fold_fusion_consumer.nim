@@ -671,7 +671,44 @@ for (label, doc) in [
     ("block-proc-shadow",
       "import eponym_mac\n\neponymBlock:\n" &
       "  import \"examples/refinement-fold-fusion.ep\"\n" &
-      "  proc mapThenLength (n : Nat) : Nat = suc n\n")]:
+      "  proc mapThenLength (n : Nat) : Nat = suc n\n"),
+    # A parameter binder shadows just as a declaration does: the
+    # reference in the body resolves to the caller's argument, not the
+    # accepted implementation.
+    ("nim-param-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "proc run(mapThenLength: int): int = mapThenLength\n" &
+      "echo run(0)\n"),
+    ("nim-param-style-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "proc run(map_then_length: int): int = mapThenLength\n" &
+      "echo run(0)\n"),
+    ("nim-param-shared-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "proc run(a, mapThenLength: int): int = mapThenLength\n" &
+      "echo run(0, 1)\n"),
+    ("nim-param-second-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "proc run(a: int; mapThenLength: int): int = mapThenLength\n" &
+      "echo run(0, 1)\n"),
+    ("nim-anon-proc-param-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "let run = proc(mapThenLength: int): int = mapThenLength\n" &
+      "echo run(0)\n"),
+    ("block-param-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc useIt (mapThenLength : Nat) : Nat = mapThenLength\n"),
+    ("block-lam-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc useIt (n : Nat) : Nat =\n" &
+      "    (lam(mapThenLength: Nat) => mapThenLength) n\n")]:
   var shadowed = parseJson($bundle)
   shadowed["document"]["source"] = %doc
   shadowed["producerReceipt"]["sourceDigests"][0]["sha256"] =
