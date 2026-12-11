@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `unitTy`/`unitv` is now an ordinary runtime value (issue #864). Its
+  carrier is Nim `tuple[]`, so checked definitions returning or taking
+  unit compile under `requireCompiled`, and unit composes in `Vec`,
+  `List`, and `Option` elements, Sigma components, and callback
+  signatures in both directions. The carrier has exactly one value, so
+  no boundary validation runs; the Value-level decoder rejects
+  non-`unitv` values.
+
 - Vec length validation now has one authority: the direct entry.
   The typed wrapper's elementwise Vec conversion (e.g. `seq[bool]` to
   `seq[int]` under `runtimeType(Bool, int)`) previously re-checked

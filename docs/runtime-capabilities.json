@@ -116,17 +116,17 @@
     },
     {
       "id": "unit-value",
-      "status": "unsupported",
+      "status": "supported",
       "rule": "unitTy/unitv as an ordinary runtime value is distinct from erased q0 arguments and compileTimeOnly proofs.",
-      "typeLayout": "No direct runtime layout is currently admitted for unit constants.",
-      "typedBoundary": "Strict typed runtime wrappers reject a unit-valued runtime definition.",
-      "directBoundary": "Strict direct codegen rejects unit constants as runtime values.",
-      "operationCapabilities": [],
-      "genericImportBehavior": "Not established for runtime unit values.",
+      "typeLayout": "Nim tuple[]: a storable zero-information carrier that composes in containers, Sigma components, and callback signatures.",
+      "typedBoundary": "Typed wrappers expose tuple[]; the Value codec encodes unitv and rejects non-unitv values on decode.",
+      "directBoundary": "Direct codegen emits the empty tuple for unitv and tuple[] at unitTy positions; exactly one host value exists, so no validation runs.",
+      "operationCapabilities": ["construct unitv", "consume unit arguments", "store in Vec/List/Option elements and Sigma components", "pass through callbacks in both directions"],
+      "genericImportBehavior": "Unit positions carry their checked identity (unitTy) in the representation plan, so cross-block reuse compares it like other positions.",
       "trustDependencies": [],
-      "selectedBackend": "No direct-representation runtime backend; compileTimeOnly remains valid only when the definition has no runtime role.",
-      "evidence": ["tests/test_embedded_error_path.nim"],
-      "knownGaps": ["define and implement the unit runtime carrier and operations"]
+      "selectedBackend": "Direct representation (tuple[] carrier); Value path via unitToValue/valueToUnit when not strict.",
+      "evidence": ["tests/test_unit_runtime_carrier.nim"],
+      "knownGaps": []
     }
   ]
 }

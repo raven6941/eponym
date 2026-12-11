@@ -169,9 +169,11 @@ and the boundary-preview snapshots. Binder classification recorded
 once per block and read consistently by the typed, dynamic, and
 runtimeValue surfaces is checked by
 [`test_binder_classification_recorded.nim`](../tests/test_binder_classification_recorded.nim).
-unit constants remain explicitly unsupported as runtime values and are
-rejected under `requireCompiled` by
-[`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim).
+`unitTy`/`unitv` is an ordinary runtime value with the Nim `tuple[]`
+carrier (issue #864): it crosses typed and direct boundaries and composes
+in containers, Sigma components, and callback signatures, with no
+boundary validation (the carrier has exactly one value). Evidence:
+[`test_unit_runtime_carrier.nim`](../tests/test_unit_runtime_carrier.nim).
 Compile-time-only and rejection behavior is covered by
 [`test_embedded_macro_forms.nim`](../tests/test_embedded_macro_forms.nim) and
 [`test_embedded_error_path.nim`](../tests/test_embedded_error_path.nim),
@@ -193,7 +195,7 @@ intentional-rejection evidence as follows:
 | `tLet` | [`test_codegen_phase2.nim`](../tests/test_codegen_phase2.nim), [`test_codegen_q1_inplace_scalar.nim`](../tests/test_codegen_q1_inplace_scalar.nim) |
 | `tApp` | [`test_codegen_generic_apply.nim`](../tests/test_codegen_generic_apply.nim), [`test_codegen_strict_list.nim`](../tests/test_codegen_strict_list.nim), [`test_codegen_strict_option.nim`](../tests/test_codegen_strict_option.nim) |
 | `tLam` | [`test_codegen_strict_beta_red.nim`](../tests/test_codegen_strict_beta_red.nim), [`test_codegen_pi_result.nim`](../tests/test_codegen_pi_result.nim), [`test_codegen_dependent_callback.nim`](../tests/test_codegen_dependent_callback.nim) |
-| `tC`, `tAbsurd` | [`embedded_err_require_compiled_unit.nim`](../tests/fixtures/embedded_err_require_compiled_unit.nim) rejects a unit constant as a runtime value; [`test_embedded_macro_forms.nim`](../tests/test_embedded_macro_forms.nim) keeps an absurd definition compile-time-only. |
+| `tC`, `tAbsurd` | [`test_unit_runtime_carrier.nim`](../tests/test_unit_runtime_carrier.nim) compiles `unitv` strict as the `tuple[]` carrier; [`test_embedded_macro_forms.nim`](../tests/test_embedded_macro_forms.nim) keeps an absurd definition compile-time-only. |
 | `tPi`, `tSi`, `tNatSing`, `tType` | [`test_codegen_strict_forms.nim`](../tests/test_codegen_strict_forms.nim), [`test_require_compiled_paxos.nim`](../tests/test_require_compiled_paxos.nim), [`embedded_err_require_compiled_erased_vec_index.nim`](../tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim) |
 | `tMeta` | Metavariables are not post-elaboration runtime terms; [`test_sheds.nim`](../tests/test_sheds.nim) covers their editor-facing state, and incomplete runtime definitions are gated in [`test_embedded_error_path.nim`](../tests/test_embedded_error_path.nim). |
 
