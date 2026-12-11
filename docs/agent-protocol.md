@@ -269,8 +269,8 @@ check is a structural binding, not a compile of the document), and a
 document that imports the proof source but never references the
 policy-pinned accepted implementation (`projection.term` — `mapThenLength`
 for fold-fusion-v1, `revAcc` for the reversal profiles) in code: a
-mismatched runtime entry, or a mention only in a comment or string, is
-rejected the same way. The bundled
+mismatched runtime entry, or a mention only in a comment (including a
+`##[` documentation block comment) or string, is rejected the same way. The bundled
 `.ep` closure must also be exactly the closure the policy pins in
 `sourceHashes` — no extra unpinned source, none missing, hashes matching —
 and every `.ep` file the document imports must belong to that closure, so

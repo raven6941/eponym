@@ -255,6 +255,35 @@ proc resolveBundleImport(docDir, spelling: string): string =
       parts.add(part)
   parts.join("/")
 
+proc skipBlockComment(source: string, start: int): int =
+  ## Position just past the block comment starting at `start` (`#[` or
+  ## the documentation form `##[`), honoring nesting of either form.
+  ## An unterminated comment runs to the end: such a document does not
+  ## compile anyway, and failing closed only rejects it earlier. The
+  ## `##[` form matters because treating it as a line comment blanks
+  ## only its first line, leaving the remaining comment text to be
+  ## scanned as code.
+  var depth = 1
+  result = start + (if source.continuesWith("##[", start): 3 else: 2)
+  while result < source.len and depth > 0:
+    if source.continuesWith("##[", result):
+      inc depth
+      result += 3
+    elif source.continuesWith("#[", result):
+      inc depth
+      result += 2
+    elif source.continuesWith("]##", result):
+      dec depth
+      result += 3
+    elif source.continuesWith("]#", result):
+      dec depth
+      result += 2
+    else:
+      inc result
+
+proc isBlockCommentStart(source: string, pos: int): bool =
+  source.continuesWith("#[", pos) or source.continuesWith("##[", pos)
+
 proc documentImportSpellings(source: string): seq[string] =
   ## Every string literal in import position in a Nim document: after the
   ## word `import` (any whitespace, including line breaks, between the
@@ -278,9 +307,8 @@ proc documentImportSpellings(source: string): seq[string] =
         if source[pos] in {' ', '\t', '\r', '\n'}:
           inc pos
         elif source[pos] == '#':
-          if pos + 1 < source.len and source[pos + 1] == '[':
-            let close = source.find("]#", pos + 2)
-            pos = if close < 0: source.len else: close + 2
+          if isBlockCommentStart(source, pos):
+            pos = skipBlockComment(source, pos)
           else:
             while pos < source.len and source[pos] != '\n':
               inc pos
@@ -360,20 +388,8 @@ proc documentCode(source: string): string =
   var pos = 0
   while pos < source.len:
     let c = source[pos]
-    if c == '#' and pos + 1 < source.len and source[pos + 1] == '[':
-      var depth = 1
-      pos += 2
-      while pos < source.len and depth > 0:
-        if source[pos] == '#' and pos + 1 < source.len and
-            source[pos + 1] == '[':
-          inc depth
-          pos += 2
-        elif source[pos] == ']' and pos + 1 < source.len and
-            source[pos + 1] == '#':
-          dec depth
-          pos += 2
-        else:
-          inc pos
+    if c == '#' and isBlockCommentStart(source, pos):
+      pos = skipBlockComment(source, pos)
       result.add(' ')
     elif c == '#':
       while pos < source.len and source[pos] != '\n':
