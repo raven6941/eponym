@@ -646,6 +646,47 @@ for (label, doc) in [
     "consumer rejects a " & label &
       " document with a refreshed receipt: " & mismatchedReport)
 
+# Referencing the entry name is not enough if the document binds that
+# name itself: the reference then resolves to the document's own
+# unchecked definition, not the policy-pinned accepted implementation,
+# and acceptance would ride on code the proof never covered. Nim
+# identifiers are style-insensitive apart from the first letter, so a
+# `map_then_length` binding shadows `mapThenLength` just the same.
+for (label, doc) in [
+    ("nim-let-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "let mapThenLength = 0\n" &
+      "echo mapThenLength\n"),
+    ("nim-style-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "let map_then_length = 0\n" &
+      "echo mapThenLength\n"),
+    ("nim-proc-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "proc mapThenLength(x: int): int = x + 1\n" &
+      "echo mapThenLength(1)\n"),
+    ("block-proc-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc mapThenLength (n : Nat) : Nat = suc n\n")]:
+  var shadowed = parseJson($bundle)
+  shadowed["document"]["source"] = %doc
+  shadowed["producerReceipt"]["sourceDigests"][0]["sha256"] =
+    %sha256Hex(doc)
+  let shadowedPath = producerDir / ("bundle-" & label & ".json")
+  writeFile(shadowedPath, $shadowed)
+  let (shadowedOk, shadowedReport) = acceptBundle(shadowedPath,
+    scratch / ("consumer-" & label), FoldPolicyDigest)
+  check(not shadowedOk and
+      shadowedReport.contains("shadows") and
+      shadowedReport.contains("mapThenLength") and
+      not dirExists(scratch / ("consumer-" & label)),
+    "consumer rejects a " & label &
+      " document with a refreshed receipt: " & shadowedReport)
+
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
 # materialized document through ordinary Nim now fails, because the proof

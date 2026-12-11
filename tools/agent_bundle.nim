@@ -456,6 +456,77 @@ proc referencesIdentifier(code, name: string): bool =
     at = code.find(name, at + 1)
   false
 
+proc normalizeIdent(name: string): string =
+  ## Nim identifiers are style-insensitive apart from the first letter:
+  ## underscores are ignored and later letters compare case-insensitively,
+  ## so `map_then_length` and `mapThenLength` are the same identifier.
+  for i, c in name:
+    if c == '_': continue
+    result.add(if i == 0: c else: c.toLowerAscii)
+
+proc bindsIdentifier(code, name: string): bool =
+  ## Whether `code` (comments/strings already blanked) binds `name` in a
+  ## declaration: `proc`/`func`/`template`/`macro`/`iterator`/
+  ## `converter`/`method`/`let`/`var`/`const`/`type`/`for`, including
+  ## comma-separated and tuple-destructured name lists and backtick
+  ## quoting. Textual and fail-closed like the other document scans: a
+  ## binding in a dead branch or a nested scope counts too. It does not
+  ## see parameter binders, so a same-named parameter is not caught.
+  const bindingKeywords = ["proc", "func", "template", "macro",
+    "iterator", "converter", "method", "let", "var", "const", "type",
+    "for"]
+  let target = normalizeIdent(name)
+  proc skipWs(pos: var int) =
+    while pos < code.len and code[pos] in {' ', '\t', '\r', '\n'}:
+      inc pos
+  proc parseIdent(pos: var int): string =
+    skipWs(pos)
+    if pos < code.len and code[pos] == '`':
+      inc pos
+      while pos < code.len and code[pos] != '`':
+        result.add(code[pos])
+        inc pos
+      if pos < code.len: inc pos
+    elif pos < code.len and code[pos] in IdentStartChars:
+      while pos < code.len and code[pos] in IdentChars:
+        result.add(code[pos])
+        inc pos
+  var pos = 0
+  while pos < code.len:
+    if code[pos] in IdentStartChars:
+      let word = parseIdent(pos)
+      if word in bindingKeywords:
+        var at = pos
+        skipWs(at)
+        if at < code.len and code[at] == '(':
+          inc at
+          while at < code.len and code[at] != ')':
+            let bound = parseIdent(at)
+            if bound.len > 0 and normalizeIdent(bound) == target:
+              return true
+            skipWs(at)
+            if at < code.len and code[at] == ',':
+              inc at
+            elif bound.len == 0:
+              inc at
+        else:
+          while true:
+            let bound = parseIdent(at)
+            if bound.len == 0: break
+            if normalizeIdent(bound) == target:
+              return true
+            skipWs(at)
+            if at < code.len and code[at] == '*':
+              inc at
+              skipWs(at)
+            if at < code.len and code[at] == ',':
+              inc at
+            else:
+              break
+    else:
+      inc pos
+  false
+
 proc checkBundlePins*(bundle: Bundle) =
   ## The artifact and policy inside the bundle must name the bundled
   ## artifact/proof paths they pin; a mismatch is a malformed export, not
@@ -547,9 +618,21 @@ proc checkBundlePins*(bundle: Bundle) =
   if entry.len == 0 or not entry.allCharsInSet(IdentChars):
     raise newException(ValueError,
       "bundle policy projection.term must name the accepted implementation")
-  if not referencesIdentifier(documentCode(bundle.document.source), entry):
+  let docCode = documentCode(bundle.document.source)
+  if not referencesIdentifier(docCode, entry):
     raise newException(ValueError,
       "bundle document does not reference the policy-pinned accepted " &
+        "implementation: " & entry)
+  # Referencing the entry name is not enough if the document binds that
+  # name itself (`let mapThenLength = ...`, its own `proc`, in the host
+  # document or the embedded block): the reference then resolves to the
+  # document's unchecked definition and acceptance rides on code the
+  # proof never covered. Nim identifiers are style-insensitive apart
+  # from the first letter, so a `map_then_length` binding shadows
+  # `mapThenLength` just the same and is rejected identically.
+  if bindsIdentifier(docCode, entry):
+    raise newException(ValueError,
+      "bundle document shadows the policy-pinned accepted " &
         "implementation: " & entry)
   # The document also may not introduce its own unchecked assumptions.
   # Postulates inside the pinned .ep closure are governed by the policy's
