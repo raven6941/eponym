@@ -14,6 +14,8 @@ const FoldPolicyDigest =
   "2a041244035443203c12f9a4dab6f8acb851d5eec4cfa15bf86ea3eaff92a7a2"
 const ReversalPolicyDigest =
   "c9dc8d2c108f175267eed7ed568fdab7f53640ef22233da3955249c95180bc29"
+const GeneralizedReversalPolicyDigest =
+  "0de2637aa69302d43b02d909f11a2a67a2a4d85c9f3f396879238344aaebf72b"
 
 var scratch = ""
 
@@ -717,5 +719,122 @@ check(not revMutant.ok and
     revMutant.output.contains("eponymBlock elaboration error"),
   "strict direct codegen rejects the reversal behavior mutant: " &
     revMutant.output)
+
+# Third profile: reversal-v1.2-generalize, the strict verifier's remaining
+# profile. The claim is general in the element type and accumulator, so
+# the document instantiates the accepted implementation at two element
+# types (`List Nat` and `List (List Nat)`), each checked against the
+# `reverse` specification by `revAccNil`. Neither earlier policy pin
+# authorizes this bundle.
+let genProducerDir = scratch / "producer-reversal-generalized"
+let genConsumerDir = scratch / "consumer-reversal-generalized"
+createDir(genProducerDir / "lib")
+createDir(genProducerDir / "examples" / "trust-policies")
+for lib in ["calc", "eq", "list", "nat", "reverse"]:
+  copyFile(RepoRoot / "lib" / (lib & ".ep"),
+    genProducerDir / "lib" / (lib & ".ep"))
+copyFile(RepoRoot / "examples" / "refinement-reversal-v1.2.json",
+  genProducerDir / "examples" / "refinement-reversal-v1.2.json")
+copyFile(RepoRoot / "examples" / "trust-policies" /
+    "reversal-v1.2-generalize.json",
+  genProducerDir / "examples" / "trust-policies" /
+    "reversal-v1.2-generalize.json")
+let genDocPath = genProducerDir / "agent_reversal_generalized.nim"
+let genDocSource = "import eponym_mac\n\n" &
+  "eponymBlock:\n" &
+  "  import \"lib/reverse.ep\"\n" &
+  "  runtimeType(Nat, int)\n" &
+  "  runtimeList(List)\n" &
+  "  requireCompiled()\n" &
+  "  proc revNat (xs: List Nat) : List Nat = " &
+    "revAcc Nat xs (vecnil[Nat]())\n" &
+  "  proc revNested (xs: List (List Nat)) : List (List Nat) = " &
+    "revAcc (List Nat) xs (vecnil[List Nat]())\n" &
+  "  compileTimeOnly(revNatCorrect)\n" &
+  "  proc revNatCorrect (xs: List Nat) : " &
+    "Eq (List Nat) (revNat xs) (reverse Nat xs) = revAccNil Nat xs\n" &
+  "  compileTimeOnly(revNestedCorrect)\n" &
+  "  proc revNestedCorrect (xs: List (List Nat)) : " &
+    "Eq (List (List Nat)) (revNested xs) (reverse (List Nat) xs) = " &
+    "revAccNil (List Nat) xs\n\n" &
+  "when isMainModule:\n" &
+  "  doAssert revNat(@[1, 2, 3]) == @[3, 2, 1]\n" &
+  "  doAssert revNested(@[@[1], @[2, 3]]) == @[@[2, 3], @[1]]\n" &
+  "  doAssert revNested(@[]) == @[]\n" &
+  "  echo \"ok: accepted generalized reversal runs through " &
+    "strict direct codegen\"\n"
+writeFile(genDocPath, genDocSource)
+let genCompiled = compileFixture(genDocPath, genProducerDir, run = true,
+  workingDir = genProducerDir)
+check(genCompiled.ok and genCompiled.output.contains(
+    "ok: accepted generalized reversal runs through strict direct codegen"),
+  "producer generalized reversal document compiles and runs through " &
+    "strict direct codegen: " & genCompiled.output)
+let genUri = "file://" & genDocPath
+var genProducer = LspServer(documents: initTable[string, string](),
+  stateNodeCache: initNodeCache(4096))
+genProducer.documents[genUri] = genDocSource
+let genBootResponse = handleMessage(genProducer, %*{"jsonrpc": "2.0",
+  "id": 12, "method": "eponym/createShedState",
+  "params": {"textDocument": {"uri": genUri}}})
+check("result" in genBootResponse and
+    genBootResponse["result"]["goals"].len == 0,
+  "generalized reversal document has no remaining goals")
+let genCommitted = handleMessage(genProducer, %*{"jsonrpc": "2.0",
+  "id": 13, "method": "eponym/commit", "params": {
+    "textDocument": {"uri": genUri},
+    "stateId": genBootResponse["result"]["stateId"].getStr(),
+    "nodes": genBootResponse["result"]["nodes"]}})
+check("result" in genCommitted,
+  "producer commits the checked generalized reversal state")
+writeFile(genProducerDir / "producer-receipt.json",
+  $genCommitted["result"]["receipt"])
+let genBundlePath = genProducerDir / "agent-reversal-generalized-bundle.json"
+let (genExported, genExportReport) = exportBundle(genProducerDir,
+  genBundlePath, document = "agent_reversal_generalized.nim",
+  proofSource = "lib/reverse.ep",
+  artifact = "examples/refinement-reversal-v1.2.json",
+  policy = "examples/trust-policies/reversal-v1.2-generalize.json",
+  sources = @["lib/calc.ep", "lib/eq.ep", "lib/list.ep", "lib/nat.ep"])
+check(genExported and genExportReport.contains("\"status\":\"exported\"") and
+    genExportReport.contains(
+      "\"policySha256\":\"" & GeneralizedReversalPolicyDigest & "\""),
+  "producer exporter writes the generalized reversal bundle: " &
+    genExportReport)
+# The reversal-v1 pin does not authorize the generalized bundle either:
+# each profile's authorization is its own caller-pinned policy digest.
+let (genWrongPinOk, genWrongPinReport) = acceptBundle(genBundlePath,
+  scratch / "consumer-reversal-generalized-wrong-pin", ReversalPolicyDigest)
+check(not genWrongPinOk and genWrongPinReport.contains(
+    "does not match caller-pinned digest") and
+    not dirExists(scratch / "consumer-reversal-generalized-wrong-pin"),
+  "consumer rejects the generalized bundle under the reversal-v1 pin: " &
+    genWrongPinReport)
+let (genAccepted, genReport) = acceptBundle(genBundlePath, genConsumerDir,
+  GeneralizedReversalPolicyDigest)
+check(genAccepted and genReport.contains("\"status\":\"accepted\"") and
+    genReport.contains("\"profile\":\"reversal-v1.2-generalize\"") and
+    genReport.contains("\"trustedForAcceptance\":false"),
+  "fresh consumer independently accepts the generalized reversal bundle: " &
+    genReport)
+let genRuntime = compileFixture(
+  genConsumerDir / "agent_reversal_generalized.nim",
+  genConsumerDir, run = true, workingDir = genConsumerDir)
+check(genRuntime.ok and genRuntime.output.contains(
+    "ok: accepted generalized reversal runs through strict direct codegen"),
+  "fresh consumer compiles and runs the accepted generalized reversal " &
+    "through strict direct Nim codegen: " & genRuntime.output)
+# Same behavior mutant as the reversal-v1 cycle, on this bundle's
+# materialized proof source: `revAcc` drops the head.
+let genMutantEp = genConsumerDir / "lib" / "reverse.ep"
+writeFile(genMutantEp, readFile(genMutantEp).replace(
+  "ih (cons A x a)", "ih a"))
+let genMutant = compileFixture(
+  genConsumerDir / "agent_reversal_generalized.nim",
+  genConsumerDir, workingDir = genConsumerDir)
+check(not genMutant.ok and
+    genMutant.output.contains("eponymBlock elaboration error"),
+  "strict direct codegen rejects the generalized reversal mutant: " &
+    genMutant.output)
 
 echo "ok: agent-produced fold-fusion result reached a fresh strict consumer and ran in Nim"
