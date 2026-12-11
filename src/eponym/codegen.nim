@@ -62,6 +62,10 @@ import usage_check  # countVarUses for the #413 chain-lift linearity check
 
 type
   ReprKind* = enum
+    repUnit # `unitTy` mapped to Nim `tuple[]` (issue #864): a real,
+      # storable zero-information carrier — unlike `void`, it composes
+      # in containers, Sigma components, and callback signatures. The
+      # type has exactly one value, so no boundary validation exists.
     repInt  # Eponym type mapped to Nim `int` via plain runtimeType
     repBool # canonical Eponym Bool mapped to Nim `bool`
     repSeq  # `Vec`/`List` family mapped to Nim `seq[element]`
@@ -1839,7 +1843,7 @@ proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
   ## do not infer List/Vec identity from their shared `seq` carrier.
   if ty.isNil: return false
   case rt.kind
-  of repInt, repBool, repOpaque:
+  of repUnit, repInt, repBool, repOpaque:
     return true
   of repFunc:
     # `reprTypeOf` has already established the function's direct signature and
@@ -1922,6 +1926,7 @@ proc reprTypeMentionsMarker(t: Term, markerRefId: int): bool =
       reprTypeMentionsMarker(t.arg, markerRefId)
   of tFst, tSnd, tAbsurd:
     reprTypeMentionsMarker(t.sub, markerRefId)
+  of tC: false
   of tLet:
     reprTypeMentionsMarker(t.letVal, markerRefId) or
       reprTypeMentionsMarker(t.letTy, markerRefId) or
@@ -2170,6 +2175,10 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
   ## false, so callbacks remain seq-based.
   if t.isNil:
     raise newException(CgUnsupported, "nil type")
+  if t.kind == tC and t.c == cOne:
+    # `unitTy` (issue #864): the empty-tuple carrier. Other constants
+    # (`Univ`, `emptyTy`) have no runtime values and stay unsupported.
+    return ReprType(kind: repUnit)
   if t.kind == tV:
     if t.idx >= 0 and t.idx < typeVars.len and not typeVars[t.idx].isNil:
       return ReprType(kind: repOpaque,
@@ -2429,6 +2438,10 @@ proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
       # not acquire it here, or `rcapValidate` would stop meaning
       # "a domain/length check runs" (#805 adapter unification).
       conversion = rconvAdapting
+  of repUnit:
+    # Exactly one host value exists, so transport is identity with no
+    # validation obligation; checked code constructs and consumes it.
+    caps.incl(rcapInspect)
   of repInt, repBool, repOpaque, repIndexedNat:
     let mapping = if rt.identityRef in ctx.reps:
         ctx.reps[rt.identityRef]
@@ -2487,12 +2500,15 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
         result.identityName = ctx.reps[head.refId].eponymName
   of tSi: result.identityName = "Sig"
   of tPi: result.identityName = "Pi"
+  of tC:
+    if t.c == cOne: result.identityName = "unitTy"
   else: discard
   ctx.classifyReprPlan(result)
 
 proc nimReprType*(rt: ReprType): NimNode =
   ## The Nim type AST for one representation-typed signature position.
   case rt.kind
+  of repUnit: newNimNode(nnkTupleTy)  # `tuple[]`
   of repInt: ident"int"
   of repBool: ident"bool"
   of repSeq: newTree(nnkBracketExpr, ident"seq", nimReprType(rt.elem[]))
@@ -2561,6 +2577,7 @@ proc reprTypeName*(rt: ReprType): string =
   ## `Option[int]`, the declared host type, or the parenthesized host
   ## tuple.
   case rt.kind
+  of repUnit: "tuple[]"
   of repInt: "int"
   of repBool: "bool"
   of repSeq: "seq[" & reprTypeName(rt.elem[]) & "]"
@@ -2724,6 +2741,10 @@ proc nimTypeMatchesRepr*(n: NimNode, rt: ReprType): bool =
   ## whose surface types disagree with the compiled repr proc keeps the
   ## Value path instead of mis-calling it.
   case rt.kind
+  of repUnit:
+    # The wrapper layer renders `unitTy` as the empty tuple type; an
+    # empty tuple constructor spelling denotes the same carrier.
+    (n.kind == nnkTupleTy or n.kind == nnkTupleConstr) and n.len == 0
   of repInt:
     n.kind in {nnkIdent, nnkSym} and $n == "int"
   of repBool:
@@ -3792,7 +3813,7 @@ proc sameReprType(a, b: ReprType): bool =
   ## so only the vector flag is compared.
   if a.kind != b.kind: return false
   case a.kind
-  of repInt, repBool: true
+  of repUnit, repInt, repBool: true
   of repSeq: a.isVector == b.isVector and sameReprType(a.elem[], b.elem[])
   of repArray: a.arrayLen == b.arrayLen and sameReprType(a.elem[], b.elem[])
   of repOption: sameReprType(a.elem[], b.elem[])
@@ -7502,6 +7523,15 @@ proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
     blk
   of tApp:
     cgReprApp(ctx, t, env)
+  of tC:
+    # `unitv` is the sole `unitTy` value: the empty tuple (issue #864).
+    # Other constants denote types (`unitTy`, `emptyTy`, `Univ`), which
+    # have no runtime carrier in this fragment.
+    if t.c == cVoid:
+      newNimNode(nnkTupleConstr)
+    else:
+      raise newException(CgUnsupported,
+        "constant type outside the representation fragment")
   of tFst:
     # Issue #401: a `Sig` value is the host tuple of its components, so
     # `fst`/`snd` are tuple projections.
