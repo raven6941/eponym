@@ -844,13 +844,20 @@ proc nimExprToEponym(n: NimNode, strict = true): string =
         # two-argument call, not `f` applied to the pair.
         args.add("(" & nimExprToEponym(a, strict) & ")")
       elif a.kind == nnkPar and a.len == 1 and
-           (a[0].kind in {nnkCall, nnkCommand, nnkObjConstr} or
+           (a[0].kind in {nnkCall, nnkCommand, nnkObjConstr,
+                          nnkBracketExpr} or
             (a[0].kind == nnkInfix and $a[0][0] == "=>")):
         # Same paren-preservation as the command path below: stripping
         # turns `f (g x)` into `f g x` = `(f g) x`.
         args.add("(" & nimExprToEponym(a[0], strict) & ")")
-      elif a.kind in {nnkCall, nnkObjConstr, nnkCommand} or
+      elif a.kind in {nnkCall, nnkObjConstr, nnkCommand, nnkBracketExpr} or
            (a.kind == nnkInfix and $a[0] == "=>"):
+        # Issue #869: a bracket application argument (`f(map[Nat, Nat])`)
+        # converts to a juxtaposition (`map Nat Nat`), so it needs the
+        # same grouping as a call argument; unparenthesized it splices
+        # into the outer application (`f map Nat Nat`). Command form is
+        # exempt: `Vec Float[i]` is a command whose bracket binds to the
+        # last argument, and splicing is its meaning.
         # Parenthesize if arg is a call or obj-constr (Pi/Sig type args
         # parse as nnkObjConstr in expression position and need grouping too)
         args.add("(" & nimExprToEponym(a, strict) & ")")

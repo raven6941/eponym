@@ -636,10 +636,17 @@ constructors can be stored as List/Option callable elements, and a definition
 can return `suc`. The saturated constructor keeps its validation (the
 eta-expanded `suc` is the checked successor, rejecting negative and
 overflowing host values). A constructor value in a position without an
-expected function type (an unannotated `let` or beta-reduced body), and a bare
-constructor still missing an erased type argument (`some`/`cons` with no type
-argument supplied), remain outside the fragment. See
-[`test_ctor_function_value.nim`](../tests/test_ctor_function_value.nim).
+expected function type (an unannotated `let` or beta-reduced body) remains
+outside the fragment. A bare constructor missing its erased type argument
+(`some`/`cons` with no bracket argument) instantiates that argument from
+the expected type in checking position, as does a bare generic definition
+(`map`); a genuinely polymorphic expectation keeps the uninstantiated term,
+and a shape whose expected type does not determine the argument rejects
+naming the missing argument. A bracket application at a function-typed
+argument position (`applyM(map[Nat, Nat], xs)`) is consumed there like any
+other grouped argument. See
+[`test_ctor_function_value.nim`](../tests/test_ctor_function_value.nim) and
+[`test_bare_ctor_bracket_arg.nim`](../tests/test_bare_ctor_bracket_arg.nim).
 The same eta-expansion covers bare and partially-applied definitions at
 expected function positions, in particular an inline generic helper with
 only its type arguments supplied (`map[Nat, Nat]` as a definition body)
