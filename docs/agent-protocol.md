@@ -319,8 +319,13 @@ document is a strict direct-codegen consumer of `lib/reverse.ep`
 (`revNat` checked against the `reverse` specification by `revAccNil`),
 the fold-fusion policy pin does not authorize the reversal bundle, and a
 materialized `revAcc` mutant that drops the head fails to recompile.
-Broader runtime coverage and profiles beyond the strict verifier's
-remain in #811's scope.
+The cycle then repeats for the strict verifier's remaining profile,
+reversal-v1.2-generalize, whose claim is general in the element type
+and accumulator: the document instantiates the accepted implementation
+at `List Nat` and `List (List Nat)`, the reversal-v1 pin does not
+authorize the generalized bundle, and the same head-dropping mutant is
+rejected. Bundle acceptance now covers every strict-verifier profile;
+broader runtime coverage beyond these profiles remains in #811's scope.
 
 ## Decisions
 
