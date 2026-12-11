@@ -849,6 +849,47 @@ for (label, line) in [
     "consumer accepts a " & label &
       " document: " & renamedReport)
 
+# An `include` splices a file that is never in the bundle into the
+# document, so its definitions — including one binding the entry
+# name — are unchecked, and in the consumer root the include resolves
+# against whatever the environment provides. Every spelling is
+# rejected, even with a refreshed receipt digest.
+for (label, line) in [
+    ("nim-include", "include evil\n"),
+    ("nim-include-string", "include \"evil\"\n"),
+    ("nim-include-section", "include\n  evil\n"),
+    ("nim-include-when", "when true: include evil\n"),
+    ("nim-include-semicolon", "echo 1; include evil\n")]:
+  var included = parseJson($bundle)
+  let includedDoc = line & proposedSource
+  included["document"]["source"] = %includedDoc
+  included["producerReceipt"]["sourceDigests"][0]["sha256"] =
+    %sha256Hex(includedDoc)
+  let includedPath = producerDir / ("bundle-" & label & ".json")
+  writeFile(includedPath, $included)
+  let (includedOk, includedReport) = acceptBundle(includedPath,
+    scratch / ("consumer-" & label), FoldPolicyDigest)
+  check(not includedOk and
+      includedReport.contains("includes a file outside") and
+      not dirExists(scratch / ("consumer-" & label)),
+    "consumer rejects a " & label &
+      " document with a refreshed receipt: " & includedReport)
+
+# A mention of `include` in a comment or string is not a statement:
+# the document still references the accepted implementation.
+var mention = parseJson($bundle)
+let mentionDoc = "# include evil\nlet mention = \"include evil\"\n" &
+  proposedSource
+mention["document"]["source"] = %mentionDoc
+mention["producerReceipt"]["sourceDigests"][0]["sha256"] =
+  %sha256Hex(mentionDoc)
+let mentionPath = producerDir / "bundle-nim-include-mention.json"
+writeFile(mentionPath, $mention)
+let (mentionOk, mentionReport) = acceptBundle(mentionPath,
+  scratch / "consumer-nim-include-mention", FoldPolicyDigest)
+check(mentionOk,
+  "consumer accepts a nim-include-mention document: " & mentionReport)
+
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
 # materialized document through ordinary Nim now fails, because the proof
