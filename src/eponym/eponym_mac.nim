@@ -5692,10 +5692,16 @@ proc unsupportedRuntimeWrapper(decl: NimNode, defName: string,
                                mappings: seq[HostRuntimeType],
                                records: seq[HostRecord],
                                allowDependentSigma = false,
-                               gateMessage = ""): NimNode =
+                               gateMessage = "",
+                               failureReason = ""): NimNode =
   let params = decl[3]
-  var reason = "unsupported generic or higher-order signature"
-  if decl[2].kind != nnkEmpty:
+  # Issue #805: when the typed-wrapper analysis already pinpointed the
+  # rejected shape, report that reason instead of re-deriving a cruder one.
+  var reason = if failureReason.len > 0: failureReason
+    else: "unsupported generic or higher-order signature"
+  if failureReason.len > 0:
+    discard
+  elif decl[2].kind != nnkEmpty:
     reason = "generic Eponym procedures do not yet have runtime wrappers"
   elif params.len == 0 or params[0].kind == nnkEmpty:
     reason = "Eponym procedure has no explicit runtime result type"
@@ -6089,6 +6095,130 @@ proc emitBoundaryAdapter(value: NimNode,
           newDotExpr(copyNimTree(value), ident"get")), converted)),
       newTree(nnkElse, newStmtList(absent)))
 
+proc runtimeTypeFailureReason(n: NimNode, mappings: seq[HostRuntimeType],
+                              records: seq[HostRecord],
+                              allowDependentSigma = false): string =
+  ## Diagnostic companion to `runtimeNimType`: called only after it
+  ## returned nil, to name the sub-shape that has no runtime
+  ## representation and why. Mirrors the main branches of
+  ## `runtimeNimType`; anything it cannot pinpoint falls back to naming
+  ## the whole type, so a missed branch degrades the message, never the
+  ## admission decision.
+  if n.isNil:
+    return "missing type"
+  if n.kind == nnkPar and n.len == 1:
+    return runtimeTypeFailureReason(n[0], mappings, records,
+      allowDependentSigma)
+  let procParts = runtimeProcParts(n)
+  if not procParts.resultType.isNil:
+    if runtimeNimType(procParts.resultType, mappings, records,
+        allowDependentSigma).isNil:
+      return "callback result type '" & repr(procParts.resultType) & "': " &
+        runtimeTypeFailureReason(procParts.resultType, mappings, records,
+          allowDependentSigma)
+    for i, argType in procParts.argTypes:
+      if runtimeNimType(argType, mappings, records,
+          allowDependentSigma).isNil:
+        return "callback argument " & $i & " of type '" & repr(argType) &
+          "': " & runtimeTypeFailureReason(argType, mappings, records,
+            allowDependentSigma)
+  let eponymPi = runtimeEponymPiParts(n)
+  if not eponymPi.resultType.isNil:
+    if runtimeNimType(eponymPi.resultType, mappings, records,
+        allowDependentSigma).isNil:
+      return "function result type '" & repr(eponymPi.resultType) & "': " &
+        runtimeTypeFailureReason(eponymPi.resultType, mappings, records,
+          allowDependentSigma)
+    for i, argType in eponymPi.argTypes:
+      if runtimeNimType(argType, mappings, records,
+          allowDependentSigma).isNil:
+        return "function argument '" & eponymPi.argNames[i] &
+          "' of type '" & repr(argType) & "': " &
+          runtimeTypeFailureReason(argType, mappings, records,
+            allowDependentSigma)
+  for mapping in mappings:
+    if mapping.isRuntimeVector:
+      let vector = runtimeVectorComponents(n, mapping.eponymName)
+      if not vector.elementType.isNil:
+        if runtimeNatIndexExpr(vector.length).isNil:
+          return "Vec length index '" & repr(vector.length) &
+            "' has no runtime or static denotation the boundary can check"
+        return "Vec element type '" & repr(vector.elementType) & "': " &
+          runtimeTypeFailureReason(vector.elementType, mappings, records,
+            allowDependentSigma)
+    elif mapping.isRuntimeList:
+      let listElement = runtimeListElementType(n, mapping.eponymName)
+      if not listElement.isNil:
+        return "List element type '" & repr(listElement) & "': " &
+          runtimeTypeFailureReason(listElement, mappings, records,
+            allowDependentSigma)
+    elif mapping.isRuntimeOption:
+      let elementType = runtimeOptionElementType(n, mapping.eponymName)
+      if not elementType.isNil:
+        return "Option element type '" & repr(elementType) & "': " &
+          runtimeTypeFailureReason(elementType, mappings, records,
+            allowDependentSigma)
+  let sigma = runtimeSigmaComponentsForCodec(n, mappings, allowDependentSigma)
+  if not sigma.first.isNil:
+    if runtimeNimType(sigma.first, mappings, records,
+        allowDependentSigma).isNil:
+      return "Sigma first component type '" & repr(sigma.first) & "': " &
+        runtimeTypeFailureReason(sigma.first, mappings, records,
+          allowDependentSigma)
+    return "Sigma second component type '" & repr(sigma.second) & "': " &
+      runtimeTypeFailureReason(sigma.second, mappings, records,
+        allowDependentSigma)
+  let dependentSigma = runtimeSigmaComponents(n, allowDependent = true)
+  if not dependentSigma.first.isNil and dependentSigma.binder.len > 0:
+    return "dependent Sigma '" & repr(n) & "' is not admitted at this " &
+      "boundary: the bound value '" & dependentSigma.binder & "' is used " &
+      "in a position the boundary cannot validate against the first " &
+      "component"
+  var head = n
+  while head.kind in {nnkCall, nnkCommand, nnkBracketExpr} and head.len > 0:
+    head = head[0]
+  if head.kind == nnkIdent:
+    let recordIndex = findHostRecord(records, $head)
+    if recordIndex >= 0:
+      let record = records[recordIndex]
+      if record.isVariant:
+        if record.hasDependentField:
+          return "record '" & $head & "' is a variant with a dependent " &
+            "field, which has no runtime representation"
+        if record.constructors.len == 0:
+          return "record '" & $head & "' is a variant with no " &
+            "constructors the boundary can represent"
+        return "variant record '" & $head & "' has no runtimeType mapping"
+      if record.fields.len == 0:
+        return "record '" & $head & "' declares no fields"
+      if record.hasDependentField and not record.trustDependentFields and
+          not runtimeRecordDependenciesCodecSupported(record, mappings):
+        for i, field in record.fields:
+          for earlierIndex in 0 ..< i:
+            if mentionsName(field.eponymType,
+                record.fields[earlierIndex].name):
+              return "record '" & $head & "' field '" & field.name &
+                "' of type '" & repr(field.eponymType) & "' depends on " &
+                "earlier field '" & record.fields[earlierIndex].name &
+                "' in a position the boundary cannot validate; dependent " &
+                "record fields need a codec-checked index dependency or " &
+                "an explicit trust opt-in"
+        return "record '" & $head & "' has a dependent field the " &
+          "boundary cannot validate"
+      let recordAllowsDependentFields = allowDependentSigma or
+        record.trustDependentFields
+      for field in record.fields:
+        if runtimeNimType(field.eponymType, mappings, records,
+            recordAllowsDependentFields).isNil:
+          return "record '" & $head & "' field '" & field.name &
+            "' of type '" & repr(field.eponymType) & "': " &
+            runtimeTypeFailureReason(field.eponymType, mappings, records,
+              recordAllowsDependentFields)
+      return "record '" & $head & "' has no runtimeType mapping"
+    return "type '" & repr(n) & "' has no runtime representation and no " &
+      "runtimeType mapping"
+  "type '" & repr(n) & "' has no runtime representation"
+
 proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          bindings: seq[HostPostulateBinding],
                          mappings: seq[HostRuntimeType],
@@ -6103,19 +6233,23 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          requireCompiled = false,
                          forceValueBackend = false,
                          analyzedReprTypes: seq[ReprType] = @[],
-                         analyzedArgPaths: seq[string] = @[]): NimNode =
+                         analyzedArgPaths: seq[string] = @[]):
+    tuple[node: NimNode, reason: string] =
   ## Emit concrete Nim wrappers for first-order types, including generic type
-  ## variables represented as opaque host boxes.
+  ## variables represented as opaque host boxes. On failure `node` is nil
+  ## and `reason` names the rejected type/position/shape, so callers never
+  ## report a reasonless "no typed runtime wrapper" (issue #805).
   if decl.kind != nnkProcDef:
-    return nil
+    return (nil, "declaration of '" & defName & "' is not a proc definition")
   let generic = genericRuntimeInfo(decl, mappings, records,
     allowDependentSigma = allowDependentSigma,
     allowGenericTypeBodyUse = defName in compiledRepr)
-  if generic.error.len > 0: return nil
+  if generic.error.len > 0: return (nil, generic.error)
   let codecMappings = generic.codecMappings
   let params = decl[3]
   if params.len == 0 or params[0].kind == nnkEmpty:
-    return nil
+    return (nil, "procedure '" & defName &
+      "' has no explicit runtime result type")
   var pureLengthNames: seq[string] = @[]
   for i, gname in generic.genericNames:
     let name = $gname
@@ -6128,7 +6262,10 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                                       records, pureLengthNames)
   let valueResultType = runtimeNimType(params[0], codecMappings, records,
                                        allowDependentSigma, allowArray = false)
-  if reprResultType.isNil or valueResultType.isNil: return nil
+  if reprResultType.isNil or valueResultType.isNil:
+    return (nil, "result type '" & repr(params[0]) & "': " &
+      runtimeTypeFailureReason(params[0], codecMappings, records,
+        allowDependentSigma))
 
   var valueFormal = newNimNode(nnkFormalParams)
   valueFormal.add(copyNimTree(valueResultType))
@@ -6151,7 +6288,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   var sourceArgIndex = 0
   for i in 1 ..< params.len:
     let p = params[i]
-    if p.kind != nnkIdentDefs: return nil
+    if p.kind != nnkIdentDefs:
+      return (nil, "unsupported Nim parameter declaration in '" & defName &
+        "'")
     for j in 0 ..< p.len - 2:
       let argName = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
       let slot = generic.genericNames.len + sourceArgIndex
@@ -6172,7 +6311,11 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         argNimTypes.add(nil)
         reprArgNimTypes.add(nil)
         continue
-      if reprArgType.isNil or valueArgType.isNil: return nil
+      if reprArgType.isNil or valueArgType.isNil:
+        return (nil, "parameter '" & $argName & "' of type '" &
+          repr(p[^2]) & "': " &
+          runtimeTypeFailureReason(p[^2], codecMappings, records,
+            allowDependentSigma))
       let argSym = genSym(nskParam, $argName)
       let valueFormalType = if callbackCanDeferGenericInference(params, i,
           generic.typeNames): ident"auto"
@@ -6220,7 +6363,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       values.add(runtimeValueConversionExpr(argEponymTypes[i], argNimTypes[i],
         argSym, true, codecMappings, records, globalsSym,
         allowDependentSigma, wrapperIndexOverrides))
-      if values[^1].isNil: return nil
+      if values[^1].isNil:
+        return (nil, "no runtime value conversion for parameter '" &
+          argNames[i] & "' of type '" & repr(argEponymTypes[i]) & "'")
       wrapperIndexOverrides.add((argNames[i], argSym))
   let valuesSeq = newTree(nnkPrefix, ident("@"), values)
   var wrapperValueNames = generic.genericNames.mapIt($it)
@@ -6489,15 +6634,15 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         pragmas = newTree(nnkPragma, ident"closure"),
         body = newStmtList(newTree(nnkReturnStmt,
           if adaptedResult.isNil: partialCall else: adaptedResult)))
-      result = newNimNode(nnkProcDef)
-      result.add(newTree(nnkPostfix, ident("*"), ident(defName)))
-      result.add(newEmptyNode())
-      result.add(generic.genericParams)
-      result.add(reprFormal)
-      result.add(newEmptyNode())
-      result.add(newEmptyNode())
-      result.add(newStmtList(closure))
-      return
+      result.node = newNimNode(nnkProcDef)
+      result.node.add(newTree(nnkPostfix, ident("*"), ident(defName)))
+      result.node.add(newEmptyNode())
+      result.node.add(generic.genericParams)
+      result.node.add(reprFormal)
+      result.node.add(newEmptyNode())
+      result.node.add(newEmptyNode())
+      result.node.add(newStmtList(closure))
+      return result
     var reprCall = newCall(ident(compiledReprName))
     var reprArgIndex = 0
     for i, argSym in argSyms:
@@ -6565,14 +6710,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       reprStatements.add(if adaptedResult.isNil: reprResult else: adaptedResult)
       var guardedReprBody = newTree(nnkBlockExpr, newEmptyNode(),
         reprStatements)
-      result = newNimNode(nnkProcDef)
-      result.add(newTree(nnkPostfix, ident("*"), ident(defName)))
-      result.add(newEmptyNode())
-      result.add(generic.genericParams)
-      result.add(reprFormal)
-      result.add(newEmptyNode())
-      result.add(newEmptyNode())
-      result.add(guardedReprBody)
+      result.node = newNimNode(nnkProcDef)
+      result.node.add(newTree(nnkPostfix, ident("*"), ident(defName)))
+      result.node.add(newEmptyNode())
+      result.node.add(generic.genericParams)
+      result.node.add(reprFormal)
+      result.node.add(newEmptyNode())
+      result.node.add(newEmptyNode())
+      result.node.add(guardedReprBody)
       return result
   # The Value-backed wrapper accepts Nim values directly, so enforce the
   # built-in scalar domains before encoding arguments. Representation-backed
@@ -6599,7 +6744,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   let resultExpr = runtimeValueConversionExpr(params[0], valueResultType,
     runtimeValue, false, codecMappings, records, globalsSym,
     allowDependentSigma, wrapperIndexOverrides)
-  if resultExpr.isNil: return nil
+  if resultExpr.isNil:
+    return (nil, "no runtime value conversion for result type '" &
+      repr(params[0]) & "'")
   let checkedResult = genSym(nskLet, "checkedDirectScalarResult")
   let scalarGuard = runtimeDirectScalarDomainValidationExpr(
     params[0], checkedResult, valueResultType, codecMappings, records)
@@ -6610,14 +6757,15 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     wrapperBody.add(scalarGuard)
     wrapperBody.add(checkedResult)
 
-  result = newNimNode(nnkProcDef)
-  result.add(newTree(nnkPostfix, ident("*"), ident(defName)))
-  result.add(newEmptyNode())
-  result.add(generic.genericParams)
-  result.add(valueFormal)
-  result.add(newEmptyNode())
-  result.add(newEmptyNode())
-  result.add(wrapperBody)
+  result.node = newNimNode(nnkProcDef)
+  result.node.add(newTree(nnkPostfix, ident("*"), ident(defName)))
+  result.node.add(newEmptyNode())
+  result.node.add(generic.genericParams)
+  result.node.add(valueFormal)
+  result.node.add(newEmptyNode())
+  result.node.add(newEmptyNode())
+  result.node.add(wrapperBody)
+  return result
 
 proc runtimeTypeValueExpr(n: NimNode, globals: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]]): NimNode =
@@ -8953,8 +9101,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           d.name in runtimeValueNames,
           analyzedDirectReprTypes(d.loc.source, d.name),
           analyzedDirectArgPaths(d.loc.source, d.name))
-        if not tw.isNil:
-          result.add(gateWrapperProc(tw, reason))
+        if not tw.node.isNil:
+          result.add(gateWrapperProc(tw.node, reason))
         else:
           result.add(unsupportedRuntimeWrapper(procDecl, d.name, runtimeTypes,
             records, d.name in trustedRuntimePairs, reason))
@@ -9110,14 +9258,15 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         requireCompiled, d.name in runtimeValueNames,
         analyzedDirectReprTypes(d.loc.source, d.name),
         analyzedDirectArgPaths(d.loc.source, d.name))
-      if not typedWrapper.isNil:
-        result.add(typedWrapper)
+      if not typedWrapper.node.isNil:
+        result.add(typedWrapper.node)
       else:
         if requireCompiled:
           error("eponymBlock requireCompiled: no typed runtime wrapper for '" &
-            d.name & "'", procDecl)
+            d.name & "': " & typedWrapper.reason, procDecl)
         result.add(unsupportedRuntimeWrapper(procDecl, d.name, runtimeTypes,
-          records, allowDependentSigma))
+          records, allowDependentSigma,
+          failureReason = typedWrapper.reason))
       let dynamicWrapper = dynamicGenericRuntimeWrapper(procDecl, baseDir,
         src, d.name, bindings, runtimeTypes, checkedGlobals, records,
         allowDependentSigma)
@@ -9182,8 +9331,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
               requested),
             analyzedArgPaths = analyzedDirectArgPaths(importedDef.loc.source,
               requested))
-          if not typedImportedWrapper.isNil:
-            result.add(typedImportedWrapper)
+          if not typedImportedWrapper.node.isNil:
+            result.add(typedImportedWrapper.node)
           let typedImportedValueWrapper = typedRuntimeValueWrapper(
             importedDecl, baseDir, wrapperSrc, requested, bindings, runtimeTypes,
             checkedGlobals, records, false, initTable[string, string]())

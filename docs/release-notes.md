@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Typed-wrapper failures now carry their reason. When strict compilation
+  cannot emit a typed runtime wrapper, the diagnostic names the rejected
+  position and shape — for example a dependent record field whose type
+  depends on an earlier field in a position the boundary cannot
+  validate — instead of a reasonless "no typed runtime wrapper". The
+  same reason feeds the unsupported-wrapper template in non-strict
+  paths. Admission is unchanged; only the explanation improved.
+
 - Computed Vec length indices in callback signatures now validate at
   both boundaries: `mul(n, m)`/`add(n, m)` arithmetic and `fst`/`snd`
   projections over denoted binders, and a `boolElim` conditional over a
