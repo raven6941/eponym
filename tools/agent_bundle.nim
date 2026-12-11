@@ -262,21 +262,26 @@ proc skipBlockComment(source: string, start: int): int =
   ## compile anyway, and failing closed only rejects it earlier. The
   ## `##[` form matters because treating it as a line comment blanks
   ## only its first line, leaving the remaining comment text to be
-  ## scanned as code.
-  var depth = 1
-  result = start + (if source.continuesWith("##[", start): 3 else: 2)
-  while result < source.len and depth > 0:
+  ## scanned as code. The closers are not interchangeable: Nim closes a
+  ## documentation block comment only at `]##`, so a `]#` inside `##[`
+  ## leaves the comment open (verified against the compiler) and the
+  ## text after it must not be scanned as code. `]##` also closes a
+  ## plain `#[`; popping one level for it can over-blank mixed nesting
+  ## Nim would have closed sooner, which only fails closed.
+  var stack = @[source.continuesWith("##[", start)]
+  result = start + (if stack[0]: 3 else: 2)
+  while result < source.len and stack.len > 0:
     if source.continuesWith("##[", result):
-      inc depth
+      stack.add(true)
       result += 3
     elif source.continuesWith("#[", result):
-      inc depth
+      stack.add(false)
       result += 2
     elif source.continuesWith("]##", result):
-      dec depth
+      discard stack.pop()
       result += 3
-    elif source.continuesWith("]#", result):
-      dec depth
+    elif source.continuesWith("]#", result) and not stack[^1]:
+      discard stack.pop()
       result += 2
     else:
       inc result
