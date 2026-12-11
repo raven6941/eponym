@@ -547,7 +547,12 @@ argument position is a multi-argument call: `f(a, b)` means `f a b`, exactly
 as in Nim. A pair value is `(a, b)` on its own; passing a pair as one
 argument needs double parens, `f((a, b))` — again exactly as in Nim, so an
 `.ep` example reads the same in embedded code. `fst`/`snd` take a single
-atom, so `fst (a, b)` still projects from the pair.
+atom, so `fst (a, b)` still projects from the pair. A pair checked against
+a dependent `Sig` type is bidirectional: the first component checks against
+the Sigma domain and the second against the codomain instantiated with the
+first, so `proc makePack (n : Nat) (xs : Vec[Nat, n]) : Sig(k: Nat, Vec[Nat, k]) = (n, xs)`
+elaborates in result, argument, and annotated-let positions
+(`examples/ep/30-dependent-pair.ep`).
 
 ### Dependent functions: `Pi`
 
