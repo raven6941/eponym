@@ -371,6 +371,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_beta_red.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_list.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_option.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_unit_runtime_carrier.nim"
 # Paxos under requireCompiled: opaque/index-erased families + dependent Sigma (issue #401)
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled_paxos.nim"
 # q1-gated in-place reuse: seq chains + scalar chains (issue #413)

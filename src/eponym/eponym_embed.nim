@@ -1238,6 +1238,19 @@ proc valueToInt*(v: Value): int =
   # Force evaluation if it's not yet a wInt
   raise newException(ValueError, "value is not an Int")
 
+proc unitToValue*(value: tuple[]): Value =
+  ## Encode the Nim unit carrier (`tuple[]`, issue #864) as `unitv`.
+  ## The carrier has exactly one value, so encoding cannot fail.
+  discard value
+  unitValue()
+
+proc valueToUnit*(value: Value): tuple[] =
+  ## Decode only the canonical `unitv`; any other value is rejected
+  ## rather than silently discarded.
+  if value.whnf.kind == wConst and value.whnf.c == cVoid:
+    return ()
+  raise newException(ValueError, "runtime value is not unitv")
+
 proc boolToValue*(value: bool, globals: Globals): Value =
   ## Encode a Nim bool using the checked Bool constructors from this module.
   let constructorName = if value: "true" else: "false"

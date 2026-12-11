@@ -293,9 +293,11 @@ generic, or dependent-index obligations below.
   constructor, index, and eliminator fragment. Unrecognized dependent motives
   and representation-changing indices remain rejected.
 - `unitTy`/`unitv` is a runtime value capability distinct from q0 erasure and
-  compile-time-only proofs. A unit value is currently rejected by strict
-  runtime codegen; this is an explicit gap to scope, not an implicit proof-only
-  classification.
+  compile-time-only proofs. Its carrier is Nim `tuple[]` (issue #864): a
+  storable zero-information type that composes in containers, Sigma
+  components, and callback signatures. Exactly one host value exists, so
+  neither boundary validates it; the Value-level decoder rejects
+  non-`unitv` values rather than discarding them.
 - Arbitrary Nim statements are not checked as Eponym terms. Host behavior
   enters through explicit mappings, codecs, or postulates and remains trusted
   unless separately specified and verified.

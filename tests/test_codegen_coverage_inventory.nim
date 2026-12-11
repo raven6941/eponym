@@ -50,7 +50,7 @@ const focusedFixtures = [
   "tests/test_embedded_macro_forms.nim",
   "tests/test_embedded_error_path.nim",
   "tests/test_sheds.nim",
-  "tests/fixtures/embedded_err_require_compiled_unit.nim",
+  "tests/test_unit_runtime_carrier.nim",
   "tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim",
   "tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
 ]

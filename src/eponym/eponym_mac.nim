@@ -2811,6 +2811,7 @@ proc simpleRuntimeCodec(n: NimNode): string =
     of "Int": result = "int"
     of "Nat": result = "nat"
     of "Bool": result = "bool"
+    of "unitTy": result = "unit"
     else: result = ""
 
 proc trustedRuntimePairNames(body: NimNode): HashSet[string] =
@@ -3903,6 +3904,7 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
     case $head
     of "Int", "Nat": return ident("int")
     of "Bool": return ident("bool")
+    of "unitTy": return newNimNode(nnkTupleTy)  # `tuple[]` carrier (#864)
     else:
       for mapping in mappings:
         if mapping.eponymName == $head:
@@ -3970,6 +3972,9 @@ proc runtimeValueConverter(eponymType, nimType: NimNode,
   if simpleRuntimeCodec(eponymType) == "bool":
     if toValue: return bindSym"boolToValue"
     return bindSym"valueToBool"
+  if simpleRuntimeCodec(eponymType) == "unit":
+    if toValue: return bindSym"unitToValue"
+    return bindSym"valueToUnit"
   if eponymType.kind == nnkCall and eponymType.len == 3 and
       eponymType[0].kind == nnkIdent and $eponymType[0] == "Sig":
     return nil # handled structurally by runtimeValueConversionExpr
@@ -4916,6 +4921,9 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
   elif scalarCodec == "bool":
     if toValue: return newCall(bindSym"boolToValue", value, globals)
     return newCall(bindSym"valueToBool", value, globals)
+  elif scalarCodec == "unit":
+    if toValue: return newCall(bindSym"unitToValue", value)
+    return newCall(bindSym"valueToUnit", value)
   if not typeHead.isNil and typeHead.kind in {nnkIdent, nnkSym}:
     for mapping in mappings:
       if mapping.isRuntimeCExpr and mapping.eponymName == $typeHead:
