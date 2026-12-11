@@ -531,6 +531,32 @@ for directive in ["elim(smuggled, Pi(u: Nat, Eq Nat zero (suc zero)))",
     "consumer rejects a document " & name &
       " directive with a refreshed receipt: " & docElimReport)
 
+# A document runtimeCodec trusts its custom encoder/decoder behavior and
+# a runtimeTypeWitness trusts the Eponym-type/host-carrier correspondence
+# it selects, so either one declared in the document is an unauthorized
+# adapter the policy never covered, even with a refreshed receipt digest.
+for directive in ["runtimeCodec(Nat, int, encNat, decNat)",
+    "runtimeTypeWitness(Nat, int)"]:
+  let name = directive.split('(')[0]
+  var docAdapter = parseJson($bundle)
+  let docAdapterDoc = proposedSource.replace(
+    "  runtimeValue(mapThenLength)",
+    "  " & directive & "\n" &
+    "  runtimeValue(mapThenLength)")
+  docAdapter["document"]["source"] = %docAdapterDoc
+  docAdapter["producerReceipt"]["sourceDigests"][0]["sha256"] =
+    %sha256Hex(docAdapterDoc)
+  let docAdapterPath = producerDir / ("bundle-document-" & name & ".json")
+  writeFile(docAdapterPath, $docAdapter)
+  let (docAdapterOk, docAdapterReport) = acceptBundle(docAdapterPath,
+    scratch / ("consumer-document-" & name), FoldPolicyDigest)
+  check(not docAdapterOk and
+      docAdapterReport.contains("unchecked assumption") and
+      docAdapterReport.contains(name) and
+      not dirExists(scratch / ("consumer-document-" & name)),
+    "consumer rejects a document " & name &
+      " adapter with a refreshed receipt: " & docAdapterReport)
+
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
 # materialized document through ordinary Nim now fails, because the proof
