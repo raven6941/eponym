@@ -12,6 +12,8 @@ import sha256
 const RepoRoot = parentDir(parentDir(currentSourcePath()))
 const FoldPolicyDigest =
   "5cb614fe9ccad7564acb7b5db0de6094d6c2dc902c0752f96bb2e0f1fc2ed5e1"
+const ReversalPolicyDigest =
+  "79b3d33f29cdc73232869f050c9e3afe0ee6516c461973137338b278ce1652a4"
 
 var scratch = ""
 
@@ -22,7 +24,7 @@ proc check(cond: bool, label: string) =
     quit(1)
 
 proc compileFixture(path, scratch: string; run = false;
-    sourceRoot = RepoRoot): tuple[ok: bool, output: string] =
+    sourceRoot = RepoRoot; workingDir = ""): tuple[ok: bool, output: string] =
   let nim = findExe("nim")
   if nim.len == 0: return (false, "nim not on PATH")
   let action = if run: " c -r" else: " c"
@@ -31,7 +33,8 @@ proc compileFixture(path, scratch: string; run = false;
     " --path:" & quoteShell(sourceRoot / "src") &
     " --path:" & quoteShell(sourceRoot / "src" / "eponym") &
     " -o:" & quoteShell(scratch / "producer") & " " & quoteShell(path)
-  let (output, code) = execCmdEx(cmd, workingDir = sourceRoot)
+  let (output, code) = execCmdEx(cmd,
+    workingDir = if workingDir.len > 0: workingDir else: sourceRoot)
   (code == 0, output & "\n[nim exit code: " & $code & "]")
 
 proc acceptBundle(bundlePath, consumerRoot, policyDigest: string):
@@ -58,7 +61,13 @@ proc acceptBundle(bundlePath, consumerRoot, policyDigest: string):
   (code == 0, output)
 
 proc exportBundle(producerRoot, bundleOut: string,
-    extraSources: seq[string] = @[]): tuple[ok: bool, output: string] =
+    extraSources: seq[string] = @[];
+    document = "agent_fold_fusion.nim";
+    proofSource = "examples/refinement-fold-fusion.ep";
+    artifact = "examples/refinement-fold-fusion.json";
+    policy = "examples/trust-policies/fold-fusion-v1.json";
+    sources: seq[string] = @["lib/bool.ep", "lib/eq.ep", "lib/list.ep",
+      "lib/nat.ep", "lib/schemes.ep"]): tuple[ok: bool, output: string] =
   ## Run the public producer exporter in a separate process against the
   ## producer root layout the artifact and policy pins already name.
   let nim = findExe("nim")
@@ -76,13 +85,13 @@ proc exportBundle(producerRoot, bundleOut: string,
     if buildCode != 0: return (false, buildOutput)
   var cmd = quoteShell(binary) & " " & quoteShell(producerRoot) & " " &
     quoteShell(bundleOut) &
-    " --document=agent_fold_fusion.nim" &
-    " --proof-source=examples/refinement-fold-fusion.ep" &
-    " --artifact=examples/refinement-fold-fusion.json" &
-    " --policy=examples/trust-policies/fold-fusion-v1.json" &
+    " --document=" & document &
+    " --proof-source=" & proofSource &
+    " --artifact=" & artifact &
+    " --policy=" & policy &
     " --receipt=producer-receipt.json"
-  for lib in ["bool", "eq", "list", "nat", "schemes"]:
-    cmd.add(" --source=lib/" & lib & ".ep")
+  for source in sources:
+    cmd.add(" --source=" & source)
   for extra in extraSources:
     cmd.add(" --source=" & extra)
   let (output, code) = execCmdEx(cmd, workingDir = RepoRoot)
@@ -601,5 +610,112 @@ check(not directMutant.ok and
     directMutant.output.contains("eponymBlock elaboration error"),
   "strict direct codegen rejects the behavior mutant that no longer proves the checked claim: " &
     directMutant.output)
+
+# Second profile: the same exporter/consumer pair accepts a reversal-v1
+# bundle, so acceptance is not fold-fusion-shaped. The document is a
+# strict direct-codegen consumer of the pinned proof source
+# (`lib/reverse.ep`): `revNat` is the accepted implementation, checked
+# against the `reverse` specification by `revAccNil` in the document
+# itself. The producer receipt comes from the same LSP commit path as
+# above (no open goals); it stays producer evidence only.
+let revProducerDir = scratch / "producer-reversal"
+let revConsumerDir = scratch / "consumer-reversal"
+createDir(revProducerDir / "lib")
+createDir(revProducerDir / "examples" / "trust-policies")
+for lib in ["calc", "eq", "list", "nat", "reverse"]:
+  copyFile(RepoRoot / "lib" / (lib & ".ep"),
+    revProducerDir / "lib" / (lib & ".ep"))
+copyFile(RepoRoot / "examples" / "refinement-reversal.json",
+  revProducerDir / "examples" / "refinement-reversal.json")
+copyFile(RepoRoot / "examples" / "trust-policies" / "reversal-v1.json",
+  revProducerDir / "examples" / "trust-policies" / "reversal-v1.json")
+let revDocPath = revProducerDir / "agent_reversal.nim"
+let revDocSource = "import eponym_mac\n\n" &
+  "eponymBlock:\n" &
+  "  import \"lib/reverse.ep\"\n" &
+  "  runtimeType(Nat, int)\n" &
+  "  runtimeList(List)\n" &
+  "  requireCompiled()\n" &
+  "  proc revNat (xs: List Nat) : List Nat = " &
+    "revAcc Nat xs (vecnil[Nat]())\n" &
+  "  proc revSpecNat (xs: List Nat) : List Nat = reverse Nat xs\n" &
+  "  compileTimeOnly(revNatCorrect)\n" &
+  "  proc revNatCorrect (xs: List Nat) : " &
+    "Eq (List Nat) (revNat xs) (revSpecNat xs) = revAccNil Nat xs\n\n" &
+  "when isMainModule:\n" &
+  "  doAssert revNat(@[1, 2, 3]) == @[3, 2, 1]\n" &
+  "  doAssert revSpecNat(@[1, 2, 3]) == @[3, 2, 1]\n" &
+  "  doAssert revNat(@[]) == @[]\n" &
+  "  echo \"ok: accepted reversal implementation runs through " &
+    "strict direct codegen\"\n"
+writeFile(revDocPath, revDocSource)
+let revCompiled = compileFixture(revDocPath, revProducerDir, run = true,
+  workingDir = revProducerDir)
+check(revCompiled.ok and revCompiled.output.contains(
+    "ok: accepted reversal implementation runs through strict direct codegen"),
+  "producer reversal document compiles and runs through strict direct codegen: " &
+    revCompiled.output)
+let revUri = "file://" & revDocPath
+var revProducer = LspServer(documents: initTable[string, string](),
+  stateNodeCache: initNodeCache(4096))
+revProducer.documents[revUri] = revDocSource
+let revBootResponse = handleMessage(revProducer, %*{"jsonrpc": "2.0",
+  "id": 10, "method": "eponym/createShedState",
+  "params": {"textDocument": {"uri": revUri}}})
+check("result" in revBootResponse and
+    revBootResponse["result"]["goals"].len == 0,
+  "reversal document has no remaining goals")
+let revCommitted = handleMessage(revProducer, %*{"jsonrpc": "2.0",
+  "id": 11, "method": "eponym/commit", "params": {
+    "textDocument": {"uri": revUri},
+    "stateId": revBootResponse["result"]["stateId"].getStr(),
+    "nodes": revBootResponse["result"]["nodes"]}})
+check("result" in revCommitted, "producer commits the checked reversal state")
+writeFile(revProducerDir / "producer-receipt.json",
+  $revCommitted["result"]["receipt"])
+let revBundlePath = revProducerDir / "agent-reversal-bundle.json"
+let (revExported, revExportReport) = exportBundle(revProducerDir,
+  revBundlePath, document = "agent_reversal.nim",
+  proofSource = "lib/reverse.ep",
+  artifact = "examples/refinement-reversal.json",
+  policy = "examples/trust-policies/reversal-v1.json",
+  sources = @["lib/calc.ep", "lib/eq.ep", "lib/list.ep", "lib/nat.ep"])
+check(revExported and revExportReport.contains("\"status\":\"exported\"") and
+    revExportReport.contains(
+      "\"policySha256\":\"" & ReversalPolicyDigest & "\""),
+  "producer exporter writes the reversal bundle: " & revExportReport)
+# The fold-fusion policy pin does not authorize the reversal bundle:
+# caller authorization is per-policy, from outside the bundle.
+let (revWrongPinOk, revWrongPinReport) = acceptBundle(revBundlePath,
+  scratch / "consumer-reversal-wrong-pin", FoldPolicyDigest)
+check(not revWrongPinOk and revWrongPinReport.contains(
+    "does not match caller-pinned digest") and
+    not dirExists(scratch / "consumer-reversal-wrong-pin"),
+  "consumer rejects the reversal bundle under the fold-fusion policy pin: " &
+    revWrongPinReport)
+let (revAccepted, revReport) = acceptBundle(revBundlePath, revConsumerDir,
+  ReversalPolicyDigest)
+check(revAccepted and revReport.contains("\"status\":\"accepted\"") and
+    revReport.contains("\"profile\":\"reversal-v1\"") and
+    revReport.contains("\"trustedForAcceptance\":false"),
+  "fresh consumer independently accepts the reversal bundle: " & revReport)
+let revRuntime = compileFixture(revConsumerDir / "agent_reversal.nim",
+  revConsumerDir, run = true, workingDir = revConsumerDir)
+check(revRuntime.ok and revRuntime.output.contains(
+    "ok: accepted reversal implementation runs through strict direct codegen"),
+  "fresh consumer compiles and runs the accepted reversal implementation " &
+    "through strict direct Nim codegen: " & revRuntime.output)
+# Behavior mutant on the materialized proof source: `revAcc` drops the
+# head instead of accumulating it, so the pinned proof no longer checks
+# and recompiling the materialized document fails.
+let revMutantEp = revConsumerDir / "lib" / "reverse.ep"
+writeFile(revMutantEp, readFile(revMutantEp).replace(
+  "ih (cons A x a)", "ih a"))
+let revMutant = compileFixture(revConsumerDir / "agent_reversal.nim",
+  revConsumerDir, workingDir = revConsumerDir)
+check(not revMutant.ok and
+    revMutant.output.contains("eponymBlock elaboration error"),
+  "strict direct codegen rejects the reversal behavior mutant: " &
+    revMutant.output)
 
 echo "ok: agent-produced fold-fusion result reached a fresh strict consumer and ran in Nim"

@@ -313,8 +313,14 @@ position). It then changes `mapThenLength` to return one more than the
 checked result; recompiling either the materialized document or the strict
 direct fixture rejects the mutant because the pinned proof no longer
 checks. This exercises one narrow runtime result and mutant; the
-`runtimeValue` bridge remains test-only, and broader runtime coverage and
-profiles beyond the strict verifier's remain in #811's scope.
+`runtimeValue` bridge remains test-only. The same test then repeats the
+export/accept/run cycle for a second pinned profile, reversal-v1: the
+document is a strict direct-codegen consumer of `lib/reverse.ep`
+(`revNat` checked against the `reverse` specification by `revAccNil`),
+the fold-fusion policy pin does not authorize the reversal bundle, and a
+materialized `revAcc` mutant that drops the head fails to recompile.
+Broader runtime coverage and profiles beyond the strict verifier's
+remain in #811's scope.
 
 ## Decisions
 
