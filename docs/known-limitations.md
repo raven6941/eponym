@@ -597,6 +597,14 @@ value, and `(Nat -> Nat) -> Nat` stays higher-order) and curried
 `bindPostulatePair` postulates. See
 [`test_curried_callback_adaptation.nim`](../tests/test_curried_callback_adaptation.nim)
 and `test_runtime_value_bridge.nim`.
+A checked lambda passed to a higher-order callback binder compiles at the
+binder domain's closure representation: `g(lam(x: Nat) => suc(x))` where
+`g: (Nat -> Nat) -> Nat` is a definition parameter, and likewise for
+closure/beta/let binders, eliminator case elements, and callbacks projected
+from a pair. Curried callback binders take the lambda at the matching
+domain, and a partially-applied callback binder eta-expands over the
+remaining domains. See
+[`test_lambda_callback_arg.nim`](../tests/test_lambda_callback_arg.nim).
 The same Option representation can be used as a Vec element, including
 `Vec[Option[Sig(Nat, Bool)], n]`; generated boundaries validate nested scalar
 payloads. See

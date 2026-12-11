@@ -82,7 +82,7 @@ table and add a strict-codegen fixture (issue #699).
 | `tPair`, `tFst`, `tSnd` | Supported as Nim tuples/projections for representable Sigma components; live dependent vector indices inside an unchecked tuple are rejected. |
 | `tLet` | Supported when the bound value and body are representable. Linear straight-line `int`/non-Vec sequence chains may use the destination-passing optimization; other lets keep ordinary bindings. |
 | `tApp` | Supported for representable direct calls, primitive applications, beta-reduced lambdas, and eliminators whose exact representation/motive/method shape has a lowering. Other applications fail closed. |
-| `tLam` | Supported only when a closure representation is known or the lambda is immediately applied. An untyped lambda argument without an expected closure type is rejected. |
+| `tLam` | Supported only when a closure representation is known or the lambda is immediately applied. That includes a lambda argument to a higher-order callback binder, whose domain representation supplies the expected closure type. An untyped lambda argument without an expected closure type is rejected. |
 | `tC`, `tAbsurd` | Not general runtime values in this tier; no direct lowering is currently defined. |
 | `tPi`, `tSi`, `tNatSing`, `tType` | Used in checked types and indices, not emitted as ordinary runtime values. A restricted `Pi`-valued closure is a value only when its flattened signature is representable. |
 | `tMeta` | Never a valid post-elaboration runtime term; unresolved metavariables fail closed. |

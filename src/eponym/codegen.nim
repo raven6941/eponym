@@ -290,6 +290,26 @@ type
       ## `cgReprApp` reroutes fully-applied call sites whose type
       ## arguments match an adapter's key to a direct call of the repr
       ## forwarder (codecs only on the value boundary).
+    binderReprTypes: seq[tuple[node: NimNode, rt: ReprType]]
+      ## Issue #805: representation type of each runtime binder symbol
+      ## placed in a codegen environment, keyed by the symbol node itself
+      ## (gensyms are unique, so entries never collide across definitions;
+      ## a binder whose type was never registered simply has no entry).
+      ## `cgReprApp` consults this for a variable-headed application: the
+      ## callback binder's domain representation is the expected closure
+      ## type for a lambda argument, exactly as a compiled definition's
+      ## formal or a beta-reduced binder's domain already supplies it.
+
+proc registerBinderReprType(ctx: var CodegenCtx, node: NimNode,
+                            rt: ReprType) =
+  ctx.binderReprTypes.add((node: node, rt: rt))
+
+proc binderReprType(ctx: CodegenCtx,
+                    node: NimNode): tuple[found: bool, rt: ReprType] =
+  for i in countdown(ctx.binderReprTypes.high, 0):
+    if ctx.binderReprTypes[i].node == node:
+      return (found: true, rt: ctx.binderReprTypes[i].rt)
+  (found: false, rt: ReprType(kind: repInt))
 
 proc cgName*(defName: string): string =
   ## The emitted proc name for a compiled definition.
@@ -3345,6 +3365,7 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
         raise newException(CgUnsupported, "nil closure lambda domain")
       let rt = ctx.reprTypeOf(cur.dom, typeVars = ctx.reprTypeVars)
       let psym = nextCodegenSym(ctx, nskParam, "cgClosureArg")
+      ctx.registerBinderReprType(psym, rt)
       formal.add(newIdentDefs(psym, nimReprType(rt), newEmptyNode()))
       innerEnv = @[psym] & innerEnv
     if remaining.kind == repFunc:
@@ -3364,6 +3385,7 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
     var call = newCall(cgReprFuncValue(ctx, cur, innerEnv, remaining))
     for dom in doms:
       let psym = nextCodegenSym(ctx, nskParam, "cgClosureEtaArg")
+      ctx.registerBinderReprType(psym, dom)
       formal.add(newIdentDefs(psym, nimReprType(dom), newEmptyNode()))
       call.add(psym)
     bodyCode = call
@@ -3663,6 +3685,62 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
         genericTy = genericTy.scope.bdy
       head = genericBody
       appArgs = specializedArgs
+  block variableHead:
+    # Issue #805: a variable-headed application whose binder carries a
+    # registered function representation (a callback parameter, a closure
+    # or beta binder, a let, an eliminator case element), possibly
+    # projected out of a Sigma binder with `fst`/`snd`. Arguments at
+    # function-typed domains compile through `cgReprFuncValue` with the
+    # domain representation as the expected closure type, so
+    # `g(lam(x: Nat) => suc(x))` works like the compiled-definition and
+    # beta-reduction paths. A partially-applied callback eta-expands over
+    # the remaining flattened domains, matching the closure ABI.
+    var headCode: NimNode
+    var binderRt: ReprType
+    var found = false
+    var proj: seq[int] = @[]
+    var base = head
+    while not base.isNil and base.kind in {tFst, tSnd}:
+      proj.add(if base.kind == tFst: 0 else: 1)
+      base = base.sub
+    if not base.isNil and base.kind == tV and base.idx >= 0 and
+        base.idx < env.len:
+      let (binderFound, rt0) = ctx.binderReprType(env[base.idx])
+      if binderFound:
+        binderRt = rt0
+        headCode = env[base.idx]
+        found = true
+        for i in countdown(proj.high, 0):
+          if binderRt.kind != repSigma or
+              proj[i] >= binderRt.sigmaFields.len:
+            found = false
+            break
+          binderRt = binderRt.sigmaFields[proj[i]]
+          headCode = newTree(nnkBracketExpr, headCode, newLit(proj[i]))
+    if found and binderRt.kind == repFunc:
+      let (doms, cod) = flattenFuncType(binderRt)
+      if appArgs.len > doms.len:
+        raise newException(CgUnsupported,
+          "callback binder applied to " & $appArgs.len &
+          " arguments, its representation takes " & $doms.len)
+      var call = newCall(headCode)
+      for i in 0 ..< appArgs.len:
+        if doms[i].kind == repFunc:
+          call.add(cgReprFuncValue(ctx, appArgs[i], env, doms[i]))
+        else:
+          call.add(cgReprArg(ctx, appArgs[i], env))
+      if appArgs.len == doms.len:
+        return call
+      var formal: seq[NimNode] = @[nimReprType(cod)]
+      for i in appArgs.len ..< doms.len:
+        let psym = nextCodegenSym(ctx, nskParam, "cgCallbackEtaArg")
+        ctx.registerBinderReprType(psym, doms[i])
+        formal.add(newIdentDefs(psym, nimReprType(doms[i]),
+          newEmptyNode()))
+        call.add(psym)
+      return newProc(params = formal,
+        pragmas = newTree(nnkPragma, ident"closure"),
+        body = newStmtList(newTree(nnkReturnStmt, call)))
   # Beta-reduce immediately-applied lambdas. For ordinary binders, arguments
   # compile under the original environment; function-valued lambda arguments
   # use the binder's expected representation so they can be passed as Nim
@@ -3695,6 +3773,7 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       except CgUnsupported:
         raise newException(CgUnsupported, "non-atomic binder domain")
       let psym = genSym(nskLet, "cgReprBeta")
+      ctx.registerBinderReprType(psym, binderRt)
       let argCode =
         if binderRt.kind == repFunc:
           cgReprFuncValue(ctx, appArgs[argIdx], env, binderRt)
@@ -4203,8 +4282,10 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let xsCode = cgRepr(ctx, appArgs[4], env)
   let xsSym = genSym(nskLet, "cgListXs")
   let accSym = genSym(nskVar, "cgListAcc")
+  ctx.registerBinderReprType(accSym, resultRt)
   let kSym = genSym(nskForVar, "cgListK")
   let xSym = genSym(nskLet, "cgListX")
+  ctx.registerBinderReprType(xSym, elemRt)
   let tlSym = genSym(nskLet, "cgListTl")
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
   if not dpsHead.isNil and resultRt.kind == repSeq:
@@ -4259,7 +4340,9 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         # terminates with the right result.
         let stepSym = genSym(nskProc, "cgListStep")
         let stepPrevSym = genSym(nskParam, "cgListStepPrev")
+        ctx.registerBinderReprType(stepPrevSym, resultRt)
         let stepXSym = genSym(nskParam, "cgListStepX")
+        ctx.registerBinderReprType(stepXSym, elemRt)
         let stepTlSym = genSym(nskParam, "cgListStepTl")
         let stepClosure = cgReprClosure(ctx, ihLam.scope.bdy,
           @[stepPrevSym, stepTlSym, stepXSym] & env, resultRt)
@@ -4364,9 +4447,11 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let xsCode = cgRepr(ctx, appArgs[5], env)
   let xsSym = genSym(nskLet, "cgVecXs")
   let accSym = genSym(nskVar, "cgVecAcc")
+  ctx.registerBinderReprType(accSym, resultRt)
   let kSym = genSym(nskForVar, "cgVecK")
   let iSym = genSym(nskLet, "cgVecI")
   let xSym = genSym(nskLet, "cgVecX")
+  ctx.registerBinderReprType(xSym, elemRt)
   let tlSym = genSym(nskLet, "cgVecTl")
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
   if not dpsHead.isNil and resultRt.kind == repSeq:
@@ -4410,8 +4495,10 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         # runtime length of the tail being folded.
         let stepSym = genSym(nskProc, "cgVecCallbackStep")
         let stepPrevSym = genSym(nskParam, "cgVecCallbackPrev")
+        ctx.registerBinderReprType(stepPrevSym, resultRt)
         let stepISym = genSym(nskParam, "cgVecCallbackTailIndex")
         let stepXSym = genSym(nskParam, "cgVecCallbackX")
+        ctx.registerBinderReprType(stepXSym, elemRt)
         let stepTlSym = genSym(nskParam, "cgVecCallbackTl")
         let stepClosure = cgReprInternalIndexedVecCallback(ctx,
           ihLam.scope.bdy,
@@ -4482,6 +4569,7 @@ proc cgReprOptionElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let noneSym = genSym(nskLet, "cgOptNone")
   let oSym = genSym(nskLet, "cgOptO")
   let vSym = genSym(nskLet, "cgOptV")
+  ctx.registerBinderReprType(vSym, elemRt)
   let someCode = cgRepr(ctx, someLam.scope.bdy, @[vSym] & env)
   var stmts = newStmtList()
   stmts.add(newLetStmt(noneSym, noneCode))
@@ -4535,6 +4623,12 @@ proc cgReprNatElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let zSym = genSym(nskLet, "cgNatZ")
   let nSym = genSym(nskLet, "cgNatN")
   let accSym = genSym(nskVar, "cgNatAcc")
+  if not ihLam.dom.isNil:
+    try:
+      ctx.registerBinderReprType(accSym,
+        ctx.reprTypeOf(ihLam.dom, typeVars = ctx.reprTypeVarsAtEnv(env)))
+    except CgUnsupported:
+      discard
   let kSym = genSym(nskVar, "cgNatK")
   # de Bruijn: V0 = ih (innermost), V1 = p; env is innermost-first.
   let bodyCode = cgRepr(ctx, ihLam.scope.bdy, @[accSym, kSym] & env)
@@ -6349,7 +6443,21 @@ proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
     except ChainNotLiftable:
       discard
     let vsym = genSym(nskLet, "cgReprLet")
-    let vcode = cgRepr(ctx, t.letVal, env)
+    var letRt: ReprType
+    var haveLetRt = false
+    if not t.letTy.isNil:
+      try:
+        letRt = ctx.reprTypeOf(t.letTy,
+          typeVars = ctx.reprTypeVarsAtEnv(env))
+        haveLetRt = true
+        ctx.registerBinderReprType(vsym, letRt)
+      except CgUnsupported:
+        discard
+    let vcode =
+      if haveLetRt and letRt.kind == repFunc:
+        cgReprFuncValue(ctx, t.letVal, env, letRt)
+      else:
+        cgRepr(ctx, t.letVal, env)
     let bcode = cgRepr(ctx, t.letScope.bdy, @[vsym] & env)
     var blk = newNimNode(nnkBlockStmt)
     blk.add(newEmptyNode())
@@ -6571,6 +6679,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           return nil
         inc sigIdx
         let psym = genSym(nskParam, "cgReprEtaArg" & $etaDomainIdx)
+        ctx.registerBinderReprType(psym, rt)
         let ptype = nimReprType(rt)
         params.add(psym)
         paramTypes.add(ptype)
@@ -6690,6 +6799,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           preQtys.add(qtyOuterToInner[i])
           preEnv.add(envOuterToInner[i])
         vecChecks.add((psym, rt, ty.dom, preQtys, preEnv))
+      ctx.registerBinderReprType(envSym, rt)
       envOuterToInner.add(envSym)
       qtyOuterToInner.add(ty.qty)
       reprTypeVars = @[NimNode(nil)] & reprTypeVars
