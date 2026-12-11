@@ -231,7 +231,15 @@ obligation away, and a callable with no component conversion and no
 obligation crosses without a needless identity closure. An
 adapting-but-not-validating child (a codec) does not acquire the
 validation capability. `test_runtime_plan_identity.nim` pins the
-predicate; the callback suites above pin both boundaries.
+predicate; the callback suites above pin both boundaries. Vec length
+validation likewise has one authority: the direct entry (shape checks
+for data positions, the invocation adapter for callback positions).
+The typed wrapper's elementwise Vec conversion rebuilds into a seq of
+the input's length and does not re-check the length the direct entry
+checks, so a Vec pays one length comparison per crossing whether its
+layout is identity or element-converted; wrong lengths still reject at
+the typed wrapper with the direct entry's message.
+`test_vec_length_authority.nim` is the evidence.
 
 A dependent Sigma `Sig(n: Nat, Vec[T, n])` now crosses typed and direct
 boundaries as `(int, seq[T])` with the Vec length validated against the

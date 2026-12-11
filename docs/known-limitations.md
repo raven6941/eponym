@@ -444,8 +444,11 @@ definition's boundary shape and use of its length:
   signature closure: a representable helper mentioned only in a
   definition's type (imported, never called in the body) is compiled
   and registered like a body callee, so boundary validation can
-  compute a helper-defined length at both the typed wrapper and the
-  direct entry, including when an earlier block exported the helper
+  compute a helper-defined length at the direct entry -- the one
+  Vec-length validation authority; the typed wrapper's elementwise
+  conversion does not re-check the length, and wrong lengths reject
+  there via the direct entry's raise -- including when an earlier
+  block exported the helper
   and a later block mentions it only in a signature. See
   `test_signature_closure_registration.nim`.
   `vecElim` results are also sequence-based, including when the surrounding
