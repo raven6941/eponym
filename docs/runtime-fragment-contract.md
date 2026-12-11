@@ -101,6 +101,16 @@ convention, but remains an R1 slice: the shared runtime plan is not yet the
 single source for carrier selection, recursive adapters, operations, trust,
 and diagnostics.
 
+Constructor values now eta-expand at positions with a known expected
+function representation (generic-helper and compiled-definition arguments,
+List/Option callable elements, closure and definition results): `suc`
+passed to `map` and partially-applied `cons Nat x` compile to typed closures
+over the saturated constructor, preserving its validation. This is the
+operation-side counterpart of recursive admission for the constructor
+fragment; constructor values without an expected function type, and bare
+constructors missing erased type arguments, remain rejected.
+`test_ctor_function_value.nim` is the evidence.
+
 Collection element admission now recurses through already representable
 List, Option, Vec, nondependent Sigma, and callable descriptors instead of
 requiring a specific outer nesting pattern. `test_nested_list_option_composition.nim`

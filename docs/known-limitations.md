@@ -564,6 +564,17 @@ can be called through `listElim` and `optionElim`. See
 The callback's Nim body and effects remain trusted. Dependent Pi shapes and
 callables whose domains or results lack direct representations remain
 unsupported as collection elements.
+A bare or partially-applied constructor at a position with a known expected
+function representation eta-expands into a typed closure over the saturated
+constructor: `suc` can be passed to `map`, `cons Nat x` can await its tail,
+constructors can be stored as List/Option callable elements, and a definition
+can return `suc`. The saturated constructor keeps its validation (the
+eta-expanded `suc` is the checked successor, rejecting negative and
+overflowing host values). A constructor value in a position without an
+expected function type (an unannotated `let` or beta-reduced body), and a bare
+constructor still missing an erased type argument (`some`/`cons` with no type
+argument supplied), remain outside the fragment. See
+[`test_ctor_function_value.nim`](../tests/test_ctor_function_value.nim).
 The same Option representation can be used as a Vec element, including
 `Vec[Option[Sig(Nat, Bool)], n]`; generated boundaries validate nested scalar
 payloads. See
