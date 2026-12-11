@@ -125,7 +125,12 @@ parser reads an unparenthesized arrow chain as Eponym's right-associative
 telescope (Nim parses it left-associatively), so `Bool -> Bool -> Bool`
 matches the flattened closure ABI and every Bool position adapts, while
 `(Bool -> Bool) -> Bool` remains one callable argument.
-`test_curried_callback_adaptation.nim` is the evidence.
+`test_curried_callback_adaptation.nim` is the evidence. Every surface
+arrow-type walker uses the same flattening, including reified runtime
+witness types and curried pair-postulate result extraction;
+`test_runtime_value_bridge.nim` checks that a checked curried value
+validates against a `Nat -> Nat -> Nat` witness and is rejected by a
+`(Nat -> Nat) -> Nat` witness, and vice versa.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, nondependent Sigma, and callable descriptors instead of

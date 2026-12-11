@@ -10,6 +10,11 @@
 import std/strutils
 import eponym_mac
 
+proc hostCurriedPair(a, b: int): tuple[first: int, second: int] =
+  (a + b, if a < b: 1 else: 0)
+proc hostBadCurriedPair(a, b: int): tuple[first: int, second: int] =
+  (a + b, 2)
+
 eponymBlock:
   import "../lib/nat.ep"
   import "../lib/bool.ep"
@@ -33,6 +38,18 @@ eponymBlock:
       v)
   proc returningCurried(flag: Bool): Bool -> Bool -> Bool =
     lam(a: Bool) => lam(b: Bool) => boolEq(flag, boolEq(a, b))
+  # A curried pair postulate: extracting the pair result type after the
+  # argument telescope must flatten the arrow chain, not read it as
+  # (Nat -> Nat) -> Sig(...).
+  postulate(makeCurriedPair, Nat -> Nat -> Sig(Nat, Bool))
+  bindPostulatePair(makeCurriedPair, hostCurriedPair, Nat, Nat, Nat, Bool)
+  proc useCurriedPair(a: Nat, b: Nat): Sig(Nat, Bool) =
+    makeCurriedPair(a)(b)
+  postulate(makeBadCurriedPair, Nat -> Nat -> Sig(Nat, Bool))
+  bindPostulatePair(makeBadCurriedPair, hostBadCurriedPair,
+    Nat, Nat, Nat, Bool)
+  proc useBadCurriedPair(a: Nat, b: Nat): Sig(Nat, Bool) =
+    makeBadCurriedPair(a)(b)
   requireCompiled()
 
 let addNat: proc(x, y: int): int {.closure.} =
@@ -71,11 +88,16 @@ doAssert returningCurried(false)(true, false)
 doAssert eponymCompiledRepr_returningCurried(1, 1, 0) == 0
 doAssert eponymCompiledRepr_returningCurried(0, 1, 0) == 1
 
+doAssert useCurriedPair(1, 2) == (3, true)
+doAssert eponymCompiledRepr_useCurriedPair(1, 2) == (3, 1)
+
 # The direct boundary still rejects a host callback whose Bool result is
 # not canonical, at any telescope position.
 for reject in [
     proc() = discard eponymCompiledRepr_curriedBool(badInt),
-    proc() = discard eponymCompiledRepr_inList(@[badInt])]:
+    proc() = discard eponymCompiledRepr_inList(@[badInt]),
+    proc() = discard useBadCurriedPair(1, 2),
+    proc() = discard eponymCompiledRepr_useBadCurriedPair(1, 2)]:
   var rejected = false
   try:
     reject()

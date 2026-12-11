@@ -322,6 +322,20 @@ eponymRuntimeBridgeTestBlock:
   runtimeValue(generatedGenericPiWitnessProbe)
 
 eponymRuntimeBridgeTestBlock:
+  import "../lib/nat.ep"
+  postulate(Int, Univ)
+  # Arrow-chain witness types (#805): Nim parses `Nat -> Nat -> Nat`
+  # left-associatively, so the reified witness type must flatten the
+  # chain into the curried telescope, while a parenthesized operand
+  # stays one higher-order argument.
+  proc generatedCurriedArrowWitnessProbe[
+      callback: Nat -> Nat -> Nat](ignored: Int): Int = ignored
+  runtimeValue(generatedCurriedArrowWitnessProbe)
+  proc generatedHigherOrderArrowWitnessProbe[
+      callback: (Nat -> Nat) -> Nat](ignored: Int): Int = ignored
+  runtimeValue(generatedHigherOrderArrowWitnessProbe)
+
+eponymRuntimeBridgeTestBlock:
   postulate(Int, Univ)
   postulate(Nat, Univ)
   postulate(Token, Univ)
@@ -1342,6 +1356,37 @@ proc generatedTokenIdentity (value : Token) : Token = value
   except ValueError:
     wrongGenericPiExpressionRejected = true
   doAssert wrongGenericPiExpressionRejected
+  let curriedAddValue = callValueFuncDir(baseDir, """
+import "lib/nat.ep"
+proc addNat (a : Nat) (b : Nat) : Nat = add a b
+""", "addNat", [])
+  let curriedReturned = generatedCurriedArrowWitnessProbeRuntimeValueDynamic(
+    curriedAddValue, 7)
+  doAssert valueToInt(curriedReturned.value) == 7
+  let higherOrderValue = callValueFuncDir(baseDir, """
+import "lib/nat.ep"
+proc applyToFive (g : (Nat -> Nat)) : Nat = g 5
+""", "applyToFive", [])
+  let higherOrderReturned =
+    generatedHigherOrderArrowWitnessProbeRuntimeValueDynamic(
+      higherOrderValue, 9)
+  doAssert valueToInt(higherOrderReturned.value) == 9
+  # The two shapes must not be confused: each value is rejected by the
+  # other probe.
+  var curriedAsHigherOrderRejected = false
+  try:
+    discard generatedHigherOrderArrowWitnessProbeRuntimeValueDynamic(
+      curriedAddValue, 0)
+  except ValueError:
+    curriedAsHigherOrderRejected = true
+  doAssert curriedAsHigherOrderRejected
+  var higherOrderAsCurriedRejected = false
+  try:
+    discard generatedCurriedArrowWitnessProbeRuntimeValueDynamic(
+      higherOrderValue, 0)
+  except ValueError:
+    higherOrderAsCurriedRejected = true
+  doAssert higherOrderAsCurriedRejected
   let sigmaWitnessGlobals = generatedSigmaWitnessSeedRuntimeValue().globals
   let sigmaWitnessToken = runtimeGlobalValue(sigmaWitnessGlobals, "tokenValue")
   let genericNestedSigmaExpressionCases = forAll(

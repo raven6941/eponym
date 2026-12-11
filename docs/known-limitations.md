@@ -590,8 +590,13 @@ Curried callback telescopes (`Bool -> Bool -> Bool`) and parenthesized
 higher-order arguments (`(Bool -> Bool) -> Bool`) adapt the same way: the
 wrapper reads an unparenthesized arrow chain as Eponym's right-associative
 telescope, matching the flattened closure ABI, while a parenthesized operand
-stays a single callable argument. See
-[`test_curried_callback_adaptation.nim`](../tests/test_curried_callback_adaptation.nim).
+stays a single callable argument. The same reading applies wherever a
+surface arrow type is walked: reified runtime witness types (a generic
+value binder annotated `Nat -> Nat -> Nat` validates a checked curried
+value, and `(Nat -> Nat) -> Nat` stays higher-order) and curried
+`bindPostulatePair` postulates. See
+[`test_curried_callback_adaptation.nim`](../tests/test_curried_callback_adaptation.nim)
+and `test_runtime_value_bridge.nim`.
 The same Option representation can be used as a Vec element, including
 `Vec[Option[Sig(Nat, Bool)], n]`; generated boundaries validate nested scalar
 payloads. See

@@ -261,12 +261,34 @@ proc nimGenericParamCount(params: NimNode): int =
       if param.kind == nnkIdentDefs:
         result += param.len - 2
 
+proc arrowOperands(n: NimNode): seq[NimNode] =
+  ## Operands of an unparenthesized arrow chain, left to right. Nim parses
+  ## `A -> B -> C` left-associatively, while Eponym's arrow is
+  ## right-associative (the surface rendering `A -> B -> C` is re-parsed
+  ## that way), so the chain is a curried telescope: flatten its left
+  ## spine. A parenthesized operand such as `(A -> B) -> C` stays a single
+  ## higher-order operand; callers unwrap a parenthesized codomain
+  ## `A -> (B -> C)` to continue the same telescope. Every helper that
+  ## walks a surface arrow type must go through this flattening (#805);
+  ## walking `n[2]` directly reads the chain as `(A -> B) -> C`.
+  if n.kind == nnkInfix and n.len == 3 and $n[0] == "->":
+    result = arrowOperands(n[1])
+    result.add(n[2])
+  else:
+    result = @[n]
+
 proc nimIndexArity(kind: NimNode): int =
   var current = kind
-  while current.kind == nnkInfix and current.len == 3 and
-      $current[0] == "->":
-    inc result
-    current = current[2]
+  while true:
+    if current.kind == nnkPar and current.len == 1:
+      current = current[0]
+    elif current.kind == nnkInfix and current.len == 3 and
+        $current[0] == "->":
+      let operands = arrowOperands(current)
+      result += operands.len - 1
+      current = operands[^1]
+    else:
+      break
 
 proc registerLegacyInfo(name: string, explicitCount, termCount: int,
                         firstExplicitNat = false,
@@ -2344,9 +2366,20 @@ proc runtimeTypeAfterArgs(n: NimNode, count: int,
   ## codecs can see the actual index expressions from the postulate.
   if count < 0: return nil
   if count == 0: return copyNimTree(n)
+  if n.kind == nnkPar and n.len == 1:
+    return runtimeTypeAfterArgs(n[0], count, argNames)
   if n.kind == nnkInfix and n.len == 3 and $n[0] == "->":
-    argNames.add("")
-    return runtimeTypeAfterArgs(n[2], count - 1, argNames)
+    let operands = arrowOperands(n)
+    if count < operands.len - 1:
+      for _ in 0 ..< count: argNames.add("")
+      var remaining = copyNimTree(operands[^1])
+      for i in countdown(operands.len - 2, count):
+        remaining = newTree(nnkInfix, ident"->",
+          copyNimTree(operands[i]), remaining)
+      return remaining
+    for _ in 0 ..< operands.len - 1: argNames.add("")
+    return runtimeTypeAfterArgs(operands[^1],
+      count - (operands.len - 1), argNames)
   if n.kind in {nnkCall, nnkObjConstr} and n.len >= 3 and
       n[0].kind == nnkIdent and $n[0] == "Pi":
     var remaining = count
@@ -3564,14 +3597,7 @@ proc runtimeEponymPiParts(n: NimNode): RuntimeProcParts =
       current = current[^1]
     elif current.kind == nnkInfix and current.len == 3 and
         $current[0] == "->":
-      var operands: seq[NimNode] = @[]
-      proc flattenArrowSpine(node: NimNode, acc: var seq[NimNode]) =
-        if node.kind == nnkInfix and node.len == 3 and $node[0] == "->":
-          flattenArrowSpine(node[1], acc)
-          acc.add(node[2])
-        else:
-          acc.add(node)
-      flattenArrowSpine(current, operands)
+      let operands = arrowOperands(current)
       for i in 0 ..< operands.len - 1:
         result.argNames.add("runtimeCallbackArg" & $result.argNames.len)
         result.argTypes.add(operands[i])
@@ -6610,10 +6636,17 @@ proc runtimeTypeValueExpr(n: NimNode, globals: NimNode,
       n[0].kind in {nnkIdent, nnkSym} and $n[0] == "Pi":
     return runtimePiTypeValueExpr(n, globals, overrides)
   if n.kind == nnkInfix and n.len == 3 and $n[0] == "->":
-    let domain = runtimeTypeValueExpr(n[1], globals, overrides)
-    let codomain = runtimeTypeValueExpr(n[2], globals, overrides)
-    if domain.isNil or codomain.isNil: return nil
-    return newCall(bindSym"runtimeArrowType", domain, codomain)
+    # Flatten the left spine (arrowOperands): recursing on n[1]/n[2]
+    # directly would reify `A -> B -> C` as (A -> B) -> C, and a checked
+    # curried value then fails validation against its own type.
+    let operands = arrowOperands(n)
+    result = runtimeTypeValueExpr(operands[^1], globals, overrides)
+    if result.isNil: return nil
+    for i in countdown(operands.len - 2, 0):
+      let domain = runtimeTypeValueExpr(operands[i], globals, overrides)
+      if domain.isNil: return nil
+      result = newCall(bindSym"runtimeArrowType", domain, result)
+    return
   if n.kind in {nnkCall, nnkCommand, nnkBracketExpr, nnkObjConstr,
                 nnkInfix} and n.len >= 2:
     let fnNode = if n.kind == nnkInfix:
