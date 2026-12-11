@@ -157,6 +157,88 @@ except ValueError as error:
   callbackRejected = "repr Vec length mismatch: expected 3, got 1" in error.msg
 doAssert callbackRejected
 
+# Eliminator branch results inherit the Sigma component descriptor
+# (#805): a literal-length cons chain in a branch builds the seq the
+# dependent Sigma denotes, not the array its literal length would
+# select in a first-order position. This holds for the canonical
+# eliminators, composes through Option and nested Sigma, and a
+# non-dependent literal-length component keeps its array.
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/bool.ep"
+  import "../lib/option.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeType(Bool, int)
+  runtimeVector(Vec)
+  runtimeOption(Option)
+
+  proc makeElimVec(n: Nat, xs: Vec[Nat, n]): Sig(k: Nat, Vec[Nat, k]) =
+    (2, vecElim[Nat, lam(i: Nat) => lam(ys: Vec[Nat, i]) => Vec[Nat, 2]](
+      cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())),
+      lam(i: Nat) => lam(y: Nat) => lam(tail: Vec[Nat, i]) =>
+        lam(ih: Vec[Nat, 2]) =>
+          cons[Nat, 1](y, cons[Nat, 0](y, vecnil[Nat]())),
+      n, xs))
+  proc makeElimOption(o: Option[Nat]): Sig(k: Nat, Vec[Nat, k]) =
+    (2, optionElim[Nat, lam(x: Option[Nat]) => Vec[Nat, 2]](
+      cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())),
+      lam(v: Nat) => cons[Nat, 1](v, cons[Nat, 0](v, vecnil[Nat]())),
+      o))
+  proc makeElimNat(n: Nat): Sig(k: Nat, Vec[Nat, k]) =
+    (2, natElim(lam(i: Nat) => Vec[Nat, 2],
+      cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())),
+      lam(p: Nat) => lam(ih: Vec[Nat, 2]) =>
+        cons[Nat, 1](p, cons[Nat, 0](p, vecnil[Nat]())),
+      n))
+  proc makeElimBool(b: Bool): Sig(k: Nat, Vec[Nat, k]) =
+    (2, boolElim(lam(x: Bool) => Vec[Nat, 2],
+      cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())),
+      cons[Nat, 1](30, cons[Nat, 0](40, vecnil[Nat]())),
+      b))
+  proc makeElimNestedOpt(b: Bool): Sig(k: Nat, Option[Vec[Nat, k]]) =
+    (2, boolElim(lam(x: Bool) => Option[Vec[Nat, 2]],
+      some[Vec[Nat, 2]](
+        cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]()))),
+      none[Vec[Nat, 2]](),
+      b))
+  proc makeElimNestedSigma(n: Nat, xs: Vec[Nat, n]):
+      Sig(k: Nat, Sig(j: Nat, Vec[Nat, j])) =
+    (n, (2, vecElim[Nat, lam(i: Nat) => lam(ys: Vec[Nat, i]) => Vec[Nat, 2]](
+      cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())),
+      lam(i: Nat) => lam(y: Nat) => lam(tail: Vec[Nat, i]) =>
+        lam(ih: Vec[Nat, 2]) =>
+          cons[Nat, 1](y, cons[Nat, 0](y, vecnil[Nat]())),
+      n, xs)))
+  proc makeElimFixed(b: Bool): Sig(k: Nat, Vec[Nat, 2]) =
+    (7, boolElim(lam(x: Bool) => Vec[Nat, 2],
+      cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())),
+      cons[Nat, 1](30, cons[Nat, 0](40, vecnil[Nat]())),
+      b))
+  requireCompiled()
+
+doAssert makeElimVec(2, @[1, 2]) == (2, @[1, 1])
+doAssert eponymCompiledRepr_makeElimVec(2, @[1, 2]) == (2, @[1, 1])
+doAssert makeElimVec(0, @[]) == (2, @[10, 20])
+doAssert makeElimOption(some(3)) == (2, @[3, 3])
+doAssert eponymCompiledRepr_makeElimOption(some(3)) == (2, @[3, 3])
+doAssert makeElimOption(none(int)) == (2, @[10, 20])
+doAssert makeElimNat(5) == (2, @[4, 4])
+doAssert eponymCompiledRepr_makeElimNat(5) == (2, @[4, 4])
+doAssert makeElimNat(0) == (2, @[10, 20])
+doAssert makeElimBool(true) == (2, @[10, 20])
+doAssert makeElimBool(false) == (2, @[30, 40])
+doAssert eponymCompiledRepr_makeElimBool(1) == (2, @[10, 20])
+doAssert eponymCompiledRepr_makeElimBool(0) == (2, @[30, 40])
+doAssert makeElimNestedOpt(true) == (2, some(@[10, 20]))
+doAssert eponymCompiledRepr_makeElimNestedOpt(1) == (2, some(@[10, 20]))
+doAssert makeElimNestedOpt(false) == (2, none(seq[int]))
+doAssert makeElimNestedSigma(2, @[1, 2]) == (2, (2, @[1, 1]))
+doAssert eponymCompiledRepr_makeElimNestedSigma(2, @[1, 2]) ==
+  (2, (2, @[1, 1]))
+doAssert makeElimFixed(true) == (7, [10, 20])
+doAssert eponymCompiledRepr_makeElimFixed(0) == (7, [30, 40])
+
 # Bool elements under runtimeType(Bool, int): typed wrappers expose
 # seq[bool] inside the pair, the direct boundary takes seq[int] and
 # rejects noncanonical elements and mismatched lengths.

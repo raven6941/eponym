@@ -9,7 +9,12 @@ describe what is in the tree.
   literal-length `cons` chain now builds the Sigma descriptor's `seq`
   shape (composing through `Option` and nested Sigma) instead of
   mismatching host array/seq shapes; an existing Vec value of the other
-  shape in such a component fails closed with a named diagnostic.
+  shape in such a component fails closed with a named diagnostic. The
+  descriptor now also reaches eliminator branch results
+  (`vecElim`/`listElim`/`optionElim`/`natElim`/`boolElim`/`eqElim`), and
+  quantity erasure registers Nat's numeral constructors so a branch
+  constructing a literal-length Vec no longer fails erasure inference
+  against a motive spelling the length as a suc-chain.
 
 - Pair construction against a dependent `Sig` expected type now elaborates
   in definition result position (as it already did in argument and

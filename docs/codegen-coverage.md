@@ -245,7 +245,15 @@ compiles each component under its Sigma descriptor, so a literal first
 component with a literal-length `cons` chain builds the descriptor's `seq`
 second component (through `Option` and nested Sigma), a non-dependent
 literal-length component keeps its `array`, and an existing Vec value of
-the other shape fails closed by name instead of being coerced.
+the other shape fails closed by name instead of being coerced. The expected
+descriptor propagates into saturated eliminator branch results
+(`vecElim`/`listElim`/`optionElim`/`natElim`/`boolElim`/`eqElim`), so a
+component produced by branches constructing literal-length `cons` chains
+selects the descriptor shape at the construction site; scrutinees compile
+without the descriptor, a varying-length fold accumulator into a fixed
+array descriptor fails closed by name, and indexed-family/CExpr/indexed-Nat folds fail
+closed by name where the descriptor contains a Vec shape they cannot
+select.
 [`tests/test_dependent_sigma_boundary.nim`](../tests/test_dependent_sigma_boundary.nim)
 is the evidence. Dependent Sigma over a non-`Nat` first component remains a
 named compile-time rejection in

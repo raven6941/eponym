@@ -161,8 +161,12 @@ first component, composing through containers, nested dependent Sigma,
 callbacks stored in or taking the pair, and Bool-as-int adaptation.
 Construction is descriptor-directed: a literal-length `cons` chain under a
 dependent Sigma builds the descriptor's `seq`, while an existing array/seq
-Vec value in a component expecting the other shape fails closed by name;
-`test_dependent_sigma_boundary.nim` is the evidence. Dependent Sigma over a
+Vec value in a component expecting the other shape fails closed by name.
+The descriptor propagates into canonical eliminator branch results, so
+branches constructing the component select its shape at the construction
+site; indexed-family folds that cannot select a Vec-shaped descriptor
+fail closed by name. `test_dependent_sigma_boundary.nim` and
+`test_elim_branch_array_seq_mismatch.sh` are the evidence. Dependent Sigma over a
 non-`Nat` first component or with the bound value in an indexed-family index
 remains fail-closed.
 
