@@ -53,6 +53,17 @@ var scopedNatNames {.compileTime.} = initHashSet[string]()
 # compilation, and macro expansions run in source order.
 var crossBlockExports {.compileTime.} = initTable[string, CrossBlockExport]()
 
+# Issue #805: defined helpers with a compiled representation proc in
+# the block currently being expanded, name -> repr proc name. The
+# typed wrapper's index lowering consults it so a Vec length index
+# computed by a defined function (`Vec[Nat, double(n)]`) denotes the
+# same host computation the direct boundary compiles, instead of
+# rejecting a shape the direct entry admits. Populated from
+# `compileBlockProcs` results before wrapper generation and reset per
+# block; a helper absent here (uncompiled, generic-inline, or from an
+# earlier block without reuse) keeps the fail-closed diagnostic.
+var indexHelperReprProcs {.compileTime.} = initTable[string, string]()
+
 # Issue #522: postulate forwarder emission log. Maps a postulate name to
 # one entry per eponymBlock in this compilation that emitted a
 # representation-tier forwarder for it: the block sequence number, the
@@ -3245,6 +3256,32 @@ proc runtimeNatIndexExpr(n: NimNode,
       if left.isNil or right.isNil: return nil
       return newCall(if $n[0] == "add": bindSym"natIndexAdd" else:
         bindSym"natIndexMul", left, right)
+    else:
+      # Defined-function index (#805): `double(n)` denotes a call to
+      # the helper's compiled representation proc, matching the
+      # direct boundary, which compiles the index term. Only helpers
+      # registered for this block lower; anything else stays
+      # fail-closed. A nearer binder of the same name shadows the
+      # definition, so it never lowers through the table.
+      if $n[0] in indexHelperReprProcs:
+        for i in countdown(overrides.high, 0):
+          if $n[0] == overrides[i].name: return nil
+        var call = newCall(ident(indexHelperReprProcs[$n[0]]))
+        for i in 1 ..< n.len:
+          let arg = runtimeNatIndexExpr(n[i], overrides)
+          if arg.isNil: return nil
+          call.add(arg)
+        return call
+  if n.kind == nnkCommand and n.len >= 2 and
+      n[0].kind in {nnkIdent, nnkSym} and $n[0] in indexHelperReprProcs:
+    for i in countdown(overrides.high, 0):
+      if $n[0] == overrides[i].name: return nil
+    var call = newCall(ident(indexHelperReprProcs[$n[0]]))
+    for i in 1 ..< n.len:
+      let arg = runtimeNatIndexExpr(n[i], overrides)
+      if arg.isNil: return nil
+      call.add(arg)
+    return call
   nil
 
 proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
@@ -8694,6 +8731,13 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   var cgBlock = compileBlockProcs(codegenDefs, checkedGlobals, baseDir, src,
     cgLocFile, cgUserLines, runtimeTypes, postulateReprs, allDefs,
     adapterSpecs, crossBlockExports, withheldReprNames522)
+  # Issue #805: register this block's compiled helpers for typed
+  # index lowering (see indexHelperReprProcs). Reset per block so a
+  # later block never lowers through a proc it did not compile or
+  # reuse; cross-block reused helpers are in compiledRepr too.
+  indexHelperReprProcs = initTable[string, string]()
+  for helperName, reprProc in cgBlock.compiledRepr.pairs:
+    indexHelperReprProcs[helperName] = reprProc
 
   # Issue #523: preview is a read-only diagnostic.  It is deliberately
   # emitted after the normal codegen decision, so it cannot affect emitted

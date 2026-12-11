@@ -148,8 +148,9 @@ signature mentions a `Vec` in a domain or result position now crosses
 every Vec argument and result length is validated against the checked
 length (literal, preceding runtime binder, static length binder,
 earlier callback domain, or a computed index: `suc`/`add`/`mul`
-arithmetic and `fst`/`snd` projections over denoted binders, or a
-`boolElim` conditional over a denoted Bool binder — evaluated by one
+arithmetic and `fst`/`snd` projections over denoted binders, a
+`boolElim` conditional over a denoted Bool binder, or a defined
+function applied to denoted binders — evaluated by one
 shared index-expression lowering at both boundaries, independent of
 whether the body calls `add`/`mul`) on each call, together with scalar element
 domains, composing through containers of callbacks and Bool-as-int
@@ -166,7 +167,13 @@ explicitly selected carrier mapping. The diagnostic names the rule and
 the alternative (a runtime-denoted length crosses as `seq` on both
 sides; a `cons`-built Vec selects `seq` at construction).
 `test_vec_callback_signature.nim` and
-`test_array_seq_callback_mismatch.sh` are the evidence. The same
+`test_array_seq_callback_mismatch.sh` are the evidence. Registration
+follows the signature closure: a representable helper mentioned only
+in a definition's type is compiled and registered like a body callee
+(transitively, and across blocks through the export registry), so a
+helper-defined length index validates at both boundaries even when
+no body calls the helper; `test_signature_closure_registration.nim`
+is the evidence. The same
 invocation adapter now also wraps any callback whose signature mentions
 a plain-int scalar domain (Nat nonnegativity, Bool-as-int canonicality —
 the only restricted carriers; Int is unrestricted and Float/String/Char
