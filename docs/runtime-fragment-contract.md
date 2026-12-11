@@ -220,6 +220,18 @@ a noncanonical Bool returned by a host callback was caught only if it
 flowed to the definition's exit; consumed internally it was silently
 accepted, and a checked lambda handed to host code could be called with
 a negative Nat. `test_callback_scalar_validation.nim` is the evidence.
+Whether a position contains such a callback is now one shared plan
+decision (`reprPlanNeedsInvocationAdapter`), derived from the
+descriptor's recorded validation capability rather than re-walked from
+the checked type at the direct boundary and re-decided from carrier
+equality at the typed boundary: the typed adapter plan records the
+same predicate, so an identity typed plan over an obligated position
+delegates the wrapping to the direct entry instead of deciding the
+obligation away, and a callable with no component conversion and no
+obligation crosses without a needless identity closure. An
+adapting-but-not-validating child (a codec) does not acquire the
+validation capability. `test_runtime_plan_identity.nim` pins the
+predicate; the callback suites above pin both boundaries.
 
 A dependent Sigma `Sig(n: Nat, Vec[T, n])` now crosses typed and direct
 boundaries as `(int, seq[T])` with the Vec length validated against the

@@ -2423,9 +2423,12 @@ proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
       absorb(rt.funcCod[])
     if conversion != rconvIdentity or rt.checkedDependentVecCallback:
       # A validating domain/codomain crosses through a generated
-      # invocation adapter that wraps the callable itself.
+      # invocation adapter that wraps the callable itself. The
+      # validate capability itself is absorbed from the children
+      # above: an adapting-but-not-validating child (a codec) must
+      # not acquire it here, or `rcapValidate` would stop meaning
+      # "a domain/length check runs" (#805 adapter unification).
       conversion = rconvAdapting
-      caps.incl(rcapValidate)
   of repInt, repBool, repOpaque, repIndexedNat:
     let mapping = if rt.identityRef in ctx.reps:
         ctx.reps[rt.identityRef]
@@ -2924,7 +2927,7 @@ proc annotateArrayNames(rt: var ReprType, binderPos: int) =
     annotateArrayNames(rt.elem[], binderPos)
   else: discard
 
-proc demoteNonStaticArrays(rt: var ReprType, binderPos: int,
+proc demoteNonStaticArrays(ctx: CodegenCtx, rt: var ReprType, binderPos: int,
                            staticPositions: seq[bool]) =
   case rt.kind
   of repArray:
@@ -2952,13 +2955,17 @@ proc demoteNonStaticArrays(rt: var ReprType, binderPos: int,
                       conversion: max(rt.conversion, rconvValidating))
   of repSigma:
     for f in rt.sigmaFields.mitems:
-      demoteNonStaticArrays(f, binderPos, staticPositions)
+      demoteNonStaticArrays(ctx, f, binderPos, staticPositions)
   of repFunc:
-    demoteNonStaticArrays(rt.funcDom[], binderPos, staticPositions)
-    demoteNonStaticArrays(rt.funcCod[], binderPos, staticPositions)
+    demoteNonStaticArrays(ctx, rt.funcDom[], binderPos, staticPositions)
+    demoteNonStaticArrays(ctx, rt.funcCod[], binderPos, staticPositions)
   of repSeq, repOption:
-    demoteNonStaticArrays(rt.elem[], binderPos, staticPositions)
+    demoteNonStaticArrays(ctx, rt.elem[], binderPos, staticPositions)
   else: discard
+  # Demotion adds a validation obligation below this node; re-aggregate
+  # trust/capabilities/conversion so ancestors (a callback over the
+  # demoted Vec) record it instead of the pre-demotion classification.
+  ctx.classifyReprPlan(rt)
 
 proc isUniverseDomain(ctx: CodegenCtx, t: Term): bool =
   not t.isNil and (t.kind == tType or
@@ -3037,7 +3044,7 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
   var binderPos = 0
   while cur != nil and cur.kind == tPi:
     if cur.qty != q0 and not result.genericTypePositions[binderPos]:
-      demoteNonStaticArrays(full[fullIdx], binderPos,
+      demoteNonStaticArrays(ctx, full[fullIdx], binderPos,
         result.staticPositions)
       if binderPos >= result.staticPositions.len or
           not result.staticPositions[binderPos]:
@@ -3045,7 +3052,7 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
       inc fullIdx
     inc binderPos
     cur = cur.scope.bdy
-  demoteNonStaticArrays(full[^1], binderPos, result.staticPositions)
+  demoteNonStaticArrays(ctx, full[^1], binderPos, result.staticPositions)
   result.sig.add(full[^1])
   # A pure binder whose only `Vec` occurrences sit in q0-erased
   # parameters leaves no array in the signature: keeping its static
@@ -7547,73 +7554,33 @@ proc reprTypeHasLiveVector(rt: ReprType): bool =
         reprTypeHasLiveVector(rt.funcCod[]))
   else: false
 
-proc reprTypeNeedsVecCallbackAdapt(rt: ReprType): bool =
-  ## Does the representation contain a callback whose signature mentions a
-  ## length-checked `Vec`? Such a callback cannot cross the boundary
-  ## unadapted: the host closure type (`seq` based) carries no length, so
-  ## every invocation must validate the Vec arguments it receives and the
-  ## Vec result it returns. The exact dependent shape
-  ## `Pi(n: Nat, Pi(xs: Vec[A,n], Vec[B,n]))` counts here too when nested;
-  ## at a top-level parameter it keeps its dedicated adapter.
+proc reprPlanNeedsInvocationAdapter*(rt: ReprType): bool =
+  ## The one "does this position contain a callback that cannot cross
+  ## unadapted" decision both boundaries consult (#805 adapter
+  ## unification). Derived from the plan fields `classifyReprPlan`
+  ## recorded, not re-walked from the checked type: a callback needs
+  ## the invocation adapter exactly when its signature carries a
+  ## validation obligation its host closure type cannot express --
+  ## a length-checked `Vec`, a plain-int scalar domain (Nat
+  ## nonnegativity, Bool-as-int canonicality), or a dependent Sigma
+  ## length -- anywhere in argument, result, or nested inside
+  ## containers, Sigma components, or further callbacks. Those are
+  ## precisely the obligations aggregated into `rcapValidate`; an
+  ## adapting-but-not-validating child (a codec) does not set it.
+  ## Without the adapter, a host callback returning a noncanonical
+  ## Bool (or receiving one through a checked lambda it was handed)
+  ## is only caught if the value flows to the definition's exit;
+  ## consumed internally it was silently accepted. The typed
+  ## boundary's adapter plan records this same predicate: an identity
+  ## typed plan over such a position delegates the wrapping to the
+  ## direct entry, it does not decide the obligation away.
   case rt.kind
   of repFunc:
-    rt.checkedDependentVecCallback or reprTypeHasLiveVector(rt) or
-      reprTypeNeedsVecCallbackAdapt(rt.funcDom[]) or
-      reprTypeNeedsVecCallbackAdapt(rt.funcCod[])
+    rt.checkedDependentVecCallback or rcapValidate in rt.capabilities
   of repSeq, repArray, repOption:
-    not rt.elem.isNil and reprTypeNeedsVecCallbackAdapt(rt.elem[])
+    not rt.elem.isNil and reprPlanNeedsInvocationAdapter(rt.elem[])
   of repSigma:
-    rt.sigmaFields.anyIt(reprTypeNeedsVecCallbackAdapt(it))
-  else: false
-
-proc scalarBoundaryChecksNeeded(ctx: CodegenCtx, ty: Term): bool =
-  ## Does a value of this checked type need plain-int scalar domain
-  ## validation (Nat nonnegativity, Bool-as-int canonicality) at a host
-  ## boundary? Answered by the same check emitter the boundary uses, so
-  ## the predicate cannot drift from the checks themselves.
-  var checks = newStmtList()
-  appendRuntimeScalarChecks(ctx, ty, ident"cgScalarProbe", checks)
-  checks.len > 0
-
-proc reprTypeNeedsCallbackAdapt(ctx: CodegenCtx, rt: ReprType,
-                                ty: Term): bool =
-  ## Does the representation contain a callback that cannot cross the
-  ## boundary unadapted? Two obligations: a length-checked `Vec` in the
-  ## signature (above), and a plain-int scalar domain (Nat/Bool-as-int)
-  ## anywhere in the signature — argument, result, or nested inside
-  ## containers, Sigma components, or further callbacks. Without an
-  ## invocation adapter, a host callback returning a noncanonical Bool
-  ## (or receiving one through a checked lambda it was handed) is only
-  ## caught if the value happens to flow to the definition's exit;
-  ## consumed internally (`boolElim`, another callback) it was silently
-  ## accepted. Scalar data positions are already validated recursively
-  ## by `appendRuntimeScalarChecks`; this extends the same closure
-  ## through Pi.
-  if reprTypeNeedsVecCallbackAdapt(rt): return true
-  if ty.isNil: return false
-  case rt.kind
-  of repFunc:
-    if ty.kind != tPi or rt.funcDom.isNil or rt.funcCod.isNil:
-      return false
-    scalarBoundaryChecksNeeded(ctx, ty.dom) or
-      reprTypeNeedsCallbackAdapt(ctx, rt.funcDom[], ty.dom) or
-      scalarBoundaryChecksNeeded(ctx, ty.scope.bdy) or
-      reprTypeNeedsCallbackAdapt(ctx, rt.funcCod[], ty.scope.bdy)
-  of repSeq, repArray, repOption:
-    if rt.elem.isNil or ty.kind != tApp: return false
-    var head = ty
-    var args: seq[Term] = @[]
-    while not head.isNil and head.kind == tApp:
-      args.add(head.arg)
-      head = head.fn
-    args.reverse()
-    args.len > 0 and reprTypeNeedsCallbackAdapt(ctx, rt.elem[], args[0])
-  of repSigma:
-    if ty.kind != tSi or rt.sigmaFields.len != 2: return false
-    let secondType = subst(ty.scope.bdy, 0,
-      Term(kind: tR, refId: rt.sigmaMarker))
-    reprTypeNeedsCallbackAdapt(ctx, rt.sigmaFields[0], ty.dom) or
-      reprTypeNeedsCallbackAdapt(ctx, rt.sigmaFields[1], secondType)
+    rt.sigmaFields.anyIt(reprPlanNeedsInvocationAdapter(it))
   else: false
 
 type
@@ -7783,7 +7750,7 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
   ## `failureReason` set when a length index has no runtime denotation.
   if failureReason.len > 0: return nil
   if not reprTypeHasLiveVector(rt) and
-      not reprTypeNeedsCallbackAdapt(ctx, rt, eponymType):
+      not reprPlanNeedsInvocationAdapter(rt):
     return copyNimTree(value)
   case rt.kind
   of repFunc:
@@ -7919,7 +7886,7 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
           newTree(nnkInfix, ident"!=", actualSym, expectedSym),
           newStmtList(newTree(nnkRaiseStmt,
             newCall(ident"newException", ident"ValueError", message))))))
-    if not reprTypeNeedsCallbackAdapt(ctx, rt.elem[], elemTerm) and
+    if not reprPlanNeedsInvocationAdapter(rt.elem[]) and
         not reprTypeHasLiveVector(rt.elem[]):
       if statements.len == 0: return copyNimTree(value)
       statements.add(copyNimTree(value))
@@ -8000,7 +7967,7 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
     return
   else:
     if reprTypeHasLiveVector(rt) or
-        reprTypeNeedsCallbackAdapt(ctx, rt, eponymType):
+        reprPlanNeedsInvocationAdapter(rt):
       failureReason = "nested Vec has no checked representation boundary plan"
       return nil
     return copyNimTree(value)
@@ -8167,7 +8134,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         paramQtys.add(etaTy.qty)
         paramRts.add(rt)
         var envSym = psym
-        if reprTypeNeedsCallbackAdapt(ctx, rt, etaTy.dom):
+        if reprPlanNeedsInvocationAdapter(rt):
           var preQtys: seq[Quantity] = @[]
           var preEnv: seq[NimNode] = @[]
           for i in countdown(qtyOuterToInner.high, 0):
@@ -8251,7 +8218,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       paramRts.add(rt)
       var envSym = psym
       let needsVecCallbackAdapt =
-        reprTypeNeedsCallbackAdapt(ctx, rt, ty.dom) and
+        reprPlanNeedsInvocationAdapter(rt) and
         not rt.checkedDependentVecCallback
       if needsVecCallbackAdapt:
         # A callback mentioning a Vec or a plain-int scalar domain in
@@ -8591,7 +8558,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   let checkedResult = genSym(nskLet, "cgReprScalarResult")
   let resultChecks = newStmtList()
   var resultValue = checkedResult
-  if reprTypeNeedsCallbackAdapt(ctx, sig[^1], ty):
+  if reprPlanNeedsInvocationAdapter(sig[^1]):
     # A returned callback (or container of callbacks) mentioning a Vec
     # gets the same invocation adapter as a parameter, so host calls
     # after the definition returns still validate Vec lengths.
@@ -8741,11 +8708,11 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   var postTy = ty
   while postTy != nil and postTy.kind == tPi:
     if postTy.qty != q0:
-      demoteNonStaticArrays(fullSig[postSigIdx], postBinderPos, postStatic)
+      demoteNonStaticArrays(ctx, fullSig[postSigIdx], postBinderPos, postStatic)
       inc postSigIdx
     inc postBinderPos
     postTy = postTy.scope.bdy
-  demoteNonStaticArrays(fullSig[^1], postBinderPos, postStatic)
+  demoteNonStaticArrays(ctx, fullSig[^1], postBinderPos, postStatic)
   let indexPositions = postulateIndexPositions(globals, ty,
     binding.argCount)
   let fullQtys = piQuantities(ty)

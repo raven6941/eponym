@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Whether a boundary position contains a callback needing an
+  invocation adapter is now one shared plan decision, derived from
+  the descriptor's recorded validation capability and consulted by
+  both the direct entry and the typed adapter plan. The direct
+  boundary previously re-walked the checked type (probing the scalar
+  check emitter) and the typed boundary re-decided from carrier
+  equality. An adapting-but-not-validating child (a codec) no longer
+  acquires the validation capability, array demotion re-aggregates
+  plan fields so ancestors record the added length check, and a
+  callable with no component conversion and no validation obligation
+  crosses without a needless identity closure. Admission is
+  unchanged.
+
 - Generic binder classification is now recorded once per block. The
   typed, dynamic, runtimeValue, and direct-boundary sites previously
   each recomputed a definition's generic-binder classification with

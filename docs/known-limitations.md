@@ -674,6 +674,9 @@ consumed internally (by `boolElim`, another callback, or a container
 projection) and a checked lambda called by host code with a negative `Nat`
 are rejected, not only values that flow to the definition's exit. See
 [`test_callback_scalar_validation.nim`](../tests/test_callback_scalar_validation.nim).
+Both boundaries consult one shared plan predicate for whether a
+position contains such a callback, derived from the descriptor's
+recorded validation capability.
 Curried callback telescopes (`Bool -> Bool -> Bool`) and parenthesized
 higher-order arguments (`(Bool -> Bool) -> Bool`) adapt the same way: the
 wrapper reads an unparenthesized arrow chain as Eponym's right-associative

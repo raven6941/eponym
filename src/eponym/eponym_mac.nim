@@ -5973,6 +5973,11 @@ type
     ## conversion, so nested adapters are analyzed only once.
     kind: BoundaryAdapterKind
     toRepr: bool
+    invocationAdapter: bool
+      # Shared plan decision (#805): this position contains a callback
+      # the direct entry wraps in an invocation adapter. An identity
+      # typed plan here delegates that wrapping; it is not a second
+      # decision that no obligation exists.
     first, second: BoundaryAdapterPlan
     sigmaBinderSym: NimNode
       # bakSigma dependent tail (#805): placeholder bound at emit time to
@@ -5997,7 +6002,8 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
   if eponymType.kind == nnkPar and eponymType.len == 1:
     return boundaryAdapterPlan(eponymType[0], surfaceType, reprType,
       toRepr, overrides)
-  result = BoundaryAdapterPlan(kind: bakIdentity, toRepr: toRepr)
+  result = BoundaryAdapterPlan(kind: bakIdentity, toRepr: toRepr,
+    invocationAdapter: reprPlanNeedsInvocationAdapter(reprType))
   if nimTypeMatchesRepr(surfaceType, reprType): return
   if boolIntBoundaryMatch(eponymType, surfaceType, reprType):
     result.kind = bakBoolInt
@@ -6106,6 +6112,12 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
       surfaceProc.resultType, reprCod, toRepr, overrides)
     if resultPlan.isNil:
       return nil
+    if not result.invocationAdapter and resultPlan.kind == bakIdentity and
+        argPlans.allIt(it.kind == bakIdentity):
+      # No component conversion and no validation obligation the
+      # shared plan predicate can see: the callable crosses as-is
+      # instead of behind a needless identity closure.
+      return
     result.kind = bakFunc
     result.argPlans = argPlans
     result.resultPlan = resultPlan
