@@ -152,8 +152,15 @@ element adaptation at the typed wrapper. No array/sequence coercion is
 inserted: a first-order literal/static-length Vec array value flowing
 into a `seq`-based callback position, a callback length index with no
 denotation in the direct signature, and a returned callback with a
-literal/static Vec domain remain fail-closed with named reasons.
-`test_vec_callback_signature.nim` is the evidence.
+literal/static Vec domain remain fail-closed with named reasons. An
+adapter copy would be an O(n) conversion, and there are no O(n)
+sequence/array conversions at any boundary; the Bool-as-int adapter
+does not legitimize it, because that canonicalizes a scalar under an
+explicitly selected carrier mapping. The diagnostic names the rule and
+the alternative (a runtime-denoted length crosses as `seq` on both
+sides; a `cons`-built Vec selects `seq` at construction).
+`test_vec_callback_signature.nim` and
+`test_array_seq_callback_mismatch.sh` are the evidence.
 
 A dependent Sigma `Sig(n: Nat, Vec[T, n])` now crosses typed and direct
 boundaries as `(int, seq[T])` with the Vec length validated against the

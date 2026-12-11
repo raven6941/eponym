@@ -8661,15 +8661,24 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             ", hostValue), or bindPostulateMutable(" & roots[0] &
             ", hostProc, EponymArg, EponymResult) — before any definition using it " &
             "can be used at runtime.", body)
+        # A reason that already names the governing rule and the working
+        # alternative (the array/seq conversion diagnostics) must not be
+        # followed by the generic runtimeType/codec/stagedType advice:
+        # none of those mechanisms can change an existing Vec value's
+        # representation, so the advice only misdirects.
+        let guidance =
+          if "no O(n) array/sequence conversion" in codegen.reason: "."
+          else: ". Add a runtimeType mapping for an opaque postulated " &
+            "type or a runtimeCodec boundary codec, use {.stagedType.} " &
+            "for type-structure computation such as an indexed type " &
+            "whose representation depends on a runtime index, or mark " &
+            "the definition compileTimeOnly(name) if it is " &
+            "compile-time only."
         error("eponymBlock: definition '" & d.name &
           "' checked successfully, but checking is not code generation: no " &
           "supported Nim runtime representation exists for a callable Nim proc. " &
           "The representation is unavailable because: " & codegen.reason &
-          ". Add a runtimeType mapping for an opaque postulated type or a " &
-          "runtimeCodec boundary codec, use {.stagedType.} for type-structure " &
-          "computation such as an indexed type whose representation depends on " &
-          "a runtime index, or mark the definition compileTimeOnly(name) if it " &
-          "is compile-time only.", body)
+          guidance, body)
       if codegen.slowPaths.len > 0:
         error("eponymBlock requireCompiled: definition '" & d.name &
           "' calls definitions outside the compiled block: " &

@@ -5,6 +5,17 @@
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 
+- Array/seq Vec crossings at callback positions (a literal/static-length
+  array Vec flowing into a seq-based callback, a returned callback with a
+  literal/static Vec domain, a callback result flowing into a
+  literal-length result) remain fail-closed: adapting them would insert
+  an O(n) copy, and there are no O(n) sequence/array conversions at any
+  boundary. The diagnostic now names that rule and the working
+  alternative (denote the length at runtime so the Vec crosses as `seq`
+  on both sides, or build it with `cons` at the call site), and no
+  longer appends the generic runtimeType/codec advice that cannot fix a
+  representation crossing.
+
 - Strict codegen of a dependent Sigma result whose second component is a
   literal-length `cons` chain now builds the Sigma descriptor's `seq`
   shape (composing through `Option` and nested Sigma) instead of
