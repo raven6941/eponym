@@ -299,6 +299,13 @@ type
       ## callback binder's domain representation is the expected closure
       ## type for a lambda argument, exactly as a compiled definition's
       ## formal or a beta-reduced binder's domain already supplies it.
+    expectSeqVec: bool
+      ## Issue #805: set while compiling an argument whose expected
+      ## representation is a `seq`-based Vec (a callback domain), so a
+      ## literal-length `cons` chain builds a `seq` instead of the
+      ## `array` it builds in first-order positions. This is
+      ## representation selection at the construction site, not an
+      ## array/sequence coercion of an existing value.
 
 proc registerBinderReprType(ctx: var CodegenCtx, node: NimNode,
                             rt: ReprType) =
@@ -310,6 +317,23 @@ proc binderReprType(ctx: CodegenCtx,
     if ctx.binderReprTypes[i].node == node:
       return (found: true, rt: ctx.binderReprTypes[i].rt)
   (found: false, rt: ReprType(kind: repInt))
+
+proc rejectArraySeqVecMismatch(ctx: CodegenCtx, arg: Term,
+                               env: seq[NimNode], dom: ReprType) =
+  ## A literal/static-length Vec in a first-order position crosses as a
+  ## Nim array, while callback signatures stay `seq`-based. Passing one
+  ## representation where the other is expected would need an
+  ## array/sequence coercion, which the boundary rules forbid; fail
+  ## closed with a named reason instead of emitting ill-typed Nim.
+  if arg.isNil or arg.kind != tV or arg.idx < 0 or arg.idx >= env.len:
+    return
+  let (found, argRt) = ctx.binderReprType(env[arg.idx])
+  if not found: return
+  if (argRt.kind == repArray and dom.kind == repSeq and dom.isVector) or
+      (argRt.kind == repSeq and argRt.isVector and dom.kind == repArray):
+    raise newException(CgUnsupported,
+      "Vec value crosses between array and seq-based callback " &
+      "representations without a coercion")
 
 proc cgName*(defName: string): string =
   ## The emitted proc name for a compiled definition.
@@ -3725,10 +3749,15 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
           " arguments, its representation takes " & $doms.len)
       var call = newCall(headCode)
       for i in 0 ..< appArgs.len:
+        ctx.rejectArraySeqVecMismatch(appArgs[i], env, doms[i])
         if doms[i].kind == repFunc:
           call.add(cgReprFuncValue(ctx, appArgs[i], env, doms[i]))
         else:
-          call.add(cgReprArg(ctx, appArgs[i], env))
+          let savedExpectSeqVec = ctx.expectSeqVec
+          ctx.expectSeqVec = doms[i].kind == repSeq and doms[i].isVector
+          let argCode = cgReprArg(ctx, appArgs[i], env)
+          ctx.expectSeqVec = savedExpectSeqVec
+          call.add(argCode)
       if appArgs.len == doms.len:
         return call
       var formal: seq[NimNode] = @[nimReprType(cod)]
@@ -6156,6 +6185,8 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         ctx.reprTypeVarsAtEnv(env))
       var prefix = newStmtList()
       var xCode: NimNode
+      let savedExpectSeqVec = ctx.expectSeqVec
+      ctx.expectSeqVec = false
       if elementRt.kind == repFunc:
         let closureSym = genSym(nskLet, "cgListClosure")
         prefix.add(newTree(nnkLetSection,
@@ -6165,8 +6196,10 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         xCode = closureSym
       else:
         xCode = cgRepr(ctx, xArg, env)
+      ctx.expectSeqVec = savedExpectSeqVec
       let xsCode = cgRepr(ctx, xsArg, env)
-      if m.isRuntimeVector and appArgs[1].kind == tNatLit:
+      if m.isRuntimeVector and appArgs[1].kind == tNatLit and
+          not ctx.expectSeqVec:
         # A literal index fixes the result length. Bind the tail first so it
         # is evaluated even for k=0, then construct an array from elements;
         # Nim has no array overload for `&`. Indexing works for either seq or
@@ -6524,6 +6557,241 @@ proc reprTypeHasLiveVector(rt: ReprType): bool =
         reprTypeHasLiveVector(rt.funcCod[]))
   else: false
 
+proc reprTypeNeedsVecCallbackAdapt(rt: ReprType): bool =
+  ## Does the representation contain a callback whose signature mentions a
+  ## length-checked `Vec`? Such a callback cannot cross the boundary
+  ## unadapted: the host closure type (`seq` based) carries no length, so
+  ## every invocation must validate the Vec arguments it receives and the
+  ## Vec result it returns. The exact dependent shape
+  ## `Pi(n: Nat, Pi(xs: Vec[A,n], Vec[B,n]))` counts here too when nested;
+  ## at a top-level parameter it keeps its dedicated adapter.
+  case rt.kind
+  of repFunc:
+    rt.checkedDependentVecCallback or reprTypeHasLiveVector(rt) or
+      reprTypeNeedsVecCallbackAdapt(rt.funcDom[]) or
+      reprTypeNeedsVecCallbackAdapt(rt.funcCod[])
+  of repSeq, repArray, repOption:
+    not rt.elem.isNil and reprTypeNeedsVecCallbackAdapt(rt.elem[])
+  of repSigma:
+    rt.sigmaFields.anyIt(reprTypeNeedsVecCallbackAdapt(it))
+  else: false
+
+proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
+                           eponymType: Term, value: NimNode,
+                           env: seq[NimNode], preQtys: seq[Quantity],
+                           typeVars: seq[NimNode],
+                           failureReason: var string): NimNode =
+  ## Build an expression yielding `value` validated (and, for callbacks
+  ## and containers of callbacks, wrapped) against its checked type.
+  ## `env`/`preQtys`/`typeVars` are innermost-first for the context
+  ## `eponymType` was elaborated in, so Vec length indices evaluate
+  ## against the binders they mention: literal lengths, preceding runtime
+  ## length binders, static length binders, and earlier callback domains
+  ## (the dependent `Pi(n: Nat, Pi(xs: Vec[A,n], ...))` telescope) all
+  ## resolve through the same mechanism. Callbacks stay `seq`-based; no
+  ## array/sequence coercion is inserted. Returns nil with
+  ## `failureReason` set when a length index has no runtime denotation.
+  if failureReason.len > 0: return nil
+  if not reprTypeHasLiveVector(rt) and
+      not reprTypeNeedsVecCallbackAdapt(rt):
+    return copyNimTree(value)
+  case rt.kind
+  of repFunc:
+    if eponymType.isNil or eponymType.kind != tPi:
+      failureReason = "Vec length inside a callback without a checked " &
+        "Pi boundary plan"
+      return nil
+    var domTerms: seq[Term] = @[]
+    var domQtys: seq[Quantity] = @[]
+    var codTerm = eponymType
+    while not codTerm.isNil and codTerm.kind == tPi:
+      if codTerm.qty == q0:
+        failureReason = "quantity-0 callback domain has no host " &
+          "representation"
+        return nil
+      domTerms.add(codTerm.dom)
+      domQtys.add(codTerm.qty)
+      codTerm = codTerm.scope.bdy
+    proc extendedTypeVars(base: seq[NimNode], extra: int): seq[NimNode] =
+      for _ in 0 ..< extra: result.add(NimNode(nil))
+      for v in base: result.add(v)
+    var domRts: seq[ReprType] = @[]
+    for i, domTerm in domTerms:
+      try:
+        domRts.add(ctx.reprTypeOf(domTerm,
+          typeVars = extendedTypeVars(typeVars, i)))
+      except CgUnsupported as e:
+        failureReason = e.msg
+        return nil
+    var codRt: ReprType
+    try:
+      codRt = ctx.reprTypeOf(codTerm,
+        typeVars = extendedTypeVars(typeVars, domTerms.len))
+    except CgUnsupported as e:
+      failureReason = e.msg
+      return nil
+    let callable = genSym(nskLet, "cgVecCallback")
+    var argSyms: seq[NimNode] = @[]
+    var formal: seq[NimNode] = @[nimReprType(codRt)]
+    for i, domRt in domRts:
+      let argSym = genSym(nskParam, "cgVecCallbackArg" & $i)
+      argSyms.add(argSym)
+      formal.add(newIdentDefs(argSym, nimReprType(domRt), newEmptyNode()))
+    var body = newStmtList()
+    var call = newCall(callable)
+    for i, domRt in domRts:
+      var argEnv: seq[NimNode] = @[]
+      var argQtys: seq[Quantity] = @[]
+      for j in countdown(i - 1, 0):
+        argEnv.add(argSyms[j])
+        argQtys.add(domQtys[j])
+      for v in env: argEnv.add(v)
+      for q in preQtys: argQtys.add(q)
+      let adapted = adaptVecCallbackValue(ctx, domRt, domTerms[i],
+        argSyms[i], argEnv, argQtys, extendedTypeVars(typeVars, i),
+        failureReason)
+      if adapted.isNil: return nil
+      let adaptedSym = genSym(nskLet, "cgVecCallbackCheckedArg" & $i)
+      body.add(newLetStmt(adaptedSym, adapted))
+      appendRuntimeScalarChecks(ctx, domTerms[i], argSyms[i], body)
+      call.add(adaptedSym)
+    let rawResult = genSym(nskLet, "cgVecCallbackResult")
+    body.add(newLetStmt(rawResult, call))
+    appendRuntimeScalarChecks(ctx, codTerm, rawResult, body)
+    var codEnv: seq[NimNode] = @[]
+    var codQtys: seq[Quantity] = @[]
+    for j in countdown(argSyms.high, 0):
+      codEnv.add(argSyms[j])
+      codQtys.add(domQtys[j])
+    for v in env: codEnv.add(v)
+    for q in preQtys: codQtys.add(q)
+    let adaptedResult = adaptVecCallbackValue(ctx, codRt, codTerm,
+      rawResult, codEnv, codQtys,
+      extendedTypeVars(typeVars, domTerms.len), failureReason)
+    if adaptedResult.isNil: return nil
+    body.add(newTree(nnkReturnStmt, adaptedResult))
+    let closure = newProc(params = formal,
+      pragmas = newTree(nnkPragma, ident"closure"), body = body)
+    return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newLetStmt(callable, copyNimTree(value)), closure))
+  of repSeq, repArray, repOption:
+    if rt.elem.isNil:
+      failureReason = "nested Vec has no checked representation boundary plan"
+      return nil
+    var elemTerm: Term = nil
+    if not eponymType.isNil and eponymType.kind == tApp:
+      var head = eponymType
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg)
+        head = head.fn
+      args.reverse()
+      if args.len > 0: elemTerm = args[0]
+    var statements = newStmtList()
+    if rt.kind == repSeq and rt.isVector:
+      var idxVars = initTable[int, bool]()
+      collectTVarIndices(rt.index, idxVars)
+      for j in idxVars.keys:
+        if j < 0 or j >= env.len or j >= preQtys.len:
+          failureReason = "Vec length index outside the representation " &
+            "fragment"
+          return nil
+        if preQtys[j] == q0 and not (env[j].kind == nnkIdent and
+            ($env[j]).startsWith("eponymN")):
+          # A pure-length binder is quantity-0 in the checked term but
+          # still denotes the emitted `static[int]` parameter, which the
+          # adapter closure can read; a truly erased binder cannot.
+          failureReason = "Vec length index mentions an erased binder"
+          return nil
+      let expected = try:
+        cgRepr(ctx, rt.index, env)
+      except CgUnsupported:
+        failureReason = "Vec length index outside the representation " &
+          "fragment"
+        return nil
+      let expectedSym = genSym(nskLet, "cgVecCallbackLen")
+      let actualSym = genSym(nskLet, "cgVecCallbackActualLen")
+      let message = newTree(nnkInfix, ident"&",
+        newTree(nnkInfix, ident"&",
+          newLit("repr Vec length mismatch: expected "),
+          newCall(ident"$", expectedSym)),
+        newTree(nnkInfix, ident"&",
+          newLit(", got "), newCall(ident"$", actualSym)))
+      statements.add(newLetStmt(expectedSym, expected))
+      statements.add(newLetStmt(actualSym,
+        newCall(bindSym"len", copyNimTree(value))))
+      statements.add(newTree(nnkIfStmt,
+        newTree(nnkElifBranch,
+          newTree(nnkInfix, ident"!=", actualSym, expectedSym),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(ident"newException", ident"ValueError", message))))))
+    if not reprTypeNeedsVecCallbackAdapt(rt.elem[]) and
+        not reprTypeHasLiveVector(rt.elem[]):
+      if statements.len == 0: return copyNimTree(value)
+      statements.add(copyNimTree(value))
+      return newTree(nnkBlockExpr, newEmptyNode(), statements)
+    if elemTerm.isNil:
+      failureReason = "nested Vec has no checked element boundary plan"
+      return nil
+    if rt.kind == repOption:
+      let item = genSym(nskLet, "cgVecCallbackOptionElement")
+      let adapted = adaptVecCallbackValue(ctx, rt.elem[], elemTerm, item,
+        env, preQtys, typeVars, failureReason)
+      if adapted.isNil: return nil
+      let converted = newCall(ident"some", adapted)
+      let absent = newCall(ident"none", nimReprType(rt.elem[]))
+      statements.add(newTree(nnkIfExpr,
+        newTree(nnkElifBranch,
+          newDotExpr(copyNimTree(value), ident"isSome"),
+          newStmtList(newLetStmt(item,
+            newDotExpr(copyNimTree(value), ident"get")), converted)),
+        newTree(nnkElse, newStmtList(absent))))
+      return newTree(nnkBlockExpr, newEmptyNode(), statements)
+    let index = genSym(nskForVar, "cgVecCallbackIndex")
+    let item = genSym(nskForVar, "cgVecCallbackElement")
+    let adapted = adaptVecCallbackValue(ctx, rt.elem[], elemTerm, item,
+      env, preQtys, typeVars, failureReason)
+    if adapted.isNil: return nil
+    let converted = genSym(nskVar, "cgVecCallbackConverted")
+    if rt.kind == repArray:
+      statements.add(newTree(nnkVarSection,
+        newIdentDefs(converted, nimReprType(rt), newEmptyNode())))
+    else:
+      let newSeqType = newTree(nnkBracketExpr, ident"newSeq",
+        nimReprType(rt.elem[]))
+      statements.add(newVarStmt(converted,
+        newCall(newSeqType, newCall(bindSym"len", copyNimTree(value)))))
+    statements.add(newTree(nnkForStmt, index, item, copyNimTree(value),
+      newStmtList(newAssignment(
+        newTree(nnkBracketExpr, converted, index), adapted))))
+    statements.add(converted)
+    return newTree(nnkBlockExpr, newEmptyNode(), statements)
+  of repSigma:
+    if eponymType.isNil or eponymType.kind != tSi or
+        rt.sigmaFields.len != 2:
+      failureReason = "nested Vec has no checked Sigma boundary plan"
+      return nil
+    let marker = Term(kind: tR, refId: sigmaMarkerRefId)
+    let secondType = subst(eponymType.scope.bdy, 0, marker)
+    let first = adaptVecCallbackValue(ctx, rt.sigmaFields[0],
+      eponymType.dom,
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(0)),
+      env, preQtys, typeVars, failureReason)
+    if first.isNil: return nil
+    let second = adaptVecCallbackValue(ctx, rt.sigmaFields[1], secondType,
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(1)),
+      env, preQtys, typeVars, failureReason)
+    if second.isNil: return nil
+    result = newNimNode(nnkTupleConstr)
+    result.add(first)
+    result.add(second)
+    return
+  else:
+    if reprTypeHasLiveVector(rt) or reprTypeNeedsVecCallbackAdapt(rt):
+      failureReason = "nested Vec has no checked representation boundary plan"
+      return nil
+    return copyNimTree(value)
+
 proc reprTupleFieldCount(n: NimNode): int =
   if n.kind != nnkTupleTy: return -1
   for field in n:
@@ -6679,22 +6947,36 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           return nil
         inc sigIdx
         let psym = genSym(nskParam, "cgReprEtaArg" & $etaDomainIdx)
-        ctx.registerBinderReprType(psym, rt)
         let ptype = nimReprType(rt)
         params.add(psym)
         paramTypes.add(ptype)
         paramEponymTypes.add(etaTy.dom)
         paramQtys.add(etaTy.qty)
         paramRts.add(rt)
-        if reprTypeHasLiveVector(rt):
+        var envSym = psym
+        if reprTypeNeedsVecCallbackAdapt(rt):
+          var preQtys: seq[Quantity] = @[]
+          var preEnv: seq[NimNode] = @[]
+          for i in countdown(qtyOuterToInner.high, 0):
+            preQtys.add(qtyOuterToInner[i])
+            preEnv.add(envOuterToInner[i])
+          let adapted = adaptVecCallbackValue(ctx, rt, etaTy.dom, psym,
+            preEnv, preQtys, reprTypeVars, failureReason)
+          if adapted.isNil: return nil
+          let checkedSym = genSym(nskLet, "cgCheckedVecCallback")
+          callbackAdapters.add(newLetStmt(checkedSym, adapted))
+          appendRuntimeScalarChecks(ctx, etaTy.dom, psym, callbackAdapters)
+          envSym = checkedSym
+        elif reprTypeHasLiveVector(rt):
           var preQtys: seq[Quantity] = @[]
           var preEnv: seq[NimNode] = @[]
           for i in countdown(qtyOuterToInner.high, 0):
             preQtys.add(qtyOuterToInner[i])
             preEnv.add(envOuterToInner[i])
           vecChecks.add((psym, rt, etaTy.dom, preQtys, preEnv))
-        etaParams.add(psym)
-        envOuterToInner.add(psym)
+        ctx.registerBinderReprType(envSym, rt)
+        etaParams.add(envSym)
+        envOuterToInner.add(envSym)
         qtyOuterToInner.add(etaTy.qty)
         reprTypeVars = @[NimNode(nil)] & reprTypeVars
         etaTy = etaTy.scope.bdy
@@ -6712,7 +6994,15 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     let isGenericType = binderPos < genericTypePositions.len and
       genericTypePositions[binderPos]
     if ty.qty == q0:
-      envOuterToInner.add(newLit(0))
+      # A pure-length binder is quantity-0 but denotes the emitted
+      # `static[int]` parameter; keep that denotation in the environment
+      # so Vec length indices mentioning it (e.g. inside a callback
+      # signature) can still be validated. Truly erased binders get the
+      # placeholder and fail closed at the check.
+      if binderPos < staticPositions.len and staticPositions[binderPos]:
+        envOuterToInner.add(ident("eponymN" & $binderPos))
+      else:
+        envOuterToInner.add(newLit(0))
       qtyOuterToInner.add(q0)
       reprTypeVars = @[if isGenericType: ident(genericTypeNames[binderPos])
         else: nil] & reprTypeVars
@@ -6740,12 +7030,6 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         return nil
       let rt = sig[sigIdx]
       inc sigIdx
-      if rt.kind == repFunc and reprTypeHasLiveVector(rt):
-        # A callback containing a dependent Vec needs an invocation adapter
-        # that checks every call. Do not silently accept an unadapted one.
-        failureReason =
-          "Vec length inside an unsupported callback parameter"
-        return nil
       let psym = genSym(nskParam, "cgReprArg" & $params.len)
       params.add(psym)
       paramTypes.add(nimReprType(rt))
@@ -6753,7 +7037,28 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       paramQtys.add(ty.qty)
       paramRts.add(rt)
       var envSym = psym
-      if rt.kind == repFunc and rt.checkedDependentVecCallback:
+      let needsVecCallbackAdapt = reprTypeNeedsVecCallbackAdapt(rt) and
+        not rt.checkedDependentVecCallback
+      if needsVecCallbackAdapt:
+        # A callback mentioning a Vec in its signature (directly, or
+        # nested in a container/Sigma parameter) crosses `seq`-based with
+        # no length in its host type, so wrap it in an invocation adapter
+        # that validates every Vec argument and result against the
+        # checked lengths. The adapter also performs the parameter's own
+        # shape checks, so no separate vecCheck is queued below.
+        var preQtys: seq[Quantity] = @[]
+        var preEnv: seq[NimNode] = @[]
+        for i in countdown(qtyOuterToInner.high, 0):
+          preQtys.add(qtyOuterToInner[i])
+          preEnv.add(envOuterToInner[i])
+        let adapted = adaptVecCallbackValue(ctx, rt, ty.dom, psym, preEnv,
+          preQtys, reprTypeVars, failureReason)
+        if adapted.isNil: return nil
+        let checkedSym = genSym(nskLet, "cgCheckedVecCallback")
+        callbackAdapters.add(newLetStmt(checkedSym, adapted))
+        appendRuntimeScalarChecks(ctx, ty.dom, psym, callbackAdapters)
+        envSym = checkedSym
+      elif rt.kind == repFunc and rt.checkedDependentVecCallback:
         let nSym = genSym(nskParam, "cgCallbackN")
         let xsSym = genSym(nskParam, "cgCallbackXs")
         let ysSym = genSym(nskLet, "cgCallbackYs")
@@ -6792,7 +7097,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           body = callbackBody)
         callbackAdapters.add(newLetStmt(checkedSym, checkedProc))
         envSym = checkedSym
-      if reprTypeHasLiveVector(rt):
+      if reprTypeHasLiveVector(rt) and not needsVecCallbackAdapt:
         var preQtys: seq[Quantity] = @[]
         var preEnv: seq[NimNode] = @[]
         for i in countdown(qtyOuterToInner.high, 0):
@@ -7023,7 +7328,21 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     bodyStmts.add(s)
   let checkedResult = genSym(nskLet, "cgReprScalarResult")
   let resultChecks = newStmtList()
-  if reprTypeHasLiveVector(sig[^1]):
+  var resultValue = checkedResult
+  if reprTypeNeedsVecCallbackAdapt(sig[^1]):
+    # A returned callback (or container of callbacks) mentioning a Vec
+    # gets the same invocation adapter as a parameter, so host calls
+    # after the definition returns still validate Vec lengths.
+    var resultQtys: seq[Quantity] = @[]
+    for i in countdown(qtyOuterToInner.high, 0):
+      resultQtys.add(qtyOuterToInner[i])
+    let adapted = adaptVecCallbackValue(ctx, sig[^1], ty, checkedResult,
+      env, resultQtys, reprTypeVars, failureReason)
+    if adapted.isNil: return nil
+    let adaptedSym = genSym(nskLet, "cgCheckedVecCallbackResult")
+    resultChecks.add(newLetStmt(adaptedSym, adapted))
+    resultValue = adaptedSym
+  elif reprTypeHasLiveVector(sig[^1]):
     var resultQtys: seq[Quantity] = @[]
     for i in countdown(qtyOuterToInner.high, 0):
       resultQtys.add(qtyOuterToInner[i])
@@ -7037,7 +7356,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     bodyStmts.add(newLetStmt(checkedResult, bodyCode))
     for check in resultChecks:
       bodyStmts.add(check)
-    bodyStmts.add(checkedResult)
+    bodyStmts.add(resultValue)
   procNode.add(bodyStmts)
   procNode
 

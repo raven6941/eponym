@@ -384,9 +384,20 @@ definition's boundary shape and use of its length:
   runtime callback shape `Pi(n: Nat, Pi(xs: Vec[Int,n], Vec[Int,n]))` is
   supported as a flattened Nim closure over `int` and `seq[int]`; each call
   checks nonnegative `n`, input length, and output length in the generated
-  Phase 2 procedure. Those checks establish shape only; the Nim callback's
-  semantics and purity remain trusted. Other dependent callback shapes remain
-  fail-closed.
+  Phase 2 procedure. More generally, a callback whose signature mentions a
+  `Vec` in a domain or result position (literal length, a preceding runtime
+  length binder, or an earlier callback domain) crosses `seq`-based behind
+  a generated invocation adapter that validates every Vec argument and
+  result length, and scalar element domains such as Bool-as-int, on each
+  call; this composes through containers of callbacks and Bool element
+  adaptation at the typed wrapper. Those checks establish shape only; the
+  Nim callback's semantics and purity remain trusted. A first-order
+  literal/static-length Vec value (an `array`) still cannot flow into a
+  `seq`-based callback position without a coercion, and a callback length
+  index with no runtime or static denotation in the direct signature
+  remains fail-closed, as does a returned callback whose literal/static
+  Vec domain would need the array formal. See
+  `test_vec_callback_signature.nim`.
   `vecElim` results are also sequence-based, including when the surrounding
   type has a literal length. These paths do not get implicit array/sequence
   coercions.
