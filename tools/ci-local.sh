@@ -341,6 +341,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_option_callable_composition.nim
 run_step nim c -r $NC --hints:off $P "tests/test_list_option_callable_composition.nim"
 # Bare/partially-applied constructors eta-expand at function-typed positions (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_ctor_function_value.nim"
+# Callback argument/result adaptation across Bool-as-int boundary (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_callback_bool_int_adaptation.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_float64_add_semantics.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_require_compiled.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_strict_forms.nim"

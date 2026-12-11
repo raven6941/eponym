@@ -5701,7 +5701,8 @@ proc intReprToBool(value: NimNode): NimNode =
 
 type
   BoundaryAdapterKind = enum
-    bakIdentity, bakBoolInt, bakSigma, bakList, bakOption, bakVector
+    bakIdentity, bakBoolInt, bakSigma, bakList, bakOption, bakVector,
+    bakFunc
 
   BoundaryAdapterPlan = ref object
     ## A boundary decision without emitted temporary AST. The wrapper uses
@@ -5712,6 +5713,15 @@ type
     first, second: BoundaryAdapterPlan
     outputElementType: NimNode
     expectedLength: NimNode
+    # bakFunc: flattened callback signature on both sides of the boundary.
+    # Argument plans convert in the opposite direction to the callable
+    # itself; the result plan converts in the same direction.
+    argPlans: seq[BoundaryAdapterPlan]
+    resultPlan: BoundaryAdapterPlan
+    surfaceArgTypes: seq[NimNode]
+    surfaceResultType: NimNode
+    reprArgTypes: seq[ReprType]
+    reprResultType: ReprType
 
 proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     reprType: ReprType, toRepr: bool,
@@ -5758,7 +5768,7 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     result.kind = bakList
     result.first = child
     result.outputElementType = if toRepr:
-      parseExpr(reprTypeName(reprType.elem[]))
+      nimReprType(reprType.elem[])
     else:
       copyNimTree(surfaceType[1])
     return
@@ -5782,9 +5792,50 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     result.kind = bakOption
     result.first = child
     result.outputElementType = if toRepr:
-      parseExpr(reprTypeName(reprType.elem[]))
+      nimReprType(reprType.elem[])
     else:
       copyNimTree(surfaceType[1])
+    return
+
+  if reprType.kind == repFunc:
+    # Callback adaptation: the surface closure and the repr closure differ
+    # only where a nested component conversion (e.g. Bool-as-int) applies.
+    # Wrap the callable so arguments convert against the callable's own
+    # direction and the result converts with it, recursively. Dependent
+    # Vec callbacks keep their dedicated adapter and are not claimed here.
+    if reprType.checkedDependentVecCallback:
+      return nil
+    var reprDoms: seq[ReprType] = @[]
+    var reprCod = reprType
+    while reprCod.kind == repFunc:
+      if reprCod.funcDom.isNil or reprCod.funcCod.isNil:
+        return nil
+      reprDoms.add(reprCod.funcDom[])
+      reprCod = reprCod.funcCod[]
+    let eponymPi = runtimeEponymPiParts(eponymType)
+    let surfaceProc = runtimeProcParts(surfaceType)
+    if eponymPi.resultType.isNil or surfaceProc.resultType.isNil or
+        eponymPi.argTypes.len != reprDoms.len or
+        surfaceProc.argTypes.len != reprDoms.len:
+      return nil
+    var argPlans: seq[BoundaryAdapterPlan] = @[]
+    for i, dom in reprDoms:
+      let argPlan = boundaryAdapterPlan(eponymPi.argTypes[i],
+        surfaceProc.argTypes[i], dom, toRepr = not toRepr, overrides)
+      if argPlan.isNil:
+        return nil
+      argPlans.add(argPlan)
+    let resultPlan = boundaryAdapterPlan(eponymPi.resultType,
+      surfaceProc.resultType, reprCod, toRepr, overrides)
+    if resultPlan.isNil:
+      return nil
+    result.kind = bakFunc
+    result.argPlans = argPlans
+    result.resultPlan = resultPlan
+    result.surfaceArgTypes = surfaceProc.argTypes
+    result.surfaceResultType = surfaceProc.resultType
+    result.reprArgTypes = reprDoms
+    result.reprResultType = reprCod
     return
 
   if reprType.kind != repSeq or not reprType.isVector or
@@ -5808,7 +5859,7 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
   result.first = child
   result.expectedLength = expectedLength
   result.outputElementType = if toRepr:
-    parseExpr(reprTypeName(reprType.elem[]))
+    nimReprType(reprType.elem[])
   else:
     copyNimTree(surfaceType[1])
 
@@ -5871,6 +5922,30 @@ proc emitBoundaryAdapter(value: NimNode,
     statements.add(loop)
     statements.add(converted)
     return newTree(nnkBlockExpr, newEmptyNode(), statements)
+  of bakFunc:
+    # Bind the callable once, then wrap it in a closure over the output
+    # signature: convert each argument back across the boundary, call,
+    # and convert the result forward.
+    let callable = genSym(nskLet, "boundaryCallback")
+    var closureParams: seq[NimNode] = @[
+      if plan.toRepr: nimReprType(plan.reprResultType)
+      else: copyNimTree(plan.surfaceResultType)]
+    var call = newCall(callable)
+    for i, argPlan in plan.argPlans:
+      let argSym = genSym(nskParam, "boundaryCallbackArg" & $i)
+      let argType = if plan.toRepr: nimReprType(plan.reprArgTypes[i])
+                    else: copyNimTree(plan.surfaceArgTypes[i])
+      closureParams.add(newIdentDefs(argSym, argType, newEmptyNode()))
+      let convertedArg = emitBoundaryAdapter(argSym, argPlan)
+      if convertedArg.isNil: return nil
+      call.add(convertedArg)
+    let convertedResult = emitBoundaryAdapter(call, plan.resultPlan)
+    if convertedResult.isNil: return nil
+    let closure = newProc(params = closureParams,
+      pragmas = newTree(nnkPragma, ident"closure"),
+      body = newStmtList(newTree(nnkReturnStmt, convertedResult)))
+    return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newLetStmt(callable, copyNimTree(value)), closure))
   of bakOption:
     let item = genSym(nskLet, "boundaryOptionElement")
     let convertedElement = emitBoundaryAdapter(item, plan.first)
@@ -6080,6 +6155,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     (slotAlignmentMatches or partialFunctionResult)
   var unsupportedBoundaryPath = ""
   var argAdapterPlans = newSeq[BoundaryAdapterPlan](argNimTypes.len)
+  var returnedArgPlans: seq[BoundaryAdapterPlan] = @[]
   var resultAdapterPlan: BoundaryAdapterPlan = nil
   if useRepr:
     # Compare against the runtime slots only: the repr signature erases
@@ -6116,8 +6192,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           boundaryAdapterPlan(argEponymTypes[i], reprArgNimTypes[i],
             wantTypes[wantArg], toRepr = true,
             overrides = wrapperIndexOverrides)
-        if (partialFunctionResult and not directTypeMatches) or
-            (not directTypeMatches and adapterPlan.isNil):
+        if not directTypeMatches and adapterPlan.isNil:
           useRepr = false
           if wantArg < analyzedArgPaths.len:
             unsupportedBoundaryPath = "argument '" &
@@ -6128,10 +6203,18 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         argAdapterPlans[i] = adapterPlan
         inc wantArg
       if useRepr and partialFunctionResult:
-        for nimArgType in returnedArgTypes:
-          if not nimTypeMatchesRepr(nimArgType, wantTypes[wantArg]):
+        for j, nimArgType in returnedArgTypes:
+          let directTypeMatches = nimTypeMatchesRepr(nimArgType,
+            wantTypes[wantArg])
+          let adapterPlan = if directTypeMatches: nil else:
+            boundaryAdapterPlan(returnedPi.argTypes[j], nimArgType,
+              wantTypes[wantArg], toRepr = true,
+              overrides = wrapperIndexOverrides)
+          if not directTypeMatches and adapterPlan.isNil:
             useRepr = false
+            unsupportedBoundaryPath = "returned function argument " & $j
             break
+          returnedArgPlans.add(adapterPlan)
           inc wantArg
       let reprResultType = if partialFunctionResult:
         returnedResultType else: reprFormal[0]
@@ -6144,8 +6227,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           boundaryAdapterPlan(resultEponymType, reprResultType,
             wantTypes[^1], toRepr = false,
             overrides = wrapperIndexOverrides)
-        if (partialFunctionResult and not directTypeMatches) or
-            (not directTypeMatches and resultAdapterPlan.isNil):
+        if not directTypeMatches and resultAdapterPlan.isNil:
           useRepr = false
           unsupportedBoundaryPath = "result"
   if requireCompiled and not useRepr:
@@ -6264,12 +6346,20 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       for i, argSym in argSyms:
         let slot = generic.genericNames.len + i
         if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
-          partialCall.add(argSym)
-      for argSym in closureArgs:
-        partialCall.add(argSym)
+          let adaptedArg = emitBoundaryAdapter(argSym, argAdapterPlans[i])
+          partialCall.add(if adaptedArg.isNil: argSym else: adaptedArg)
+      for j, argSym in closureArgs:
+        let adaptedArg = if j < returnedArgPlans.len:
+            emitBoundaryAdapter(argSym, returnedArgPlans[j])
+          else:
+            nil
+        partialCall.add(if adaptedArg.isNil: argSym else: adaptedArg)
+      let adaptedResult = emitBoundaryAdapter(partialCall,
+        resultAdapterPlan)
       let closure = newProc(params = closureParams,
         pragmas = newTree(nnkPragma, ident"closure"),
-        body = newStmtList(newTree(nnkReturnStmt, partialCall)))
+        body = newStmtList(newTree(nnkReturnStmt,
+          if adaptedResult.isNil: partialCall else: adaptedResult)))
       result = newNimNode(nnkProcDef)
       result.add(newTree(nnkPostfix, ident("*"), ident(defName)))
       result.add(newEmptyNode())

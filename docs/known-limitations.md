@@ -575,6 +575,17 @@ expected function type (an unannotated `let` or beta-reduced body), and a bare
 constructor still missing an erased type argument (`some`/`cons` with no type
 argument supplied), remain outside the fragment. See
 [`test_ctor_function_value.nim`](../tests/test_ctor_function_value.nim).
+With `runtimeType(Bool, int)`, a callback whose argument or result mentions
+Bool adapts across the typed (`bool`) and direct (`int`) boundary the same
+way data payloads do: the typed wrapper wraps the host closure, converting
+arguments against the callable's direction and the result with it,
+recursively through Sigma/List/Option components. This applies to callbacks
+passed as arguments, stored in products or lists, and returned by a
+definition (including a partially-applied definition returning a callback).
+The direct boundary still rejects a host callback returning a noncanonical
+Bool encoding. Dependent callback shapes keep their dedicated adapters and
+are not claimed by this mechanism. See
+[`test_callback_bool_int_adaptation.nim`](../tests/test_callback_bool_int_adaptation.nim).
 The same Option representation can be used as a Vec element, including
 `Vec[Option[Sig(Nat, Bool)], n]`; generated boundaries validate nested scalar
 payloads. See
