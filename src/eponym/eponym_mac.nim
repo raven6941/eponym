@@ -5980,7 +5980,7 @@ proc intReprToBool(value: NimNode): NimNode =
 type
   BoundaryAdapterKind = enum
     bakIdentity, bakBoolInt, bakSigma, bakList, bakOption, bakVector,
-    bakFunc
+    bakArray, bakFunc
 
   BoundaryAdapterPlan = ref object
     ## A boundary decision without emitted temporary AST. The wrapper uses
@@ -6001,6 +6001,12 @@ type
       # component. It is not emitted: the direct entry discharges the
       # length obligation (see bakVector below).
     outputElementType: NimNode
+    outputLength: NimNode
+      # bakArray (#805): the output array's length expression, spelled
+      # as the surface length in both directions (the repr
+      # descriptor's symbolic name is internal to the direct proc).
+      # The length is static, so the elementwise rebuild creates no
+      # length obligation and no seq coercion.
     expectedLength: NimNode
       # bakVector (#805): the length obligation this position carries,
       # recorded so plan construction proves the index denotes at the
@@ -6016,6 +6022,15 @@ type
     surfaceResultType: NimNode
     reprArgTypes: seq[ReprType]
     reprResultType: ReprType
+
+proc adapterPlanRebuilds(plan: BoundaryAdapterPlan): bool =
+  ## The one identity decision for data positions (#805): a container
+  ## plan rebuilds its value only when some contained plan converts.
+  ## Identity-layout subtrees pass through unchanged -- the direct
+  ## entry validates them -- so a container whose children are all
+  ## identity collapses to bakIdentity instead of rebuilding
+  ## elementwise into an identical carrier.
+  not plan.isNil and plan.kind != bakIdentity
 
 proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     reprType: ReprType, toRepr: bool,
@@ -6048,6 +6063,8 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     let second = boundaryAdapterPlan(sigma.second, surfaceType[1],
       reprType.sigmaFields[1], toRepr, secondOverrides)
     if first.isNil or second.isNil: return nil
+    if not adapterPlanRebuilds(first) and not adapterPlanRebuilds(second):
+      return
     result.kind = bakSigma
     result.first = first
     result.second = second
@@ -6070,6 +6087,7 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     let child = boundaryAdapterPlan(listElementType, surfaceType[1],
       reprType.elem[], toRepr, overrides)
     if child.isNil: return nil
+    if not adapterPlanRebuilds(child): return
     result.kind = bakList
     result.first = child
     result.outputElementType = if toRepr:
@@ -6094,6 +6112,7 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     let child = boundaryAdapterPlan(optionElementType, surfaceType[1],
       reprType.elem[], toRepr, overrides)
     if child.isNil: return nil
+    if not adapterPlanRebuilds(child): return
     result.kind = bakOption
     result.first = child
     result.outputElementType = if toRepr:
@@ -6149,6 +6168,44 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     result.reprResultType = reprCod
     return
 
+  if reprType.kind == repArray and not reprType.elem.isNil:
+    # Literal/static-length Vec (#805): the array is the one container
+    # kind the typed plan did not recurse into, so a converting
+    # element (Bool-as-int) inside an array rejected the whole
+    # definition while the same element inside a seq, Option, or
+    # Sigma adapted compositionally. The rebuild is elementwise into
+    # an array of the same static length -- no seq coercion, and no
+    # length obligation for the direct entry to discharge.
+    let eponymHead = runtimeTypeHead(eponymType)
+    let surfaceHead = runtimeTypeHead(surfaceType)
+    let vector = runtimeVectorComponents(eponymType, "Vec")
+    if eponymHead.isNil or eponymHead.kind notin {nnkIdent, nnkSym} or
+        $eponymHead != "Vec" or vector.elementType.isNil or
+        surfaceHead.isNil or surfaceHead.kind notin {nnkIdent, nnkSym} or
+        $surfaceHead != "array" or surfaceType.kind != nnkBracketExpr or
+        surfaceType.len != 3:
+      return nil
+    if reprType.arrayLen >= 0 and
+        surfaceType[1].kind in {nnkIntLit, nnkInt8Lit, nnkInt16Lit,
+          nnkInt32Lit, nnkInt64Lit, nnkUIntLit..nnkUInt64Lit} and
+        surfaceType[1].intVal != reprType.arrayLen:
+      return nil
+    let child = boundaryAdapterPlan(vector.elementType, surfaceType[2],
+      reprType.elem[], toRepr, overrides)
+    if child.isNil: return nil
+    if not adapterPlanRebuilds(child): return
+    result.kind = bakArray
+    result.first = child
+    # The surface length expression names the same static length in
+    # both directions (the repr descriptor's symbolic name is
+    # internal to the direct proc and not in scope in the wrapper).
+    result.outputLength = copyNimTree(surfaceType[1])
+    result.outputElementType = if toRepr:
+      nimReprType(reprType.elem[])
+    else:
+      copyNimTree(surfaceType[2])
+    return
+
   if reprType.kind != repSeq or not reprType.isVector or
       reprType.elem.isNil:
     return nil
@@ -6166,6 +6223,7 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
   if child.isNil: return nil
   let expectedLength = runtimeNatIndexExpr(vector.length, overrides)
   if expectedLength.isNil: return nil
+  if not adapterPlanRebuilds(child): return
   result.kind = bakVector
   result.first = child
   result.expectedLength = expectedLength
@@ -6227,6 +6285,29 @@ proc emitBoundaryAdapter(value: NimNode,
     let loop = newTree(nnkForStmt, index, element, copyNimTree(value),
       newStmtList(newAssignment(target, convertedElement)))
     statements.add(newVarStmt(converted, init))
+    statements.add(loop)
+    statements.add(converted)
+    return newTree(nnkBlockExpr, newEmptyNode(), statements)
+  of bakArray:
+    # Elementwise rebuild into an array of the same static length
+    # (#805): the carrier differs only elementwise (e.g.
+    # array[3, bool] vs array[3, int]), so no length check and no
+    # seq coercion; scalar validation of the converted elements is
+    # the direct entry's, as for bakVector.
+    let element = genSym(nskForVar, "boundaryArrayElement")
+    let convertedElement = emitBoundaryAdapter(element, plan.first)
+    if convertedElement.isNil: return nil
+    let index = genSym(nskForVar, "boundaryArrayIndex")
+    let converted = genSym(nskVar, "boundaryArray")
+    let arrayType = newTree(nnkBracketExpr, ident"array",
+      copyNimTree(plan.outputLength),
+      copyNimTree(plan.outputElementType))
+    var statements = newStmtList()
+    statements.add(newTree(nnkVarSection,
+      newIdentDefs(converted, arrayType, newEmptyNode())))
+    let target = newTree(nnkBracketExpr, converted, index)
+    let loop = newTree(nnkForStmt, index, element, copyNimTree(value),
+      newStmtList(newAssignment(target, convertedElement)))
     statements.add(loop)
     statements.add(converted)
     return newTree(nnkBlockExpr, newEmptyNode(), statements)

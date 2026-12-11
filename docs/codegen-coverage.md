@@ -82,7 +82,14 @@ so it creates no new length obligation -- does not re-check it. Wrong
 lengths still reject at the typed wrapper, raised by the direct entry.
 `tests/test_vec_length_authority.nim` pins the generated-code counts and
 both boundaries' rejection; end-to-end coverage is in
-`tests/test_codegen_phase2_vec_e2e.nim`.
+`tests/test_codegen_phase2_vec_e2e.nim`. Container rebuild has one
+identity decision: a container rebuilds elementwise only when some
+contained plan converts, and identity-layout subtrees pass through for
+the direct entry to validate. Literal/static-length Vec arrays are
+containers in that decision too -- a converting element inside
+`array[3, bool]` rebuilds into `array[3, int]` of the same static
+length instead of rejecting the definition;
+`tests/test_identity_container_rebuild.nim` is the evidence.
 
 ## Core term-kind inventory for direct representation codegen
 

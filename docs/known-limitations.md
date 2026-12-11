@@ -447,9 +447,15 @@ definition's boundary shape and use of its length:
   compute a helper-defined length at the direct entry -- the one
   Vec-length validation authority; the typed wrapper's elementwise
   conversion does not re-check the length, and wrong lengths reject
-  there via the direct entry's raise -- including when an earlier
-  block exported the helper
-  and a later block mentions it only in a signature. See
+  there via the direct entry's raise. A converting element inside a
+  literal/static-length Vec array (e.g. `Vec[Bool, 3]` as
+  `array[3, bool]` against the direct `array[3, int]`) adapts
+  elementwise into an array of the same static length, like the
+  `seq` case; identity-layout containers pass through without a
+  rebuild and are validated by the direct entry. See
+  `test_identity_container_rebuild.nim`. Registration likewise
+  applies when an earlier block exported the helper and a later
+  block mentions it only in a signature. See
   `test_signature_closure_registration.nim`.
   `vecElim` results are also sequence-based, including when the surrounding
   type has a literal length. These paths do not get implicit array/sequence

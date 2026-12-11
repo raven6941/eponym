@@ -10,6 +10,21 @@
   no boundary validation runs; the Value-level decoder rejects
   non-`unitv` values.
 
+- Typed boundary container adaptation now recurses into literal/
+  static-length Vec arrays. A converting element inside an array
+  (e.g. `Vec[Bool, 3]` as `array[3, bool]` against the direct
+  `array[3, int]` under `runtimeType(Bool, int)`) previously rejected
+  the whole definition, while the same element inside a `seq`,
+  `Option`, or `Sig` adapted compositionally. The typed wrapper now
+  rebuilds elementwise into an array of the same static length -- no
+  sequence coercion, no length obligation -- composing through
+  nested Vecs and Sigma components. Container rebuild has one
+  identity decision: a container whose contained plans are all
+  identity passes through unchanged (the direct entry validates it)
+  instead of rebuilding into an identical carrier.
+  `test_identity_container_rebuild.nim` pins the generated code and
+  both boundaries' rejection.
+
 - Vec length validation now has one authority: the direct entry.
   The typed wrapper's elementwise Vec conversion (e.g. `seq[bool]` to
   `seq[int]` under `runtimeType(Bool, int)`) previously re-checked
