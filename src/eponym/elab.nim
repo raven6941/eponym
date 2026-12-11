@@ -2471,13 +2471,52 @@ proc checkTm(pre: PreTerm, ctx: Ctx, globals: Globals,
         # at the infer-then-convert boundary, so check-mode uses of bare
         # implicits-headed variables keep their old behaviour.
         (t, ty) = insertImplicits(pre, t, ty, ctx.len, ms)
+        let snap = snapshotMeta(ms)
         try:
           discard convElab(ms, supply, ty, expTy, pre.loc, ctx, globals, tmC(cStar), expLoc)
+          t
         except ElabError as e:
-          let note = litNatVsIntNote(ms, globals, t, ty, expTy)
-          if note != "": e.msg = e.msg & note
-          raise e
-        t
+          # Issue #869: a bare name whose type leads with erased Univ
+          # binders (`some`, `cons`, `map` without bracket arguments)
+          # instantiates those binders from the expected type, the way
+          # an application site resolves them against its arguments.
+          # Conversion is tried first, so a genuinely polymorphic
+          # expectation keeps the uninstantiated term; the retry only
+          # runs on failure, and only for a bare variable — an applied
+          # term's remaining binders are the caller's to supply. If the
+          # expected type does not determine an inserted binder, the
+          # shape is ambiguous and the error names the missing
+          # argument instead of surfacing an unsolved metavariable.
+          restoreMeta(ms, snap)
+          var inserted: seq[tuple[name: string, meta: Term]] = @[]
+          if pre.kind == pkVar:
+            while true:
+              let h = headTy(ms, ty)
+              if h.kind != tPi or h.impl: break
+              let domH = headTy(ms, h.dom)
+              if not (domH.kind == tType or
+                      (domH.kind == tC and domH.c == cStar)): break
+              let m = freshMeta(ms, h.dom, ctx.len, 0, pre.loc)
+              inserted.add((h.scope.adv, m))
+              t = tmApp(t, m)
+              ty = subst(h.scope.bdy, 0, m)
+          if inserted.len == 0:
+            let note = litNatVsIntNote(ms, globals, t, ty, expTy)
+            if note != "": e.msg = e.msg & note
+            raise e
+          try:
+            discard convElab(ms, supply, ty, expTy, pre.loc, ctx, globals, tmC(cStar), expLoc)
+          except ElabError:
+            restoreMeta(ms, snap)
+            raise e
+          for (binderName, m) in inserted:
+            if findUnsolved(ms, zonk(ms, m)).found:
+              restoreMeta(ms, snap)
+              raise elabErr(pre.loc, "cannot infer the erased type " &
+                "argument '" & binderName & "' of '" & pre.name &
+                "' from the expected type; supply it explicitly, " &
+                "e.g. " & pre.name & "[" & binderName & "]")
+          t
 
 type
   ElabDef* = object

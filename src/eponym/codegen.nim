@@ -4142,10 +4142,11 @@ proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
   ## weakened under the new binders. The expected type comes from the
   ## checked binder/formal/element, so the remaining constructor telescope
   ## is known to match it up to the erased type/index arguments the
-  ## saturated path already handles: if the saturated arity does not line
-  ## up (a bare `some`/`cons` still missing its type argument),
-  ## `cgReprCtor` raises its named unsupported diagnostic instead of
-  ## guessing. A bare or partially-applied definition — in particular an
+  ## saturated path already handles (a bare `some`/`cons` arrives with
+  ## its type argument already instantiated from the expected type by
+  ## the elaborator, Issue #869): if the saturated arity does not line
+  ## up, `cgReprCtor` raises its named unsupported diagnostic instead
+  ## of guessing. A bare or partially-applied definition — in particular an
   ## inline generic helper with only its type arguments supplied, e.g.
   ## `map[Nat, Nat]` as a definition body or `map[Nat, Nat](suc)` awaiting
   ## its list — eta-expands the same way, provided the remaining telescope
@@ -4210,7 +4211,10 @@ proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
   let k = doms.len
   var paramSyms: seq[NimNode] = @[]
   for j in 0 ..< k:
-    paramSyms.add(genSym(nskParam, "cgCtorEtaArg"))
+    # Issue #869: genSym symbols sharing a name redefine each other in
+    # one parameter list (bare `cons` eta-expands over two arguments);
+    # the definition path above already uses nextCodegenSym.
+    paramSyms.add(nextCodegenSym(ctx, nskParam, "cgCtorEtaArg"))
   var env2 = env
   for j in 0 ..< k:
     env2 = @[paramSyms[j]] & env2
