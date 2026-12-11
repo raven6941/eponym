@@ -3217,6 +3217,22 @@ proc runtimeNatIndexExpr(n: NimNode,
     return
   if n.kind == nnkCall and n.len >= 2 and n[0].kind == nnkIdent:
     case $n[0]
+    of "boolElim":
+      # Conditional length over a denoted Bool binder (#805):
+      # `boolElim(motive, then, else, cond)` lowers to the same host
+      # conditional the surface `if` index form already admits. The
+      # direct boundary compiles the eliminator term itself; without
+      # this the typed wrapper rejected a shape the direct entry
+      # admitted.
+      if n.len != 5: return nil
+      let condition = runtimeBoolIndexExpr(n[4], overrides)
+      if condition.isNil: return nil
+      let thenValue = runtimeNatIndexExpr(n[2], overrides)
+      let elseValue = runtimeNatIndexExpr(n[3], overrides)
+      if thenValue.isNil or elseValue.isNil: return nil
+      return newTree(nnkIfExpr,
+        newTree(nnkElifExpr, condition, thenValue),
+        newTree(nnkElseExpr, elseValue))
     of "suc":
       if n.len != 2: return nil
       let index = runtimeNatIndexExpr(n[1], overrides)

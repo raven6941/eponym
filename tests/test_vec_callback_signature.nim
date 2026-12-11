@@ -172,4 +172,60 @@ except ValueError:
   boolCanonicalRejected = true
 doAssert boolCanonicalRejected
 
+# Computed length indices (#805): arithmetic over denoted binders and
+# a conditional over a denoted Bool binder evaluate in the invocation
+# adapter and the typed wrapper alike. `mul` in particular must not
+# depend on the body calling `mul` — signature-only callees are not
+# registered from the body closure.
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/bool.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeType(Bool, bool)
+  runtimeVector(Vec)
+
+  proc applyMulVecCallback(n: Nat, m: Nat,
+      f: Pi(xs: Vec[Nat, mul(n, m)], Nat), xs: Vec[Nat, mul(n, m)]): Nat =
+    add(f xs, add(n, m))
+  proc applyAddVecCallback(n: Nat, m: Nat,
+      f: Pi(xs: Vec[Nat, add(n, m)], Nat), xs: Vec[Nat, add(n, m)]): Nat =
+    add(f xs, add(n, m))
+  proc applyCondVecCallback(b: Bool,
+      f: Pi(xs: Vec[Nat, boolElim(lam(u: Bool) => Nat, 2, 1, b)], Nat),
+      xs: Vec[Nat, boolElim(lam(u: Bool) => Nat, 2, 1, b)]): Nat =
+    add(f xs, boolElim(lam(u: Bool) => Nat, 2, 1, b))
+  requireCompiled()
+
+doAssert applyMulVecCallback(2, 3, sumSeq, @[1, 2, 3, 4, 5, 6]) == 26
+doAssert eponymCompiledRepr_applyMulVecCallback(2, 3, sumSeq,
+  @[1, 2, 3, 4, 5, 6]) == 26
+doAssert applyAddVecCallback(2, 1, sumSeq, @[1, 2, 3]) == 9
+doAssert eponymCompiledRepr_applyAddVecCallback(2, 1, sumSeq,
+  @[1, 2, 3]) == 9
+doAssert applyCondVecCallback(true, sumSeq, @[10, 20]) == 32
+doAssert eponymCompiledRepr_applyCondVecCallback(true, sumSeq,
+  @[10, 20]) == 32
+doAssert applyCondVecCallback(false, sumSeq, @[10]) == 11
+doAssert eponymCompiledRepr_applyCondVecCallback(false, sumSeq,
+  @[10]) == 11
+
+# Wrong lengths against computed indices are rejected typed and direct.
+for attempt in 0 .. 5:
+  var rejected = false
+  try:
+    case attempt
+    of 0: discard applyMulVecCallback(2, 3, sumSeq, @[1, 2, 3])
+    of 1: discard eponymCompiledRepr_applyMulVecCallback(2, 3, sumSeq,
+            @[1, 2, 3])
+    of 2: discard applyAddVecCallback(2, 1, sumSeq, @[1, 2])
+    of 3: discard eponymCompiledRepr_applyAddVecCallback(2, 1, sumSeq,
+            @[1, 2])
+    of 4: discard applyCondVecCallback(true, sumSeq, @[10])
+    else: discard eponymCompiledRepr_applyCondVecCallback(false, sumSeq,
+            @[10, 20])
+  except ValueError as error:
+    rejected = "repr Vec length mismatch" in error.msg
+  doAssert rejected
+
 echo "test_vec_callback_signature: Vec callback adapter checks passed"

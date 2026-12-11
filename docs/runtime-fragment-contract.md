@@ -146,13 +146,18 @@ witness and vice versa; `test_lambda_callback_arg.nim` and
 signature mentions a `Vec` in a domain or result position now crosses
 `seq`-based behind a generated invocation adapter in the direct procedure:
 every Vec argument and result length is validated against the checked
-length (literal, preceding runtime binder, static length binder, or
-earlier callback domain) on each call, together with scalar element
+length (literal, preceding runtime binder, static length binder,
+earlier callback domain, or a computed index: `suc`/`add`/`mul`
+arithmetic and `fst`/`snd` projections over denoted binders, or a
+`boolElim` conditional over a denoted Bool binder — evaluated by one
+shared index-expression lowering at both boundaries, independent of
+whether the body calls `add`/`mul`) on each call, together with scalar element
 domains, composing through containers of callbacks and Bool-as-int
 element adaptation at the typed wrapper. No array/sequence coercion is
 inserted: a first-order literal/static-length Vec array value flowing
-into a `seq`-based callback position, a callback length index with no
-denotation in the direct signature, and a returned callback with a
+into a `seq`-based callback position, a callback length index mentioning a
+binder quantity inference erased (used only in types), and a returned
+callback with a
 literal/static Vec domain remain fail-closed with named reasons. An
 adapter copy would be an O(n) conversion, and there are no O(n)
 sequence/array conversions at any boundary; the Bool-as-int adapter

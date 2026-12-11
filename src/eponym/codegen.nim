@@ -7345,6 +7345,61 @@ proc reprTypeNeedsCallbackAdapt(ctx: CodegenCtx, rt: ReprType,
       reprTypeNeedsCallbackAdapt(ctx, rt.sigmaFields[1], secondType)
   else: false
 
+proc cgVecIndexExpr(ctx: var CodegenCtx, indexTerm: Term,
+                    env: seq[NimNode]): NimNode =
+  ## Evaluate a Vec length index against the boundary-check
+  ## environment (#805). The arithmetic index language — literals,
+  ## denoted binders, `suc`/`add`/`mul`, and `fst`/`snd` projections
+  ## of denoted Sigma values — lowers to checked host arithmetic
+  ## directly, the same language the typed wrapper's
+  ## `runtimeNatIndexExpr` and the dependent-Sigma gate admit. It must
+  ## not depend on whether the definition body happens to call `add`
+  ## or `mul`: those callees are registered for compilation from the
+  ## body closure, so a signature-only `mul(n, m)` index previously
+  ## failed closed while the identical typed boundary admitted it.
+  ## Any other index shape (a conditional, a defined function) falls
+  ## back to compiling the term itself, which succeeds exactly when
+  ## its callees are compiled definitions over denoted binders.
+  if indexTerm.isNil:
+    raise newException(CgUnsupported, "nil Vec length index")
+  case indexTerm.kind
+  of tV:
+    if indexTerm.idx < 0 or indexTerm.idx >= env.len:
+      raise newException(CgUnsupported,
+        "Vec length index binder out of range")
+    return copyNimTree(env[indexTerm.idx])
+  of tNatLit:
+    return newLit(indexTerm.natLitVal)
+  of tR:
+    if indexTerm.refId in ctx.refs and
+        ctx.refs[indexTerm.refId].name == "zero":
+      return newLit(0)
+  of tFst, tSnd:
+    let operand = cgVecIndexExpr(ctx, indexTerm.sub, env)
+    return newTree(nnkBracketExpr, operand,
+      newLit(if indexTerm.kind == tFst: 0 else: 1))
+  of tApp:
+    var head = indexTerm
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if not head.isNil and head.kind == tR and head.refId in ctx.refs:
+      let name = ctx.refs[head.refId].name
+      if name == "suc" and args.len == 1:
+        return newCall(bindSym"natIndexSucc",
+          cgVecIndexExpr(ctx, args[0], env))
+      if name in ["add", "mul"] and args.len == 2:
+        return newCall(
+          if name == "add": bindSym"natIndexAdd"
+          else: bindSym"natIndexMul",
+          cgVecIndexExpr(ctx, args[0], env),
+          cgVecIndexExpr(ctx, args[1], env))
+  else:
+    discard
+  cgRepr(ctx, indexTerm, env)
+
 proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
                            eponymType: Term, value: NimNode,
                            env: seq[NimNode], preQtys: seq[Quantity],
@@ -7474,13 +7529,15 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
           # A pure-length binder is quantity-0 in the checked term but
           # still denotes the emitted `static[int]` parameter, which the
           # adapter closure can read; a truly erased binder cannot.
-          failureReason = "Vec length index mentions an erased binder"
+          failureReason = "Vec length index mentions an erased binder; " &
+            "denote the length at runtime (compute with the binder in " &
+            "the body) or use a literal or static length"
           return nil
       let expected = try:
-        cgRepr(ctx, indexTerm, env)
-      except CgUnsupported:
+        cgVecIndexExpr(ctx, indexTerm, env)
+      except CgUnsupported as e:
         failureReason = "Vec length index outside the representation " &
-          "fragment"
+          "fragment: " & e.msg
         return nil
       let expectedSym = genSym(nskLet, "cgVecCallbackLen")
       let actualSym = genSym(nskLet, "cgVecCallbackActualLen")
@@ -8052,12 +8109,15 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         failureReason = "Vec length index outside the representation fragment"
         return
       if preQtys[j] == q0:
-        failureReason = "Vec length index mentions an erased binder"
+        failureReason = "Vec length index mentions an erased binder; " &
+          "denote the length at runtime (compute with the binder in " &
+          "the body) or use a literal or static length"
         return
     let expected = try:
-      cgRepr(ctx, indexTerm, env)
-    except CgUnsupported:
-      failureReason = "Vec length index outside the representation fragment"
+      cgVecIndexExpr(ctx, indexTerm, env)
+    except CgUnsupported as e:
+      failureReason = "Vec length index outside the representation " &
+        "fragment: " & e.msg
       return
     let expectedSym = genSym(nskLet, "cgVecLen")
     prologue.add(newLetStmt(expectedSym, expected))
