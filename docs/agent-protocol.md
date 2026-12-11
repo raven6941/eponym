@@ -275,7 +275,9 @@ a second comma-separated import, or an escaped spelling such as
 `import "lib/extra\x2eep"` (the macro reads the decoded string) elaborates
 identically through the embedded block macro, so it is rejected
 identically. The document also may not introduce its own unchecked
-assumptions: a `postulate` declared in the document itself, a trusted
+assumptions: a `postulate` declared in the document itself, a manual
+eliminator or computation rule (`elim(...)`/`red(...)` — a Pi-typed
+constant with no definition, plus rules trusted like an axiom), a trusted
 runtime directive (`runtimePairTrusted`/`runtimeRecordTrusted`), or a
 `bindPostulate*` host adapter (`bindPostulate`, `bindPostulateValue`,
 `bindPostulateMutable`, `bindPostulatePair`,

@@ -438,10 +438,15 @@ proc checkBundlePins*(bundle: Bundle) =
   # removed: block-level axioms binding a Nim procedure to a postulate
   # (raw-value and mutable variants included), so an unauthorized adapter
   # must be rejected even when the postulate it binds is policy-allowed.
-  # Like the import scan this is textual and fails closed — the spelling
-  # in a comment or string is rejected too. Longer names first so the
-  # error names the exact directive (`bindPostulate` is a prefix of the
-  # rest of its family).
+  # A manual `elim` is a postulate-like constant — a Pi type with no
+  # definition — and `red` adds computation rules trusted like an axiom,
+  # so both are unchecked assumptions too; they are matched in call form
+  # (`elim(` / `red(`, any spacing) because the bare words are ordinary
+  # identifiers a document may legitimately use. Like the import scan
+  # this is textual and fails closed — the spelling in a comment or
+  # string is rejected too. Longer names first so the error names the
+  # exact directive (`bindPostulate` is a prefix of the rest of its
+  # family).
   for assumption in ["bindPostulatePairTrusted", "bindPostulateMutable",
       "bindPostulateValue", "bindPostulatePair", "bindPostulate",
       "postulate", "runtimePairTrusted", "runtimeRecordTrusted"]:
@@ -457,6 +462,24 @@ proc checkBundlePins*(bundle: Bundle) =
           "bundle document introduces an unchecked assumption not " &
             "covered by the policy: " & assumption)
       at = bundle.document.source.find(assumption, at + 1)
+  for directive in ["elim", "red"]:
+    var at = bundle.document.source.find(directive)
+    while at >= 0:
+      let beforeOk = at == 0 or
+        bundle.document.source[at - 1] notin IdentChars
+      var pos = at + directive.len
+      if pos < bundle.document.source.len and
+          bundle.document.source[pos] == '`':
+        inc pos # backtick-quoted identifier: `elim`(...)
+      while pos < bundle.document.source.len and
+          bundle.document.source[pos] in {' ', '\t', '\r', '\n'}:
+        inc pos
+      if beforeOk and pos < bundle.document.source.len and
+          bundle.document.source[pos] == '(':
+        raise newException(ValueError,
+          "bundle document introduces an unchecked assumption not " &
+            "covered by the policy: " & directive)
+      at = bundle.document.source.find(directive, at + 1)
 
 proc bundleFileToJson*(f: BundleFile): JsonNode =
   %*{"path": f.path, "source": f.source}

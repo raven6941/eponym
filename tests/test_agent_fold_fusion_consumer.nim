@@ -505,6 +505,32 @@ for directive in ["bindPostulate(smuggledAdapter, hostProc)",
     "consumer rejects a document " & name &
       " adapter with a refreshed receipt: " & docBindReport)
 
+# A manual eliminator is a postulate-like constant (a Pi type with no
+# definition) and `red` adds computation rules trusted like an axiom, so
+# either one declared in the document is an unchecked assumption the
+# policy never authorized, even with a refreshed receipt digest.
+for directive in ["elim(smuggled, Pi(u: Nat, Eq Nat zero (suc zero)))",
+    "red(smuggled(C, t, f, true), t)"]:
+  let name = directive.split('(')[0]
+  var docElim = parseJson($bundle)
+  let docElimDoc = proposedSource.replace(
+    "  runtimeValue(mapThenLength)",
+    "  " & directive & "\n" &
+    "  runtimeValue(mapThenLength)")
+  docElim["document"]["source"] = %docElimDoc
+  docElim["producerReceipt"]["sourceDigests"][0]["sha256"] =
+    %sha256Hex(docElimDoc)
+  let docElimPath = producerDir / ("bundle-document-" & name & ".json")
+  writeFile(docElimPath, $docElim)
+  let (docElimOk, docElimReport) = acceptBundle(docElimPath,
+    scratch / ("consumer-document-" & name), FoldPolicyDigest)
+  check(not docElimOk and
+      docElimReport.contains("unchecked assumption") and
+      docElimReport.contains(name) and
+      not dirExists(scratch / ("consumer-document-" & name)),
+    "consumer rejects a document " & name &
+      " directive with a refreshed receipt: " & docElimReport)
+
 # Behavior mutant: change the accepted implementation to return one more
 # than the checked result while keeping the pinned proof. Compiling the
 # materialized document through ordinary Nim now fails, because the proof
