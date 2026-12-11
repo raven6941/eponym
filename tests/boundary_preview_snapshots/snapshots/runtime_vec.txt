@@ -5,6 +5,10 @@ Nim boundary:
   proc copyByElim(n: int, values: seq[int]): seq[int]
 runtime checks:
   values.len == n
+plan:
+  arg0 Nat: trust=checked conversion=validating capabilities=transport,inspect,validate
+  arg1 Vec: trust=checked conversion=validating capabilities=transport,inspect,validate
+  result Vec: trust=checked conversion=validating capabilities=transport,inspect,validate
 Trust:
   postulate cons: trust boundary declared in another block (reached through copyByElim)
   postulate nil: trust boundary declared in another block (reached through copyByElim)

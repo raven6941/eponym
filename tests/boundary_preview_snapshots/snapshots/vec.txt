@@ -5,6 +5,9 @@ Nim boundary:
   proc f[eponymN0: static[int]](values: array[eponymN0, int]): array[eponymN0, int]
 runtime checks:
   none (no additional generated entry checks)
+plan:
+  arg1 Vec: trust=checked conversion=identity capabilities=transport,inspect
+  result Vec: trust=checked conversion=identity capabilities=transport,inspect
 Trust:
   runtimeType(Int, int): identity int representation; the Eponym/Nim correspondence is trusted
   runtimeType(Nat, int): identity int representation; the Eponym/Nim correspondence is trusted

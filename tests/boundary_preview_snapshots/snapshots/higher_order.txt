@@ -5,6 +5,10 @@ Nim boundary:
   proc apply(f: (int) -> int {.closure.}, x: int): int
 runtime checks:
   none (no additional generated entry checks)
+plan:
+  arg0 Pi: trust=checked conversion=identity capabilities=transport,inspect,invoke
+  arg1 Int: trust=checked conversion=identity capabilities=transport,inspect
+  result Int: trust=checked conversion=identity capabilities=transport,inspect
 Trust:
   runtimeType(Int, int): identity int representation; the Eponym/Nim correspondence is trusted
 notes:

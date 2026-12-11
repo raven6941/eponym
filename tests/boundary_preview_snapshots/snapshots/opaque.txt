@@ -5,6 +5,9 @@ Nim boundary:
   proc keep(x: BoxHost): BoxHost
 runtime checks:
   none (no additional generated entry checks)
+plan:
+  arg0 Box: trust=postulate-bound conversion=identity capabilities=transport
+  result Box: trust=postulate-bound conversion=identity capabilities=transport
 Trust:
   runtimeType(Box, BoxHost): Nim/Eponym type correspondence is trusted; host identity, aliasing, and lifetime rules remain with the caller
 notes:
