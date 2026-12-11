@@ -262,6 +262,32 @@ check(runtime.ok and runtime.output.contains(
   "fresh consumer compiles and runs the accepted implementation through Nim runtimeValue wrappers: " &
     runtime.output)
 
+# Strict direct codegen: the same materialized bundle files compile
+# through an ordinary strict `eponymBlock` with `requireCompiled()` — no
+# test-only runtime bridge and no interpreter-backed `runtimeValue`
+# wrapper. The accepted `mapThenLength` passes bare `suc` to `map`, which
+# eta-expands at the function-typed position (#805).
+let directPath = consumerDir / "direct_fold_fusion.nim"
+writeFile(directPath,
+  "import eponym_mac\n\n" &
+  "eponymBlock:\n" &
+  "  import \"examples/refinement-fold-fusion.ep\"\n" &
+  "  runtimeType(Nat, int)\n" &
+  "  runtimeList(List)\n" &
+  "  proc directMapThenLength(xs: List[Nat]): Nat = mapThenLength(xs)\n" &
+  "  proc directLengthAfterMap(xs: List[Nat]): Nat = lengthAfterMap(xs)\n" &
+  "  requireCompiled()\n\n" &
+  "doAssert directMapThenLength(@[1, 2, 3]) == 3\n" &
+  "doAssert directLengthAfterMap(@[1, 2, 3]) == 3\n" &
+  "doAssert directMapThenLength(@[]) == 0\n" &
+  "echo \"ok: accepted fold-fusion implementation runs through strict direct codegen\"\n")
+let direct = compileFixture(directPath, consumerDir, run = true,
+  sourceRoot = RepoRoot)
+check(direct.ok and direct.output.contains(
+    "ok: accepted fold-fusion implementation runs through strict direct codegen"),
+  "fresh consumer compiles and runs the accepted implementation through strict direct Nim codegen: " &
+    direct.output)
+
 # Malformed exports are rejected before materialization: unknown fields,
 # duplicate keys, and path traversal never reach the consumer root.
 var unknownField = parseJson($bundle)
@@ -569,5 +595,11 @@ let mutant = compileFixture(consumerDir / "agent_fold_fusion.nim", consumerDir,
 check(not mutant.ok and mutant.output.contains("eponymBlock elaboration error"),
   "consumer rejects a behavior mutant that no longer proves the checked claim: " &
     mutant.output)
+let directMutant = compileFixture(directPath, consumerDir,
+  sourceRoot = RepoRoot)
+check(not directMutant.ok and
+    directMutant.output.contains("eponymBlock elaboration error"),
+  "strict direct codegen rejects the behavior mutant that no longer proves the checked claim: " &
+    directMutant.output)
 
 echo "ok: agent-produced fold-fusion result reached a fresh strict consumer and ran in Nim"
