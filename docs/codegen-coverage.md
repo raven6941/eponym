@@ -504,6 +504,7 @@ lengths, preceding runtime length binders, earlier callback domains),
 composing through containers of callbacks and Bool-as-int element
 adaptation; callbacks stay `seq`-based, so a first-order array Vec value
 flowing into a callback position remains fail-closed rather than coerced.
+`tests/test_vec_callback_signature.nim` is the evidence.
 These checks enforce only the runtime shape;
 Nim callback semantics and purity remain trusted. Definitions explicitly
 requested with `runtimeValue(name)` keep their typed wrapper on the existing
