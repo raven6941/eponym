@@ -733,7 +733,41 @@ for (label, doc) in [
       "import std/strutils as map_then_length\n" &
       "import eponym_mac\n\neponymBlock:\n" &
       "  import \"examples/refinement-fold-fusion.ep\"\n" &
-      "echo mapThenLength.contains(\"abc\", \"b\")\n")]:
+      "echo mapThenLength.contains(\"abc\", \"b\")\n"),
+    # A section-style declaration binds on its indented entry lines,
+    # not only on the keyword's line: the second entry shadows just
+    # as a same-line `let` does.
+    ("nim-let-section-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "let\n  a = 1\n  mapThenLength = 0\n" &
+      "echo mapThenLength\n"),
+    ("nim-var-section-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "var\n  a = 1\n  map_then_length: int\n" &
+      "echo mapThenLength\n"),
+    ("nim-const-section-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "const\n  a = 1\n  mapThenLength = 2\n" &
+      "echo mapThenLength\n"),
+    ("nim-type-section-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "type\n  Foo = int\n  mapThenLength = int\n" &
+      "echo mapThenLength(3)\n"),
+    # An enum member is a binding in the enclosing scope too.
+    ("nim-enum-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "type E = enum other, map_then_length\n" &
+      "echo mapThenLength\n"),
+    ("nim-enum-section-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "type E = enum\n  other = 5,\n  mapThenLength = 9\n" &
+      "echo mapThenLength\n")]:
   var shadowed = parseJson($bundle)
   shadowed["document"]["source"] = %doc
   shadowed["producerReceipt"]["sourceDigests"][0]["sha256"] =

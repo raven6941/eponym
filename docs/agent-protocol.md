@@ -272,7 +272,9 @@ for fold-fusion-v1, `revAcc` for the reversal profiles) in code: a
 mismatched runtime entry, or a mention only in a comment (including a
 `##[` documentation block comment) or string, is rejected the same way.
 A document that binds the entry name itself — its own `let`/`proc` of
-that name, a parameter or `lam` binder of that name, or an `as` binder
+that name, an entry of that name in a section-style
+`let`/`var`/`const`/`type` declaration, an `enum` member of that name,
+a parameter or `lam` binder of that name, or an `as` binder
 of that name (`except E as name`, or an import alias such as
 `import std/strutils as name`), in the host
 document or the embedded block, including a style variant such as
