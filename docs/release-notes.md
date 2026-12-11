@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Registration now follows the signature closure. A representable
+  helper mentioned only in a definition's type — an imported
+  `double` computing a `Vec[Nat, double(n)]` length index, never
+  called in the body — is compiled and registered like a body
+  callee, transitively and across blocks through the export
+  registry. Boundary validation computes the helper-defined length
+  at both the typed wrapper and the direct entry; previously the
+  direct boundary rejected the shape as outside the representation
+  fragment and the typed wrapper rejected the index as undenoted,
+  although the same definitions compiled when the body happened to
+  call the helper.
+
 - Typed-wrapper failures now carry their reason. When strict compilation
   cannot emit a typed runtime wrapper, the diagnostic names the rejected
   position and shape — for example a dependent record field whose type

@@ -1,0 +1,3 @@
+import "../../lib/nat.ep"
+proc double(n: Nat): Nat = add(n, n)
+proc quad(n: Nat): Nat = double(double(n))

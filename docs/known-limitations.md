@@ -414,7 +414,9 @@ definition's boundary shape and use of its length:
   `Vec` in a domain or result position (literal length, a preceding runtime
   length binder, an earlier callback domain, or a computed index —
   `suc`/`add`/`mul` arithmetic and `fst`/`snd` projections over denoted
-  binders, or a `boolElim` conditional over a denoted Bool binder) crosses
+  binders, a `boolElim` conditional over a denoted Bool binder, or a
+  defined function applied to denoted binders, such as
+  `Vec[Nat, double(n)]`) crosses
   `seq`-based behind
   a generated invocation adapter that validates every Vec argument and
   result length, and scalar element domains such as Bool-as-int, on each
@@ -437,7 +439,14 @@ definition's boundary shape and use of its length:
   binder the body computes with) so the Vec crosses as `seq` on both
   sides, or build it with `cons` at the call site, which already
   selects the `seq` shape. See `test_vec_callback_signature.nim` and
-  `test_array_seq_callback_mismatch.sh`.
+  `test_array_seq_callback_mismatch.sh`. Registration follows the
+  signature closure: a representable helper mentioned only in a
+  definition's type (imported, never called in the body) is compiled
+  and registered like a body callee, so boundary validation can
+  compute a helper-defined length at both the typed wrapper and the
+  direct entry, including when an earlier block exported the helper
+  and a later block mentions it only in a signature. See
+  `test_signature_closure_registration.nim`.
   `vecElim` results are also sequence-based, including when the surrounding
   type has a literal length. These paths do not get implicit array/sequence
   coercions.

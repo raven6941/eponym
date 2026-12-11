@@ -3183,12 +3183,25 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
     inc cursor
     if refId notin defsByRefId: continue
     let d = defsByRefId[refId]
-    if d.tmTm.isNil: continue
-    var body: Term
-    try: body = ctx.eraseQ0ForCodegen(d.tmTm)
-    except ValueError: body = d.tmTm
     var acc = initTable[int, bool]()
-    collectRuntimeRefIds(body, acc)
+    if not d.tmTm.isNil:
+      var body: Term
+      try: body = ctx.eraseQ0ForCodegen(d.tmTm)
+      except ValueError: body = d.tmTm
+      collectRuntimeRefIds(body, acc)
+    # Issue #805: registration follows the signature closure too. A
+    # representable helper mentioned only in a definition's type — a
+    # defined function computing a Vec length index, say — is needed
+    # by boundary validation even when the body never calls it, so it
+    # must be compiled and registered like a body callee. Type-level
+    # definitions stay out: compile-time-only names are excluded
+    # above, and an unrepresentable signature reference has no runtime
+    # denotation to register.
+    if not d.tyTm.isNil:
+      for dependencyId in collectReferencedRefIds(d.tyTm):
+        if dependencyId in defsByRefId and
+            defsByRefId[dependencyId].name notin typeUnrep:
+          acc[dependencyId] = true
     for dependencyId in acc.keys:
       if dependencyId in defsByRefId and
           defsByRefId[dependencyId].name notin compileTimeOnly and
@@ -8819,6 +8832,12 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     var acc = initTable[int, bool]()
     var ids = initTable[int, bool]()
     collectRefIds(erasedTerms[d.name], ids)
+    # Issue #805: signature references are dependencies too — boundary
+    # validation compiles index expressions from the type, so a helper
+    # mentioned only there must be registered before its user compiles.
+    if not d.tyTm.isNil:
+      for id in collectReferencedRefIds(d.tyTm):
+        ids[id] = true
     for id in ids.keys:
       if id == selfId: continue
       for _, depId in defRefIds.pairs:

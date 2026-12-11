@@ -353,6 +353,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_lambda_callback_arg.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_vec_callback_signature.nim"
 # Dependent Sigma Vec lengths validate against the first component (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_dependent_sigma_boundary.nim"
+# Signature-only helpers register for boundary index validation (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_signature_closure_registration.nim"
 run_step sh "tests/test_elim_branch_array_seq_mismatch.sh"
 # Array/seq callback crossings fail closed naming the rule (#805).
 run_step sh "tests/test_array_seq_callback_mismatch.sh"
