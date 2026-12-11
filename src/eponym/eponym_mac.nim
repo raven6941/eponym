@@ -3468,6 +3468,61 @@ proc runtimeVectorDataGuardExpr(eponymType, value: NimNode,
   if expectedLength.isNil: return nil
   newCall(bindSym"validateRuntimeVectorDataLength", value, expectedLength)
 
+type RuntimeProcParts = object
+  argTypes: seq[NimNode]
+  argNames: seq[string]
+  resultType: NimNode
+
+proc runtimeProcParts(n: NimNode): RuntimeProcParts =
+  if n.kind != nnkProcTy or n.len != 2 or n[0].kind != nnkFormalParams or
+      n[0].len < 2:
+    return
+  for i in 1 ..< n[0].len:
+    let p = n[0][i]
+    if p.kind != nnkIdentDefs or p.len < 3:
+      return RuntimeProcParts()
+    for j in 0 ..< p.len - 2:
+      result.argTypes.add(p[^2])
+      result.argNames.add(if p[j].kind == nnkEmpty: "callbackArg" &
+        $result.argNames.len else: binderName(p[j]))
+  if result.argTypes.len > 0:
+    result.resultType = n[0][0]
+
+proc runtimeEponymPiParts(n: NimNode): RuntimeProcParts =
+  ## Flatten a Pi/arrow telescope into argument types and a result type.
+  ## Nim parses `A -> B -> C` left-associatively, while Eponym's arrow is
+  ## right-associative (the surface rendering `A -> B -> C` is re-parsed
+  ## that way), so an unparenthesized arrow chain is a curried telescope:
+  ## flatten its left spine. A parenthesized operand such as
+  ## `(A -> B) -> C` stays a single higher-order argument; a parenthesized
+  ## codomain `A -> (B -> C)` continues the same telescope.
+  var current = n
+  while true:
+    if current.kind == nnkPar and current.len == 1:
+      current = current[0]
+    elif current.kind in {nnkCall, nnkObjConstr} and current.len >= 3 and
+        current[0].kind in {nnkIdent, nnkSym} and $current[0] == "Pi":
+      for i in 1 ..< current.len - 1:
+        let binder = current[i]
+        if binder.kind != nnkExprColonExpr or binder.len != 2 or
+            binder[0].kind notin {nnkIdent, nnkSym}:
+          return RuntimeProcParts()
+        result.argNames.add(binderName(binder[0]))
+        result.argTypes.add(binder[1])
+      current = current[^1]
+    elif current.kind == nnkInfix and current.len == 3 and
+        $current[0] == "->":
+      let operands = arrowOperands(current)
+      for i in 0 ..< operands.len - 1:
+        result.argNames.add("runtimeCallbackArg" & $result.argNames.len)
+        result.argTypes.add(operands[i])
+      current = operands[^1]
+    else:
+      break
+  if result.argTypes.len == 0:
+    return RuntimeProcParts()
+  result.resultType = current
+
 proc runtimeIndexDependencyCodecSupports(n: NimNode, binder: string,
     mappings: seq[HostRuntimeType]): bool =
   ## Check that every occurrence of an outer Sigma index is guarded by a
@@ -3494,6 +3549,17 @@ proc runtimeIndexDependencyCodecSupports(n: NimNode, binder: string,
   if not sigma.first.isNil:
     return runtimeIndexDependencyCodecSupports(sigma.first, binder,
       mappings) and runtimeIndexDependencyCodecSupports(sigma.second, binder,
+      mappings)
+  # Callback in the second component (#805): the invocation adapter
+  # validates Vec lengths in the callback signature against the first
+  # component on every call, so Pi domains/codomain guarded by Vec
+  # codecs support the dependency the same way.
+  let pi = runtimeEponymPiParts(n)
+  if not pi.resultType.isNil and binder notin pi.argNames:
+    for argType in pi.argTypes:
+      if not runtimeIndexDependencyCodecSupports(argType, binder, mappings):
+        return false
+    return runtimeIndexDependencyCodecSupports(pi.resultType, binder,
       mappings)
   false
 
@@ -3552,61 +3618,6 @@ proc runtimeRecordDependenciesCodecSupported(record: HostRecord,
             earlier.name, mappings):
         return false
   true
-
-type RuntimeProcParts = object
-  argTypes: seq[NimNode]
-  argNames: seq[string]
-  resultType: NimNode
-
-proc runtimeProcParts(n: NimNode): RuntimeProcParts =
-  if n.kind != nnkProcTy or n.len != 2 or n[0].kind != nnkFormalParams or
-      n[0].len < 2:
-    return
-  for i in 1 ..< n[0].len:
-    let p = n[0][i]
-    if p.kind != nnkIdentDefs or p.len < 3:
-      return RuntimeProcParts()
-    for j in 0 ..< p.len - 2:
-      result.argTypes.add(p[^2])
-      result.argNames.add(if p[j].kind == nnkEmpty: "callbackArg" &
-        $result.argNames.len else: binderName(p[j]))
-  if result.argTypes.len > 0:
-    result.resultType = n[0][0]
-
-proc runtimeEponymPiParts(n: NimNode): RuntimeProcParts =
-  ## Flatten a Pi/arrow telescope into argument types and a result type.
-  ## Nim parses `A -> B -> C` left-associatively, while Eponym's arrow is
-  ## right-associative (the surface rendering `A -> B -> C` is re-parsed
-  ## that way), so an unparenthesized arrow chain is a curried telescope:
-  ## flatten its left spine. A parenthesized operand such as
-  ## `(A -> B) -> C` stays a single higher-order argument; a parenthesized
-  ## codomain `A -> (B -> C)` continues the same telescope.
-  var current = n
-  while true:
-    if current.kind == nnkPar and current.len == 1:
-      current = current[0]
-    elif current.kind in {nnkCall, nnkObjConstr} and current.len >= 3 and
-        current[0].kind in {nnkIdent, nnkSym} and $current[0] == "Pi":
-      for i in 1 ..< current.len - 1:
-        let binder = current[i]
-        if binder.kind != nnkExprColonExpr or binder.len != 2 or
-            binder[0].kind notin {nnkIdent, nnkSym}:
-          return RuntimeProcParts()
-        result.argNames.add(binderName(binder[0]))
-        result.argTypes.add(binder[1])
-      current = current[^1]
-    elif current.kind == nnkInfix and current.len == 3 and
-        $current[0] == "->":
-      let operands = arrowOperands(current)
-      for i in 0 ..< operands.len - 1:
-        result.argNames.add("runtimeCallbackArg" & $result.argNames.len)
-        result.argTypes.add(operands[i])
-      current = operands[^1]
-    else:
-      break
-  if result.argTypes.len == 0:
-    return RuntimeProcParts()
-  result.resultType = current
 
 proc hasClosurePragma(n: NimNode): bool =
   if n.kind == nnkProcTy and n.len == 2 and n[1].kind == nnkPragma:
@@ -5758,6 +5769,10 @@ type
     kind: BoundaryAdapterKind
     toRepr: bool
     first, second: BoundaryAdapterPlan
+    sigmaBinderSym: NimNode
+      # bakSigma dependent tail (#805): placeholder bound at emit time to
+      # the first component's value, so Vec length checks in the second
+      # component's plan evaluate against it.
     outputElementType: NimNode
     expectedLength: NimNode
     # bakFunc: flattened callback signature on both sides of the boundary.
@@ -5784,14 +5799,21 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     return
 
   if reprType.kind == repSigma and reprType.sigmaFields.len == 2:
-    let sigma = runtimeSigmaComponents(eponymType, allowDependent = false)
+    let sigma = runtimeSigmaComponents(eponymType, allowDependent = true)
     if sigma.first.isNil or surfaceType.kind notin {nnkTupleConstr, nnkTupleTy} or
         surfaceType.len != 2:
       return nil
     let first = boundaryAdapterPlan(sigma.first, surfaceType[0],
       reprType.sigmaFields[0], toRepr, overrides)
+    # Dependent tail: length indices in the second component mention the
+    # Sigma binder; bind it to a placeholder the emitter lets to the
+    # first component's host value.
+    var secondOverrides = overrides
+    if sigma.binder.len > 0 and mentionsName(sigma.second, sigma.binder):
+      result.sigmaBinderSym = genSym(nskLet, "boundarySigmaIndex")
+      secondOverrides.add((sigma.binder, result.sigmaBinderSym))
     let second = boundaryAdapterPlan(sigma.second, surfaceType[1],
-      reprType.sigmaFields[1], toRepr, overrides)
+      reprType.sigmaFields[1], toRepr, secondOverrides)
     if first.isNil or second.isNil: return nil
     result.kind = bakSigma
     result.first = first
@@ -5930,6 +5952,11 @@ proc emitBoundaryAdapter(value: NimNode,
     result = newNimNode(nnkTupleConstr)
     result.add(first)
     result.add(second)
+    if not plan.sigmaBinderSym.isNil:
+      result = newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+        newLetStmt(copyNimTree(plan.sigmaBinderSym),
+          newTree(nnkBracketExpr, copyNimTree(value), newLit(0))),
+        result))
     return
   of bakList, bakVector:
     let element = genSym(nskForVar,

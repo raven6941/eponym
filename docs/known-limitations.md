@@ -372,10 +372,18 @@ definition's boundary shape and use of its length:
   Bool conversion and validates canonical integer values at direct-repr
   boundaries.
   A non-dependent Sigma may also contain nested `Vec`s over scalar or opaque
-  leaves; nested lengths and scalar guards are checked recursively. Dependent
-  or nested Sigma fields and other composite collection elements remain
-  unsupported. See `test_option_sigma_composition.nim` and
-  `test_option_sigma_bool_int.nim` for Option/Sigma coverage.
+  leaves; nested lengths and scalar guards are checked recursively. A
+  dependent Sigma whose first component is a runtime `Nat` and whose second
+  component mentions it only in `Vec` length indices — `Sig(n: Nat, Vec[T, n])`
+  — crosses as the host tuple `(int, seq[T])`, and the boundary validates the
+  Vec length against the first component's value at typed and direct entries.
+  This composes through `Vec`/`Option` elements, nested dependent Sigma
+  (`Sig(n, Sig(m, Vec[T, add(n, m)]))`), callbacks stored in or taking the
+  pair, and Bool-as-int element adaptation. Dependent Sigma over a non-`Nat`
+  first component, or with the bound value in an indexed-family index or
+  another live position, remains fail-closed. See
+  `test_dependent_sigma_boundary.nim`, `test_option_sigma_composition.nim`,
+  and `test_option_sigma_bool_int.nim` for Sigma coverage.
   See `tests/test_checked_vec_sigma.nim`,
   `tests/test_checked_vec_sigma_bool_int.nim`, and
   `tests/test_checked_nested_vec_sigma.nim` for checked computations and
@@ -419,7 +427,7 @@ supported (the polymorphic `nil` has no length information); direct `cons`
 with index zero is supported because it never indexes its tail. Nested
 function types/callbacks remain seq-based. Collection elements beyond finite
 nested `Vec` types over supported scalar or opaque leaves and the two-field
-non-dependent Sigma slices described above remain outside this representation
+Sigma slices described above remain outside this representation
 tier. A scalar/opaque two-field Sigma is supported as an element of either a
 dynamic `Vec` or `List`; nested `Vec` fields inside the `Vec` case are also
 supported. `Bool -> int` fields are adapted through both aggregate boundaries,

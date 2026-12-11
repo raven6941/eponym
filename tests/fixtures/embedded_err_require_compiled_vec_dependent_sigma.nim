@@ -2,19 +2,15 @@ import eponym_mac
 
 eponymBlock:
   import "../../lib/nat.ep"
+  import "../../lib/bool.ep"
   import "../../lib/vec.ep"
-  postulate(Int, Univ)
   runtimeType(Nat, int)
-  runtimeType(Int, int)
+  runtimeType(Bool, bool)
   runtimeVector(Vec)
 
-  proc sumIndices(m: Nat,
-                  values: Vec[Sig(index: Nat, Vec[Int, index]), m]): Nat =
-    vecElim[Sig(index: Nat, Vec[Int, index])](
-      lam(i: Nat) => lam(xs: Vec[Sig(index: Nat, Vec[Int, index]), i]) => Nat,
-      zero,
-      lam(i: Nat) => lam(value: Sig(index: Nat, Vec[Int, index])) =>
-        lam(tail: Vec[Sig(index: Nat, Vec[Int, index]), i]) =>
-          lam(ih: Nat) => add(fst value, ih),
-      m, values)
+  # The first component is not a runtime Nat, so the Vec length index
+  # `fst p` has no boundary denotation: dependent Sigma admission (#805)
+  # covers only Nat first components with Vec-length dependence.
+  proc packLen(p: Sig(q: Sig(Nat, Bool), Vec[Nat, fst q])): Nat =
+    fst (fst p)
   requireCompiled()
