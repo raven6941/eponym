@@ -1,9 +1,11 @@
 ## Dependent Sigma at runtime boundaries (#805): `Sig(n: Nat, Vec[T, n])`
 ## crosses typed and direct wrappers as the host tuple `(int, seq[T])`,
 ## and the boundary plan validates the second component's Vec length
-## against the first component's value. This composes through containers
-## (Vec/Option elements), nested dependent Sigma, callbacks stored in or
-## taking the pair, and Bool-as-int element adaptation.
+## against the first component's value. The first component may also
+## be a Sigma whose Nat leaves the length index projects
+## (`Sig(q: Sig(Nat, Bool), Vec[T, fst q])`). This composes through
+## containers (Vec/Option elements), nested dependent Sigma, callbacks
+## stored in or taking the pair, and Bool-as-int element adaptation.
 import std/options
 import std/strutils
 import eponym_mac
@@ -271,5 +273,110 @@ try:
 except ValueError as error:
   boolRejected = "must be 0 or 1" in error.msg
 doAssert boolRejected
+
+# Sigma first component (#805): the Vec length index projects a Nat
+# leaf from the first component (`Sig(q: Sig(Nat, Bool), Vec[T, fst q])`
+# crosses as `((int, bool), seq[T])`), under Nat arithmetic over
+# projection chains. The boundary validates the first component
+# itself recursively (canonical Bool-as-int leaves, nonnegative Nat
+# leaves, a nested dependent Sigma's own length) and the second
+# component's length against the projected leaf, at typed and direct
+# entries, composing through Option, nested Sigma, callbacks stored
+# in the pair, and pair construction.
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/bool.ep"
+  import "../lib/option.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeType(Bool, int)
+  runtimeVector(Vec)
+  runtimeOption(Option)
+
+  proc pairLen(p: Sig(q: Sig(Nat, Bool), Vec[Nat, fst q])): Nat =
+    fst (fst p)
+  proc pairId(p: Sig(q: Sig(Nat, Bool), Vec[Nat, fst q])):
+      Sig(q: Sig(Nat, Bool), Vec[Nat, fst q]) = p
+  proc nestedProjLen(
+      p: Sig(q: Sig(Nat, Sig(Bool, Nat)),
+             Vec[Nat, add(fst q, snd (snd q))])): Nat =
+    fst (fst p)
+  proc depFirstLen(p: Sig(q: Sig(n: Nat, Vec[Nat, n]),
+                          Vec[Nat, fst q])): Nat =
+    fst (fst p)
+  proc outerInnerLen(
+      p: Sig(q: Sig(Nat, Bool),
+             Sig(r: Sig(Nat, Bool), Vec[Nat, add(fst q, fst r)]))): Nat =
+    fst (fst p)
+  proc optPairLen(p: Option[Sig(q: Sig(Nat, Bool), Vec[Nat, fst q])]): Nat =
+    optionElim[Sig(q: Sig(Nat, Bool), Vec[Nat, fst q]),
+               lam(x: Option (Sig(q: Sig(Nat, Bool), Vec[Nat, fst q]))) =>
+                 Nat](
+      zero, lam(q: Sig(q: Sig(Nat, Bool), Vec[Nat, fst q])) => fst (fst q), p)
+  proc makePairPack(n: Nat, b: Bool, xs: Vec[Nat, n]):
+      Sig(q: Sig(Nat, Bool), Vec[Nat, fst q]) =
+    ((n, b), xs)
+  proc makePairLit(): Sig(q: Sig(Nat, Bool), Vec[Nat, fst q]) =
+    ((2, true), cons[Nat, 1](10, cons[Nat, 0](20, vecnil[Nat]())))
+  proc pairCallbackLen(
+      p: Sig(q: Sig(Nat, Bool), Pi(x: Nat, Vec[Nat, fst q])),
+      x: Nat): Nat =
+    vecElim[Nat, lam(i: Nat) => lam(ys: Vec[Nat, i]) => Nat](
+      zero,
+      lam(i: Nat) => lam(y: Nat) => lam(tail: Vec[Nat, i]) =>
+        lam(ih: Nat) => add y ih,
+      fst (fst p), snd(p) x)
+  requireCompiled()
+
+doAssert pairLen(((2, true), @[10, 20])) == 2
+doAssert eponymCompiledRepr_pairLen(((2, 1), @[10, 20])) == 2
+doAssert pairId(((2, false), @[10, 20])) == ((2, false), @[10, 20])
+doAssert eponymCompiledRepr_pairId(((2, 0), @[10, 20])) ==
+  ((2, 0), @[10, 20])
+doAssert nestedProjLen(((2, (true, 1)), @[1, 2, 3])) == 2
+doAssert eponymCompiledRepr_nestedProjLen(((2, (1, 1)), @[1, 2, 3])) == 2
+doAssert depFirstLen(((2, @[7, 8]), @[10, 20])) == 2
+doAssert eponymCompiledRepr_depFirstLen(((2, @[7, 8]), @[10, 20])) == 2
+doAssert outerInnerLen(((2, true), ((1, false), @[1, 2, 3]))) == 2
+doAssert eponymCompiledRepr_outerInnerLen(((2, 1), ((1, 0), @[1, 2, 3]))) == 2
+doAssert optPairLen(some(((2, true), @[1, 2]))) == 2
+doAssert eponymCompiledRepr_optPairLen(some(((2, 1), @[1, 2]))) == 2
+doAssert makePairPack(2, true, @[10, 20]) == ((2, true), @[10, 20])
+doAssert eponymCompiledRepr_makePairPack(2, 1, @[10, 20]) ==
+  ((2, 1), @[10, 20])
+doAssert makePairLit() == ((2, true), @[10, 20])
+doAssert eponymCompiledRepr_makePairLit() == ((2, 1), @[10, 20])
+
+let pairReplicate: proc(x: int): seq[int] {.closure.} =
+  proc(x: int): seq[int] = @[x, x + 1]
+doAssert pairCallbackLen(((2, true), pairReplicate), 10) == 21
+doAssert eponymCompiledRepr_pairCallbackLen(((2, 1), pairReplicate), 10) == 21
+
+for attempt in 0 .. 11:
+  var rejected = false
+  try:
+    case attempt
+    of 0: discard pairLen(((3, true), @[1, 2]))
+    of 1: discard eponymCompiledRepr_pairLen(((3, 1), @[1, 2]))
+    of 2: discard eponymCompiledRepr_pairLen(((-1, 1), @[]))
+    of 3: discard eponymCompiledRepr_pairLen(((2, 2), @[1, 2]))
+    of 4: discard nestedProjLen(((2, (true, 2)), @[1, 2, 3]))
+    of 5: discard depFirstLen(((3, @[7, 8]), @[10, 20, 30]))
+    of 6: discard depFirstLen(((2, @[7, 8]), @[10]))
+    of 7: discard outerInnerLen(((2, true), ((2, false), @[1, 2, 3])))
+    of 8: discard optPairLen(some(((3, true), @[1, 2])))
+    of 9: discard pairId(((3, true), @[1, 2]))
+    of 10:
+      let wrong: proc(x: int): seq[int] {.closure.} =
+        proc(x: int): seq[int] = @[x]
+      discard pairCallbackLen(((2, true), wrong), 10)
+    else: discard eponymCompiledRepr_nestedProjLen(((2, (2, 1)), @[1, 2, 3]))
+  except ValueError as error:
+    rejected = ("repr Vec length mismatch" in error.msg) or
+      ("must be 0 or 1" in error.msg) or ("nonnegative" in error.msg) or
+      ("must be >= 0" in error.msg)
+    if not rejected: echo "attempt ", attempt, " msg: ", error.msg
+  doAssert rejected, "attempt " & $attempt
+
 
 echo "test_dependent_sigma_boundary: dependent Sigma boundary checks passed"

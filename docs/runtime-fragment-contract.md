@@ -45,9 +45,10 @@ The intended recursive laws are:
   or runtime representation and its length obligation can be checked.
 - `Runtime(A) and Runtime(B) => Layout(Sigma(A,B))` for a nondependent
   product. A dependent field adds an index/validation obligation: it is
-  supported when the first component is a runtime `Nat` and the dependence
-  is only in `Vec` length indices, which the boundary plan evaluates
-  against the first component's value.
+  supported when the dependence is only in `Vec` length indices the
+  boundary plan can evaluate from the first component's host value: Nat
+  arithmetic over a runtime `Nat` first component, or over `Nat` leaves
+  projected (`fst`/`snd`) from a Sigma first component.
 - `Runtime(A) and Runtime(B) => Layout(Pi(A,B))` only for a supported
   invocation adapter. Current closure support is bounded; it does not make
   arbitrary dependent callbacks representable.
@@ -174,7 +175,13 @@ a negative Nat. `test_callback_scalar_validation.nim` is the evidence.
 A dependent Sigma `Sig(n: Nat, Vec[T, n])` now crosses typed and direct
 boundaries as `(int, seq[T])` with the Vec length validated against the
 first component, composing through containers, nested dependent Sigma,
-callbacks stored in or taking the pair, and Bool-as-int adaptation.
+callbacks stored in or taking the pair, and Bool-as-int adaptation. The
+first component may itself be a Sigma whose `Nat` leaves the length index
+projects: `Sig(q: Sig(Nat, Bool), Vec[T, fst q])` crosses as
+`((int, bool), seq[T])`, the first component is validated recursively
+(canonical scalar leaves, a nested dependent Sigma's own length), and the
+length is checked against the projected leaf under Nat arithmetic over
+projection chains.
 Construction is descriptor-directed: a literal-length `cons` chain under a
 dependent Sigma builds the descriptor's `seq`, while an existing array/seq
 Vec value in a component expecting the other shape fails closed by name.
@@ -182,9 +189,11 @@ The descriptor propagates into canonical eliminator branch results, so
 branches constructing the component select its shape at the construction
 site; indexed-family folds that cannot select a Vec-shaped descriptor
 fail closed by name. `test_dependent_sigma_boundary.nim` and
-`test_elim_branch_array_seq_mismatch.sh` are the evidence. Dependent Sigma over a
-non-`Nat` first component or with the bound value in an indexed-family index
-remains fail-closed.
+`test_elim_branch_array_seq_mismatch.sh` are the evidence. Dependent Sigma
+whose length index requires running an eliminator or a stored callback over
+the bound value (a Bool-first conditional length), or with the bound value
+in an indexed-family index, remains fail-closed with a diagnostic naming
+the admitted shapes.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable

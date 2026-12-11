@@ -1814,9 +1814,10 @@ proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
       compositionalCollectionElemSupported(ctx, rt.elem[], args[0])
   of repSigma:
     if rt.sigmaFields.len != 2 or ty.kind != tSi: return false
-    # Dependent Sigma admission (first component Nat, dependence only in
-    # Vec length indices) is decided when the descriptor is built; the
-    # boundary plan validates the length against the first component.
+    # Dependent Sigma admission (dependence only in Vec length indices
+    # computable from the first component) is decided when the
+    # descriptor is built; the boundary plan validates the length
+    # against the first component.
     let secondType = subst(ty.scope.bdy, 0,
       Term(kind: tR, refId: rt.sigmaMarker))
     compositionalCollectionElemSupported(ctx, rt.sigmaFields[0], ty.dom) and
@@ -1896,12 +1897,13 @@ proc reprTypeLiveMentionsMarker(rt: ReprType, markerRefId: int): bool =
   else: false
 
 proc reprLiveMarkerOnlyVecIndices(rt: ReprType, markerRefId: int): bool =
-  ## A dependent Sigma is admitted when its first component is a runtime
-  ## Nat and every live mention of it in the second component is a `Vec`
-  ## length index: the tuple layout is then index-independent (`seq`
-  ## carries no length) and the boundary plan validates each length
-  ## against the first component's value. Indexed-family indices and
-  ## other live positions remain fail-closed.
+  ## A dependent Sigma is admitted when every live mention of its first
+  ## component in the second component is a `Vec` length index whose
+  ## value the boundary plan can compute from the first component's host
+  ## value (see `sigmaIndexMarkerOk`): the tuple layout is then
+  ## index-independent (`seq` carries no length) and the boundary plan
+  ## validates each length against the first component. Indexed-family
+  ## indices and other live positions remain fail-closed.
   case rt.kind
   of repSeq:
     (rt.elem.isNil or reprLiveMarkerOnlyVecIndices(rt.elem[], markerRefId))
@@ -1916,6 +1918,74 @@ proc reprLiveMarkerOnlyVecIndices(rt: ReprType, markerRefId: int): bool =
     not reprTypeMentionsMarker(rt.index, markerRefId)
   else:
     true
+
+proc collectVecIndexTerms(rt: ReprType, terms: var seq[Term]) =
+  ## Every `Vec` length index term in a representation descriptor.
+  case rt.kind
+  of repSeq:
+    if rt.isVector and not rt.index.isNil:
+      terms.add(rt.index)
+    if not rt.elem.isNil:
+      collectVecIndexTerms(rt.elem[], terms)
+  of repArray, repOption:
+    if not rt.elem.isNil:
+      collectVecIndexTerms(rt.elem[], terms)
+  of repSigma:
+    for field in rt.sigmaFields:
+      collectVecIndexTerms(field, terms)
+  of repFunc:
+    if not rt.funcDom.isNil:
+      collectVecIndexTerms(rt.funcDom[], terms)
+    if not rt.funcCod.isNil:
+      collectVecIndexTerms(rt.funcCod[], terms)
+  else:
+    discard
+
+proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
+                        bareOk, projOk: bool): bool =
+  ## May this `Vec` length index mention a dependent Sigma's bound
+  ## value? The boundary plan evaluates the index against the first
+  ## component's host value, so the mention must denote a Nat leaf of
+  ## that value by structural means only: the value itself when the
+  ## first component is a runtime Nat (`bareOk`), or a `fst`/`snd`
+  ## projection chain rooted at it when the first component is a Sigma
+  ## tuple (`projOk`) — in each case under Nat arithmetic
+  ## (`suc`/`add`/`mul`). The checker guarantees a projection chain
+  ## used as a length index lands on a Nat leaf. Eliminator or
+  ## callback applications over the bound value (e.g. a Bool-first
+  ## conditional length, or calling a stored function) stay
+  ## fail-closed: boundary validation does not run checked or host
+  ## code to learn the expected length.
+  if t.isNil: return true
+  case t.kind
+  of tR:
+    t.refId != markerRefId or bareOk
+  of tNatLit, tInt, tV:
+    true
+  of tFst, tSnd:
+    if projOk:
+      var root = t.sub
+      while not root.isNil and root.kind in {tFst, tSnd}:
+        root = root.sub
+      if not root.isNil and root.kind == tR and
+          root.refId == markerRefId:
+        return true
+    ctx.sigmaIndexMarkerOk(t.sub, markerRefId, bareOk, projOk)
+  of tApp:
+    var head = t
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if not head.isNil and head.kind == tR and head.refId in ctx.refs and
+        ((ctx.refs[head.refId].name == "suc" and args.len == 1) or
+         (ctx.refs[head.refId].name in ["add", "mul"] and args.len == 2)):
+      return args.allIt(ctx.sigmaIndexMarkerOk(it, markerRefId,
+        bareOk, projOk))
+    not reprTypeMentionsMarker(t, markerRefId)
+  else:
+    not reprTypeMentionsMarker(t, markerRefId)
 
 type SigmaMarkerEnv* = Table[int, int]
   ## Marker refId -> position in a boundary-check environment (appended
@@ -2065,10 +2135,11 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
     # Issue #401: `Sig(x: A, B)` maps to the host tuple of the component
     # representations. The codomain is opened with the bound variable
     # replaced by a marker; the marker may survive in dropped index
-    # positions (opaque families), and — when the first component is a
-    # runtime Nat — in `Vec` length indices, which the boundary plan
-    # validates against the first component's value (#805). Other live
-    # mentions are honestly rejected.
+    # positions (opaque families), and in `Vec` length indices the
+    # boundary plan can evaluate from the first component's host value
+    # (#805): Nat arithmetic over a runtime Nat first component, or
+    # over Nat leaves projected from a Sigma first component. Other
+    # live mentions are honestly rejected.
     let first = ctx.reprTypeOf(t.dom, allowArray, typeVars, markerDepth)
     # Distinct marker per Sigma/Pi nesting depth, so a nested dependent
     # Sigma's bound value is distinguishable from an outer one in the
@@ -2079,17 +2150,31 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
     let second = ctx.reprTypeOf(opened, allowArray, typeVars,
                                 markerDepth + 1)
     if reprTypeLiveMentionsMarker(second, markerId):
-      # Admitted when the first component is a runtime Nat and the
-      # dependence is only in Vec length indices: the host tuple
-      # `(int, seq[T])` is coherent and the boundary plan checks
-      # `len(second) == first`. Anything else stays fail-closed.
+      # Admitted when the dependence is only in Vec length indices the
+      # boundary plan can evaluate from the first component's host
+      # value: Nat arithmetic over the value itself when the first
+      # component is a runtime Nat, or over Nat leaves projected
+      # (`fst`/`snd`) from it when it is a Sigma tuple — e.g.
+      # `Sig(q: Sig(Nat, Bool), Vec[T, fst q])` crosses as
+      # `((int, bool), seq[T])` and the plan checks
+      # `len(second) == first[0]`, after validating the first
+      # component itself recursively. Anything else (a Bool-first
+      # conditional length, a stored callback computing the length,
+      # an indexed-family index) stays fail-closed.
       let firstIsNat = first.kind == repInt and not t.dom.isNil and
         t.dom.kind == tR and t.dom.refId in ctx.refs and
         ctx.refs[t.dom.refId].name == "Nat"
-      if not firstIsNat or
-          not reprLiveMarkerOnlyVecIndices(second, markerId):
+      var indexTerms: seq[Term] = @[]
+      collectVecIndexTerms(second, indexTerms)
+      if not reprLiveMarkerOnlyVecIndices(second, markerId) or
+          not indexTerms.allIt(ctx.sigmaIndexMarkerOk(it, markerId,
+            firstIsNat, first.kind == repSigma)):
         raise newException(CgUnsupported,
-          "Sigma codomain mentions the bound value in a live index position")
+          "Sigma codomain mentions the bound value in a live index " &
+          "position; dependent Sigma admission covers Vec length " &
+          "indices computed by Nat arithmetic (suc/add/mul) over a " &
+          "runtime Nat first component, or over Nat leaves projected " &
+          "(fst/snd) from a Sigma first component")
     return ReprType(kind: repSigma, sigmaFields: @[first, second],
                     sigmaMarker: markerId)
   if t.kind == tPi:

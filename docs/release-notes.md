@@ -5,6 +5,16 @@
 First release. The version number is still to be decided; these notes
 describe what is in the tree.
 
+- Dependent Sigma admission now covers a Sigma first component whose
+  `Nat` leaves the `Vec` length index projects:
+  `Sig(q: Sig(Nat, Bool), Vec[T, fst q])` crosses typed and direct
+  boundaries as `((int, bool), seq[T])`, with the first component
+  validated recursively and the length checked against the projected
+  leaf (Nat arithmetic over `fst`/`snd` projection chains). A length
+  index that would require running an eliminator or a stored callback
+  over the bound value — a Bool-first conditional length — remains
+  fail-closed, and the diagnostic now names the admitted shapes.
+
 - Plain-int scalar domains (Nat nonnegativity, Bool-as-int canonicality)
   now validate through callback signatures at host boundaries, as they
   already did through Sigma/List/Option/Vec payloads and postulate
