@@ -272,11 +272,14 @@ for fold-fusion-v1, `revAcc` for the reversal profiles) in code: a
 mismatched runtime entry, or a mention only in a comment (including a
 `##[` documentation block comment) or string, is rejected the same way.
 A document that binds the entry name itself — its own `let`/`proc` of
-that name, or a parameter or `lam` binder of that name, in the host
+that name, a parameter or `lam` binder of that name, or an `as` binder
+of that name (`except E as name`, or an import alias such as
+`import std/strutils as name`), in the host
 document or the embedded block, including a style variant such as
 `map_then_length` (Nim identifiers are style-insensitive apart from
 the first letter) — is also rejected: its reference would resolve to
-that unchecked definition or the caller's argument, not the accepted
+that unchecked definition, the caller's argument, the caught
+exception, or the aliased module, not the accepted
 implementation. The bundled
 `.ep` closure must also be exactly the closure the policy pins in
 `sourceHashes` — no extra unpinned source, none missing, hashes matching —

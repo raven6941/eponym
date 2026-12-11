@@ -708,7 +708,32 @@ for (label, doc) in [
       "import eponym_mac\n\neponymBlock:\n" &
       "  import \"examples/refinement-fold-fusion.ep\"\n" &
       "  proc useIt (n : Nat) : Nat =\n" &
-      "    (lam(mapThenLength: Nat) => mapThenLength) n\n")]:
+      "    (lam(mapThenLength: Nat) => mapThenLength) n\n"),
+    # An `as` binder shadows too: `except E as name` binds the
+    # exception, and an import alias binds the module, under the
+    # entry name.
+    ("nim-except-as-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "try:\n  raise newException(ValueError, \"x\")\n" &
+      "except ValueError as mapThenLength:\n" &
+      "  echo mapThenLength.msg\n"),
+    ("nim-except-as-style-shadow",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "try:\n  raise newException(ValueError, \"x\")\n" &
+      "except ValueError as map_then_length:\n" &
+      "  echo mapThenLength.msg\n"),
+    ("nim-import-alias-shadow",
+      "import std/strutils as mapThenLength\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength.contains(\"abc\", \"b\")\n"),
+    ("nim-import-alias-style-shadow",
+      "import std/strutils as map_then_length\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "echo mapThenLength.contains(\"abc\", \"b\")\n")]:
   var shadowed = parseJson($bundle)
   shadowed["document"]["source"] = %doc
   shadowed["producerReceipt"]["sourceDigests"][0]["sha256"] =
