@@ -780,10 +780,21 @@ crosses unadapted (checked code cannot observe the carrier, so there is
 no validation obligation to wrap); a callback also mentioning a
 validating scalar wraps for that scalar. See
 [`test_codec_plan_position.nim`](../tests/test_codec_plan_position.nim).
-A `runtimeRecordTrusted` mapping is not admitted this way: its generated
-codec promises dependent field-relation checks at the wrapper, which the
-direct plan cannot yet discharge, so it stays on the Value boundary until
-dependent record fields (#865) teach the plan those checks.
+A mapped record -- plain `runtimeType` or `runtimeRecordTrusted` --
+enters the plan structurally: fields are planned in declared order and
+the boundary validates each field against the earlier ones, so a
+dependent field (`values: Vec[Nat, length]` after `length: Nat`)
+crosses typed and direct wrappers as its declared host object/tuple
+with the Vec length checked against the earlier field's value,
+composing through containers and callbacks. Admission mirrors
+dependent Sigma: every live mention of an earlier field must be a Vec
+length index computable by Nat arithmetic over that field (bare Nat,
+or `fst`/`snd` projections of a Sigma field); dependence in any other
+position fails closed by name, naming the codec/trust route. For a
+`runtimeRecordTrusted` mapping the plan discharges the field
+obligations it can check and the trust opt-in covers the remaining
+relationships. See
+[`test_dependent_record_fields.nim`](../tests/test_dependent_record_fields.nim).
 An applied family with such a mapping
 (`Chan s`, `AcceptMsg n`) denotes the one declared host type for every index
 tuple — the indices are dropped from the host signature, exactly as

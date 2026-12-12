@@ -123,6 +123,15 @@ type
     rconvValidating  # carrier passes unchanged after a domain check
     rconvAdapting    # wrapper/adapter transforms or wraps the value
 
+  ReprRecordField* = object
+    ## One field of a structurally mapped record (#865): the declared
+    ## field name (the host object/tuple field), the checked field type
+    ## with earlier fields opened as markers, and its representation.
+    name*: string
+    marker*: int  # marker refId naming this field in later field types
+    ty*: Term
+    rt*: ReprType
+
   ReprType* = object
     ## The host representation of one signature position (a non-q0
     ## binder domain or the result type). `checkedType` retains the exact
@@ -146,6 +155,10 @@ type
     sigmaFields*: seq[ReprType]  # for repSigma: the component reprs
     sigmaMarker*: int  # for repSigma: marker refId naming the first
       # component inside the second component's checked type/index terms
+    recordFields*: seq[ReprRecordField]  # for repOpaque over a mapped
+      # record (#865): the structural field plan. Empty for a genuinely
+      # opaque mapping; non-empty means the boundary validates fields
+      # in declared order, dependent Vec lengths against earlier fields
     funcDom*: ref ReprType  # for repFunc: the domain representation
     funcCod*: ref ReprType  # for repFunc: the codomain representation
     funcBinderName*: string  # for repFunc: the Pi binder name as
@@ -355,6 +368,14 @@ type
       ## `array` it builds in first-order positions. This is
       ## representation selection at the construction site, not an
       ## array/sequence coercion of an existing value.
+    recordPlans: Table[int, seq[tuple[name: string, ty: Term, marker: int]]]
+      ## Issue #865: record type refId -> declared fields (name, checked
+      ## type with earlier fields opened as markers, own marker), derived
+      ## in `buildCodegenCtx` from the `mk<Record>` constructor type.
+      ## Only for records with a concrete `runtimeType` mapping.
+    recordPlanStack: ref seq[int]  # ref: reprTypeOf takes ctx by value
+      ## Records currently being planned; a recursive occurrence keeps
+      ## the plain opaque carrier instead of recursing forever.
     expectedRepr: ReprType
     hasExpectedRepr: bool
       ## Issue #805: the representation descriptor of the position
@@ -457,6 +478,17 @@ proc existingValueRepr(ctx: CodegenCtx, t: Term,
       return (false, ReprType(kind: repInt))
     ctx.binderReprType(env[t.idx])
   of tFst, tSnd:
+    if t.kind == tFst:
+      # Record field projection (#865): `fst (snd^i v)` is field i of
+      # the mapped record v; the tail itself has no host carrier.
+      var root = t.sub
+      var index = 0
+      while not root.isNil and root.kind == tSnd:
+        root = root.sub
+        inc index
+      let (rootFound, rootRt) = ctx.existingValueRepr(root, env)
+      if rootFound and rootRt.recordFields.len > index:
+        return (true, rootRt.recordFields[index].rt)
     let (found, sub) = ctx.existingValueRepr(t.sub, env)
     if not found or sub.kind != repSigma or sub.sigmaFields.len != 2:
       return (false, ReprType(kind: repInt))
@@ -666,7 +698,10 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
     reprPostulateQtys: initTable[int, seq[Quantity]](),
     reprPostulateIndexPositions: initTable[int, seq[bool]](),
     postulateAdapters: initTable[int, seq[PostulateAdapter]](),
-    postulateReprAdapters: initTable[int, seq[ReprPostulateAdapter]]())
+    postulateReprAdapters: initTable[int, seq[ReprPostulateAdapter]](),
+    recordPlans: initTable[int,
+      seq[tuple[name: string, ty: Term, marker: int]]](),
+    recordPlanStack: new(seq[int]))
   var refIdToName = initTable[int, string]()
   for name, e in globals.pairs:
     if e.tm != nil and e.tm.kind == tR:
@@ -676,6 +711,44 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
       let e = globals[mapping.eponymName]
       if e.tm != nil and e.tm.kind == tR:
         result.reps[e.tm.refId] = mapping
+  # Issue #865: derive the structural field plan for every mapped
+  # record. A `record R` declaration elaborates to a transparent
+  # iterated Sigma plus `mkR` (positional constructor, Pi domains are
+  # the fields in order, binder names are the field names) and `R.<f>`
+  # projections. Requiring the constructor and every projection keeps
+  # an ordinary opaque type that happens to have an `mk<Name>` helper
+  # from being planned as a record. Field types are opened with a
+  # distinct marker per earlier field, exactly as `reprTypeOf` opens
+  # a dependent Sigma codomain, so a later field's Vec length index
+  # mentioning an earlier field can be evaluated at the boundary.
+  for refId, mapping in result.reps.pairs:
+    if mapping.isRuntimeVector or mapping.isRuntimeList or
+        mapping.isRuntimeOption or mapping.isRuntimeVariant or
+        mapping.isRuntimeIndexedNat or mapping.isRuntimeIndexedFamily or
+        mapping.isRuntimeCodec or
+        (mapping.nimType.kind in {nnkIdent, nnkSym} and
+         $mapping.nimType in ["int", mapping.eponymName]):
+      continue
+    let mkName = "mk" & mapping.eponymName
+    if mkName notin globals or globals[mkName].ty.isNil:
+      continue
+    var fields: seq[tuple[name: string, ty: Term, marker: int]] = @[]
+    var cty = globals[mkName].ty
+    var ok = true
+    while not cty.isNil and cty.kind == tPi:
+      if cty.qty == q0 or cty.scope.adv.len == 0:
+        ok = false; break
+      let marker = -10000 - fields.len
+      fields.add((name: cty.scope.adv, ty: cty.dom, marker: marker))
+      cty = subst(cty.scope.bdy, 0, Term(kind: tR, refId: marker))
+    if not ok or fields.len == 0 or cty.isNil or cty.kind != tR or
+        cty.refId != refId:
+      continue
+    for f in fields:
+      if (mapping.eponymName & "." & f.name) notin globals:
+        ok = false; break
+    if ok:
+      result.recordPlans[refId] = fields
   # Data type formers also carry isPostulate; a family with checked
   # constructors is not postulate-bound for plan classification.
   var dataFamilies = initTable[int, bool]()
@@ -1816,8 +1889,28 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
     # an opaque carrier silently dropped that validation
     # (dependent-record fields, #865, is where the plan learns it).
     return repOpaque
+  if m.hasRecordCodec and refId in ctx.recordPlans:
+    # A trusted dependent record (#865): the direct plan validates the
+    # field obligations it can (Vec lengths against earlier fields,
+    # scalar domains); relationships it cannot check remain the
+    # declared trust opt-in, recorded in the trust lines.
+    return repOpaque
   raise newException(CgUnsupported,
     "runtime representation outside the fragment")
+
+proc recordFieldAccess*(hostType: NimNode, fieldName: string,
+                        value: NimNode, index: int): NimNode =
+  ## Host access for a record field (#865): a flat tuple mapping is
+  ## indexed positionally (its field names need not match), an object
+  ## mapping is accessed by the declared field name — the same
+  ## correspondence the typed record codec already assumes.
+  if hostType.kind == nnkTupleTy:
+    newTree(nnkBracketExpr, copyNimTree(value), newLit(index))
+  else:
+    newDotExpr(copyNimTree(value), ident(fieldName))
+
+proc recordFieldAccess*(rt: ReprType, value: NimNode, index: int): NimNode =
+  recordFieldAccess(rt.hostType, rt.recordFields[index].name, value, index)
 
 const sigmaMarkerRefId = -401
   ## Impossible refId used as the Sigma-bound-variable marker when opening
@@ -1984,6 +2077,8 @@ proc reprTypeLiveMentionsMarker(rt: ReprType, markerRefId: int): bool =
   of repFunc:
     reprTypeLiveMentionsMarker(rt.funcDom[], markerRefId) or
       reprTypeLiveMentionsMarker(rt.funcCod[], markerRefId)
+  of repOpaque:
+    rt.recordFields.anyIt(reprTypeLiveMentionsMarker(it.rt, markerRefId))
   else: false
 
 proc reprLiveMarkerOnlyVecIndices(rt: ReprType, markerRefId: int): bool =
@@ -2001,6 +2096,8 @@ proc reprLiveMarkerOnlyVecIndices(rt: ReprType, markerRefId: int): bool =
     rt.elem.isNil or reprLiveMarkerOnlyVecIndices(rt.elem[], markerRefId)
   of repSigma:
     rt.sigmaFields.allIt(reprLiveMarkerOnlyVecIndices(it, markerRefId))
+  of repOpaque:
+    rt.recordFields.allIt(reprLiveMarkerOnlyVecIndices(it.rt, markerRefId))
   of repFunc:
     reprLiveMarkerOnlyVecIndices(rt.funcDom[], markerRefId) and
       reprLiveMarkerOnlyVecIndices(rt.funcCod[], markerRefId)
@@ -2023,6 +2120,9 @@ proc collectVecIndexTerms(rt: ReprType, terms: var seq[Term]) =
   of repSigma:
     for field in rt.sigmaFields:
       collectVecIndexTerms(field, terms)
+  of repOpaque:
+    for field in rt.recordFields:
+      collectVecIndexTerms(field.rt, terms)
   of repFunc:
     if not rt.funcDom.isNil:
       collectVecIndexTerms(rt.funcDom[], terms)
@@ -2155,6 +2255,15 @@ proc appendRuntimeScalarChecks(ctx: CodegenCtx, eponymType: Term,
   if eponymType.isNil: return
   case eponymType.kind
   of tR:
+    if eponymType.refId in ctx.recordPlans and
+        eponymType.refId in ctx.reps:
+      # Mapped record (#865): scalar domains of the fields, in order.
+      let hostType = ctx.reps[eponymType.refId].nimType
+      for i, f in ctx.recordPlans[eponymType.refId]:
+        ctx.appendRuntimeScalarChecks(f.ty,
+          recordFieldAccess(hostType, f.name, value, i), checks,
+          dischargeBool)
+      return
     let guard = reprScalarBoundaryGuard(ctx, eponymType, value, dischargeBool)
     if not guard.isNil: checks.add(guard)
   of tSi:
@@ -2224,8 +2333,86 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
   if t.kind == tR:
     let k = ctx.reprKindOf(t.refId)
     if k == repOpaque:
-      return ReprType(kind: repOpaque,
-                      hostType: copyNimTree(ctx.reps[t.refId].nimType))
+      result = ReprType(kind: repOpaque,
+                        hostType: copyNimTree(ctx.reps[t.refId].nimType))
+      if t.refId in ctx.recordPlans and
+          t.refId notin ctx.recordPlanStack[]:
+        # Mapped record (#865): plan the fields structurally so the
+        # boundary validates them in declared order — a dependent
+        # field's Vec length against the earlier fields it mentions,
+        # exactly as a dependent Sigma's second component is checked
+        # against its first. Admission mirrors dependent Sigma: every
+        # live mention of an earlier field must be a Vec length index
+        # computable by Nat arithmetic over that field's host value
+        # (bare Nat, or fst/snd projections of a Sigma field).
+        # Dependence in a dropped opaque-family index is harmless.
+        # A field with no representation keeps the whole record opaque
+        # only when nothing depends on an earlier field; a dependent
+        # field the plan cannot validate fails closed by name instead
+        # of crossing unchecked.
+        let plan = ctx.recordPlans[t.refId]
+        let recName = ctx.reps[t.refId].eponymName
+        var fields: seq[ReprRecordField] = @[]
+        var planned = true
+        ctx.recordPlanStack[].add(t.refId)
+        try:
+          for i, f in plan:
+            let depends = (0 ..< i).anyIt(
+              reprTypeMentionsMarker(f.ty, plan[it].marker))
+            var frt: ReprType
+            try:
+              frt = ctx.reprTypeOf(f.ty, allowArray = false, typeVars,
+                                   markerDepth + 1)
+            except CgUnsupported as e:
+              # Fail closed when any field depends on an earlier one,
+              # even if the unrepresentable field is the earlier field
+              # itself (e.g. an unmapped Nat length): admitting the
+              # record as opaque transport would bypass the dependent
+              # validation the Value codec performs. With no dependent
+              # field, the record keeps its opaque carrier.
+              var anyDependent = false
+              for i2 in 0 ..< plan.len:
+                for j2 in 0 ..< i2:
+                  if reprTypeMentionsMarker(plan[i2].ty, plan[j2].marker):
+                    anyDependent = true
+              if depends or anyDependent:
+                raise newException(CgUnsupported,
+                  "record '" & recName & "' field '" & f.name &
+                  "' has no runtime representation the boundary can " &
+                  "validate the record's dependent fields against: " &
+                  e.msg & "; dependent record fields need a " &
+                  "codec-checked index dependency or an explicit " &
+                  "trust opt-in")
+              planned = false
+              break
+            if depends:
+              var indexTerms: seq[Term] = @[]
+              collectVecIndexTerms(frt, indexTerms)
+              for j in 0 ..< i:
+                if not reprTypeMentionsMarker(f.ty, plan[j].marker):
+                  continue
+                let earlierIsNat = fields[j].rt.kind == repInt and
+                  not plan[j].ty.isNil and plan[j].ty.kind == tR and
+                  plan[j].ty.refId in ctx.refs and
+                  ctx.refs[plan[j].ty.refId].name == "Nat"
+                if not reprLiveMarkerOnlyVecIndices(frt, plan[j].marker) or
+                    not indexTerms.allIt(ctx.sigmaIndexMarkerOk(it,
+                      plan[j].marker, earlierIsNat,
+                      fields[j].rt.kind == repSigma)):
+                  raise newException(CgUnsupported,
+                    "record '" & recName & "' field '" & f.name &
+                    "' depends on earlier field '" & plan[j].name &
+                    "' in a position the boundary cannot validate; " &
+                    "dependent record fields need a codec-checked " &
+                    "index dependency (Vec length by Nat arithmetic " &
+                    "over the earlier field) or an explicit trust opt-in")
+            fields.add(ReprRecordField(name: f.name, marker: f.marker,
+                                       ty: f.ty, rt: frt))
+        finally:
+          ctx.recordPlanStack[].setLen(ctx.recordPlanStack[].len - 1)
+        if planned:
+          result.recordFields = fields
+      return result
     if k notin {repInt, repBool}:
       raise newException(CgUnsupported,
         "unapplied family outside the representation fragment")
@@ -2489,7 +2676,19 @@ proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
         ctx.reps[rt.identityRef]
       else:
         HostRuntimeType()
-    if mapping.isRuntimeCodec or mapping.hasRecordCodec:
+    if rt.recordFields.len > 0:
+      # Structurally mapped record (#865): fields are inspectable and
+      # validated in declared order; the host layout correspondence
+      # itself remains the declared mapping's trust (or the explicit
+      # record trust opt-in for relationships the plan cannot check).
+      caps.incl(rcapInspect)
+      for f in rt.recordFields.mitems:
+        classifyReprPlan(ctx, f.rt)
+        absorb(f.rt)
+      trust = if mapping.hasRecordCodec: rtcCodec else: rtcOpaqueHost
+      if mapping.hasRecordCodec:
+        conversion = max(conversion, rconvAdapting)
+    elif mapping.isRuntimeCodec or mapping.hasRecordCodec:
       trust = rtcCodec
       conversion = rconvAdapting
     elif rt.kind == repInt and rt.identityName in ["Nat", "Bool"]:
@@ -2970,6 +3169,9 @@ proc annotateSourcePaths*(rt: var ReprType, path: string) =
   of repSigma:
     for i, f in rt.sigmaFields.mpairs:
       annotateSourcePaths(f, path & ".sigma" & $i)
+  of repOpaque:
+    for f in rt.recordFields.mitems:
+      annotateSourcePaths(f.rt, path & ".field." & f.name)
   of repFunc:
     if not rt.funcDom.isNil:
       annotateSourcePaths(rt.funcDom[], path & ".dom")
@@ -3541,6 +3743,15 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
         continue
     let reason = typeUnrep.getOrDefault(d.name, "")
     if reason == "": continue  # representable: a runtime seed candidate
+    if globals[d.name].tm.refId in ctx.recordPlans:
+      # A mapped record's type definition (#865) is type-level by
+      # construction: its body is the iterated Sigma type, its host
+      # carrier is the declared mapping, and the constructor and
+      # projections are separate runtime definitions. References to
+      # it from runtime bodies are eliminator type arguments, not
+      # runtime values, so it never enters the runtime closure.
+      compileTimeOnly[d.name] = reason
+      continue
     let refId = globals[d.name].tm.refId
     let refs = referencers.getOrDefault(refId, @[])
     if refs.len == 0: continue  # referenced from nowhere: honestly reject
@@ -7586,6 +7797,36 @@ proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
     # Issue #493: Sigma values over representation-supported components are
     # host tuples. `fst`/`snd` already project those tuples; compile the
     # matching pair constructor so Eponym Vec folds can accumulate tuples.
+    # Mapped record construction (#865): the canonical pair chain
+    # ending in unit builds the declared host object/tuple, each field
+    # under its field descriptor.
+    if ctx.hasExpectedRepr and ctx.expectedRepr.recordFields.len > 0:
+      let expected = ctx.expectedRepr
+      var fieldTerms: seq[Term] = @[]
+      var tail = t
+      while not tail.isNil and tail.kind == tPair:
+        fieldTerms.add(tail.pFst)
+        tail = tail.pSnd
+      if not tail.isNil and tail.kind == tC and tail.c == cVoid and
+          fieldTerms.len == expected.recordFields.len:
+        var node: NimNode
+        if expected.hostType.kind == nnkTupleTy:
+          node = newNimNode(nnkTupleConstr)
+          for i, fieldTerm in fieldTerms:
+            ctx.expectedRepr = expected.recordFields[i].rt
+            ctx.hasExpectedRepr = true
+            node.add(cgRepr(ctx, fieldTerm, env))
+        else:
+          node = newNimNode(nnkObjConstr)
+          node.add(copyNimTree(expected.hostType))
+          for i, fieldTerm in fieldTerms:
+            ctx.expectedRepr = expected.recordFields[i].rt
+            ctx.hasExpectedRepr = true
+            node.add(newTree(nnkExprColonExpr,
+              ident(expected.recordFields[i].name),
+              cgRepr(ctx, fieldTerm, env)))
+        ctx.hasExpectedRepr = false
+        return node
     # Issue #805: each component compiles under its Sigma descriptor.
     # The enclosing descriptor wins when present; otherwise the second
     # component's descriptor comes from the pair's own codomain scope,
@@ -7689,11 +7930,29 @@ proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       raise newException(CgUnsupported,
         "constant type outside the representation fragment")
   of tFst:
+    # Record field projection (#865): `fst (snd^i v)` over a mapped
+    # record is host field access, not tuple indexing.
+    var root = t.sub
+    var index = 0
+    while not root.isNil and root.kind == tSnd:
+      root = root.sub
+      inc index
+    let (found, rootRt) = ctx.existingValueRepr(root, env)
+    if found and rootRt.recordFields.len > index:
+      return recordFieldAccess(rootRt, cgRepr(ctx, root, env), index)
     # Issue #401: a `Sig` value is the host tuple of its components, so
     # `fst`/`snd` are tuple projections.
     let sub = cgRepr(ctx, t.sub, env)
     newTree(nnkBracketExpr, sub, newLit(0))
   of tSnd:
+    var root = t.sub
+    while not root.isNil and root.kind == tSnd:
+      root = root.sub
+    let (found, rootRt) = ctx.existingValueRepr(root, env)
+    if found and rootRt.recordFields.len > 0:
+      raise newException(CgUnsupported,
+        "record tail projection has no host carrier; project a " &
+        "named field of the mapped record instead")
     let sub = cgRepr(ctx, t.sub, env)
     newTree(nnkBracketExpr, sub, newLit(1))
   else:
@@ -7738,6 +7997,7 @@ proc reprTypeHasLiveVector(rt: ReprType): bool =
   of repOption:
     not rt.elem.isNil and reprTypeHasLiveVector(rt.elem[])
   of repSigma: rt.sigmaFields.anyIt(reprTypeHasLiveVector(it))
+  of repOpaque: rt.recordFields.anyIt(reprTypeHasLiveVector(it.rt))
   of repFunc:
     not rt.checkedDependentVecCallback and
       (reprTypeHasLiveVector(rt.funcDom[]) or
@@ -7774,6 +8034,8 @@ proc reprPlanNeedsInvocationAdapter*(rt: ReprType): bool =
     not rt.elem.isNil and reprPlanNeedsInvocationAdapter(rt.elem[])
   of repSigma:
     rt.sigmaFields.anyIt(reprPlanNeedsInvocationAdapter(it))
+  of repOpaque:
+    rt.recordFields.anyIt(reprPlanNeedsInvocationAdapter(it.rt))
   else: false
 
 type
@@ -8157,6 +8419,37 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
     result = newNimNode(nnkTupleConstr)
     result.add(first)
     result.add(second)
+    return
+  of repOpaque:
+    if rt.recordFields.len == 0:
+      failureReason = "nested Vec has no checked representation boundary plan"
+      return nil
+    # Mapped record (#865): validate/adapt fields in declared order,
+    # appending each earlier field's host value to the environment
+    # under its marker so dependent Vec lengths evaluate against it;
+    # rebuild the host object/tuple from the adapted fields.
+    var fieldEnv = env
+    var fieldQtys = preQtys
+    var fieldMarkers = markers
+    var adaptedFields: seq[NimNode] = @[]
+    for i, f in rt.recordFields:
+      let adapted = adaptVecCallbackValue(ctx, f.rt, f.ty,
+        recordFieldAccess(rt, value, i), fieldEnv, fieldQtys, typeVars,
+        failureReason, fieldMarkers)
+      if adapted.isNil: return nil
+      adaptedFields.add(adapted)
+      fieldMarkers[f.marker] = fieldEnv.len
+      fieldEnv.add(recordFieldAccess(rt, value, i))
+      fieldQtys.add(qOmega)
+    if rt.hostType.kind == nnkTupleTy:
+      result = newNimNode(nnkTupleConstr)
+      for adapted in adaptedFields: result.add(adapted)
+    else:
+      result = newNimNode(nnkObjConstr)
+      result.add(copyNimTree(rt.hostType))
+      for i, adapted in adaptedFields:
+        result.add(newTree(nnkExprColonExpr,
+          ident(rt.recordFields[i].name), adapted))
     return
   else:
     if reprTypeHasLiveVector(rt) or
@@ -8558,6 +8851,24 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     ## (callback invocation, postulate forwarders) keep using
     ## appendRuntimeScalarChecks, which has no shape phase to merge.
     if eponymType.isNil: return
+    if rt.recordFields.len > 0:
+      # Mapped record (#865): validate fields in declared order,
+      # appending each earlier field's host value to the check
+      # environment under its marker so a dependent field's Vec
+      # length index evaluates against it.
+      var fieldEnv = env
+      var fieldQtys = preQtys
+      var fieldMarkers = markers
+      for i, f in rt.recordFields:
+        appendBoundaryChecks(ctx, f.rt, f.ty,
+          recordFieldAccess(rt, value, i), fieldEnv, fieldQtys,
+          shapeObligations, shapeChecks, scalarChecks,
+          failureReason, fieldMarkers, dischargeBool)
+        if failureReason.len > 0: return
+        fieldMarkers[f.marker] = fieldEnv.len
+        fieldEnv.add(recordFieldAccess(rt, value, i))
+        fieldQtys.add(qOmega)
+      return
     if rt.kind == repSigma and eponymType.kind == tSi and
         rt.sigmaFields.len == 2:
       let marker = Term(kind: tR, refId: rt.sigmaMarker)
@@ -9705,6 +10016,9 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
           continue
         if refId in ctx.inlineGenericDefs:
           continue  # direct call sites beta-reduce this helper into repr code
+        if refId in ctx.recordPlans:
+          continue  # mapped record type definition (#865): type-level
+                    # only (eliminator type arguments), never a call
         let calleeSlow =
           if entry.tier == cgtRepr: refId notin ctx.reprProcs
           else: ctx.refs[refId].compiledProc.len == 0
