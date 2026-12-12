@@ -6017,6 +6017,14 @@ type
     # Argument plans convert in the opposite direction to the callable
     # itself; the result plan converts in the same direction.
     argPlans: seq[BoundaryAdapterPlan]
+    argBinderSyms: seq[NimNode]
+      # bakFunc (#805): placeholder per flattened binder, bound as the
+      # emitted closure's parameter. Later argument/result plans record
+      # Vec-length obligations against earlier binders through these
+      # (the dependent `Pi(k: Nat, Pi(xs: Vec[A, k], Vec[B, k]))`
+      # telescope), shadowing any outer override of the same name, so
+      # the obligation denotes the callback's own argument -- the same
+      # value the direct entry's invocation adapter validates against.
     resultPlan: BoundaryAdapterPlan
     surfaceArgTypes: seq[NimNode]
     surfaceResultType: NimNode
@@ -6125,10 +6133,17 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     # Callback adaptation: the surface closure and the repr closure differ
     # only where a nested component conversion (e.g. Bool-as-int) applies.
     # Wrap the callable so arguments convert against the callable's own
-    # direction and the result converts with it, recursively. Dependent
-    # Vec callbacks keep their dedicated adapter and are not claimed here.
-    if reprType.checkedDependentVecCallback:
-      return nil
+    # direction and the result converts with it, recursively. The
+    # dependent Vec callback (`Pi(k: Nat, Pi(xs: Vec[A, k], Vec[B, k]))`,
+    # `checkedDependentVecCallback`) is claimed by this same plan
+    # (#805): its Vec positions are ordinary bakVector nodes whose
+    # recorded length obligation denotes the callback's own binder
+    # placeholder, and length validation itself stays with the direct
+    # entry's invocation adapter -- the one authority -- exactly as
+    # for a Vec callback over an outer length binder. Before this, a
+    # converting element (Bool-as-int) inside the dependent telescope
+    # rejected the whole definition at the typed boundary while the
+    # identical element in a non-dependent Vec callback adapted.
     var reprDoms: seq[ReprType] = @[]
     var reprCod = reprType
     while reprCod.kind == repFunc:
@@ -6143,14 +6158,20 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
         surfaceProc.argTypes.len != reprDoms.len:
       return nil
     var argPlans: seq[BoundaryAdapterPlan] = @[]
+    var argBinderSyms: seq[NimNode] = @[]
+    var binderOverrides = overrides
     for i, dom in reprDoms:
       let argPlan = boundaryAdapterPlan(eponymPi.argTypes[i],
-        surfaceProc.argTypes[i], dom, toRepr = not toRepr, overrides)
+        surfaceProc.argTypes[i], dom, toRepr = not toRepr, binderOverrides)
       if argPlan.isNil:
         return nil
       argPlans.add(argPlan)
+      let binderSym = genSym(nskParam, "boundaryCallbackArg" & $i)
+      argBinderSyms.add(binderSym)
+      if i < eponymPi.argNames.len and eponymPi.argNames[i].len > 0:
+        binderOverrides.add((eponymPi.argNames[i], binderSym))
     let resultPlan = boundaryAdapterPlan(eponymPi.resultType,
-      surfaceProc.resultType, reprCod, toRepr, overrides)
+      surfaceProc.resultType, reprCod, toRepr, binderOverrides)
     if resultPlan.isNil:
       return nil
     if not result.invocationAdapter and resultPlan.kind == bakIdentity and
@@ -6161,6 +6182,7 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
       return
     result.kind = bakFunc
     result.argPlans = argPlans
+    result.argBinderSyms = argBinderSyms
     result.resultPlan = resultPlan
     result.surfaceArgTypes = surfaceProc.argTypes
     result.surfaceResultType = surfaceProc.resultType
@@ -6241,15 +6263,21 @@ proc emitBoundaryAdapter(value: NimNode,
   of bakBoolInt:
     return if plan.toRepr: boolToIntRepr(value) else: intReprToBool(value)
   of bakSigma:
-    let firstValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(0))
-    let secondValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(1))
+    # Bind the input once (#805): copying the value node into each
+    # component re-evaluates it, and when the value is itself an
+    # adapter block its genSym temporaries are duplicated into
+    # scopes that cannot see their definitions.
+    let input = genSym(nskLet, "boundarySigmaInput")
+    let firstValue = newTree(nnkBracketExpr, copyNimTree(input), newLit(0))
+    let secondValue = newTree(nnkBracketExpr, copyNimTree(input), newLit(1))
     let first = emitBoundaryAdapter(firstValue, plan.first)
     let second = emitBoundaryAdapter(secondValue, plan.second)
     if first.isNil or second.isNil: return nil
     result = newNimNode(nnkTupleConstr)
     result.add(first)
     result.add(second)
-    return
+    return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newLetStmt(input, copyNimTree(value)), result))
   of bakList, bakVector:
     # Vec length validation has one authority (#805): the direct
     # entry. Every bakVector position reaches it -- data arguments
@@ -6275,14 +6303,21 @@ proc emitBoundaryAdapter(value: NimNode,
       if plan.kind == bakList: "boundaryList" else: "boundarySequence")
     let actualLength = genSym(nskLet,
       if plan.kind == bakList: "boundaryListLength" else: "boundaryActualLength")
+    # Bind the input once (#805): the length read and the loop both
+    # consume it, and copying the value node re-evaluates it -- a
+    # returned callback's result conversion copied the whole direct
+    # call (and its adapter temporaries) into both places.
+    let input = genSym(nskLet,
+      if plan.kind == bakList: "boundaryListInput" else: "boundaryInput")
     var statements = newStmtList()
+    statements.add(newLetStmt(input, copyNimTree(value)))
     statements.add(newLetStmt(actualLength,
-      newCall(bindSym"len", copyNimTree(value))))
+      newCall(bindSym"len", copyNimTree(input))))
     let newSeqType = newTree(nnkBracketExpr, ident"newSeq",
       copyNimTree(plan.outputElementType))
     let init = newCall(newSeqType, actualLength)
     let target = newTree(nnkBracketExpr, converted, index)
-    let loop = newTree(nnkForStmt, index, element, copyNimTree(value),
+    let loop = newTree(nnkForStmt, index, element, copyNimTree(input),
       newStmtList(newAssignment(target, convertedElement)))
     statements.add(newVarStmt(converted, init))
     statements.add(loop)
@@ -6302,11 +6337,13 @@ proc emitBoundaryAdapter(value: NimNode,
     let arrayType = newTree(nnkBracketExpr, ident"array",
       copyNimTree(plan.outputLength),
       copyNimTree(plan.outputElementType))
+    let input = genSym(nskLet, "boundaryArrayInput")
     var statements = newStmtList()
+    statements.add(newLetStmt(input, copyNimTree(value)))
     statements.add(newTree(nnkVarSection,
       newIdentDefs(converted, arrayType, newEmptyNode())))
     let target = newTree(nnkBracketExpr, converted, index)
-    let loop = newTree(nnkForStmt, index, element, copyNimTree(value),
+    let loop = newTree(nnkForStmt, index, element, copyNimTree(input),
       newStmtList(newAssignment(target, convertedElement)))
     statements.add(loop)
     statements.add(converted)
@@ -6321,7 +6358,11 @@ proc emitBoundaryAdapter(value: NimNode,
       else: copyNimTree(plan.surfaceResultType)]
     var call = newCall(callable)
     for i, argPlan in plan.argPlans:
-      let argSym = genSym(nskParam, "boundaryCallbackArg" & $i)
+      let argSym = if i < plan.argBinderSyms.len and
+          not plan.argBinderSyms[i].isNil:
+        plan.argBinderSyms[i]
+      else:
+        genSym(nskParam, "boundaryCallbackArg" & $i)
       let argType = if plan.toRepr: nimReprType(plan.reprArgTypes[i])
                     else: copyNimTree(plan.surfaceArgTypes[i])
       closureParams.add(newIdentDefs(argSym, argType, newEmptyNode()))
@@ -6336,18 +6377,21 @@ proc emitBoundaryAdapter(value: NimNode,
     return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
       newLetStmt(callable, copyNimTree(value)), closure))
   of bakOption:
+    let input = genSym(nskLet, "boundaryOptionInput")
     let item = genSym(nskLet, "boundaryOptionElement")
     let convertedElement = emitBoundaryAdapter(item, plan.first)
     if convertedElement.isNil: return nil
     let converted = newCall(bindSym"some", convertedElement)
     let absent = newCall(bindSym"none",
       copyNimTree(plan.outputElementType))
-    return newTree(nnkIfExpr,
-      newTree(nnkElifBranch,
-        newDotExpr(copyNimTree(value), ident"isSome"),
-        newStmtList(newLetStmt(item,
-          newDotExpr(copyNimTree(value), ident"get")), converted)),
-      newTree(nnkElse, newStmtList(absent)))
+    return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newLetStmt(input, copyNimTree(value)),
+      newTree(nnkIfExpr,
+        newTree(nnkElifBranch,
+          newDotExpr(copyNimTree(input), ident"isSome"),
+          newStmtList(newLetStmt(item,
+            newDotExpr(copyNimTree(input), ident"get")), converted)),
+        newTree(nnkElse, newStmtList(absent)))))
 
 proc runtimeTypeFailureReason(n: NimNode, mappings: seq[HostRuntimeType],
                               records: seq[HostRecord],
