@@ -296,6 +296,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase2.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_coverage_inventory.nim"
 # Runtime plan retains checked Eponym identity beside shared Nim layouts (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_runtime_plan_identity.nim"
+# Codec-mapped positions enter the direct plan as trusted carriers (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_codec_plan_position.nim"
 # Generic higher-order call-site specialization (issue #581)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_generic_apply.nim"
 # Phase 2 Vec codegen differential tests + benchmark (issue #330 v3)

@@ -80,9 +80,16 @@ conversion take the strongest contained value, capabilities union — so
 `List[Bool]` under a Bool-as-int mapping is `checked`/`validating` and a
 callback over validating scalars is `adapting`/`invoke`. The boundary
 preview prints these plan facts per signature position. Codec-mapped
-positions do not yet enter the direct representation plan, so the
-`codec` class is recorded by the classifier but not yet reachable
-through admission.
+positions enter the direct plan as their declared host carrier
+(transport only; checked code does not inspect the carrier, and family
+constructors/eliminators stay outside the fragment), so the `codec`
+class is reachable through admission: a codec leaf is
+`codec`/`adapting` with no validation capability, a callback over
+codec leaves alone crosses unadapted, and one also mentioning a
+validating scalar wraps for that scalar. The encoder/decoder pair
+remains the trusted correspondence at the Value boundary.
+`test_codec_plan_position.nim` pins data, callback, container, Vec,
+and Sigma positions.
 
 Generic binder classification is likewise recorded once per block: a
 `BinderClassification` per (definition, mapping/record environment,

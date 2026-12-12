@@ -1792,7 +1792,24 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
       "RuntimeVariant mapping for '" & m.eponymName & "' supports the " &
       "checked Value boundary, but direct representation codegen does not " &
       "lower data-family constructors or eliminators")
-  if m.isOpaqueIdentityMapping:
+  if m.isOpaqueIdentityMapping or m.isRuntimeCodec:
+    # A codec-mapped type (#805 remainder (d)) enters the direct plan
+    # as its declared host carrier, like an opaque identity mapping:
+    # checked code transports the carrier but cannot inspect it --
+    # constructors/eliminators of the family stay outside the
+    # fragment and reject by name -- and the encoder/decoder pair
+    # remains the trusted correspondence at the Value boundary,
+    # which is what `classifyReprPlan` records as `rtcCodec` /
+    # `rconvAdapting`. Before this, a codec position never entered
+    # the plan at all: the definition fell to the Value tier (and
+    # strict compilation rejected it) even when the body only
+    # transported the value, and the `codec` trust class was
+    # unreachable through admission. A `runtimeRecordTrusted`
+    # mapping stays excluded: its generated codec promises
+    # dependent field-relation checks at the wrapper (issue #401),
+    # which the direct plan cannot yet discharge -- admitting it as
+    # an opaque carrier silently dropped that validation
+    # (dependent-record fields, #865, is where the plan learns it).
     return repOpaque
   raise newException(CgUnsupported,
     "runtime representation outside the fragment")
@@ -2391,12 +2408,17 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
         "RuntimeVariant mapping for '" & m.eponymName & "' supports the " &
         "checked Value boundary, but direct representation codegen does " &
         "not lower data-family constructors or eliminators")
-    if m.isOpaqueIdentityMapping:
+    if m.isOpaqueIdentityMapping or m.isRuntimeCodec:
       # Issue #401: an applied family with a concrete `runtimeType`
       # mapping denotes the declared host type for every index tuple —
       # `Chan s` is `PaxosChannel` for all `s`. The indices are dropped
       # from the host signature; the mapping itself is the trust anchor
       # (docs/trust-model.md). Arity is guaranteed by the checked term.
+      # A codec-mapped family (#805) is the same shape with the
+      # encoder/decoder as the trust anchor: the carrier transports,
+      # checked code does not inspect it, and index validity is the
+      # codec's business at the Value boundary, recorded on the plan
+      # as `rtcCodec` / `rconvAdapting`.
       return ReprType(kind: repOpaque,
                       hostType: copyNimTree(m.nimType))
     raise newException(CgUnsupported,
@@ -7614,7 +7636,10 @@ proc reprPlanNeedsInvocationAdapter*(rt: ReprType): bool =
   ## length -- anywhere in argument, result, or nested inside
   ## containers, Sigma components, or further callbacks. Those are
   ## precisely the obligations aggregated into `rcapValidate`; an
-  ## adapting-but-not-validating child (a codec) does not set it.
+  ## adapting-but-not-validating child (a codec leaf, whose carrier
+  ## checked code transports without inspecting) does not set it, so
+  ## a callback over codec leaves alone crosses unadapted while one
+  ## also mentioning a validating scalar wraps for that scalar.
   ## Without the adapter, a host callback returning a noncanonical
   ## Bool (or receiving one through a checked lambda it was handed)
   ## is only caught if the value flows to the definition's exit;

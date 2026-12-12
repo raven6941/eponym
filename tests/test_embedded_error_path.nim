@@ -198,7 +198,7 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_runtime_nimcall_result.nim",
      "checked successfully, but checking is not code generation"),
     ("tests/fixtures/embedded_err_runtime_codec_signature.nim",
-     "checked successfully, but checking is not code generation"),
+     "runtimeCodec(Tree, seq[int]): encoder must have type"),
     ("tests/fixtures/embedded_err_dependent_sigma_postulate_binding.nim",
      "structured pair adapter requires postulate 'makeDependentPair'"),
     ("tests/fixtures/embedded_err_pair_binding_nim_type.nim",

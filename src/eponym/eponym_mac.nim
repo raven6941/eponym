@@ -2267,6 +2267,39 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         bindSym"RuntimeIndexedNatVecVariant"
       else:
         bindSym"RuntimeIndexedNatVariant"
+      if isCodec:
+        # Validate the encoder/decoder signatures at the declaration
+        # (#805): a codec position now enters the direct plan as its
+        # carrier, so a definition that only transports the value
+        # never calls the codec -- without this check a mismatched
+        # encoder signature would compile silently and only fail
+        # confusingly at some later Value boundary.
+        proc codecSigCheck(fn: NimNode, carrierFirst: bool,
+                           role: string): NimNode =
+          let carrier = copyNimTree(st[2])
+          let valueTy = bindSym"RuntimeValue"
+          let globalsTy = bindSym"RuntimeGlobals"
+          let formal = newTree(nnkFormalParams,
+            if carrierFirst: valueTy else: carrier,
+            newIdentDefs(ident"value",
+              if carrierFirst: carrier else: copyNimTree(valueTy),
+              newEmptyNode()),
+            newIdentDefs(ident"globals", globalsTy, newEmptyNode()))
+          let procTy = newTree(nnkProcTy, formal, newEmptyNode())
+          let checkSym = genSym(nskLet, "codecSigCheck")
+          let expected = if carrierFirst:
+              "proc(value: " & st[2].repr & ", globals: Globals): Value"
+            else:
+              "proc(value: Value, globals: Globals): " & st[2].repr
+          newTree(nnkStaticStmt, newStmtList(newCall(ident"doAssert",
+            newCall(ident"compiles", newStmtList(
+              newTree(nnkLetSection,
+                newIdentDefs(checkSym, procTy, copyNimTree(fn))),
+              checkSym)),
+            newLit("runtimeCodec(" & name & ", " & st[2].repr & "): " &
+              role & " must have type " & expected))))
+        emitted.add(codecSigCheck(st[3], true, "encoder"))
+        emitted.add(codecSigCheck(st[4], false, "decoder"))
       let manual = HostRuntimeType(eponymName: name,
         nimType: if isVector or isList: ident"seq"
           elif isCExpr: newTree(nnkBracketExpr,
