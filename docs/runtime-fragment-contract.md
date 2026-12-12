@@ -100,7 +100,8 @@ classifications where admission genuinely differs per surface (the
 dynamic wrapper admits value binders the typed wrapper rejects).
 
 Type mapping is unifying onto the same plan: when the direct plan
-aligns with the source telescope, the typed wrapper's surface
+aligns with the source telescope, the typed, dynamic, and
+runtimeValue wrappers' surface
 spellings for data and arrow/Pi callback positions are derived from
 the plan nodes
 (`nimSurfaceType` -- Bool `bool` vs direct `int`, literal-length
@@ -119,11 +120,16 @@ plan does not determine (a Nim proc type, whose pragmas and
 parameter grouping are surface facts -- spelling `{.cdecl.}` from
 the plan would silently change the calling convention;
 symbolic-length arrays, whose surface
-length names the wrapper's static binder), for Value-only wrappers
-with no aligned plan, and for the dynamic/runtimeValue/generic
-wrappers.
-`test_surface_type_from_plan.nim` pins the generated signatures
-across the data and callback shapes.
+length names the wrapper's static binder), and for Value-only
+wrappers with no aligned plan. The dynamic and runtimeValue
+wrappers take the seq discipline throughout (the Value-facing
+carrier, never the first-order array); their generic-binder
+formals keep the recorded binder classification's spellings, since
+the plan has no position for a generic binder.
+`test_surface_type_from_plan.nim` pins the typed wrapper's
+generated signatures across the data and callback shapes, and
+`test_wrapper_spelling_from_plan.nim` the dynamic/runtimeValue
+ones.
 
 This is still not the completed authoritative runtime plan. The shared
 object does not yet combine public and internal carriers, evaluated

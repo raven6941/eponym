@@ -2,13 +2,14 @@
 
 ## Unreleased
 
-- Typed-wrapper surface types now derive from the representation
+- Wrapper surface types now derive from the representation
   plan. Admission was already decided by the direct plan, but the
   typed wrapper re-decided every layout choice (Bool `bool` vs
   direct `int`, literal-length `Vec` as `array[n, T]` vs `seq[T]`,
   Sigma host tuples, container carriers) by walking the surface
   syntax -- a second type mapping that could drift from the plan.
-  When the plan aligns with the source telescope, data-position
+  When the plan aligns with the source telescope, the typed,
+  dynamic, and runtimeValue wrappers' data-position
   and arrow/Pi callback spellings come from the plan nodes (the
   plan records Pi binder names; anonymous binders spell
   `runtimeCallbackArg<i>`); the surface walk remains the
@@ -19,7 +20,11 @@
   admission are unchanged, except `Pi(_: A, B)` -- indistinguishable
   from `A -> B` in the checked term -- now spells its binder
   `runtimeCallbackArg0` instead of `_`.
-  `test_surface_type_from_plan.nim` pins them across the data
+  The dynamic and runtimeValue wrappers keep the seq discipline
+  throughout and their generic-binder formals keep the recorded
+  binder classification's spellings.
+  `test_surface_type_from_plan.nim` and
+  `test_wrapper_spelling_from_plan.nim` pin them across the data
   and callback shapes.
 
 - Codec-mapped types now enter the direct representation plan. A

@@ -693,7 +693,8 @@ dependent telescope adapts in argument, Sigma/container, and returned
 positions instead of rejecting the definition at the typed boundary.
 See
 [`test_callback_bool_int_adaptation.nim`](../tests/test_callback_bool_int_adaptation.nim).
-The typed wrapper's surface spellings for data positions (the `bool`
+The typed, dynamic, and runtimeValue wrappers' surface spellings
+for data positions (the `bool`
 above, `array[n, T]` vs `seq[T]` for literal-length `Vec`, Sigma host
 tuples, container and codec/opaque carriers) and for arrow/Pi
 callback positions (the plan records Pi binder names; anonymous
@@ -703,8 +704,14 @@ checked term as `A -> B` -- spells its binder that way rather than
 direct representation plan when it aligns with the source telescope,
 not re-decided from the surface syntax; a position written as a Nim
 proc type (its pragmas and parameter grouping are surface facts) and
-symbolic-length arrays still spell from the surface. See
-[`test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim).
+symbolic-length arrays still spell from the surface; the dynamic
+and runtimeValue wrappers take the seq discipline throughout, and
+their generic-binder formals keep the recorded binder
+classification's spellings (the plan has no generic-binder
+position). See
+[`test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim)
+and
+[`test_wrapper_spelling_from_plan.nim`](../tests/test_wrapper_spelling_from_plan.nim).
 More generally, plain-int scalar domains — `Nat` nonnegativity and
 Bool-as-int canonicality, the only carriers with a domain restriction
 (`Int` is unrestricted; `Float`/`String`/`Char` and user opaque mappings

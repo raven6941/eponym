@@ -265,9 +265,15 @@ the plan, anonymous binders spell `runtimeCallbackArg<i>`), so
 carrier selection has one
 authority; the surface-syntax walk remains for Nim proc types
 (pragmas/grouping are surface facts),
-symbolic-length arrays, and wrappers without an aligned plan.
+symbolic-length arrays, and wrappers without an aligned plan. The
+dynamic and runtimeValue wrappers spell their argument/result
+positions from the plan the same way, in the seq discipline
+throughout; generic-binder formals keep the recorded binder
+classification's spellings.
 [`tests/test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim)
-pins the generated signatures.
+and
+[`tests/test_wrapper_spelling_from_plan.nim`](../tests/test_wrapper_spelling_from_plan.nim)
+pin the generated signatures.
 
 The direct representation tier supports finite nested `Vec` types over
 scalar `Int`, `Bool`, or opaque host elements, for example
