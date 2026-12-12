@@ -366,11 +366,21 @@ rejected at those boundaries. For a generic `A: Univ`, declare
 and host carrier explicitly; the existing recursive codec and scalar-domain
 checks then apply at typed and direct-representation entry points. No mapping
 is inferred from an ambiguous carrier such as `int`. Unmatched generic host
-types retain the opaque pass-through behavior. This remains a bounded generic
-List path:
-unsupported helper bodies, dependent function shapes, and other unsupported
-representation combinations retain the established call-site specialization
-path. Generic structural witnesses support closed Eponym types for which the
+types retain the opaque pass-through behavior. The generic route is not
+List-specific (#866): whenever the direct backend lowers the checked body
+with the type parameters abstract -- transport, projection, pair
+construction, container eliminators over abstract types, callback
+application -- one Nim generic proc is emitted and Nim call sites
+instantiate it (`tests/test_univ_generic_procs.nim`,
+`examples/embedded/generic_procs.nim`). Unsupported helper bodies,
+dependent function shapes, equality elimination over a generic type
+parameter, a type parameter mentioned only in the body, and other
+unsupported representation combinations retain the established call-site
+specialization path for checked callers and fail closed by name
+standalone. Checked call sites still specialize, preserving concrete
+scalar validation; a phantom or erased-only type parameter is dropped
+from the direct proc while the typed wrapper keeps the checked
+interface. Generic structural witnesses support closed Eponym types for which the
 selected runtime mappings already provide a recursive representation; they
 do not add a codec for arbitrary host object layouts.
 The embedded
@@ -559,13 +569,15 @@ logic, but it does not turn an arbitrary host implementation into a proof.
 
 ## Implementation sequence
 
-1. **Generic procedures — initial slice complete:** the repr backend emits
-   reusable Nim generic procs for supported `Univ`-polymorphic bodies,
-   generic callback application, and selected pure-length `Vec` binders.
+1. **Generic procedures — probe-decided (#866):** the repr backend emits
+   one reusable Nim generic proc for every `Univ`-polymorphic body it can
+   lower with the type parameters abstract, generic callback application,
+   and selected pure-length `Vec` binders; Nim call sites instantiate it.
    The typed wrapper and generated proc must agree on their host
    representation; pure-length vectors use the array boundary when the
    reusable proc preserves it. Call-site specialization remains the fallback
-   for bodies outside this fragment. This does not establish parity for every
+   for bodies outside this fragment (checked callers; standalone definitions
+   fail closed by name). This does not establish parity for every
    checked generic definition.
 2. **Indexed data — useful end-to-end slice present:** the generic descriptor
    mapping provides typed recursive `VExpr` values and an unindexed `CExpr`

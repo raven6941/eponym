@@ -300,6 +300,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_runtime_plan_identity.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codec_plan_position.nim"
 # Generic higher-order call-site specialization (issue #581)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_generic_apply.nim"
+# Univ-binder generics emit Nim type parameters (#866).
+run_step nim c -r $NC --hints:off $P "tests/test_univ_generic_procs.nim"
 # Phase 2 Vec codegen differential tests + benchmark (issue #330 v3)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase2_vec.nim"
 # Phase 2 List codegen differential tests + benchmark (issue #330 v3)
