@@ -160,6 +160,10 @@ through typed/direct boundaries and `optionElim`, covered by
 payloads through typed/direct boundaries, including a checked lambda called
 through nested eliminators, covered by
 [`test_list_option_callable_composition.nim`](../tests/test_list_option_callable_composition.nim);
+callbacks stored in a List may return `Option[List[Nat]]`; typed and direct
+wrappers preserve `none`/`some` and reject a negative Nat in the nested
+result, covered by
+[`test_list_callback_nested_result.nim`](../tests/test_list_callback_nested_result.nim);
 bare and partially-applied constructor values (`suc` passed to `map`,
 `cons Nat x` awaiting its tail) eta-expand at expected function positions,
 covered by

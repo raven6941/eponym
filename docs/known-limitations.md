@@ -645,6 +645,10 @@ These callable Option payloads also compose as List elements: typed and direct
 wrappers preserve lists of absent or present callbacks, and a checked lambda
 can be called through `listElim` and `optionElim`. See
 [`test_list_option_callable_composition.nim`](../tests/test_list_option_callable_composition.nim).
+Callbacks in a List may also return `Option[List[Nat]]`; both typed and direct
+wrappers validate the nested result, including rejecting a negative Nat. This
+tested signature is covered by
+[`test_list_callback_nested_result.nim`](../tests/test_list_callback_nested_result.nim).
 The callback's Nim body and effects remain trusted. Dependent Pi shapes and
 callables whose domains or results lack direct representations remain
 unsupported as collection elements.
