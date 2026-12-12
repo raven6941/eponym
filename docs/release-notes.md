@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Dependent record fields cross the runtime boundary. A mapped
+  record whose field representation depends on an earlier field
+  (`values: Vec[Nat, length]` after `length: Nat`) was rejected at
+  the typed boundary or stayed on the Value boundary under
+  `runtimeRecordTrusted`; dependent Sigma with the same shape was
+  already admitted. The representation plan now plans record fields
+  structurally in declared order and validates each field against
+  the earlier ones -- dependent Vec lengths by Nat arithmetic over
+  an earlier Nat field (or `fst`/`snd` projections of a Sigma
+  field), mirroring dependent Sigma admission -- composing through
+  containers, callbacks taking or returning the record, and record
+  construction/projection in checked code, at both typed and direct
+  boundaries. Dependence outside Vec length indices fails closed by
+  name; a `runtimeRecordTrusted` mapping's remaining relationships
+  stay under its trust opt-in. `test_dependent_record_fields.nim`
+  pins admission and mismatch rejection in parameter, result,
+  container, and callback positions.
+
 - Typed-boundary adapter decisions now derive from the
   representation plan. The adapter plan previously re-walked the
   checked type's surface AST and the generated Nim spelling in

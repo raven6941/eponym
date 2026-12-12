@@ -450,6 +450,10 @@ distinct cases:
   [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim)
   and [`test_runtime_nested_list_scalar.nim`](../tests/test_runtime_nested_list_scalar.nim),
   using [`runtime_nested_list_scalar.ep`](../tests/fixtures/runtime_nested_list_scalar.ep).
+  Dependent record fields are planned in declared order and validated
+  against earlier fields under the dependent-Sigma Vec-length rule
+  (#865), covered by
+  [`test_dependent_record_fields.nim`](../tests/test_dependent_record_fields.nim).
   Structurally mapped record/Sigma fields compose with those checks (#735),
   covered by [`test_runtime_nested_record_scalar.nim`](../tests/test_runtime_nested_record_scalar.nim)
   and [`runtime_nested_record_scalar.ep`](../tests/fixtures/runtime_nested_record_scalar.ep).

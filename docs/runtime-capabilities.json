@@ -82,9 +82,9 @@
       "operationCapabilities": ["pair construction", "first/second projection", "selected structural values nested in List/Option/Vec"],
       "genericImportBehavior": "Concrete structural instantiations and some generic witnessed carriers are tested; arbitrary dependent field interpretation is not.",
       "trustDependencies": ["field mapping/order", "runtimeTypeWitness for ambiguous host carriers", "custom codec implementations"],
-      "selectedBackend": "Direct representation for the tested Sigma fragment, including dependent Sigma with Vec-length dependence on a Nat or projected Nat leaf.",
-      "evidence": ["tests/test_codegen_strict_forms.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_codegen_generic_list.nim", "tests/test_checked_list_sigma.nim", "tests/test_dependent_sigma_boundary.nim"],
-      "knownGaps": ["general recursive product analysis", "dependent fields whose representation changes with prior values", "dependent Sigma whose length index needs an eliminator/callback application over the bound value, or indexed-family indices"]
+      "selectedBackend": "Direct representation for the tested Sigma fragment, including dependent Sigma with Vec-length dependence on a Nat or projected Nat leaf, and dependent record fields planned in declared order under the same Vec-length rule against earlier fields.",
+      "evidence": ["tests/test_codegen_strict_forms.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_codegen_generic_list.nim", "tests/test_checked_list_sigma.nim", "tests/test_dependent_sigma_boundary.nim", "tests/test_dependent_record_fields.nim"],
+      "knownGaps": ["general recursive product analysis", "dependent record/Sigma dependence outside Vec length indices (eliminator/callback-computed, indexed-family index) needs codec/trust opt-in", "dependent Sigma whose length index needs an eliminator/callback application over the bound value, or indexed-family indices"]
     },
     {
       "id": "function",

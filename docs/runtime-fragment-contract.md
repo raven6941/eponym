@@ -113,9 +113,11 @@ type, callbacks as `{.closure.}` proc types over the flattened
 telescope with the Pi binder names the plan records and
 `runtimeCallbackArg<i>` for anonymous binders) instead of
 re-deciding layout by walking the surface AST.
-The surface walk remains the admission gate (it rejects dependent
-record fields the plan admits as opaque transport, an exclusion the
-plan does not yet record) and the spelling source for positions the
+The surface walk remains the admission gate for shapes the plan
+does not record (dependent record fields are now planned
+structurally -- fields validated in declared order, dependent Vec
+lengths against earlier fields -- so that exclusion is recorded in
+the plan) and the spelling source for positions the
 plan does not determine (a Nim proc type, whose pragmas and
 parameter grouping are surface facts -- spelling `{.cdecl.}` from
 the plan would silently change the calling convention;
