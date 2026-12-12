@@ -366,6 +366,12 @@ boundaries, including malformed negative Nat values. This is finite-composition
 evidence; it does not close the general operation, callback-result, imported
 generic, or dependent-index obligations below.
 
+The callback-result slice now has a concrete nested case:
+`List[Pi(Nat, Option[List[Nat]])]` returns through both typed and direct
+boundaries, with nested negative-Nat values rejected. See
+`test_list_callback_nested_result.nim`. This does not establish uniform
+callback-result validation for all dependent or imported generic signatures.
+
 ## Current boundary and exclusions
 
 - `runtimeType`, `runtimeTypeWitness`, `runtimeCodec`, and postulate bindings

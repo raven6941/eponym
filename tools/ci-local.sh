@@ -341,6 +341,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_vec_callable_composition.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_option_callable_composition.nim"
 # Lists of optional nondependent Pi closures compose through both wrappers (#800).
 run_step nim c -r $NC --hints:off $P "tests/test_list_option_callable_composition.nim"
+# Nested callback result codecs compose through List and Option (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_list_callback_nested_result.nim"
 # Bare/partially-applied constructors eta-expand at function-typed positions (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_ctor_function_value.nim"
 # Bare/partially-applied generic helpers eta-expand likewise (#805).
