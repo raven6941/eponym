@@ -3639,7 +3639,8 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
   reportText.add("  compilation tier: " & tierName & " (" & reason & ").\n")
   reportText
 
-proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool
+proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
+                              reason: var string): bool
 
 proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
                              globals: Globals,
@@ -3731,13 +3732,14 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
       # unused/unreferenced generic definition remains a strict-mode error.
       let refId = globals[d.name].tm.refId
       let refs = referencers.getOrDefault(refId, @[])
+      var genericReason = ""
       var hasRuntimeCaller = false
       for (rName, fromType) in refs:
         if not fromType and rName != d.name and
             not typeUnrep.hasKey(rName):
           hasRuntimeCaller = true
           break
-      if hasRuntimeCaller and not ctx.canCompileGenericDefRepr(d):
+      if hasRuntimeCaller and not ctx.canCompileGenericDefRepr(d, genericReason):
         compileTimeOnly[d.name] =
           "generic helper is specialized at compiled call sites"
         continue
@@ -9102,10 +9104,36 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   let emitName = if reprName.len > 0: reprName else: cgReprName(d.name)
   procNode.add(newTree(nnkPostfix, ident"*", ident(emitName)))
   procNode.add(newEmptyNode())
+  # Issue #866: a Univ binder whose type appears nowhere in the
+  # compiled signature (its only value argument was erased, or it is
+  # phantom) cannot be instantiated by Nim from a call -- `cannot
+  # instantiate: 'B'`. When the body does not mention it either, the
+  # parameter is dropped from the direct proc (the typed wrapper keeps
+  # it; it is part of the checked interface). A binder mentioned only
+  # in the body still needs the parameter but no call can infer it, so
+  # the definition keeps call-site specialization and fails closed by
+  # name standalone.
+  proc mentionsIdent(node: NimNode, name: string): bool =
+    if node.isNil: return false
+    if node.kind in {nnkIdent, nnkSym} and $node == name: return true
+    for child in node:
+      if mentionsIdent(child, name): return true
+    false
   var genericParams = newNimNode(nnkGenericParams)
   for i in 0 ..< max(staticPositions.len, genericTypePositions.len):
     if i < genericTypePositions.len and genericTypePositions[i]:
-      genericParams.add(newIdentDefs(ident(genericTypeNames[i]),
+      let typeName = genericTypeNames[i]
+      if not mentionsIdent(formal, typeName):
+        if mentionsIdent(bodyCode, typeName) or
+            mentionsIdent(prologue, typeName) or
+            mentionsIdent(callbackAdapters, typeName):
+          failureReason = "generic type parameter '" & typeName &
+            "' appears only in the body of '" & d.name &
+            "', not in its compiled signature, so no Nim call can " &
+            "instantiate it"
+          return nil
+        continue
+      genericParams.add(newIdentDefs(ident(typeName),
         newEmptyNode(), newEmptyNode()))
     elif i < staticPositions.len and staticPositions[i]:
       genericParams.add(newIdentDefs(ident("eponymN" & $i),
@@ -9165,7 +9193,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   procNode.add(bodyStmts)
   procNode
 
-proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
+proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
+                              reason: var string): bool =
   ## Probe the same representation emitter used by the runtime closure pass.
   ## Emit a standalone Nim generic whenever the direct representation
   ## backend can lower the checked body with the declared type parameters.
@@ -9174,7 +9203,9 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
   var probeCtx = ctx
   var info: typeof(ctx.compiledReprInfo(d))
   try: info = ctx.compiledReprInfo(d)
-  except CgUnsupported: return false
+  except CgUnsupported as e:
+    reason = e.msg
+    return false
   if not info.genericTypePositions.anyIt(it): return false
   let refs = collectReferencedRefIds(d.tmTm)
   var hasRelevantGenericType = false
@@ -9186,70 +9217,28 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef): bool =
       hasRelevantGenericType = true
     ty = ty.scope.bdy
     inc binderPos
-  proc signatureUsesGenericList(t: Term, depth = 0): bool =
-    ## Keep the direct generic route limited to definitions whose declared
-    ## interface actually exposes a generic `List[A]`. Merely mentioning
-    ## listElim somewhere in a generic proof/helper body is not enough: that
-    ## can pull unrelated dependent closures into the open-generic probe.
-    if t.isNil: return false
-    case t.kind
-    of tApp:
-      var head = t
-      var args: seq[Term] = @[]
-      while not head.isNil and head.kind == tApp:
-        args.add(head.arg)
-        head = head.fn
-      args.reverse()
-      if not head.isNil and head.kind == tR and args.len > 0 and
-          head.refId in ctx.refs and ctx.refs[head.refId].name == "List" and
-          args[0].kind == tV:
-        let genericPos = depth - int(args[0].idx) - 1
-        if genericPos >= 0 and genericPos < info.genericTypePositions.len and
-            info.genericTypePositions[genericPos]:
-          return true
-      signatureUsesGenericList(t.fn, depth) or
-        signatureUsesGenericList(t.arg, depth)
-    of tPi, tSi, tLam:
-      signatureUsesGenericList(t.dom, depth) or
-        signatureUsesGenericList(t.scope.bdy, depth + 1)
-    of tPair:
-      signatureUsesGenericList(t.pFst, depth) or
-        signatureUsesGenericList(t.pSnd, depth) or
-        signatureUsesGenericList(t.pScope.bdy, depth + 1)
-    of tFst, tSnd, tAbsurd:
-      signatureUsesGenericList(t.sub, depth)
-    of tLet:
-      signatureUsesGenericList(t.letTy, depth) or
-        signatureUsesGenericList(t.letVal, depth) or
-        signatureUsesGenericList(t.letScope.bdy, depth + 1)
-    of tMeta:
-      for arg in t.metaSpine:
-        if signatureUsesGenericList(arg, depth): return true
-      false
-    of tPrim:
-      signatureUsesGenericList(t.primTy, depth)
-    else:
-      false
-  let hasGenericListInterface = signatureUsesGenericList(d.tyTm)
-  # The relevant-Univ binder route supports generic List folds. Checked
-  # helper references can use the same inline-specialization path as at
-  # ordinary compiled call sites; retain the fallback only when the body
-  # itself uses unsupported operations.
-  if hasRelevantGenericType and (not hasGenericListInterface or
-      not refs.anyIt(
-        it in ctx.refs and ctx.refs[it].name == "listElim")):
-    return false
+  # Issue #866: a relevant Univ binder no longer restricts the generic
+  # route to List folds. The probe below is the decision: whenever the
+  # direct backend lowers the body with the type parameters abstract
+  # (transport, projection, pair/container construction, eliminators
+  # over containers of the abstract type), one Nim generic proc is
+  # emitted and call sites instantiate it. Bodies the probe cannot
+  # lower keep call-site specialization, and a standalone definition
+  # with no specializing caller fails closed by name under strict
+  # compilation -- never silent boxing.
   # Generic type binders passed through equality elimination need their
   # established specialization path for now: the representation-tier J
   # compiler cannot safely normalize every dependent equality motive.
   if hasRelevantGenericType and refs.anyIt(
       it in ctx.refs and ctx.refs[it].name == "eqElim"):
+    reason = "generic definition '" & d.name &
+      "' eliminates an equality over a generic type parameter; it " &
+      "keeps call-site specialization"
     return false
   # Pure length binders are represented by static Nim parameters and
   # `array[n, T]` in both the generated proc and the typed wrapper. The
   # wrapper performs the same structural signature check as other direct
   # generic procs before calling the emitted implementation.
-  var reason = ""
   let probe = compileDefProcRepr(d, probeCtx, "", 0, reason)
   not probe.isNil
 
@@ -9881,9 +9870,12 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     let refId = defRefIds.getOrDefault(name, -1)
     if refId < 0:
       continue
-    if ctx.isInlineGenericDef(d) and not ctx.canCompileGenericDefRepr(d):
-      reprFailures[name] =
-        "generic definition keeps its established call-site/wrapper path"
+    var genericReason = ""
+    if ctx.isInlineGenericDef(d) and
+        not ctx.canCompileGenericDefRepr(d, genericReason):
+      reprFailures[name] = if genericReason.len > 0: genericReason
+        else: "generic definition keeps its established " &
+          "call-site/wrapper path"
       continue
     var sig: seq[ReprType]
     var staticPositions: seq[bool]

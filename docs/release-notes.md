@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Univ-binder generics emit Nim type parameters (#866). The generic
+  route was restricted to List folds: pair swap, pair construction,
+  `Option` map, and composition over abstract types kept call-site
+  specialization and standalone definitions were rejected under
+  strict compilation. Emission is now probe-decided -- one Nim
+  generic proc whenever the direct backend lowers the body with the
+  type parameters abstract, instantiated from ordinary Nim at each
+  type. Phantom/erased-only type parameters are dropped from the
+  direct proc (the wrapper keeps the checked interface); a parameter
+  mentioned only in the body and equality elimination over a generic
+  type parameter keep specialization for checked callers and fail
+  closed by name standalone. Checked call sites still specialize,
+  preserving concrete scalar validation.
+
 - Dependent record fields cross the runtime boundary. A mapped
   record whose field representation depends on an earlier field
   (`values: Vec[Nat, length]` after `length: Nat`) was rejected at

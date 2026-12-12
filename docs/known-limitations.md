@@ -507,15 +507,27 @@ definition with the same length; a length binder used as a runtime value
 stays a runtime parameter with the sequence representation and its entry
 length check.
 Standalone generic definitions whose bodies the direct representation backend
-can lower are emitted as Nim generic procs. This includes pure Vec length
-binders when the direct proc and typed wrapper share an `array[n, T]`
-signature, and a higher-order helper that applies its callback (`f x`) when
-the callback's argument and result types have direct representations. The
-static length is inferred from the array type; no sequence/array conversion
-is inserted. A definition explicitly requested through `runtimeValue(name)`
-keeps its typed wrapper on the existing Value-backed, sequence-based path.
-For generic bodies outside that lowerable fragment, call-site specialization
-remains the fallback. Indexed families remain unsupported by this
+can lower with the type parameters abstract are emitted as one Nim generic
+proc with type parameters, and Nim call sites instantiate it (#866). This
+includes pure Vec length binders when the direct proc and typed wrapper share
+an `array[n, T]` signature, a higher-order helper that applies its callback
+(`f x`) when the callback's argument and result types have direct
+representations, and transport/projection, pair construction, and
+container eliminators over abstract types (pair swap, `Option` map,
+composition). The static length is inferred from the array type; no
+sequence/array conversion is inserted. A type parameter that appears in no
+compiled signature position (phantom, or its only argument erased) is
+dropped from the direct proc -- Nim cannot instantiate a parameter no call
+mentions -- while the typed wrapper keeps the checked interface; a
+parameter mentioned only in the body keeps call-site specialization for
+checked callers and fails closed by name standalone, as does equality
+elimination over a generic type parameter. Checked call sites inside
+Eponym still specialize the generic body, preserving concrete scalar
+validation at the caller's boundary. A definition explicitly requested
+through `runtimeValue(name)` keeps its typed wrapper on the existing
+Value-backed, sequence-based path. For generic bodies outside that
+lowerable fragment, call-site specialization remains the fallback; never
+silent boxing. Indexed families remain unsupported by this
 representation tier.
 Vectors and lists of mapped opaque scalar values work when their element type
 has a codec. Lists, options, and other composite collection elements remain

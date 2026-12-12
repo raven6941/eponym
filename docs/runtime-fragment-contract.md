@@ -167,6 +167,20 @@ direct entry with missing or misaligned analysis now fails compilation rather
 than silently skipping its boundary checks. `test_codegen_generic_list.nim`
 covers a leading erased generic binder and malformed nested List input.
 
+Univ-binder generic emission is probe-decided (#866): a standalone generic
+definition emits one Nim generic proc with type parameters whenever the
+direct backend lowers the body with those parameters abstract, not only
+for List folds. Pair swap/construction, `Option` map, and composition
+over abstract types instantiate from ordinary Nim at two types
+(`test_univ_generic_procs.nim`, `examples/embedded/generic_procs.nim`).
+A type parameter absent from the compiled signature is dropped from the
+direct proc (the wrapper keeps the checked interface); one mentioned
+only in the body, and equality elimination over a generic type
+parameter, keep call-site specialization for checked callers and fail
+closed by name standalone. Checked call sites still specialize, so
+concrete scalar validation is preserved where the generic body is
+representation-abstract.
+
 The pass now first builds a source-to-host plan for every generated direct
 export, retaining each recursive `ReprType` descriptor and checking it
 against the emitted argument/result types. Only after all exports have an
