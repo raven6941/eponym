@@ -99,6 +99,25 @@ it recorded as fields of the record. Flag variants remain distinct
 classifications where admission genuinely differs per surface (the
 dynamic wrapper admits value binders the typed wrapper rejects).
 
+Type mapping is unifying onto the same plan: when the direct plan
+aligns with the source telescope, the typed wrapper's surface
+spellings for data positions are derived from the plan nodes
+(`nimSurfaceType` -- Bool `bool` vs direct `int`, literal-length
+`Vec` as `array[n, T]` at the first-order boundary and `seq[T]`
+inside containers and in the Value-facing spelling, Sigma as the
+host tuple, codec/opaque/indexed carriers as their declared host
+type) instead of re-deciding layout by walking the surface AST.
+The surface walk remains the admission gate (it rejects dependent
+record fields the plan admits as opaque transport, an exclusion the
+plan does not yet record) and the spelling source for positions the
+plan does not determine (callbacks, whose surface proc type carries
+binder names and pragmas; symbolic-length arrays, whose surface
+length names the wrapper's static binder), for Value-only wrappers
+with no aligned plan, and for the dynamic/runtimeValue/generic
+wrappers.
+`test_surface_type_from_plan.nim` pins the generated signatures
+across the data shapes.
+
 This is still not the completed authoritative runtime plan. The shared
 object does not yet combine public and internal carriers, evaluated
 index environments, and boundary obligations, and the direct and typed

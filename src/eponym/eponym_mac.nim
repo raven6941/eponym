@@ -6613,10 +6613,51 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         (decl.len <= 6 or
           not mentionsNameOutsideIndexArgs(decl[6], name)):
       pureLengthNames.add(name)
-  let reprResultType = runtimeNimTypeStaticArrays(params[0], codecMappings,
-                                      records, pureLengthNames)
-  let valueResultType = runtimeNimType(params[0], codecMappings, records,
-                                       allowDependentSigma, allowArray = false)
+  let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, defName,
+    generic.genericNames, params)
+  var sourceArgCount = 0
+  if params.len > 1:
+    for i in 1 ..< params.len:
+      if params[i].kind == nnkIdentDefs:
+        sourceArgCount += params[i].len - 2
+  let piSlotsAlignedToSource = piValueSlots.aligned and
+    piValueSlots.slots.len == generic.genericNames.len + sourceArgCount
+  # Type-mapping unification (#805 roadmap (4)): when the direct
+  # representation plan aligns with the source telescope, the typed
+  # wrapper's surface spellings are derived from the plan nodes
+  # (`nimSurfaceType`) instead of re-deciding layout by walking the
+  # surface AST (`runtimeNimType`). The surface walk remains the
+  # admission gate for now: it still rejects shapes the plan admits
+  # as opaque transport but the typed boundary must not cross
+  # unvalidated -- a dependent record field (`values: Vec[Nat,
+  # length]` behind a plain `runtimeType` mapping) is the pinned
+  # case -- and the plan does not yet record that exclusion. So a
+  # position the surface walk rejects stays rejected, and where it
+  # admits, the plan spelling is authoritative. The walk also
+  # remains the spelling source for positions the plan does not
+  # determine (callbacks, symbolic-length arrays), for wrappers
+  # with no aligned plan (Value-only), and for q0 binders, which
+  # have no plan position.
+  let directReprTypes = if analyzedReprTypes.len > 0: analyzedReprTypes
+                        else: compiledReprTypes.getOrDefault(defName, @[])
+  var runtimeArgSlots = 0
+  if piSlotsAlignedToSource:
+    for slot in generic.genericNames.len ..< piValueSlots.slots.len:
+      if piValueSlots.slots[slot]: inc runtimeArgSlots
+  let planAligned = directReprTypes.len > 0 and piSlotsAlignedToSource and
+    runtimeArgSlots == directReprTypes.len - 1
+  var reprResultType = runtimeNimTypeStaticArrays(params[0], codecMappings,
+    records, pureLengthNames)
+  if planAligned and not reprResultType.isNil:
+    let planSpelling = nimSurfaceType(directReprTypes[^1],
+      allowArray = true)
+    if not planSpelling.isNil: reprResultType = planSpelling
+  var valueResultType = runtimeNimType(params[0], codecMappings, records,
+    allowDependentSigma, allowArray = false)
+  if planAligned and not valueResultType.isNil:
+    let planSpelling = nimSurfaceType(directReprTypes[^1],
+      allowArray = false)
+    if not planSpelling.isNil: valueResultType = planSpelling
   if reprResultType.isNil or valueResultType.isNil:
     return (nil, "result type '" & repr(params[0]) & "': " &
       runtimeTypeFailureReason(params[0], codecMappings, records,
@@ -6631,16 +6672,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   var argEponymTypes: seq[NimNode] = @[]
   var argNimTypes: seq[NimNode] = @[]
   var reprArgNimTypes: seq[NimNode] = @[]
-  let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, defName,
-    generic.genericNames, params)
-  var sourceArgCount = 0
-  if params.len > 1:
-    for i in 1 ..< params.len:
-      if params[i].kind == nnkIdentDefs:
-        sourceArgCount += params[i].len - 2
-  let piSlotsAlignedToSource = piValueSlots.aligned and
-    piValueSlots.slots.len == generic.genericNames.len + sourceArgCount
   var sourceArgIndex = 0
+  var planArgIndex = 0
   for i in 1 ..< params.len:
     let p = params[i]
     if p.kind != nnkIdentDefs:
@@ -6652,10 +6685,23 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       let q0Slot = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
         not piValueSlots.slots[slot]
       inc sourceArgIndex
-      let reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
+      # A runtime slot consumes the next plan position; a q0 slot has
+      # none and keeps the surface walk (its spelling, when it has
+      # one, is a witness formal the plan never sees).
+      let planArg = if planAligned and not q0Slot:
+          directReprTypes[planArgIndex]
+        else: ReprType(kind: repFunc)
+      if planAligned and not q0Slot: inc planArgIndex
+      var reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
         records, pureLengthNames)
-      let valueArgType = runtimeNimType(p[^2], codecMappings, records,
+      if planAligned and not q0Slot and not reprArgType.isNil:
+        let planSpelling = nimSurfaceType(planArg, allowArray = true)
+        if not planSpelling.isNil: reprArgType = planSpelling
+      var valueArgType = runtimeNimType(p[^2], codecMappings, records,
         allowDependentSigma, allowArray = false)
+      if planAligned and not q0Slot and not valueArgType.isNil:
+        let planSpelling = nimSurfaceType(planArg, allowArray = false)
+        if not planSpelling.isNil: valueArgType = planSpelling
       let erased = q0Slot and (reprArgType.isNil or valueArgType.isNil)
       if erased:
         # A q0 binder has no Nim value. Use the same unit witness as compiled
@@ -6774,12 +6820,11 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   # keeps the Value path instead of mis-calling it.
   var returnedArgTypes: seq[NimNode] = @[]
   var returnedResultType: NimNode = nil
-  # When direct-entry analysis has run, its descriptor is the source of
-  # truth for the typed wrapper's ABI checks. Keep the table fallback for
-  # wrappers emitted without an analyzed direct export (for example, a
-  # value-only runtime wrapper).
-  let directReprTypes = if analyzedReprTypes.len > 0: analyzedReprTypes
-                        else: compiledReprTypes.getOrDefault(defName, @[])
+  # `directReprTypes` (above, where the surface spellings are derived
+  # from it): when direct-entry analysis has run, its descriptor is
+  # the source of truth for the typed wrapper's ABI checks; the table
+  # fallback covers wrappers emitted without an analyzed direct
+  # export (for example, a value-only runtime wrapper).
   var useRepr = compiledReprName.len > 0 and
     (slotAlignmentMatches or partialFunctionResult)
   var unsupportedBoundaryPath = ""

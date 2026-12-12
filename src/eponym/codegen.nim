@@ -2582,6 +2582,77 @@ proc nimReprType*(rt: ReprType): NimNode =
     pragmas.add(ident"closure")
     newTree(nnkProcTy, formal, pragmas)
 
+proc nimSurfaceType*(rt: ReprType, allowArray = true): NimNode =
+  ## The typed-wrapper surface spelling of one plan position, derived
+  ## from the descriptor alone (#805 roadmap (4): type-mapping
+  ## unification). The surface carrier differs from the direct carrier
+  ## exactly where the boundary adapts: a Bool leaf under the
+  ## Bool-as-int mapping surfaces as `bool` while the direct entry
+  ## takes the canonical `int`, and a literal-length `Vec` surfaces as
+  ## `array[n, T]` at a first-order boundary (`allowArray`) but as
+  ## `seq[T]` in the Value-facing spelling and inside containers,
+  ## matching the plan's own `allowArray` discipline (Sigma components
+  ## keep it; collection elements reset it). Before this, the typed
+  ## wrapper re-decided every one of these layout choices by walking
+  ## the surface AST (`runtimeNimType`), a second type mapping that
+  ## could drift from the plan admission already decided.
+  ##
+  ## Returns nil for positions whose surface spelling the plan does
+  ## not determine: callbacks (the surface proc type carries binder
+  ## names and pragmas the plan does not record) and symbolic-length
+  ## arrays (the surface length names the wrapper's static binder,
+  ## while the plan records the direct proc's internal `eponymN<i>`).
+  ## Callers fall back to the surface walk for those positions only.
+  case rt.kind
+  of repUnit: newNimNode(nnkTupleTy)  # `tuple[]`
+  of repInt:
+    # The one scalar whose surface and direct carriers differ: Bool
+    # under the plain-int mapping. Every other repInt identity (Nat,
+    # Int, a user type asserted as `int`) surfaces as `int`.
+    if rt.identityName == "Bool": ident"bool" else: ident"int"
+  of repBool: ident"bool"
+  of repSeq:
+    if rt.elem.isNil: return nil
+    let elem = nimSurfaceType(rt.elem[], allowArray = false)
+    if elem.isNil: return nil
+    newTree(nnkBracketExpr, ident"seq", elem)
+  of repArray:
+    if rt.elem.isNil: return nil
+    let elem = nimSurfaceType(rt.elem[], allowArray = false)
+    if elem.isNil: return nil
+    if not allowArray:
+      return newTree(nnkBracketExpr, ident"seq", elem)
+    if rt.arrayLen < 0: return nil
+    newTree(nnkBracketExpr, ident"array", newLit(rt.arrayLen), elem)
+  of repOption:
+    if rt.elem.isNil: return nil
+    let elem = nimSurfaceType(rt.elem[], allowArray = false)
+    if elem.isNil: return nil
+    newTree(nnkBracketExpr, ident"Option", elem)
+  of repIndexedNat, repOpaque:
+    # A declared non-int carrier for a scalar identity
+    # (`runtimeType(Int, float)`) enters the plan as opaque over that
+    # carrier, but the typed surface has always spelled Int/Nat as
+    # `int` and Bool as `bool` regardless of the declared mapping, so
+    # the two mappings disagree and the adapter plan rejects the
+    # boundary. Preserve that rejection: the surface scalar spelling
+    # wins here, and the mismatch with the direct carrier is what
+    # fails closed (pinned by
+    # embedded_err_require_compiled_wrapper_boundary).
+    if rt.identityName in ["Int", "Nat"]: return ident"int"
+    if rt.identityName == "Bool": return ident"bool"
+    if rt.hostType.isNil: return nil
+    copyNimTree(rt.hostType)
+  of repSigma:
+    var tup = newNimNode(nnkTupleConstr)
+    for f in rt.sigmaFields:
+      let field = nimSurfaceType(f, allowArray)
+      if field.isNil: return nil
+      tup.add(field)
+    tup
+  of repFunc:
+    nil
+
 proc nimTypeName*(n: NimNode): string =
   ## Best-effort rendering of a type AST for the tier report. `$` on a raw
   ## macro node fails for composite kinds (e.g. `nnkBracketExpr` like

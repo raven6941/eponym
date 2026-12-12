@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Typed-wrapper surface types now derive from the representation
+  plan. Admission was already decided by the direct plan, but the
+  typed wrapper re-decided every layout choice (Bool `bool` vs
+  direct `int`, literal-length `Vec` as `array[n, T]` vs `seq[T]`,
+  Sigma host tuples, container carriers) by walking the surface
+  syntax -- a second type mapping that could drift from the plan.
+  When the plan aligns with the source telescope, data-position
+  spellings come from the plan nodes; the surface walk remains the
+  admission gate (dependent record fields stay rejected) and the
+  spelling source for callbacks, symbolic-length arrays, and
+  wrappers with no aligned plan. Generated signatures and
+  admission are unchanged.
+  `test_surface_type_from_plan.nim` pins them across the data
+  shapes.
+
 - Codec-mapped types now enter the direct representation plan. A
   `runtimeCodec` type previously had no
   plan node: a definition whose body only transported the value fell

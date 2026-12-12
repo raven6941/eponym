@@ -257,6 +257,14 @@ code inspecting it; family constructors/eliminators remain outside the
 fragment. [`tests/test_codec_plan_position.nim`](../tests/test_codec_plan_position.nim)
 covers the positions.
 
+The mapped Nim formal's spelling for a data position is derived from
+the direct representation plan node when the plan aligns with the
+source telescope (`nimSurfaceType`), so carrier selection has one
+authority; the surface-syntax walk remains for callbacks,
+symbolic-length arrays, and wrappers without an aligned plan.
+[`tests/test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim)
+pins the generated signatures.
+
 The direct representation tier supports finite nested `Vec` types over
 scalar `Int`, `Bool`, or opaque host elements, for example
 `Vec[Vec[Vec[Float, k], n], m]` as `seq[seq[seq[float]]]` for runtime
