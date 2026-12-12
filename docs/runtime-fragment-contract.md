@@ -155,8 +155,14 @@ is wrapped so its arguments convert against the callable's direction and
 its result converts with it, recursively through Sigma/List/Option
 components. This covers callbacks as arguments, product/list elements, and
 definition results, including partially-applied definitions returning a
-callback. `test_callback_bool_int_adaptation.nim` is the evidence; dependent
-callback shapes remain on their dedicated adapters. Curried telescopes and
+callback. `test_callback_bool_int_adaptation.nim` is the evidence. The dependent
+Vec callback (`Pi(k: Nat, Pi(xs: Vec[A, k], Vec[B, k]))`) is claimed by
+the same plan: binder placeholders record each Vec position's length
+obligation against the callback's own argument, emission is shared
+with every other callback, and length validation remains the direct
+entry invocation adapter's alone. Container adapters bind their input
+once, so a nested adapter result is never re-evaluated or copied.
+`test_vec_callback_signature.nim` is the evidence. Curried telescopes and
 parenthesized higher-order arguments use the same plan: the wrapper surface
 parser reads an unparenthesized arrow chain as Eponym's right-associative
 telescope (Nim parses it left-associatively), so `Bool -> Bool -> Bool`

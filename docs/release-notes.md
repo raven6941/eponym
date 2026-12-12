@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The dependent Vec callback (`Pi(k: Nat, Pi(xs: Vec[A, k],
+  Vec[B, k]))`) now crosses the typed boundary through the same
+  adapter plan as every other callback. A converting element inside
+  the dependent telescope (e.g. `Vec[Bool, k]` as `seq[bool]` against
+  the direct `seq[int]` under `runtimeType(Bool, int)`) previously
+  rejected the whole definition under `requireCompiled`, while the
+  identical element in a non-dependent Vec callback adapted. The plan
+  records each Vec length obligation against the callback's own
+  binder; length validation stays with the direct entry's invocation
+  adapter. This also fixes returned converting Vec callbacks, whose
+  result conversion copied the direct call into both the length read
+  and the rebuild loop (an internal compiler error, and double
+  evaluation had it compiled): container adapters now bind their
+  input once. `test_vec_callback_signature.nim` pins argument,
+  Sigma/container, and returned positions at both boundaries.
+
 - `unitTy`/`unitv` is now an ordinary runtime value (issue #864). Its
   carrier is Nim `tuple[]`, so checked definitions returning or taking
   unit compile under `requireCompiled`, and unit composes in `Vec`,

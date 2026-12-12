@@ -674,8 +674,14 @@ recursively through Sigma/List/Option components. This applies to callbacks
 passed as arguments, stored in products or lists, and returned by a
 definition (including a partially-applied definition returning a callback).
 The direct boundary still rejects a host callback returning a noncanonical
-Bool encoding. Dependent callback shapes keep their dedicated adapters and
-are not claimed by this mechanism. See
+Bool encoding. The dependent Vec callback
+(`Pi(k: Nat, Pi(xs: Vec[A, k], Vec[B, k]))`) is claimed by this same
+plan: its Vec positions record their length obligation against the
+callback's own binder, and length validation stays with the direct
+entry's invocation adapter, so a converting element inside the
+dependent telescope adapts in argument, Sigma/container, and returned
+positions instead of rejecting the definition at the typed boundary.
+See
 [`test_callback_bool_int_adaptation.nim`](../tests/test_callback_bool_int_adaptation.nim).
 More generally, plain-int scalar domains — `Nat` nonnegativity and
 Bool-as-int canonicality, the only carriers with a domain restriction

@@ -280,4 +280,113 @@ for attempt in 0 .. 5:
     rejected = "repr Vec length mismatch" in error.msg
   doAssert rejected
 
+# Dependent Vec callback (#805): `Pi(k: Nat, Pi(xs: Vec[A, k],
+# Vec[B, k]))` is claimed by the same typed adapter plan as any other
+# callback. A converting element (Bool-as-int) inside the dependent
+# telescope previously rejected the whole definition at the typed
+# boundary -- the plan returned nil for `checkedDependentVecCallback`
+# -- while the identical element in a non-dependent Vec callback
+# adapted compositionally. The bakVector nodes record their length
+# obligation against the callback's own binder placeholder; length
+# validation stays with the direct entry's invocation adapter, the
+# one authority, so wrong lengths and noncanonical elements reject
+# at both boundaries with the same diagnostics.
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/bool.ep"
+  import "../lib/vec.ep"
+  runtimeType(Nat, int)
+  runtimeType(Bool, int)
+  runtimeVector(Vec)
+
+  proc applyDepBoolVec(n: Nat,
+      f: Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k])),
+      xs: Vec[Bool, n]): Nat =
+    vecElim[Bool, lam(i: Nat) => lam(ys: Vec[Bool, i]) => Nat](
+      zero,
+      lam(i: Nat) => lam(y: Bool) => lam(tail: Vec[Bool, i]) =>
+        lam(ih: Nat) => add (boolElim (lam(u: Bool) => Nat) 1 0 y) ih,
+      n, f n xs)
+  proc returnDepBoolVec(
+      f: Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k]))):
+      Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k])) =
+    lam(k: Nat) => lam(xs: Vec[Bool, k]) => f k xs
+  proc applyDepBoolVecInPair(n: Nat,
+      p: Sig(Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k])), Bool),
+      xs: Vec[Bool, n]): Nat =
+    add (vecElim[Bool, lam(i: Nat) => lam(ys: Vec[Bool, i]) => Nat](
+      zero,
+      lam(i: Nat) => lam(y: Bool) => lam(tail: Vec[Bool, i]) =>
+        lam(ih: Nat) => add (boolElim (lam(u: Bool) => Nat) 1 0 y) ih,
+      n, fst(p) n xs)) (boolElim (lam(u: Bool) => Nat) 10 0 (snd p))
+  proc applyDepBoolVecInVec(n: Nat,
+      fs: Vec[Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k])), n],
+      xs: Vec[Bool, n]): Nat =
+    vecElim[Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k])),
+      lam(i: Nat) =>
+        lam(ys: Vec[Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k])), i]) =>
+          Nat](
+      zero,
+      lam(i: Nat) =>
+        lam(f: Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k]))) =>
+        lam(tail: Vec[Pi(k: Nat, Pi(xs: Vec[Bool, k], Vec[Bool, k])), i]) =>
+        lam(ih: Nat) =>
+          vecElim[Bool, lam(j: Nat) => lam(ys: Vec[Bool, j]) => Nat](
+            zero,
+            lam(j: Nat) => lam(y: Bool) => lam(rest: Vec[Bool, j]) =>
+              lam(jh: Nat) =>
+                add (boolElim (lam(u: Bool) => Nat) 1 0 y) jh,
+            n, f n xs),
+      n, fs)
+  requireCompiled()
+
+let depIdBool: proc(k: int, xs: seq[bool]): seq[bool] {.closure.} =
+  proc(k: int, xs: seq[bool]): seq[bool] = xs
+let depIdBoolDirect: proc(k: int, xs: seq[int]): seq[int] {.closure.} =
+  proc(k: int, xs: seq[int]): seq[int] = xs
+let depWrongLength: proc(k: int, xs: seq[bool]): seq[bool] {.closure.} =
+  proc(k: int, xs: seq[bool]): seq[bool] = @[true]
+let depWrongLengthDirect: proc(k: int, xs: seq[int]): seq[int] {.closure.} =
+  proc(k: int, xs: seq[int]): seq[int] = @[1]
+let depNoncanonicalDirect: proc(k: int, xs: seq[int]): seq[int] {.closure.} =
+  proc(k: int, xs: seq[int]): seq[int] = @[1, 2]
+
+doAssert applyDepBoolVec(2, depIdBool, @[true, false]) == 1
+doAssert eponymCompiledRepr_applyDepBoolVec(2, depIdBoolDirect,
+  @[1, 0]) == 1
+doAssert applyDepBoolVec(0, depIdBool, @[]) == 0
+let returnedDep = returnDepBoolVec(depIdBool)
+doAssert returnedDep(3, @[true, true, false]) == @[true, true, false]
+doAssert eponymCompiledRepr_returnDepBoolVec(depIdBoolDirect, 2,
+  @[1, 0]) == @[1, 0]
+doAssert applyDepBoolVecInPair(2, (depIdBool, true),
+  @[true, false]) == 11
+doAssert eponymCompiledRepr_applyDepBoolVecInPair(2,
+  (depIdBoolDirect, 1), @[1, 0]) == 11
+doAssert applyDepBoolVecInVec(2, @[depIdBool, depIdBool],
+  @[true, false]) == 1
+doAssert eponymCompiledRepr_applyDepBoolVecInVec(2,
+  @[depIdBoolDirect, depIdBoolDirect], @[1, 0]) == 1
+
+# Wrong-length dependent results reject typed and direct, including
+# through the returned callback; a noncanonical direct element
+# rejects at the invocation adapter.
+for attempt in 0 .. 4:
+  var rejected = false
+  try:
+    case attempt
+    of 0: discard applyDepBoolVec(2, depWrongLength, @[true, false])
+    of 1: discard eponymCompiledRepr_applyDepBoolVec(2,
+            depWrongLengthDirect, @[1, 0])
+    of 2: discard returnedDep(2, @[true])
+    of 3: discard eponymCompiledRepr_returnDepBoolVec(
+            depWrongLengthDirect, 2, @[1, 0])
+    else: discard eponymCompiledRepr_applyDepBoolVec(2,
+            depNoncanonicalDirect, @[1, 0])
+  except ValueError as error:
+    rejected = if attempt == 4: true
+               else: "repr Vec length mismatch" in error.msg or
+                 "runtime callback Vec output length" in error.msg
+  doAssert rejected
+
 echo "test_vec_callback_signature: Vec callback adapter checks passed"
