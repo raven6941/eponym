@@ -611,7 +611,14 @@ alternative). `tests/test_vec_callback_signature.nim` and
 `tests/test_array_seq_callback_mismatch.sh` are the evidence. Whether a
 position needs that invocation adapter is one shared predicate over
 the representation plan's recorded validation capability, consulted
-by the direct entry and recorded by the typed adapter plan.
+by the direct entry and recorded by the typed adapter plan. The
+typed adapter plan's recursive decisions (identity collapse, Bool
+conversion, container rebuild, callback wrapping) derive from the
+plan nodes; the surface spelling contributes only carrier-shape
+validation, the symbolic array length, and output element
+spellings, and the checked type's surface AST only the Vec length
+denotation proof and dependent Sigma binder name
+(`tests/test_adapter_plan_from_plan.nim`).
 These checks enforce only the runtime shape;
 Nim callback semantics and purity remain trusted. Definitions explicitly
 requested with `runtimeValue(name)` keep their typed wrapper on the existing

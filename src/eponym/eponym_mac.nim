@@ -6044,17 +6044,6 @@ proc planSurfaceSpelling(plan: ReprType, surfaceType, walkType: NimNode):
   let spelling = nimSurfaceType(plan, allowArray = false)
   if spelling.isNil: walkType else: spelling
 
-proc boolIntBoundaryMatch(eponymType, surfaceType: NimNode,
-    reprType: ReprType): bool =
-  ## The checker uses a Bool family; typed Nim wrappers expose it as bool,
-  ## while the direct repr backend deliberately encodes it as int (true=1,
-  ## false=0). Bridge only this exact scalar boundary.
-  if reprType.kind != repInt or eponymType.isNil or surfaceType.isNil:
-    return false
-  let eponymHead = runtimeTypeHead(eponymType)
-  eponymHead.kind in {nnkIdent, nnkSym} and $eponymHead == "Bool" and
-    surfaceType.kind in {nnkIdent, nnkSym} and $surfaceType == "bool"
-
 proc boolToIntRepr(value: NimNode): NimNode =
   newTree(nnkIfExpr,
     newTree(nnkElifBranch, value, newStmtList(newLit(1))),
@@ -6149,22 +6138,67 @@ proc adapterPlanRebuilds(plan: BoundaryAdapterPlan): bool =
 proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     reprType: ReprType, toRepr: bool,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): BoundaryAdapterPlan =
+  ## Derive the typed wrapper's adapter decision from the plan node
+  ## (#805): kind, nominal identity, and children are the plan's, so
+  ## identity collapse, Bool-as-int conversion, container rebuild,
+  ## and callback wrapping are read off the descriptor instead of
+  ## re-decided by walking the checked type's surface AST and the
+  ## generated Nim spelling in parallel. The surface spelling is
+  ## consulted only for genuinely surface facts: carrier-shape
+  ## validation where the walk spelled the position (a Nim proc
+  ## type's grouping/pragmas, a symbolic-length array), the symbolic
+  ## array length expression, and the output element spelling the
+  ## rebuild must produce. The checked type's surface AST is
+  ## consulted only for the Vec length denotation proof (the
+  ## recorded `expectedLength`; the check itself is the direct
+  ## entry's, #879) and the dependent Sigma binder name that proof
+  ## resolves against -- removing those needs the plan to classify
+  ## its index term against a recorded binder environment.
+  ##
+  ## A position whose surface shape the plan recursion cannot thread
+  ## (a named-field Sigma tuple, a record-shaped Sigma, a telescope
+  ## whose surface arity disagrees with the plan) keeps the previous
+  ## admission exactly: identity when the surface carrier already
+  ## matches the direct carrier, rejected otherwise.
   if eponymType.isNil or surfaceType.isNil: return nil
   if eponymType.kind == nnkPar and eponymType.len == 1:
     return boundaryAdapterPlan(eponymType[0], surfaceType, reprType,
       toRepr, overrides)
   result = BoundaryAdapterPlan(kind: bakIdentity, toRepr: toRepr,
     invocationAdapter: reprPlanNeedsInvocationAdapter(reprType))
-  if nimTypeMatchesRepr(surfaceType, reprType): return
-  if boolIntBoundaryMatch(eponymType, surfaceType, reprType):
-    result.kind = bakBoolInt
-    return
+  proc identityOrNil(plan: BoundaryAdapterPlan, surface: NimNode,
+      repr: ReprType): BoundaryAdapterPlan =
+    if nimTypeMatchesRepr(surface, repr): plan else: nil
 
-  if reprType.kind == repSigma and reprType.sigmaFields.len == 2:
+  case reprType.kind
+  of repUnit, repBool, repOpaque, repIndexedNat:
+    # Leaf carriers the plan spells identically on both sides; the
+    # surface spelling must already be that carrier (a declared
+    # non-int scalar carrier, `runtimeType(Int, float)`, fails here
+    # exactly as the surface walk's mismatch did).
+    return identityOrNil(result, surfaceType, reprType)
+  of repInt:
+    # The one scalar whose carriers differ: Bool under the plain-int
+    # mapping surfaces as `bool`, direct as canonical `int`. The
+    # plan's nominal identity decides; a surface already spelled
+    # `int` crosses identically.
+    if surfaceType.kind in {nnkIdent, nnkSym} and $surfaceType == "int":
+      return result
+    if reprType.identityName == "Bool" and
+        surfaceType.kind in {nnkIdent, nnkSym} and $surfaceType == "bool":
+      result.kind = bakBoolInt
+      return result
+    return nil
+  of repSigma:
+    if reprType.sigmaFields.len != 2 or
+        surfaceType.kind notin {nnkTupleConstr, nnkTupleTy} or
+        surfaceType.len != 2 or
+        surfaceType[0].kind == nnkIdentDefs or
+        surfaceType[1].kind == nnkIdentDefs:
+      return identityOrNil(result, surfaceType, reprType)
     let sigma = runtimeSigmaComponents(eponymType, allowDependent = true)
-    if sigma.first.isNil or surfaceType.kind notin {nnkTupleConstr, nnkTupleTy} or
-        surfaceType.len != 2:
-      return nil
+    if sigma.first.isNil:
+      return identityOrNil(result, surfaceType, reprType)
     let first = boundaryAdapterPlan(sigma.first, surfaceType[0],
       reprType.sigmaFields[0], toRepr, overrides)
     # Dependent tail: length indices in the second component mention the
@@ -6178,91 +6212,63 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
       reprType.sigmaFields[1], toRepr, secondOverrides)
     if first.isNil or second.isNil: return nil
     if not adapterPlanRebuilds(first) and not adapterPlanRebuilds(second):
-      return
+      return result
     result.kind = bakSigma
     result.first = first
     result.second = second
-    return
-
-  if reprType.kind == repSeq and not reprType.isVector and
-      not reprType.elem.isNil:
-    let eponymHead = runtimeTypeHead(eponymType)
-    let surfaceHead = runtimeTypeHead(surfaceType)
-    let listElementType = if not eponymHead.isNil and
-        eponymHead.kind in {nnkIdent, nnkSym}:
-      runtimeListElementType(eponymType, $eponymHead)
-    else:
-      nil
-    if listElementType.isNil or surfaceHead.isNil or
-        surfaceHead.kind notin {nnkIdent, nnkSym} or
-        $surfaceHead != "seq" or surfaceType.kind != nnkBracketExpr or
-        surfaceType.len != 2:
-      return nil
-    let child = boundaryAdapterPlan(listElementType, surfaceType[1],
+    return result
+  of repOption:
+    if reprType.elem.isNil or surfaceType.kind != nnkBracketExpr or
+        surfaceType.len != 2 or
+        surfaceType[0].kind notin {nnkIdent, nnkSym} or
+        $surfaceType[0] != "Option":
+      return identityOrNil(result, surfaceType, reprType)
+    let elementType = runtimeOptionElementType(eponymType,
+      reprType.identityName)
+    if elementType.isNil:
+      return identityOrNil(result, surfaceType, reprType)
+    let child = boundaryAdapterPlan(elementType, surfaceType[1],
       reprType.elem[], toRepr, overrides)
     if child.isNil: return nil
-    if not adapterPlanRebuilds(child): return
-    result.kind = bakList
-    result.first = child
-    result.outputElementType = if toRepr:
-      nimReprType(reprType.elem[])
-    else:
-      copyNimTree(surfaceType[1])
-    return
-
-  if reprType.kind == repOption and not reprType.elem.isNil:
-    let eponymHead = runtimeTypeHead(eponymType)
-    let surfaceHead = runtimeTypeHead(surfaceType)
-    let optionElementType = if not eponymHead.isNil and
-        eponymHead.kind in {nnkIdent, nnkSym}:
-      runtimeOptionElementType(eponymType, $eponymHead)
-    else:
-      nil
-    if optionElementType.isNil or surfaceHead.isNil or
-        surfaceHead.kind notin {nnkIdent, nnkSym} or
-        $surfaceHead != "Option" or surfaceType.kind != nnkBracketExpr or
-        surfaceType.len != 2:
-      return nil
-    let child = boundaryAdapterPlan(optionElementType, surfaceType[1],
-      reprType.elem[], toRepr, overrides)
-    if child.isNil: return nil
-    if not adapterPlanRebuilds(child): return
+    if not adapterPlanRebuilds(child): return result
     result.kind = bakOption
     result.first = child
     result.outputElementType = if toRepr:
       nimReprType(reprType.elem[])
     else:
       copyNimTree(surfaceType[1])
-    return
-
-  if reprType.kind == repFunc:
-    # Callback adaptation: the surface closure and the repr closure differ
-    # only where a nested component conversion (e.g. Bool-as-int) applies.
-    # Wrap the callable so arguments convert against the callable's own
-    # direction and the result converts with it, recursively. The
-    # dependent Vec callback (`Pi(k: Nat, Pi(xs: Vec[A, k], Vec[B, k]))`,
+    return result
+  of repFunc:
+    # Callback adaptation: the surface closure and the repr closure
+    # differ only where a nested component conversion (e.g.
+    # Bool-as-int) applies. Wrap the callable so arguments convert
+    # against the callable's own direction and the result converts
+    # with it, recursively. The dependent Vec callback
+    # (`Pi(k: Nat, Pi(xs: Vec[A, k], Vec[B, k]))`,
     # `checkedDependentVecCallback`) is claimed by this same plan
     # (#805): its Vec positions are ordinary bakVector nodes whose
     # recorded length obligation denotes the callback's own binder
-    # placeholder, and length validation itself stays with the direct
-    # entry's invocation adapter -- the one authority -- exactly as
-    # for a Vec callback over an outer length binder. Before this, a
-    # converting element (Bool-as-int) inside the dependent telescope
-    # rejected the whole definition at the typed boundary while the
-    # identical element in a non-dependent Vec callback adapted.
+    # placeholder, and length validation itself stays with the
+    # direct entry's invocation adapter -- the one authority --
+    # exactly as for a Vec callback over an outer length binder.
+    # Binder names are the plan's recorded `funcBinderName`s; the
+    # surface proc type contributes only its argument/result
+    # spellings for emission and its arity as carrier validation.
     var reprDoms: seq[ReprType] = @[]
+    var binderNames: seq[string] = @[]
     var reprCod = reprType
     while reprCod.kind == repFunc:
       if reprCod.funcDom.isNil or reprCod.funcCod.isNil:
         return nil
       reprDoms.add(reprCod.funcDom[])
+      binderNames.add(reprCod.funcBinderName)
       reprCod = reprCod.funcCod[]
     let eponymPi = runtimeEponymPiParts(eponymType)
     let surfaceProc = runtimeProcParts(surfaceType)
     if eponymPi.resultType.isNil or surfaceProc.resultType.isNil or
         eponymPi.argTypes.len != reprDoms.len or
         surfaceProc.argTypes.len != reprDoms.len:
-      return nil
+      return identityOrNil(result, surfaceType, reprType)
     var argPlans: seq[BoundaryAdapterPlan] = @[]
     var argBinderSyms: seq[NimNode] = @[]
     var binderOverrides = overrides
@@ -6274,18 +6280,22 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
       argPlans.add(argPlan)
       let binderSym = genSym(nskParam, "boundaryCallbackArg" & $i)
       argBinderSyms.add(binderSym)
-      if i < eponymPi.argNames.len and eponymPi.argNames[i].len > 0:
-        binderOverrides.add((eponymPi.argNames[i], binderSym))
+      if binderNames[i] notin ["", "_"]:
+        binderOverrides.add((binderNames[i], binderSym))
     let resultPlan = boundaryAdapterPlan(eponymPi.resultType,
       surfaceProc.resultType, reprCod, toRepr, binderOverrides)
     if resultPlan.isNil:
       return nil
-    if not result.invocationAdapter and resultPlan.kind == bakIdentity and
+    if resultPlan.kind == bakIdentity and
         argPlans.allIt(it.kind == bakIdentity):
-      # No component conversion and no validation obligation the
-      # shared plan predicate can see: the callable crosses as-is
-      # instead of behind a needless identity closure.
-      return
+      # No component conversion: the callable crosses as-is instead
+      # of behind a needless identity closure. A validation
+      # obligation the shared plan predicate records
+      # (`invocationAdapter`) is delegated to the direct entry,
+      # whose invocation adapter wraps the callable on entry (or
+      # the returned callable on exit) -- the same delegation an
+      # identity-layout data position already made.
+      return result
     result.kind = bakFunc
     result.argPlans = argPlans
     result.argBinderSyms = argBinderSyms
@@ -6294,71 +6304,83 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     result.surfaceResultType = surfaceProc.resultType
     result.reprArgTypes = reprDoms
     result.reprResultType = reprCod
-    return
-
-  if reprType.kind == repArray and not reprType.elem.isNil:
-    # Literal/static-length Vec (#805): the array is the one container
-    # kind the typed plan did not recurse into, so a converting
-    # element (Bool-as-int) inside an array rejected the whole
-    # definition while the same element inside a seq, Option, or
-    # Sigma adapted compositionally. The rebuild is elementwise into
-    # an array of the same static length -- no seq coercion, and no
-    # length obligation for the direct entry to discharge.
-    let eponymHead = runtimeTypeHead(eponymType)
-    let surfaceHead = runtimeTypeHead(surfaceType)
-    let vector = runtimeVectorComponents(eponymType, "Vec")
-    if eponymHead.isNil or eponymHead.kind notin {nnkIdent, nnkSym} or
-        $eponymHead != "Vec" or vector.elementType.isNil or
-        surfaceHead.isNil or surfaceHead.kind notin {nnkIdent, nnkSym} or
-        $surfaceHead != "array" or surfaceType.kind != nnkBracketExpr or
-        surfaceType.len != 3:
-      return nil
+    return result
+  of repArray:
+    # Literal/static-length Vec (#805): elementwise rebuild into an
+    # array of the same static length -- no seq coercion, and no
+    # length obligation for the direct entry to discharge. The
+    # surface length expression is the one genuinely surface fact:
+    # for a symbolic length it names the wrapper's static binder,
+    # where the plan records the direct proc's internal name.
+    if reprType.elem.isNil or surfaceType.kind != nnkBracketExpr or
+        surfaceType.len != 3 or
+        surfaceType[0].kind notin {nnkIdent, nnkSym} or
+        $surfaceType[0] != "array":
+      return identityOrNil(result, surfaceType, reprType)
     if reprType.arrayLen >= 0 and
         surfaceType[1].kind in {nnkIntLit, nnkInt8Lit, nnkInt16Lit,
           nnkInt32Lit, nnkInt64Lit, nnkUIntLit..nnkUInt64Lit} and
         surfaceType[1].intVal != reprType.arrayLen:
       return nil
+    let vector = runtimeVectorComponents(eponymType, reprType.identityName)
+    if vector.elementType.isNil:
+      return identityOrNil(result, surfaceType, reprType)
     let child = boundaryAdapterPlan(vector.elementType, surfaceType[2],
       reprType.elem[], toRepr, overrides)
     if child.isNil: return nil
-    if not adapterPlanRebuilds(child): return
+    if not adapterPlanRebuilds(child): return result
     result.kind = bakArray
     result.first = child
-    # The surface length expression names the same static length in
-    # both directions (the repr descriptor's symbolic name is
-    # internal to the direct proc and not in scope in the wrapper).
     result.outputLength = copyNimTree(surfaceType[1])
     result.outputElementType = if toRepr:
       nimReprType(reprType.elem[])
     else:
       copyNimTree(surfaceType[2])
-    return
-
-  if reprType.kind != repSeq or not reprType.isVector or
-      reprType.elem.isNil:
-    return nil
-  let eponymHead = runtimeTypeHead(eponymType)
-  let surfaceHead = runtimeTypeHead(surfaceType)
-  let vector = runtimeVectorComponents(eponymType, "Vec")
-  if eponymHead.isNil or eponymHead.kind notin {nnkIdent, nnkSym} or
-      $eponymHead != "Vec" or vector.elementType.isNil or
-      surfaceHead.isNil or surfaceHead.kind notin {nnkIdent, nnkSym} or
-      $surfaceHead != "seq" or surfaceType.kind != nnkBracketExpr or
-      surfaceType.len != 2:
-    return nil
-  let child = boundaryAdapterPlan(vector.elementType, surfaceType[1],
-    reprType.elem[], toRepr, overrides)
-  if child.isNil: return nil
-  let expectedLength = runtimeNatIndexExpr(vector.length, overrides)
-  if expectedLength.isNil: return nil
-  if not adapterPlanRebuilds(child): return
-  result.kind = bakVector
-  result.first = child
-  result.expectedLength = expectedLength
-  result.outputElementType = if toRepr:
-    nimReprType(reprType.elem[])
-  else:
-    copyNimTree(surfaceType[1])
+    return result
+  of repSeq:
+    if reprType.elem.isNil or surfaceType.kind != nnkBracketExpr or
+        surfaceType.len != 2 or
+        surfaceType[0].kind notin {nnkIdent, nnkSym} or
+        $surfaceType[0] != "seq":
+      return identityOrNil(result, surfaceType, reprType)
+    if not reprType.isVector:
+      let elementType = runtimeListElementType(eponymType,
+        reprType.identityName)
+      if elementType.isNil:
+        return identityOrNil(result, surfaceType, reprType)
+      let child = boundaryAdapterPlan(elementType, surfaceType[1],
+        reprType.elem[], toRepr, overrides)
+      if child.isNil: return nil
+      if not adapterPlanRebuilds(child): return result
+      result.kind = bakList
+      result.first = child
+      result.outputElementType = if toRepr:
+        nimReprType(reprType.elem[])
+      else:
+        copyNimTree(surfaceType[1])
+      return result
+    let vector = runtimeVectorComponents(eponymType, reprType.identityName)
+    if vector.elementType.isNil:
+      return identityOrNil(result, surfaceType, reprType)
+    let child = boundaryAdapterPlan(vector.elementType, surfaceType[1],
+      reprType.elem[], toRepr, overrides)
+    if child.isNil: return nil
+    if not adapterPlanRebuilds(child): return result
+    # The length obligation is recorded so plan construction proves
+    # the index denotes at the typed boundary; the check itself is
+    # the direct entry's (#879). An identity-layout Vec needs no
+    # proof here: it crosses unchanged and the direct entry checks
+    # the length, exactly as before.
+    let expectedLength = runtimeNatIndexExpr(vector.length, overrides)
+    if expectedLength.isNil: return nil
+    result.kind = bakVector
+    result.first = child
+    result.expectedLength = expectedLength
+    result.outputElementType = if toRepr:
+      nimReprType(reprType.elem[])
+    else:
+      copyNimTree(surfaceType[1])
+    return result
 
 proc emitBoundaryAdapter(value: NimNode,
     plan: BoundaryAdapterPlan): NimNode =

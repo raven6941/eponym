@@ -712,6 +712,13 @@ position). See
 [`test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim)
 and
 [`test_wrapper_spelling_from_plan.nim`](../tests/test_wrapper_spelling_from_plan.nim).
+The typed wrapper's adapter decisions (identity collapse, Bool
+conversion, container rebuild, callback wrapping) likewise derive
+from the plan nodes rather than re-walking the surface shapes; a
+callable with no component conversion crosses unwrapped even when
+it carries a validation obligation, which the direct entry's
+invocation adapter discharges. See
+[`test_adapter_plan_from_plan.nim`](../tests/test_adapter_plan_from_plan.nim).
 More generally, plain-int scalar domains — `Nat` nonnegativity and
 Bool-as-int canonicality, the only carriers with a domain restriction
 (`Int` is unrestricted; `Float`/`String`/`Char` and user opaque mappings
