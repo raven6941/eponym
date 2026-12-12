@@ -112,6 +112,10 @@ type
     runtimeCExprScaleConstructorName*: string
     runtimeCExprFamilyName*: string
     isRuntimeCodec*: bool
+    ## Derived finite product types expose their checked field types to the
+    ## direct representation backend, so the same recursive plan can be used
+    ## inside List/Option/Vec without trusting an opaque codec boundary.
+    runtimeProductFieldTypes*: seq[Term]
     hasRecordCodec*: bool  ## Issue #401: the Eponym type also has a
       ## `runtimeRecordTrusted` codec. The codec defines the boundary
       ## semantics (including dependent-index checks), so the mapping is

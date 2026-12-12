@@ -147,6 +147,9 @@ recursive List/Option nesting and products with nested List/Option fields,
 including negative Nat rejection through typed and direct wrappers, are
 covered by
 [`test_nested_list_option_composition.nim`](../tests/test_nested_list_option_composition.nim);
+finite `runtimeDerive` record products compose through direct `List`, `Option`,
+and `Vec` boundaries with recursive Nat-field validation, covered by
+[`test_runtime_record_collections.nim`](../tests/test_runtime_record_collections.nim);
 `List[Pi(Nat, Nat)]` callback elements, including an Eponym `lam` stored in
 the List and invoked by `listElim`, are covered by
 [`test_list_callable_composition.nim`](../tests/test_list_callable_composition.nim);
