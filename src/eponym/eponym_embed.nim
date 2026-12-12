@@ -34,7 +34,7 @@ type
 
 type
   RuntimeNatIndexExprKind* = enum
-    rnieArgument, rnieLiteral, rnieAdd
+    rnieArgument, rnieLiteral, rnieSuc, rnieAdd, rnieMul
 
   RuntimeNatIndexExpr* = object
     ## Small checked descriptor expression. Argument positions refer to the
@@ -44,7 +44,9 @@ type
       argumentPosition*: int
     of rnieLiteral:
       literal*: int
-    of rnieAdd:
+    of rnieSuc:
+      operand*: ref RuntimeNatIndexExpr
+    of rnieAdd, rnieMul:
       left*: ref RuntimeNatIndexExpr
       right*: ref RuntimeNatIndexExpr
 
@@ -2070,28 +2072,42 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
     if term.kind == tNatLit:
       return RuntimeNatIndexExpr(kind: rnieLiteral,
         literal: int(term.natLitVal))
-    if "add" in globals and not globals["add"].tm.isNil:
+    block:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
         args.add(head.arg)
         head = head.fn
       args.reverse()
-      if not head.isNil and head.kind == tR and
-          head.refId == globals["add"].tm.refId and args.len == 2:
+      proc headIs(name: string): bool =
+        name in globals and not globals[name].tm.isNil and
+          not head.isNil and head.kind == tR and
+          head.refId == globals[name].tm.refId
+      if headIs("suc") and args.len == 1:
+        let operand = groupedIndexExpr(args[0], bindersInScope)
+        return RuntimeNatIndexExpr(kind: rnieSuc,
+          operand: (block:
+            var value = new RuntimeNatIndexExpr
+            value[] = operand
+            value))
+      if (headIs("add") or headIs("mul")) and args.len == 2:
         let left = groupedIndexExpr(args[0], bindersInScope)
         let right = groupedIndexExpr(args[1], bindersInScope)
-        return RuntimeNatIndexExpr(kind: rnieAdd,
-          left: (block:
-            var value = new RuntimeNatIndexExpr
-            value[] = left
-            value),
-          right: (block:
-            var value = new RuntimeNatIndexExpr
-            value[] = right
-            value))
+        let leftRef = block:
+          var value = new RuntimeNatIndexExpr
+          value[] = left
+          value
+        let rightRef = block:
+          var value = new RuntimeNatIndexExpr
+          value[] = right
+          value
+        if headIs("add"):
+          return RuntimeNatIndexExpr(kind: rnieAdd,
+            left: leftRef, right: rightRef)
+        return RuntimeNatIndexExpr(kind: rnieMul,
+          left: leftRef, right: rightRef)
     raise newException(ValueError,
-      "runtimeIndexedFamilyGroup supports literal, direct Nat argument, or addition child indices")
+      "runtimeIndexedFamilyGroup supports literal, direct Nat argument, or suc/add/mul child indices")
 
   for name in orderedMembers:
     let familyShape = runtimeIndexedFamilyShape(globals, name)
@@ -2239,28 +2255,42 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     if term.kind == tNatLit:
       return RuntimeNatIndexExpr(kind: rnieLiteral,
         literal: int(term.natLitVal))
-    if "add" in globals and not globals["add"].tm.isNil:
+    block:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
         args.add(head.arg)
         head = head.fn
       args.reverse()
-      if not head.isNil and head.kind == tR and
-          head.refId == globals["add"].tm.refId and args.len == 2:
+      proc headIs(name: string): bool =
+        name in globals and not globals[name].tm.isNil and
+          not head.isNil and head.kind == tR and
+          head.refId == globals[name].tm.refId
+      if headIs("suc") and args.len == 1:
+        let operandExpr = indexExpr(args[0], bindersInScope)
+        return RuntimeNatIndexExpr(kind: rnieSuc,
+          operand: (block:
+            var value = new RuntimeNatIndexExpr
+            value[] = operandExpr
+            value))
+      if (headIs("add") or headIs("mul")) and args.len == 2:
         let leftExpr = indexExpr(args[0], bindersInScope)
         let rightExpr = indexExpr(args[1], bindersInScope)
-        return RuntimeNatIndexExpr(kind: rnieAdd,
-          left: (block:
-            var value = new RuntimeNatIndexExpr
-            value[] = leftExpr
-            value),
-          right: (block:
-            var value = new RuntimeNatIndexExpr
-            value[] = rightExpr
-            value))
+        let leftRef = block:
+          var value = new RuntimeNatIndexExpr
+          value[] = leftExpr
+          value
+        let rightRef = block:
+          var value = new RuntimeNatIndexExpr
+          value[] = rightExpr
+          value
+        if headIs("add"):
+          return RuntimeNatIndexExpr(kind: rnieAdd,
+            left: leftRef, right: rightRef)
+        return RuntimeNatIndexExpr(kind: rnieMul,
+          left: leftRef, right: rightRef)
     raise newException(ValueError,
-      "runtimeIndexedFamily supports only literal, direct Nat argument, or addition indices")
+      "runtimeIndexedFamily supports only literal, direct Nat argument, or suc/add/mul indices")
 
   var ctors: seq[tuple[name: string, refId: int, entry: GEntry]] = @[]
   for name, entry in globals.pairs:
@@ -2349,10 +2379,15 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
               not isNat(binders[expr.argumentPosition].dom):
             raise newException(ValueError,
               "runtimeIndexedFamily result index arguments must have type Nat")
-        of rnieAdd:
+        of rnieSuc:
+          if expr.operand.isNil:
+            raise newException(ValueError,
+              "runtimeIndexedFamily has an incomplete suc index")
+          checkNatArguments(expr.operand[])
+        of rnieAdd, rnieMul:
           if expr.left.isNil or expr.right.isNil:
             raise newException(ValueError,
-              "runtimeIndexedFamily has an incomplete addition index")
+              "runtimeIndexedFamily has an incomplete arithmetic index")
           checkNatArguments(expr.left[])
           checkNatArguments(expr.right[])
       checkNatArguments(resultDescriptor)
