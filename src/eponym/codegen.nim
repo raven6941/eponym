@@ -1803,10 +1803,15 @@ const sigmaMarkerRefId = -401
   ## leaves `tR` nodes alone, so the marker is never shifted or dropped.
 
 proc reprScalarBoundaryGuard(ctx: CodegenCtx, eponymType: Term,
-    value: NimNode): NimNode =
+    value: NimNode, dischargeBool = false): NimNode =
   ## Plain-int Nat and Bool representations need domain checks at exported
   ## repr-proc boundaries, including scalar fields inside structural Sigma
   ## tuples. Int is intentionally unrestricted.
+  ## `dischargeBool` (#805) omits the Bool canonicality guard: the body
+  ## entry is only called by a typed wrapper whose adapter plan already
+  ## converted each Bool leaf `bool -> 0/1`, canonical by construction,
+  ## so re-validating it pays a second check for a discharged
+  ## obligation. Nat is identity-surface and never discharged.
   if eponymType.isNil: return nil
   case eponymType.kind
   of tR:
@@ -1815,15 +1820,19 @@ proc reprScalarBoundaryGuard(ctx: CodegenCtx, eponymType: Term,
     if not mapping.isPlainIntMapping: return nil
     case mapping.eponymName
     of "Nat": return newCall(bindSym"validateRuntimeNatPayload", value)
-    of "Bool": return newCall(bindSym"validateRuntimeBoolIntPayload", value)
+    of "Bool":
+      if dischargeBool: return nil
+      return newCall(bindSym"validateRuntimeBoolIntPayload", value)
     else: return nil
   of tSi:
     let firstValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(0))
-    let firstGuard = reprScalarBoundaryGuard(ctx, eponymType.dom, firstValue)
+    let firstGuard = reprScalarBoundaryGuard(ctx, eponymType.dom, firstValue,
+      dischargeBool)
     let secondType = subst(eponymType.scope.bdy, 0,
       Term(kind: tR, refId: sigmaMarkerRefId))
     let secondValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(1))
-    let secondGuard = reprScalarBoundaryGuard(ctx, secondType, secondValue)
+    let secondGuard = reprScalarBoundaryGuard(ctx, secondType, secondValue,
+      dischargeBool)
     if firstGuard.isNil and secondGuard.isNil: return nil
     result = newStmtList()
     if not firstGuard.isNil: result.add(firstGuard)
@@ -2115,21 +2124,24 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
     return false
 
 proc appendRuntimeScalarChecks(ctx: CodegenCtx, eponymType: Term,
-                               value: NimNode, checks: NimNode) =
+                               value: NimNode, checks: NimNode,
+                               dischargeBool = false) =
   ## Emit checks for built-in scalar domains nested in Sigma and collection
   ## values. Collection shape checks are emitted separately.
+  ## `dischargeBool` is the body-entry variant (#805): Bool leaves the
+  ## typed wrapper already converted are not re-validated.
   if eponymType.isNil: return
   case eponymType.kind
   of tR:
-    let guard = reprScalarBoundaryGuard(ctx, eponymType, value)
+    let guard = reprScalarBoundaryGuard(ctx, eponymType, value, dischargeBool)
     if not guard.isNil: checks.add(guard)
   of tSi:
     let first = newTree(nnkBracketExpr, value, newLit(0))
-    ctx.appendRuntimeScalarChecks(eponymType.dom, first, checks)
+    ctx.appendRuntimeScalarChecks(eponymType.dom, first, checks, dischargeBool)
     let secondType = subst(eponymType.scope.bdy, 0,
       Term(kind: tR, refId: sigmaMarkerRefId))
     let second = newTree(nnkBracketExpr, value, newLit(1))
-    ctx.appendRuntimeScalarChecks(secondType, second, checks)
+    ctx.appendRuntimeScalarChecks(secondType, second, checks, dischargeBool)
   of tApp:
     var head = eponymType
     var args: seq[Term] = @[]
@@ -2143,14 +2155,16 @@ proc appendRuntimeScalarChecks(ctx: CodegenCtx, eponymType: Term,
           (mapping.isRuntimeList and args.len == 1):
         let item = genSym(nskForVar, "cgCollectionSigmaItem")
         let nestedChecks = newStmtList()
-        ctx.appendRuntimeScalarChecks(args[0], item, nestedChecks)
+        ctx.appendRuntimeScalarChecks(args[0], item, nestedChecks,
+          dischargeBool)
         if nestedChecks.len > 0:
           checks.add(newTree(nnkForStmt, item, copyNimTree(value),
             nestedChecks))
       elif mapping.isRuntimeOption and args.len == 1:
         let nestedChecks = newStmtList()
         let item = newDotExpr(copyNimTree(value), ident"get")
-        ctx.appendRuntimeScalarChecks(args[0], item, nestedChecks)
+        ctx.appendRuntimeScalarChecks(args[0], item, nestedChecks,
+          dischargeBool)
         if nestedChecks.len > 0:
           checks.add(newTree(nnkIfStmt,
             newTree(nnkElifBranch,
@@ -8063,12 +8077,18 @@ proc cgReprRecordProjection(defName: string, env: seq[NimNode],
 proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                         locFile: string, locLine: int,
                         failureReason: var string,
-                        reprName: string = ""): NimNode =
+                        reprName: string = "",
+                        dischargeBoolArgs = false): NimNode =
   ## Compile one definition to
   ## `proc eponymCompiledRepr_<name>(p1: int, ..., pn: seq[int]): ...`.
   ## `reprName` overrides the emitted proc name (issue #522:
   ## block-disambiguated when an earlier block emitted but withheld the
   ## deterministic name); empty keeps `eponymCompiledRepr_<name>`.
+  ## `dischargeBoolArgs` (#805) emits the body entry instead of the
+  ## checked entry: identical except argument Bool-canonicality checks
+  ## are omitted, because the only caller is a typed wrapper whose
+  ## adapter plan converted those leaves `bool -> 0/1`. Nat, Vec
+  ## length, callback invocation, and result checks all remain.
   ## Returns nil when the definition is outside the representation fragment
   ## (caller keeps the Phase 1 backend). q0 binders have environment
   ## placeholders but no Nim formal parameters.
@@ -8371,7 +8391,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       preQtys: seq[Quantity], shapeObligations: bool,
       shapeChecks, scalarChecks: NimNode,
       failureReason: var string,
-      markers: SigmaMarkerEnv = initTable[int, int]()) =
+      markers: SigmaMarkerEnv = initTable[int, int](),
+      dischargeBool = false) =
     ## One recursion over the representation plan emits both phases of
     ## direct-entry validation for a data position (#805): Vec length
     ## (shape) checks into `shapeChecks`, scalar domain checks (Nat
@@ -8399,7 +8420,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       appendBoundaryChecks(ctx, rt.sigmaFields[0], eponymType.dom,
         newTree(nnkBracketExpr, copyNimTree(value), newLit(0)), env,
         preQtys, shapeObligations, shapeChecks, scalarChecks,
-        failureReason, markers)
+        failureReason, markers, dischargeBool)
       if failureReason.len > 0: return
       # Dependent Sigma (#805): append the first component's host value
       # to the check environment (existing de Bruijn indices unchanged)
@@ -8411,7 +8432,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         newTree(nnkBracketExpr, value, newLit(1)),
         env & @[newTree(nnkBracketExpr, copyNimTree(value), newLit(0))],
         preQtys & @[qOmega], shapeObligations, shapeChecks,
-        scalarChecks, failureReason, secondMarkers)
+        scalarChecks, failureReason, secondMarkers, dischargeBool)
       return
     if rt.kind == repFunc:
       if shapeObligations and reprTypeHasLiveVector(rt):
@@ -8437,7 +8458,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           else:
             "nested Vec has no checked representation boundary plan"
         return
-      appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks)
+      appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
+        dischargeBool)
       return
     let elemLive = reprTypeHasLiveVector(rt.elem[])
     # Shape admission for this node, decided before recursing, as the
@@ -8481,7 +8503,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         not (shapeObligations and rt.kind == repSeq and rt.isVector):
       # No container recursion in either phase; a mismatched checked
       # type still gets exactly the old scalar walk.
-      appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks)
+      appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
+        dischargeBool)
       return
     if rt.kind == repSeq and rt.isVector and shapeObligations:
       let indexTerm = resolveSigmaMarkers(rt.index, markers)
@@ -8527,7 +8550,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       else: item
     appendBoundaryChecks(ctx, rt.elem[], args[0], elemValue, env,
       preQtys, shapeObligations, nestedShape, nestedScalar,
-      failureReason, markers)
+      failureReason, markers, dischargeBool)
     if failureReason.len > 0: return
     if nestedShape.len > 0:
       if rt.kind == repOption:
@@ -8548,21 +8571,23 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   for i, psym in params:
     if i >= paramEponymTypes.len: continue
     if i >= paramRts.len:
-      appendRuntimeScalarChecks(ctx, paramEponymTypes[i], psym, prologue)
+      appendRuntimeScalarChecks(ctx, paramEponymTypes[i], psym, prologue,
+        dischargeBoolArgs)
     elif not reprTypeHasLiveVector(paramRts[i]):
       # Scalar-only positions validate before Vec positions, in
       # parameter order within each group -- the order the two walks
       # emitted, preserved by the unified walk's callers.
       let discardedShape = newStmtList()
       appendBoundaryChecks(ctx, paramRts[i], paramEponymTypes[i], psym,
-        @[], @[], false, discardedShape, prologue, failureReason)
+        @[], @[], false, discardedShape, prologue, failureReason,
+        dischargeBool = dischargeBoolArgs)
       if failureReason.len > 0: return nil
   for check in vecChecks:
     let shapeChecks = newStmtList()
     let scalarChecks = newStmtList()
     appendBoundaryChecks(ctx, check.repr, check.eponymType, check.psym,
       check.preEnv, check.preQtys, true, shapeChecks, scalarChecks,
-      failureReason)
+      failureReason, dischargeBool = dischargeBoolArgs)
     if failureReason.len > 0: return nil
     for stmt in shapeChecks: prologue.add(stmt)
     for stmt in scalarChecks: prologue.add(stmt)
@@ -8916,6 +8941,22 @@ proc substTypeBinders409(ty: Term, typeArgNames: seq[string],
       "fewer type binders than instantiation type arguments")
   rest
 
+proc reprArgHasBoolDataLeaf(rt: ReprType): bool =
+  ## A Bool-as-int leaf in a data position of an argument descriptor
+  ## (#805): the typed wrapper converts it `bool -> 0/1`, so a body
+  ## entry can discharge its canonicality check. Callback-internal
+  ## Bool leaves do not count: their conversion runs the other way
+  ## (or not at all) and the invocation adapter validates them.
+  case rt.kind
+  of repInt:
+    rt.identityName == "Bool"
+  of repSigma:
+    rt.sigmaFields.anyIt(reprArgHasBoolDataLeaf(it))
+  of repSeq, repArray, repOption:
+    not rt.elem.isNil and reprArgHasBoolDataLeaf(rt.elem[])
+  else:
+    false
+
 proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                         baseDir, src, locFile: string,
                         userLines: Table[string, int],
@@ -8930,6 +8971,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                           initHashSet[string]()):
     tuple[procs: seq[NimNode], compiled: Table[string, string],
           compiledRepr: Table[string, string],
+          compiledReprBody: Table[string, string],
           reprTypes: Table[string, seq[ReprType]],
           report: Table[string, CodegenReportEntry],
           exportInfo: Table[string, CrossBlockExportInfo]] =
@@ -9217,6 +9259,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   validateBakedRefIds(globals, bakedIds)
   result = (procs: @[], compiled: initTable[string, string](),
             compiledRepr: initTable[string, string](),
+            compiledReprBody: initTable[string, string](),
             reprTypes: initTable[string, seq[ReprType]](),
             report: initTable[string, CodegenReportEntry](),
             exportInfo: initTable[string, CrossBlockExportInfo]())
@@ -9371,6 +9414,10 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   # blocks emitted but withheld from the cross-block registry, so local
   # emission below disambiguates instead of colliding on them.
   var takenReprNames = withheldReprNames
+  var bodyEntryNames = initHashSet[string]()
+    # Body-entry names emitted below (#805): a later definition
+    # literally named `<foo>_body` must disambiguate its checked
+    # entry instead of colliding with `<foo>`'s body entry.
   for name in order:
     var d: ElabDef
     for cand in defs:
@@ -9401,8 +9448,10 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     # emitted but withheld from export. `takenRepr` also guards against
     # colliding with a name this block already emitted above.
     var reprName = cgReprName(name)
-    if d.loc.source.len > 0 and not d.loc.source.startsWith("<eponymBlock>") and
-        reprName in takenReprNames:
+    if reprName in bodyEntryNames or
+        (d.loc.source.len > 0 and
+         not d.loc.source.startsWith("<eponymBlock>") and
+         reprName in takenReprNames):
       var n = 2
       while reprName & "_" & $n in takenReprNames: inc n
       reprName = reprName & "_" & $n
@@ -9430,6 +9479,31 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprBodies.add(procNode)
       result.compiledRepr[name] = reprName
       result.reprTypes[name] = sig
+      # Checked-entry/body split (#805): when an argument carries a
+      # Bool-as-int data leaf, also emit a body entry omitting the
+      # argument Bool-canonicality checks the typed wrapper's
+      # conversion already discharged. The checked entry above is
+      # unchanged for direct callers and checked-body call sites;
+      # the wrapper selects the body entry only when its adapter
+      # plan actually performed the conversion. A body emission
+      # failure is not fatal: the wrapper falls back to the checked
+      # entry, paying the redundant check.
+      if sig.len > 1 and sig[0 ..< sig.len - 1].anyIt(
+          reprArgHasBoolDataLeaf(it)):
+        var bodyName = reprName & "_body"
+        if bodyName in takenReprNames:
+          var n = 2
+          while bodyName & "_" & $n in takenReprNames: inc n
+          bodyName = bodyName & "_" & $n
+        takenReprNames.incl(bodyName)
+        bodyEntryNames.incl(bodyName)
+        var bodyFailure = ""
+        let bodyNode = compileDefProcRepr(d, ctx, locFile,
+          userLines.getOrDefault(name, 1), bodyFailure, bodyName,
+          dischargeBoolArgs = true)
+        if not bodyNode.isNil:
+          reprBodies.add(bodyNode)
+          result.compiledReprBody[name] = bodyName
   # Summarize the best emitted tier and why the next tier was unavailable.
   for d in defs:
     if d.name in reused:

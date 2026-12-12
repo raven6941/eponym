@@ -6031,6 +6031,26 @@ type
     reprArgTypes: seq[ReprType]
     reprResultType: ReprType
 
+proc adapterPlanConvertsBoolData(plan: BoundaryAdapterPlan): bool =
+  ## The plan converted a Bool leaf `bool -> 0/1` in a data position
+  ## (#805), so the value reaching the direct entry is canonical by
+  ## construction and the wrapper may call the body entry, which
+  ## omits the redundant canonicality check. Callback-internal
+  ## conversions do not count: they run per invocation, in the other
+  ## direction or not at all, and the invocation adapter validates
+  ## those leaves.
+  if plan.isNil: return false
+  case plan.kind
+  of bakBoolInt:
+    plan.toRepr
+  of bakSigma:
+    adapterPlanConvertsBoolData(plan.first) or
+      adapterPlanConvertsBoolData(plan.second)
+  of bakList, bakOption, bakVector, bakArray:
+    adapterPlanConvertsBoolData(plan.first)
+  else:
+    false
+
 proc adapterPlanRebuilds(plan: BoundaryAdapterPlan): bool =
   ## The one identity decision for data positions (#805): a container
   ## plan rebuilds its value only when some contained plan converts.
@@ -6529,6 +6549,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                            initTable[string, string](),
                          compiledReprTypes: Table[string, seq[ReprType]] =
                            initTable[string, seq[ReprType]](),
+                         compiledReprBody: Table[string, string] =
+                           initTable[string, string](),
                          requireCompiled = false,
                          forceValueBackend = false,
                          analyzedReprTypes: seq[ReprType] = @[],
@@ -6909,6 +6931,19 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   if useRepr:
     if piRuntimeSlots.len != generic.genericNames.len + argSyms.len:
       if not partialFunctionResult: useRepr = false
+    # Checked-entry/body split (#805): when this wrapper's adapter
+    # plan converted a Bool data leaf `bool -> 0/1`, the canonicality
+    # obligation is discharged by construction, so call the body
+    # entry that omits the redundant check. Any other shape -- no
+    # conversion, or no body entry emitted (cross-block reuse,
+    # imported definition) -- keeps the checked entry.
+    let bodyEntryName = compiledReprBody.getOrDefault(defName, "")
+    let entryName = if bodyEntryName.len > 0 and
+        (argAdapterPlans.anyIt(adapterPlanConvertsBoolData(it)) or
+         returnedArgPlans.anyIt(adapterPlanConvertsBoolData(it))):
+      bodyEntryName
+    else:
+      compiledReprName
     if useRepr and partialFunctionResult:
       var closureParams: seq[NimNode] = @[returnedResultType]
       var closureArgs: seq[NimNode] = @[]
@@ -6916,7 +6951,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         let argSym = genSym(nskParam, "partialResultArg" & $i)
         closureArgs.add(argSym)
         closureParams.add(newIdentDefs(argSym, argType, newEmptyNode()))
-      var partialCall = newCall(ident(compiledReprName))
+      var partialCall = newCall(ident(entryName))
       for i, argSym in argSyms:
         let slot = generic.genericNames.len + i
         if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
@@ -6943,7 +6978,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       result.node.add(newEmptyNode())
       result.node.add(newStmtList(closure))
       return result
-    var reprCall = newCall(ident(compiledReprName))
+    var reprCall = newCall(ident(entryName))
     var reprArgIndex = 0
     for i, argSym in argSyms:
       let slot = generic.genericNames.len + i
@@ -9411,7 +9446,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         let tw = typedRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
           bindings, runtimeTypes, checkedGlobals, records,
           d.name in trustedRuntimePairs,
-          cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes, false,
+          cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
+          cgBlock.compiledReprBody, false,
           d.name in runtimeValueNames,
           analyzedDirectReprTypes(d.loc.source, d.name),
           analyzedDirectArgPaths(d.loc.source, d.name),
@@ -9571,7 +9607,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       let typedWrapper = typedRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
         bindings, runtimeTypes, checkedGlobals, records, allowDependentSigma,
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
-        requireCompiled, d.name in runtimeValueNames,
+        cgBlock.compiledReprBody, requireCompiled, d.name in runtimeValueNames,
         analyzedDirectReprTypes(d.loc.source, d.name),
         analyzedDirectArgPaths(d.loc.source, d.name),
         binderCache = binderCache)
