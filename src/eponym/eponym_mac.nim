@@ -3782,6 +3782,19 @@ proc runtimeRecordDependenciesCodecSupported(record: HostRecord,
         return false
   true
 
+proc containsProcType(n: NimNode): bool =
+  ## Whether a surface type mentions a Nim proc type anywhere. Such a
+  ## position keeps the surface-walk spelling in the typed wrapper:
+  ## its pragmas (`{.cdecl.}`, `{.rawValue.}`), parameter names, and
+  ## grouping are surface facts the representation plan does not
+  ## record, and spelling it from the plan as a `{.closure.}` proc
+  ## type would silently change the calling convention (#805).
+  if n.isNil: return false
+  if n.kind == nnkProcTy: return true
+  for child in n:
+    if containsProcType(child): return true
+  false
+
 proc hasClosurePragma(n: NimNode): bool =
   if n.kind == nnkProcTy and n.len == 2 and n[1].kind == nnkPragma:
     for pragma in n[1]:
@@ -6633,11 +6646,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   # length]` behind a plain `runtimeType` mapping) is the pinned
   # case -- and the plan does not yet record that exclusion. So a
   # position the surface walk rejects stays rejected, and where it
-  # admits, the plan spelling is authoritative. The walk also
+  # admits, the plan spelling is authoritative -- data positions
+  # and arrow/Pi callbacks alike (the plan records Pi binder names;
+  # anonymous binders spell `runtimeCallbackArg<i>`). The walk also
   # remains the spelling source for positions the plan does not
-  # determine (callbacks, symbolic-length arrays), for wrappers
-  # with no aligned plan (Value-only), and for q0 binders, which
-  # have no plan position.
+  # determine (symbolic-length arrays; a Nim proc type, whose
+  # pragmas/grouping are surface facts), for wrappers with no
+  # aligned plan (Value-only), and for q0 binders, which have no
+  # plan position.
   let directReprTypes = if analyzedReprTypes.len > 0: analyzedReprTypes
                         else: compiledReprTypes.getOrDefault(defName, @[])
   var runtimeArgSlots = 0
@@ -6648,13 +6664,15 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     runtimeArgSlots == directReprTypes.len - 1
   var reprResultType = runtimeNimTypeStaticArrays(params[0], codecMappings,
     records, pureLengthNames)
-  if planAligned and not reprResultType.isNil:
+  if planAligned and not reprResultType.isNil and
+      not containsProcType(params[0]):
     let planSpelling = nimSurfaceType(directReprTypes[^1],
       allowArray = true)
     if not planSpelling.isNil: reprResultType = planSpelling
   var valueResultType = runtimeNimType(params[0], codecMappings, records,
     allowDependentSigma, allowArray = false)
-  if planAligned and not valueResultType.isNil:
+  if planAligned and not valueResultType.isNil and
+      not containsProcType(params[0]):
     let planSpelling = nimSurfaceType(directReprTypes[^1],
       allowArray = false)
     if not planSpelling.isNil: valueResultType = planSpelling
@@ -6694,12 +6712,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if planAligned and not q0Slot: inc planArgIndex
       var reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
         records, pureLengthNames)
-      if planAligned and not q0Slot and not reprArgType.isNil:
+      if planAligned and not q0Slot and not reprArgType.isNil and
+          not containsProcType(p[^2]):
         let planSpelling = nimSurfaceType(planArg, allowArray = true)
         if not planSpelling.isNil: reprArgType = planSpelling
       var valueArgType = runtimeNimType(p[^2], codecMappings, records,
         allowDependentSigma, allowArray = false)
-      if planAligned and not q0Slot and not valueArgType.isNil:
+      if planAligned and not q0Slot and not valueArgType.isNil and
+          not containsProcType(p[^2]):
         let planSpelling = nimSurfaceType(planArg, allowArray = false)
         if not planSpelling.isNil: valueArgType = planSpelling
       let erased = q0Slot and (reprArgType.isNil or valueArgType.isNil)

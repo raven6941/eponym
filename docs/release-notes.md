@@ -9,13 +9,18 @@
   Sigma host tuples, container carriers) by walking the surface
   syntax -- a second type mapping that could drift from the plan.
   When the plan aligns with the source telescope, data-position
-  spellings come from the plan nodes; the surface walk remains the
+  and arrow/Pi callback spellings come from the plan nodes (the
+  plan records Pi binder names; anonymous binders spell
+  `runtimeCallbackArg<i>`); the surface walk remains the
   admission gate (dependent record fields stay rejected) and the
-  spelling source for callbacks, symbolic-length arrays, and
+  spelling source for Nim proc types (their pragmas and grouping
+  are surface facts), symbolic-length arrays, and
   wrappers with no aligned plan. Generated signatures and
-  admission are unchanged.
+  admission are unchanged, except `Pi(_: A, B)` -- indistinguishable
+  from `A -> B` in the checked term -- now spells its binder
+  `runtimeCallbackArg0` instead of `_`.
   `test_surface_type_from_plan.nim` pins them across the data
-  shapes.
+  and callback shapes.
 
 - Codec-mapped types now enter the direct representation plan. A
   `runtimeCodec` type previously had no

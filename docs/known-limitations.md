@@ -695,9 +695,14 @@ See
 [`test_callback_bool_int_adaptation.nim`](../tests/test_callback_bool_int_adaptation.nim).
 The typed wrapper's surface spellings for data positions (the `bool`
 above, `array[n, T]` vs `seq[T]` for literal-length `Vec`, Sigma host
-tuples, container and codec/opaque carriers) are derived from the
+tuples, container and codec/opaque carriers) and for arrow/Pi
+callback positions (the plan records Pi binder names; anonymous
+binders spell `runtimeCallbackArg<i>`, so `Pi(_: A, B)` -- the same
+checked term as `A -> B` -- spells its binder that way rather than
+`_`) are derived from the
 direct representation plan when it aligns with the source telescope,
-not re-decided from the surface syntax; callbacks and
+not re-decided from the surface syntax; a position written as a Nim
+proc type (its pragmas and parameter grouping are surface facts) and
 symbolic-length arrays still spell from the surface. See
 [`test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim).
 More generally, plain-int scalar domains — `Nat` nonnegativity and

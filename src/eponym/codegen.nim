@@ -148,6 +148,11 @@ type
       # component inside the second component's checked type/index terms
     funcDom*: ref ReprType  # for repFunc: the domain representation
     funcCod*: ref ReprType  # for repFunc: the codomain representation
+    funcBinderName*: string  # for repFunc: the Pi binder name as
+      # written, recorded so the typed wrapper's surface proc type is
+      # spelled from the plan (#805 roadmap (4)); "" or "_" is an
+      # anonymous (arrow) binder, spelled `runtimeCallbackArg<i>` at
+      # its flattened telescope position
     checkedDependentVecCallback*: bool  # wrapper validates each invocation
     trustClass*: ReprTrustClass  # aggregated over children (#805)
     capabilities*: set[ReprCapability]  # admitted operations (#805)
@@ -2325,6 +2330,7 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
           return ReprType(kind: repFunc, checkedDependentVecCallback: true,
             funcDom: boxRepr(natRt),
             funcCod: boxRepr(ReprType(kind: repFunc,
+              funcBinderName: inner.scope.adv,
               funcDom: boxRepr(domRt), funcCod: boxRepr(codRt))))
     let domRt = ctx.reprTypeOf(t.dom, typeVars = typeVars,
                                markerDepth = markerDepth)
@@ -2535,7 +2541,11 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
       elif head.refId in ctx.reps:
         result.identityName = ctx.reps[head.refId].eponymName
   of tSi: result.identityName = "Sig"
-  of tPi: result.identityName = "Pi"
+  of tPi:
+    result.identityName = "Pi"
+    # Record the binder name as written for the surface spelling;
+    # an arrow binder's hint is "_", spelled anonymously there.
+    if result.kind == repFunc: result.funcBinderName = t.scope.adv
   of tC:
     if t.c == cOne: result.identityName = "unitTy"
   else: discard
@@ -2597,11 +2607,25 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true): NimNode =
   ## the surface AST (`runtimeNimType`), a second type mapping that
   ## could drift from the plan admission already decided.
   ##
+  ## A callback position spells as a `{.closure.}` proc type over the
+  ## surface spellings of its flattened telescope, with the Pi binder
+  ## names the plan records (`funcBinderName`); an anonymous (arrow)
+  ## binder is `runtimeCallbackArg<i>` at its flattened position, as
+  ## the surface walk spelled it. The one name change: `Pi(_: A, B)`
+  ## is indistinguishable from `A -> B` in the checked term (both
+  ## binders are anonymous), so it too spells `runtimeCallbackArg0`
+  ## where the walk kept `_`. Callback domains/results always take
+  ## the seq discipline (`allowArray` does not propagate through Pi),
+  ## matching the walk. A position written as a Nim proc type
+  ## (`proc (x: A): B {.cdecl.}`) keeps the surface walk at the
+  ## caller: its pragmas and parameter grouping are surface facts
+  ## the plan does not record, and spelling it from the plan would
+  ## silently change the calling convention.
+  ##
   ## Returns nil for positions whose surface spelling the plan does
-  ## not determine: callbacks (the surface proc type carries binder
-  ## names and pragmas the plan does not record) and symbolic-length
-  ## arrays (the surface length names the wrapper's static binder,
-  ## while the plan records the direct proc's internal `eponymN<i>`).
+  ## not determine: symbolic-length arrays (the surface length names
+  ## the wrapper's static binder, while the plan records the direct
+  ## proc's internal `eponymN<i>`) and anything containing one.
   ## Callers fall back to the surface walk for those positions only.
   case rt.kind
   of repUnit: newNimNode(nnkTupleTy)  # `tuple[]`
@@ -2651,7 +2675,32 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true): NimNode =
       tup.add(field)
     tup
   of repFunc:
-    nil
+    # Flatten the curried telescope into one multi-parameter
+    # `{.closure.}` proc type, as `nimReprType` does for the direct
+    # carrier and the surface walk did for the wrapper.
+    var doms: seq[ReprType] = @[]
+    var names: seq[string] = @[]
+    var cur = rt
+    while cur.kind == repFunc:
+      if cur.funcDom.isNil or cur.funcCod.isNil: return nil
+      doms.add(cur.funcDom[])
+      names.add(cur.funcBinderName)
+      cur = cur.funcCod[]
+    let resultType = nimSurfaceType(cur, allowArray = false)
+    if resultType.isNil: return nil
+    var formal = newNimNode(nnkFormalParams)
+    formal.add(resultType)
+    for i, d in doms:
+      let domType = nimSurfaceType(d, allowArray = false)
+      if domType.isNil: return nil
+      let name = if names[i] in ["", "_"]:
+          "runtimeCallbackArg" & $i
+        else:
+          names[i]
+      formal.add(newIdentDefs(ident(name), domType, newEmptyNode()))
+    var pragmas = newNimNode(nnkPragma)
+    pragmas.add(ident"closure")
+    newTree(nnkProcTy, formal, pragmas)
 
 proc nimTypeName*(n: NimNode): string =
   ## Best-effort rendering of a type AST for the tier report. `$` on a raw

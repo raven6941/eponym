@@ -257,10 +257,14 @@ code inspecting it; family constructors/eliminators remain outside the
 fragment. [`tests/test_codec_plan_position.nim`](../tests/test_codec_plan_position.nim)
 covers the positions.
 
-The mapped Nim formal's spelling for a data position is derived from
+The mapped Nim formal's spelling for a data or arrow/Pi callback
+position is derived from
 the direct representation plan node when the plan aligns with the
-source telescope (`nimSurfaceType`), so carrier selection has one
-authority; the surface-syntax walk remains for callbacks,
+source telescope (`nimSurfaceType`; Pi binder names are recorded in
+the plan, anonymous binders spell `runtimeCallbackArg<i>`), so
+carrier selection has one
+authority; the surface-syntax walk remains for Nim proc types
+(pragmas/grouping are surface facts),
 symbolic-length arrays, and wrappers without an aligned plan.
 [`tests/test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim)
 pins the generated signatures.
