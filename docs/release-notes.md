@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Direct-entry boundary validation is now one recursion over the
+  representation plan. The Vec length (shape) checks and the scalar
+  domain checks (Nat nonnegativity, Bool-as-int canonicality) for a
+  data position were previously two independent walks -- one over the
+  plan, one over the checked type -- deciding container recursion
+  separately. The unified walk emits both phases from a single
+  traversal, preserving the generated order exactly: every length
+  check for a position runs before any scalar check scans its
+  elements (a doubly-invalid value still reports the length
+  mismatch, including across nested rows and Sigma components), and
+  scalar-only parameters still validate before Vec parameters.
+  Admission and messages are unchanged.
+  `test_boundary_validation_precedence.nim` pins the order.
+
 - The dependent Vec callback (`Pi(k: Nat, Pi(xs: Vec[A, k],
   Vec[B, k]))`) now crosses the typed boundary through the same
   adapter plan as every other callback. A converting element inside

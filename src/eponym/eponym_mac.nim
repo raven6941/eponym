@@ -6281,7 +6281,8 @@ proc emitBoundaryAdapter(value: NimNode,
   of bakList, bakVector:
     # Vec length validation has one authority (#805): the direct
     # entry. Every bakVector position reaches it -- data arguments
-    # and results through appendVecShapeChecks, callback arguments
+    # and results through appendBoundaryChecks' shape phase,
+    # callback arguments
     # and results through the invocation adapter
     # (adaptVecCallbackValue), which also recurses through Sigma and
     # containers -- and this conversion cannot create a new length

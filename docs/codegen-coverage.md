@@ -81,7 +81,9 @@ elementwise conversion -- which rebuilds into a seq of the input's length,
 so it creates no new length obligation -- does not re-check it. Wrong
 lengths still reject at the typed wrapper, raised by the direct entry.
 `tests/test_vec_length_authority.nim` pins the generated-code counts and
-both boundaries' rejection; end-to-end coverage is in
+both boundaries' rejection; the direct entry's shape and scalar
+validation phases come from one plan recursion, shape phase first
+(`tests/test_boundary_validation_precedence.nim`); end-to-end coverage is in
 `tests/test_codegen_phase2_vec_e2e.nim`. Container rebuild has one
 identity decision: a container rebuilds elementwise only when some
 contained plan converts, and identity-layout subtrees pass through for

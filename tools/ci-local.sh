@@ -358,6 +358,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_lambda_callback_arg.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_vec_callback_signature.nim"
 # Vec length validation has one authority: the direct entry (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_vec_length_authority.nim"
+# Direct-entry validation: shape phase before scalar phase (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_boundary_validation_precedence.nim"
 # Container rebuild has one identity decision; arrays adapt (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_identity_container_rebuild.nim"
 # Dependent Sigma Vec lengths validate against the first component (#805).

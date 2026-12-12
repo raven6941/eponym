@@ -245,7 +245,14 @@ the input's length and does not re-check the length the direct entry
 checks, so a Vec pays one length comparison per crossing whether its
 layout is identity or element-converted; wrong lengths still reject at
 the typed wrapper with the direct entry's message.
-`test_vec_length_authority.nim` is the evidence. Data-position
+`test_vec_length_authority.nim` is the evidence. Direct-entry
+validation of a data position is one recursion over the
+representation plan emitting two phases: every Vec length (shape)
+check for the position runs before any scalar domain check scans its
+elements, so a doubly-invalid value reports the length mismatch even
+when an earlier element or Sigma component also violates its scalar
+domain; scalar-only parameters validate before Vec parameters.
+`test_boundary_validation_precedence.nim` pins the order. Data-position
 container rebuild has one identity decision in the typed adapter
 plan: a container (`seq`, `Option`, `Sig`, literal/static-length
 array) rebuilds elementwise only when some contained plan converts;
