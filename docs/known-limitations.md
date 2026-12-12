@@ -742,11 +742,23 @@ compositions are representable.
 
 A concrete `runtimeType` mapping whose Nim type is not `int` becomes an
 identity representation: the compiled proc takes and returns the declared
-host type directly, with no conversion. (A mapping for a type with a
-`runtimeCodec` or `runtimeRecordTrusted` codec is excluded: the codec
-defines the boundary semantics, including dependent-index checks, so the
-type is outside the representation fragment until the backend can emit the
-codec conversion directly.) An applied family with such a mapping
+host type directly, with no conversion. A type with a `runtimeCodec` enters the representation plan the same way,
+as its declared host carrier: checked code transports the carrier (in
+data, container, Sigma, and callback positions) but cannot inspect it --
+constructors and eliminators of the family stay outside the fragment and
+reject by name -- and the encoder/decoder pair remains the trusted
+correspondence at the Value boundary, including dependent-index checks
+there. The boundary preview records such a position as
+`trust=codec conversion=adapting`. A callback over codec leaves alone
+crosses unadapted (checked code cannot observe the carrier, so there is
+no validation obligation to wrap); a callback also mentioning a
+validating scalar wraps for that scalar. See
+[`test_codec_plan_position.nim`](../tests/test_codec_plan_position.nim).
+A `runtimeRecordTrusted` mapping is not admitted this way: its generated
+codec promises dependent field-relation checks at the wrapper, which the
+direct plan cannot yet discharge, so it stays on the Value boundary until
+dependent record fields (#865) teach the plan those checks.
+An applied family with such a mapping
 (`Chan s`, `AcceptMsg n`) denotes the one declared host type for every index
 tuple — the indices are dropped from the host signature, exactly as
 `Vec A n` maps to one `seq[element]`. Declaring one host type for a whole family

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Codec-mapped types now enter the direct representation plan. A
+  `runtimeCodec` type previously had no
+  plan node: a definition whose body only transported the value fell
+  to the Value tier and strict compilation rejected it, and the
+  `codec` trust class was unreachable through admission. The declared
+  host carrier now crosses as an opaque representation -- data,
+  container, Sigma, and callback positions transport it, checked code
+  cannot inspect it, and family constructors/eliminators still reject
+  by name -- recorded as `trust=codec conversion=adapting` in the
+  boundary preview. A callback over codec leaves alone crosses
+  unadapted (no validation obligation checked code could observe);
+  one also mentioning a validating scalar wraps for that scalar. The
+  encoder/decoder pair remains the trusted Value-boundary
+  correspondence. `test_codec_plan_position.nim` pins the positions.
+
 - Typed Bool conversion now discharges the direct canonicality
   check. Under `runtimeType(Bool, int)` the typed wrapper converts
   each Bool argument leaf `bool -> 0/1`, canonical by construction,

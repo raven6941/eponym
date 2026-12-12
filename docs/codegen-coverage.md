@@ -249,6 +249,14 @@ At a callable boundary, classify each Pi binder consistently:
 | Quantity-zero binder | Erased before host type mapping; no runtime formal |
 | Other runtime value | Mapped Nim formal, with a codec only when representations differ |
 
+A `runtimeCodec` type is a mapped formal of this
+kind: its declared host carrier enters the direct plan as an opaque
+representation (`trust=codec`, `conversion=adapting`), transported
+through data, container, Sigma, and callback positions without checked
+code inspecting it; family constructors/eliminators remain outside the
+fragment. [`tests/test_codec_plan_position.nim`](../tests/test_codec_plan_position.nim)
+covers the positions.
+
 The direct representation tier supports finite nested `Vec` types over
 scalar `Int`, `Bool`, or opaque host elements, for example
 `Vec[Vec[Vec[Float, k], n], m]` as `seq[seq[seq[float]]]` for runtime
