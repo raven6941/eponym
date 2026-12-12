@@ -366,6 +366,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_boundary_validation_precedence.
 run_step nim c -r $NC --hints:off $P "tests/test_checked_entry_body_split.nim"
 # Container rebuild has one identity decision; arrays adapt (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_identity_container_rebuild.nim"
+# Typed-wrapper surface spellings derive from the plan (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_surface_type_from_plan.nim"
 # Dependent Sigma Vec lengths validate against the first component (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_dependent_sigma_boundary.nim"
 # Signature-only helpers register for boundary index validation (#805).
