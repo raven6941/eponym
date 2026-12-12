@@ -6004,6 +6004,46 @@ proc runtimePiValueSlotsForDecl(globals: Globals, defName: string,
         names.add($name)
   runtimePiValueSlots(globals, defName, names)
 
+proc alignedPlanSlots(checkedGlobals: Globals, defName: string,
+    genericNames: seq[NimNode], params: NimNode,
+    analyzedReprTypes: seq[ReprType]): seq[bool] =
+  ## The Pi value slots when the direct representation plan aligns with
+  ## the source telescope, so a wrapper may spell its runtime positions
+  ## from the plan nodes (`nimSurfaceType`, #805 roadmap (4)); empty
+  ## when there is no plan or it does not align, and the wrapper keeps
+  ## the surface walk for every position. Generic binders and q0
+  ## binders have no plan position: the plan covers exactly the
+  ## runtime source arguments, in order, plus the result last.
+  if analyzedReprTypes.len == 0: return @[]
+  var sourceArgCount = 0
+  if params.len > 1:
+    for i in 1 ..< params.len:
+      if params[i].kind == nnkIdentDefs:
+        sourceArgCount += params[i].len - 2
+  let piValueSlots = runtimePiValueSlotsForDecl(checkedGlobals, defName,
+    genericNames, params)
+  if not piValueSlots.aligned or
+      piValueSlots.slots.len != genericNames.len + sourceArgCount:
+    return @[]
+  var runtimeArgSlots = 0
+  for slot in genericNames.len ..< piValueSlots.slots.len:
+    if piValueSlots.slots[slot]: inc runtimeArgSlots
+  if runtimeArgSlots != analyzedReprTypes.len - 1: return @[]
+  piValueSlots.slots
+
+proc planSurfaceSpelling(plan: ReprType, surfaceType, walkType: NimNode):
+    NimNode =
+  ## One wrapper position's spelling: the plan node's surface spelling
+  ## (seq discipline -- the dynamic and runtimeValue wrappers take the
+  ## Value-facing carrier, never the first-order array) where the plan
+  ## determines it, else the surface walk's. The walk remains the
+  ## admission gate: callers only substitute where it already admitted
+  ## the position, and a Nim proc type keeps the walk (its pragmas and
+  ## grouping are surface facts the plan does not record).
+  if walkType.isNil or containsProcType(surfaceType): return walkType
+  let spelling = nimSurfaceType(plan, allowArray = false)
+  if spelling.isNil: walkType else: spelling
+
 proc boolIntBoundaryMatch(eponymType, surfaceType: NimNode,
     reprType: ReprType): bool =
   ## The checker uses a Bool family; typed Nim wrappers expose it as bool,
@@ -7330,11 +7370,17 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
     allowDependentSigma = false,
     returnRuntimeValue = false,
     allowGenericFunctionValues = false,
-    binderCache: BinderClassificationCache = nil): NimNode =
+    binderCache: BinderClassificationCache = nil,
+    analyzedReprTypes: seq[ReprType] = @[]): NimNode =
   ## Emit a sibling wrapper where supported value-indexed generics are
   ## ordinary runtime parameters instead of Nim `static` parameters. For
   ## dependent Sigma values, the caller can request a typed overload whose
-  ## codecs are checked against the generated Sigma witness.
+  ## codecs are checked against the generated Sigma witness. Argument
+  ## and result spellings derive from the representation plan when it
+  ## aligns with the source telescope (#805 roadmap (4)), as the typed
+  ## wrapper's do; the generic-binder formals keep the recorded binder
+  ## classification's spellings, since the plan has no position for a
+  ## generic binder.
   let generic = classifyBinders(binderCache, decl, mappings, records,
     allowGenericValues = true,
     allowUnmappedValues = true,
@@ -7345,12 +7391,17 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
     return nil
   let params = decl[3]
   if params.len == 0 or params[0].kind == nnkEmpty: return nil
-  let resultType = if returnRuntimeValue:
+  let planSlots = alignedPlanSlots(checkedGlobals, defName,
+    generic.genericNames, params, analyzedReprTypes)
+  var resultType = if returnRuntimeValue:
     nil
   else:
     runtimeNimType(params[0], generic.codecMappings, records,
       allowDependentSigma)
   if not returnRuntimeValue and resultType.isNil: return nil
+  if planSlots.len > 0 and not returnRuntimeValue:
+    resultType = planSurfaceSpelling(analyzedReprTypes[^1], params[0],
+      resultType)
   var formal = newNimNode(nnkFormalParams)
   formal.add(if returnRuntimeValue:
     bindSym"RuntimeValueResult" else: resultType)
@@ -7389,14 +7440,25 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
   var argNames: seq[string] = @[]
   var argEponymTypes: seq[NimNode] = @[]
   var argNimTypes: seq[NimNode] = @[]
+  var sourceArgIndex = 0
+  var planArgIndex = 0
   for i in 1 ..< params.len:
     let p = params[i]
     if p.kind != nnkIdentDefs: return nil
-    let argType = runtimeNimType(p[^2], generic.codecMappings, records,
+    let walkArgType = runtimeNimType(p[^2], generic.codecMappings, records,
                                  allowDependentSigma)
-    if argType.isNil: return nil
+    if walkArgType.isNil: return nil
     for j in 0 ..< p.len - 2:
       let argName = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
+      # A runtime slot consumes the next plan position; a q0 slot has
+      # none and keeps the surface walk.
+      let slot = generic.genericNames.len + sourceArgIndex
+      inc sourceArgIndex
+      var argType = walkArgType
+      if planSlots.len > 0 and slot < planSlots.len and planSlots[slot]:
+        argType = planSurfaceSpelling(analyzedReprTypes[planArgIndex],
+          p[^2], walkArgType)
+        inc planArgIndex
       let argSym = genSym(nskParam, $argName)
       formal.add(newIdentDefs(argSym, argType, newEmptyNode()))
       argSyms.add(argSym)
@@ -7537,11 +7599,16 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
                               records: seq[HostRecord],
                               allowDependentSigma = false,
                               compiled: Table[string, string],
-                              binderCache: BinderClassificationCache = nil):
+                              binderCache: BinderClassificationCache = nil,
+                              analyzedReprTypes: seq[ReprType] = @[]):
     NimNode =
   ## Emit a typed host-argument overload that returns the checked result as a
   ## Value. This keeps the definition's full Eponym signature while exposing
   ## only codecs explicitly described by runtimeType and the primitive codecs.
+  ## Argument spellings derive from the representation plan when it
+  ## aligns with the source telescope (#805 roadmap (4)); the result
+  ## is always `RuntimeValueResult` and the generic parameters keep
+  ## the recorded binder classification's spellings.
   if decl.kind != nnkProcDef:
     return nil
   let generic = classifyBinders(binderCache, decl, mappings, records,
@@ -7566,7 +7633,10 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
       sourceArgCount += params[i].len - 2
   let piSlotsAlignedToSource = piValueSlots.aligned and
     piValueSlots.slots.len == generic.genericNames.len + sourceArgCount
+  let planSlots = alignedPlanSlots(checkedGlobals, defName,
+    generic.genericNames, params, analyzedReprTypes)
   var sourceArgIndex = 0
+  var planArgIndex = 0
   for i in 1 ..< params.len:
     let p = params[i]
     if p.kind != nnkIdentDefs: return nil
@@ -7576,8 +7646,12 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
       let q0Slot = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
         not piValueSlots.slots[slot]
       inc sourceArgIndex
-      let nimType = runtimeNimType(p[^2], codecMappings, records,
+      var nimType = runtimeNimType(p[^2], codecMappings, records,
         allowDependentSigma)
+      if planSlots.len > 0 and slot < planSlots.len and planSlots[slot]:
+        nimType = planSurfaceSpelling(analyzedReprTypes[planArgIndex],
+          p[^2], nimType)
+        inc planArgIndex
       let erased = q0Slot and nimType.isNil
       if erased:
         argSyms.add(nil)
@@ -9698,7 +9772,9 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           let typedValueWrapper = typedRuntimeValueWrapper(procDecl,
             baseDir, wrapperSrc, d.name, bindings, runtimeTypes, checkedGlobals,
             records, allowDependentSigma, cgBlock.compiled,
-            binderCache = binderCache)
+            binderCache = binderCache,
+            analyzedReprTypes = analyzedDirectReprTypes(d.loc.source,
+              d.name))
           if not typedValueWrapper.isNil:
             result.add(typedValueWrapper)
       let allowDependentSigma = d.name in trustedRuntimePairs
@@ -9720,7 +9796,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           failureReason = typedWrapper.reason))
       let dynamicWrapper = dynamicGenericRuntimeWrapper(procDecl, baseDir,
         src, d.name, bindings, runtimeTypes, checkedGlobals, records,
-        allowDependentSigma, binderCache = binderCache)
+        allowDependentSigma, binderCache = binderCache,
+        analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name))
       if not dynamicWrapper.isNil and not requireCompiled:
         result.add(dynamicWrapper)
       let addTypedDynamicGenericValueOverloads =
@@ -9730,14 +9807,16 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         let typedDynamicGenericValueWrapper = dynamicGenericRuntimeWrapper(
           procDecl, baseDir, wrapperSrc, d.name, bindings, runtimeTypes,
           checkedGlobals, records, allowDependentSigma = true,
-          allowGenericFunctionValues = true, binderCache = binderCache)
+          allowGenericFunctionValues = true, binderCache = binderCache,
+          analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name))
         if not typedDynamicGenericValueWrapper.isNil:
           result.add(typedDynamicGenericValueWrapper)
       if d.name in runtimeValueNames:
         let dynamicRuntimeValueWrapper = dynamicGenericRuntimeWrapper(procDecl,
           baseDir, wrapperSrc, d.name, bindings, runtimeTypes, checkedGlobals,
           records, allowDependentSigma, returnRuntimeValue = true,
-          binderCache = binderCache)
+          binderCache = binderCache,
+          analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name))
         if not dynamicRuntimeValueWrapper.isNil:
           result.add(dynamicRuntimeValueWrapper)
         else:
@@ -9751,7 +9830,9 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             dynamicGenericRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
               bindings, runtimeTypes, checkedGlobals, records,
               allowDependentSigma = true, returnRuntimeValue = true,
-              allowGenericFunctionValues = true, binderCache = binderCache)
+              allowGenericFunctionValues = true, binderCache = binderCache,
+              analyzedReprTypes = analyzedDirectReprTypes(d.loc.source,
+                d.name))
           if not typedDynamicGenericValueRuntimeValueWrapper.isNil:
             result.add(typedDynamicGenericValueRuntimeValueWrapper)
       continue
@@ -9788,7 +9869,9 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           let typedImportedValueWrapper = typedRuntimeValueWrapper(
             importedDecl, baseDir, wrapperSrc, requested, bindings, runtimeTypes,
             checkedGlobals, records, false, initTable[string, string](),
-            binderCache = binderCache)
+            binderCache = binderCache,
+            analyzedReprTypes = analyzedDirectReprTypes(
+              importedDef.loc.source, requested))
           if not typedImportedValueWrapper.isNil:
             result.add(typedImportedValueWrapper)
         result.add(rawRuntimeValueWrapper(baseDir, wrapperSrc, requested,
