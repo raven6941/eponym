@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Typed-boundary adapter decisions now derive from the
+  representation plan. The adapter plan previously re-walked the
+  checked type's surface AST and the generated Nim spelling in
+  parallel with the plan node, re-deciding identity, Bool-as-int
+  conversion, container rebuild, and callback wrapping from those
+  walks. It now reads kind, nominal identity, children, and binder
+  names off the descriptor; the surface spelling is consulted only
+  for carrier-shape validation where the walk spelled the position
+  (a Nim proc type, a symbolic-length array), the symbolic array
+  length expression, and the output element spelling, and the
+  checked type's surface AST only for the Vec length denotation
+  proof and the dependent Sigma binder name. A callable with no
+  component conversion now crosses the typed wrapper unwrapped even
+  when it carries a validation obligation -- the direct entry's
+  invocation adapter is the one authority for that obligation, the
+  same delegation identity-layout data positions already made -- so
+  a converting Sigma/container sibling no longer wraps an otherwise
+  identity callback in a needless closure. Admission is otherwise
+  unchanged. `test_adapter_plan_from_plan.nim` pins identity
+  collapse, conversion, rebuild, wrapping, and rejection at both
+  boundaries.
+
 - Wrapper surface types now derive from the representation
   plan. Admission was already decided by the direct plan, but the
   typed wrapper re-decided every layout choice (Bool `bool` vs

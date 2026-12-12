@@ -129,13 +129,28 @@ the plan has no position for a generic binder.
 `test_surface_type_from_plan.nim` pins the typed wrapper's
 generated signatures across the data and callback shapes, and
 `test_wrapper_spelling_from_plan.nim` the dynamic/runtimeValue
-ones.
+ones. The typed wrapper's recursive adapter decisions derive from
+the same plan nodes: identity collapse, Bool-as-int conversion,
+container rebuild, and callback wrapping are read off the
+descriptor's kind, nominal identity, children, and recorded binder
+names instead of re-decided by walking the checked type's surface
+AST and the generated spelling in parallel. The surface spelling is
+consulted only for carrier-shape validation where the walk spelled
+the position, the symbolic array length expression, and the output
+element spelling; the checked type's surface AST only for the Vec
+length denotation proof and the dependent Sigma binder name that
+proof resolves against. A callable with no component conversion
+crosses the typed wrapper unwrapped even when it carries a
+validation obligation: the direct entry's invocation adapter is the
+one authority for that obligation, delegated to exactly as an
+identity-layout data position delegates its checks.
+`test_adapter_plan_from_plan.nim` pins the behavior.
 
 This is still not the completed authoritative runtime plan. The shared
 object does not yet combine public and internal carriers, evaluated
 index environments, and boundary obligations, and the direct and typed
-analyses do not yet consume one plan for carrier selection, recursive
-adapters, and diagnostics. Those remain explicit R1 acceptance work
+analyses do not yet consume one plan for carrier selection and
+diagnostics. Those remain explicit R1 acceptance work
 before downstream admission checks can be consolidated or relaxed. The
 scalar and recursive List identity regression is recorded in the
 manifest.

@@ -1,0 +1,136 @@
+## Adapter decisions derive from the representation plan (#805).
+##
+## The typed wrapper's adapter plan used to re-walk two surface shapes
+## in parallel with the plan node it was adapting: the checked type's
+## surface AST (`Sig`/`List`/`Option`/`Vec`/`Pi` heads and component
+## extraction) and the generated Nim spelling (tuple/`seq`/`Option`/
+## `array`/proc-type decomposition), re-deciding identity, Bool
+## conversion, container rebuild, and callback wrapping from those
+## walks. The plan already records every one of those decisions --
+## kind, nominal identity, children, binder names, trust/conversion/
+## capability fields -- so the adapter recursion now reads the plan.
+## The surface spelling is consulted only for genuinely surface
+## facts: carrier-shape validation where the walk spelled the
+## position (a Nim proc type, a symbolic-length array), the symbolic
+## array length expression, and the output element spelling. The
+## checked type's surface AST is consulted only for the Vec length
+## denotation proof (the recorded `expectedLength`; the check itself
+## is the direct entry's, #879) and the dependent Sigma binder name
+## that proof resolves against.
+##
+## This suite pins the adapter behavior the plan derivation must
+## preserve: identity collapse (no rebuild loop, no identity closure
+## in generated wrapper code), Bool-as-int conversion in data and
+## callback positions, container rebuild, callback wrapping where a
+## validation obligation exists, dependent Sigma and dependent Vec
+## callback telescopes, symbolic-length array conversion, a Nim
+## proc-type callback position, and rejection at both boundaries.
+import std/options
+import eponym_mac
+import std/[macros, strutils]
+
+eponymBlock:
+  import "../lib/nat.ep"
+  import "../lib/bool.ep"
+  import "../lib/vec.ep"
+  import "../lib/option.ep"
+  postulate(Int, Univ)
+  runtimeType(Nat, int)
+  runtimeType(Bool, int)
+  runtimeType(Int, int)
+  runtimeVector(Vec)
+  runtimeOption(Option)
+
+  proc idNatVec(n: Nat, xs: Vec[Nat, n]): Vec[Nat, n] =
+    vecElim[Nat](lam(i: Nat) => lam(v: Vec[Nat, i]) => Vec[Nat, i],
+      vecnil[Nat](),
+      lam(i: Nat) => lam(x: Nat) => lam(tail: Vec[Nat, i]) =>
+        lam(ih: Vec[Nat, i]) => cons[Nat, i](x, ih),
+      n, xs)
+  proc idBoolVec(n: Nat, xs: Vec[Bool, n]): Vec[Bool, n] =
+    vecElim[Bool](lam(i: Nat) => lam(v: Vec[Bool, i]) => Vec[Bool, i],
+      vecnil[Bool](),
+      lam(i: Nat) => lam(x: Bool) => lam(tail: Vec[Bool, i]) =>
+        lam(ih: Vec[Bool, i]) => cons[Bool, i](x, ih),
+      n, xs)
+  proc genericVecBoolId[n: Nat](xs: Vec[Bool, n]): Vec[Bool, n] = xs
+  proc idDepSig(p: Sig(n: Nat, Vec[Bool, n])):
+      Sig(n: Nat, Vec[Bool, n]) = p
+  proc idOptionBool(x: Option[Bool]): Option[Bool] = x
+  proc applyIntCb(f: Int -> Int, x: Int): Int = f(x)
+  proc applyNatCb(f: Nat -> Nat, x: Nat): Nat = f(x)
+  proc applyBoolCb(f: Bool -> Bool, b: Bool): Bool = f(b)
+  proc piCb(f: Pi(k: Nat, xs: Vec[Bool, k], Vec[Bool, k]), n: Nat,
+      ys: Vec[Bool, n]): Vec[Bool, n] = f(n, ys)
+  proc procTyCb(f: proc(value: Nat): Nat {.closure.}, x: Nat): Nat = f(x)
+  proc resultBoolCb(x: Nat): Bool -> Bool = lam(b: Bool) => b
+  requireCompiled()
+
+macro bodyCount(x: typed, name: static string): untyped =
+  ## Count occurrences in a generated proc's implementation. The
+  ## typed wrapper calls the direct proc without inlining it, so a
+  ## marker counted here is one the wrapper itself emits.
+  newLit(getImpl(x).repr.count(name))
+
+static:
+  # Identity collapse: an identity-layout container emits no rebuild
+  # loop in the typed wrapper; a converting one rebuilds.
+  doAssert bodyCount(idNatVec, "newSeq") == 0,
+    "identity Vec must pass through without a rebuild loop"
+  doAssert bodyCount(idBoolVec, "newSeq") > 0,
+    "Bool-as-int Vec elements must rebuild elementwise"
+  # Identity callback: no conversion, so the callable crosses the
+  # typed wrapper unwrapped -- for a Nat callback the validation
+  # obligation is the direct entry's invocation adapter, delegated
+  # to, not re-decided here. A Bool callback carries a conversion
+  # and wraps.
+  doAssert bodyCount(applyIntCb, "boundaryCallback") == 0,
+    "identity Int callback must cross unwrapped"
+  doAssert bodyCount(applyNatCb, "boundaryCallback") == 0,
+    "Nat callback validation delegates to the direct entry"
+  doAssert bodyCount(applyBoolCb, "boundaryCallback") > 0,
+    "Bool-as-int callback conversion must wrap the callable"
+
+proc expectRejected(message, needle: string, body: proc()) =
+  var rejected = false
+  try:
+    body()
+  except ValueError as error:
+    rejected = needle in error.msg
+  doAssert rejected, message
+
+when isMainModule:
+  doAssert idNatVec(3, @[1, 2, 3]) == @[1, 2, 3]
+  doAssert idBoolVec(2, @[true, false]) == @[true, false]
+  doAssert genericVecBoolId([false, true]) == [false, true]
+  doAssert idDepSig((2, @[true, false])) == (2, @[true, false])
+  doAssert idOptionBool(some(true)) == some(true)
+  doAssert idOptionBool(none(bool)) == none(bool)
+  doAssert applyIntCb(proc(x: int): int = x + 1, 41) == 42
+  doAssert applyNatCb(proc(x: int): int = x + 1, 41) == 42
+  doAssert applyBoolCb(proc(b: bool): bool = not b, true) == false
+  doAssert piCb(proc(k: int, xs: seq[bool]): seq[bool] = xs,
+    2, @[true, false]) == @[true, false]
+  doAssert procTyCb(proc(value: int): int = value + 1, 41) == 42
+  doAssert resultBoolCb(0)(true) == true
+
+  # Rejection at the typed boundary: wrong dependent length, wrong
+  # Vec length, and a callback returning a negative Nat.
+  expectRejected("typed dependent Sigma length",
+    "repr Vec length mismatch", proc() =
+      discard idDepSig((3, @[true])))
+  expectRejected("typed Vec length", "repr Vec length mismatch",
+    proc() = discard idBoolVec(3, @[true]))
+  expectRejected("callback negative Nat return", "Nat", proc() =
+    discard applyNatCb(proc(x: int): int = -1, 0))
+  expectRejected("dependent callback wrong length",
+    "runtime callback Vec output length", proc() =
+      discard piCb(proc(k: int, xs: seq[bool]): seq[bool] = @[true],
+        2, @[true, false]))
+  # Rejection at the direct boundary: noncanonical Bool element and
+  # scalar, raised by the checked entry for direct callers.
+  expectRejected("direct element Bool", "Bool", proc() =
+    discard eponymCompiledRepr_idBoolVec(2, @[1, 2]))
+  expectRejected("direct callback Bool result", "Bool", proc() =
+    discard eponymCompiledRepr_applyBoolCb(
+      proc(x: int): int = 2, 1))
