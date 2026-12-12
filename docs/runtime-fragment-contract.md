@@ -252,7 +252,18 @@ check for the position runs before any scalar domain check scans its
 elements, so a doubly-invalid value reports the length mismatch even
 when an earlier element or Sigma component also violates its scalar
 domain; scalar-only parameters validate before Vec parameters.
-`test_boundary_validation_precedence.nim` pins the order. Data-position
+`test_boundary_validation_precedence.nim` pins the order. Scalar
+validation has the dual authority rule: a check the typed wrapper's
+conversion already discharged does not run again. Converting a Bool
+argument leaf `bool -> 0/1` is canonical by construction, so a
+definition with such a leaf also emits a body entry
+(`eponymCompiledRepr_<name>_body`) omitting the argument
+Bool-canonicality checks, and the wrapper calls it when its adapter
+plan performed the conversion; the checked entry keeps every check
+for direct callers. Nat (identity surface), Vec length, callback
+invocation, and result checks remain in both entries -- the result
+conversion `int -> bool` discharges nothing.
+`test_checked_entry_body_split.nim` is the evidence. Data-position
 container rebuild has one identity decision in the typed adapter
 plan: a container (`seq`, `Option`, `Sig`, literal/static-length
 array) rebuilds elementwise only when some contained plan converts;

@@ -456,7 +456,14 @@ definition's boundary shape and use of its length:
   `test_identity_container_rebuild.nim`. Direct-entry validation runs
   a position's Vec length checks before its scalar domain checks, so
   a value violating both reports the length mismatch; see
-  `test_boundary_validation_precedence.nim`. Registration likewise
+  `test_boundary_validation_precedence.nim`. Where the typed
+  wrapper's conversion discharges a scalar check -- a Bool argument
+  leaf converted `bool -> 0/1` under `runtimeType(Bool, int)` is
+  canonical by construction -- the wrapper calls a body entry
+  (`eponymCompiledRepr_<name>_body`) omitting that check; the checked
+  entry keeps it for direct callers, and Nat, Vec-length, callback
+  invocation, and result checks remain in both. See
+  `test_checked_entry_body_split.nim`. Registration likewise
   applies when an earlier block exported the helper and a later
   block mentions it only in a signature. See
   `test_signature_closure_registration.nim`.

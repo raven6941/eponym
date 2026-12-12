@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Typed Bool conversion now discharges the direct canonicality
+  check. Under `runtimeType(Bool, int)` the typed wrapper converts
+  each Bool argument leaf `bool -> 0/1`, canonical by construction,
+  and the direct entry then re-validated every converted leaf. A
+  definition with a Bool leaf in a data argument position now also
+  emits a body entry (`eponymCompiledRepr_<name>_body`) omitting
+  exactly those argument checks, and the wrapper calls it when its
+  adapter plan performed the conversion. The checked entry is
+  unchanged for direct callers; Nat, Vec-length, callback
+  invocation, and result checks remain in both entries (the result
+  conversion `int -> bool` is not canonical by construction).
+  `test_checked_entry_body_split.nim` pins generated code and
+  rejection at both boundaries.
+
 - Direct-entry boundary validation is now one recursion over the
   representation plan. The Vec length (shape) checks and the scalar
   domain checks (Nat nonnegativity, Bool-as-int canonicality) for a
