@@ -3,7 +3,7 @@
 ## The typed wrapper's elementwise conversion (bakVector, e.g.
 ## seq[bool] <-> seq[int] under runtimeType(Bool, int)) used to
 ## re-check the Vec length the direct entry already checks in
-## appendVecShapeChecks (data positions) or the invocation adapter
+## appendBoundaryChecks (data positions) or the invocation adapter
 ## (callback positions). The conversion rebuilds into a seq of the
 ## input's length, so it creates no new length obligation; the typed
 ## re-check was a second comparison and index evaluation per Vec per

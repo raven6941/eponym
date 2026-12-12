@@ -453,7 +453,10 @@ definition's boundary shape and use of its length:
   elementwise into an array of the same static length, like the
   `seq` case; identity-layout containers pass through without a
   rebuild and are validated by the direct entry. See
-  `test_identity_container_rebuild.nim`. Registration likewise
+  `test_identity_container_rebuild.nim`. Direct-entry validation runs
+  a position's Vec length checks before its scalar domain checks, so
+  a value violating both reports the length mismatch; see
+  `test_boundary_validation_precedence.nim`. Registration likewise
   applies when an earlier block exported the helper and a later
   block mentions it only in a signature. See
   `test_signature_closure_registration.nim`.
