@@ -269,8 +269,11 @@ check is a structural binding, not a compile of the document), and a
 document that imports the proof source but never references the
 policy-pinned accepted implementation (`projection.term` — `mapThenLength`
 for fold-fusion-v1, `revAcc` for the reversal profiles) in code: a
-mismatched runtime entry, or a mention only in a comment (including a
-`##[` documentation block comment) or string, is rejected the same way.
+mismatched runtime entry, a mention only in a comment (including a
+`##[` documentation block comment) or string, or a mention only as a
+member, qualified, field, or named-argument name (`box.mapThenLength`,
+`Box(mapThenLength: 1)`, `f(mapThenLength = 1)` — spellings that never
+touch the in-scope binding), is rejected the same way.
 A document that binds the entry name itself — its own `let`/`proc` of
 that name, an entry of that name in a section-style
 `let`/`var`/`const`/`type` declaration, an `enum` member of that name,
