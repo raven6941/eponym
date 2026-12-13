@@ -1209,6 +1209,25 @@ proc hasNativeBoolMapping(ctx: CodegenCtx): bool =
     if m.isNativeBoolMapping: return true
   false
 
+proc boolToIndexCode(ctx: CodegenCtx, code: NimNode): NimNode =
+  ## Checked Bool value -> Bool family index carrier (#867): native
+  ## bool lowers through `ord`; Bool-as-int validates canonicality so
+  ## a noncanonical host value cannot become a node index.
+  if ctx.hasNativeBoolMapping:
+    newCall(ident"ord", code)
+  else:
+    newCall(bindSym"runtimeBoolIndexValue", code)
+
+proc indexToBoolCode(ctx: CodegenCtx, code: NimNode): NimNode =
+  ## Bool family index carrier -> checked Bool value: the stored int
+  ## validates canonical before it re-enters checked code as a Bool
+  ## field, under either Bool mapping.
+  let checked = newCall(bindSym"runtimeBoolIndexValue", code)
+  if ctx.hasNativeBoolMapping:
+    newTree(nnkInfix, ident"!=", checked, newLit(0))
+  else:
+    checked
+
 proc isBuiltinIntMapping*(m: HostRuntimeType): bool =
   ## True when the mapping is a built-in type (`Nat`/`Int`/`Bool`) with a
   ## plain `int` representation. Issue #551: a user-defined opaque type
@@ -2259,6 +2278,21 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
   else:
     return false
 
+proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
+  ## Bool family index language (#867): the literal constructors or a
+  ## direct Bool binder, mirroring the descriptor derivation.
+  if term.isNil: return false
+  case term.kind
+  of tV:
+    true
+  of tR:
+    term.refId in ctx.refs and
+      ctx.refs[term.refId].name in ["true", "false"] and
+      ctx.refs[term.refId].famRefId in ctx.reps and
+      ctx.reps[ctx.refs[term.refId].famRefId].eponymName == "Bool"
+  else:
+    false
+
 proc appendRuntimeScalarChecks(ctx: CodegenCtx, eponymType: Term,
                                value: NimNode, checks: NimNode,
                                dischargeBool = false) =
@@ -2605,9 +2639,15 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       return ReprType(kind: repOption, elem: boxRepr(elem))
     if m.isRuntimeIndexedFamily:
       if appArgs.len != 1 or
-          not ctx.isRuntimeNatIndexTerm(appArgs[0]):
+          not (if m.runtimeIndexedFamilyIndexIsBool:
+            ctx.isRuntimeBoolIndexTerm(appArgs[0])
+          else:
+            ctx.isRuntimeNatIndexTerm(appArgs[0])):
         raise newException(CgUnsupported,
-          "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul fragment")
+          if m.runtimeIndexedFamilyIndexIsBool:
+            "runtimeIndexedFamily Bool index is outside the true/false/direct-argument fragment"
+          else:
+            "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul fragment")
       return ReprType(kind: repIndexedNat, index: appArgs[0],
         hostType: copyNimTree(m.nimType))
     if m.isRuntimeIndexedNat:
@@ -2730,8 +2770,14 @@ proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
       caps.incl(rcapInspect)
     elif rt.kind == repIndexedNat:
       # Transparent indexed family: tag/index inspectable, but the
-      # declared host layout correspondence is trusted.
+      # declared host layout correspondence is trusted. A Bool index
+      # (#867) additionally carries a validation obligation: the
+      # stored carrier must be canonical and match the position's
+      # index, checked by the typed guard and the eliminator fold.
       caps.incl(rcapInspect)
+      if mapping.runtimeIndexedFamilyIndexIsBool:
+        caps.incl(rcapValidate)
+        conversion = max(conversion, rconvValidating)
       trust = rtcOpaqueHost
     else:
       # Opaque identity mapping, a user type asserted as `int`, or a
@@ -6388,6 +6434,10 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
       elif expr.literal == 0 and term.kind == tR and
           term.refId in context.refs:
         context.refs[term.refId].name == "zero"
+      elif mapping.runtimeIndexedFamilyIndexIsBool and
+          term.kind == tR and term.refId in context.refs:
+        context.refs[term.refId].name ==
+          (if expr.literal == 1: "true" else: "false")
       else:
         false
     of rnieSuc, rnieAdd, rnieMul:
@@ -6537,12 +6587,23 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     for position in 0 ..< mapping.runtimeIndexedFamilyArgumentCounts[ordinal]:
       var fieldSym = genSym(nskLet, "indexedFamilyElimField")
       if position == mapping.runtimeIndexedFamilyIndexArgumentPositions[ordinal]:
+        let storedIndex = newCall(bindSym"runtimeIndexedFamilyIndex",
+          nodeSym)
         branch.add(newLetStmt(fieldSym,
-          newCall(bindSym"runtimeIndexedFamilyIndex", nodeSym)))
+          if mapping.runtimeIndexedFamilyIndexIsBool:
+            ctx.indexToBoolCode(storedIndex)
+          else:
+            storedIndex))
       elif position in mapping.runtimeIndexedFamilyNatArgumentPositions[ordinal]:
+        let storedArgument = newCall(
+          bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
+          newLit(position))
         branch.add(newLetStmt(fieldSym,
-          newCall(bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
-            newLit(position))))
+          if position in
+              mapping.runtimeIndexedFamilyBoolArgumentPositions[ordinal]:
+            ctx.indexToBoolCode(storedArgument)
+          else:
+            storedArgument))
       else:
         let childOrdinal = recursivePositions.find(position)
         if childOrdinal >= 0:
@@ -6614,7 +6675,11 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
   let valueCode = cgRepr(ctx, appArgs[^1], env)
   var expectedIndex: NimNode
   if mapping.runtimeIndexedFamilyHasIndex:
-    expectedIndex = cgRepr(ctx, appArgs[constructorCount + 1], env)
+    let indexCode = cgRepr(ctx, appArgs[constructorCount + 1], env)
+    expectedIndex = if mapping.runtimeIndexedFamilyIndexIsBool:
+        ctx.boolToIndexCode(indexCode)
+      else:
+        indexCode
   else:
     expectedIndex = newLit(0)
   result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
@@ -7199,8 +7264,13 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         if expr.argumentPosition < 0 or expr.argumentPosition >= appArgs.len:
           raise newException(CgUnsupported,
             "runtimeIndexedFamily index descriptor has an invalid argument")
-        newCall(bindSym"natIndexAdd",
-          cgRepr(context, appArgs[expr.argumentPosition], env), newLit(0))
+        let argumentCode = cgRepr(context,
+          appArgs[expr.argumentPosition], env)
+        if expr.argumentPosition in
+            m.runtimeIndexedFamilyBoolArgumentPositions[ctorIndex]:
+          context.boolToIndexCode(argumentCode)
+        else:
+          newCall(bindSym"natIndexAdd", argumentCode, newLit(0))
       of rnieSuc:
         if expr.operand.isNil:
           raise newException(CgUnsupported,
@@ -7295,8 +7365,13 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     var natArguments = newNimNode(nnkBracket)
     for position in 0 ..< expectedArgs:
       if position in m.runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
-        natArguments.add(newCall(bindSym"natIndexAdd",
-          cgRepr(ctx, appArgs[position], env), newLit(0)))
+        let argumentCode = cgRepr(ctx, appArgs[position], env)
+        natArguments.add(
+          if position in
+              m.runtimeIndexedFamilyBoolArgumentPositions[ctorIndex]:
+            ctx.boolToIndexCode(argumentCode)
+          else:
+            newCall(bindSym"natIndexAdd", argumentCode, newLit(0)))
       else:
         natArguments.add(newLit(-1))
     initArgs.add(newTree(nnkPrefix, ident"@", natArguments))

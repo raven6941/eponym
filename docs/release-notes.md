@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Bool-indexed families admit through `runtimeIndexedFamily` (#867).
+  A `Bool -> Univ` family previously rejected at the declaration. The
+  index now crosses as the canonical Bool carrier (false = 0,
+  true = 1) in the node's index field: literal-index constructors may
+  carry payloads, a direct Bool argument may be the result and
+  recursive-child index, wrong indices reject at typed and direct
+  boundaries, a noncanonical Bool-as-int value cannot become a node
+  index, and eliminators fold over the family under either Bool
+  mapping. Computed Bool indices (`not b`) and parameterized indexed
+  families still fail closed by name.
+
 - Indexed-family constructor indices admit suc/add/mul (#867). The
   declaration-derived descriptor previously admitted only literal,
   direct-argument, and addition indices, so the Vec-cons shape
@@ -12,8 +23,7 @@
   host arithmetic; wrong indices reject at typed and direct
   boundaries, and eliminators -- including dependent Vec-valued
   motives -- fold over suc/mul constructors. Other computed index
-  forms, Bool-indexed families, and parameterized indexed families
-  still fail closed by name.
+  forms and parameterized indexed families still fail closed by name.
 
 - Univ-binder generics emit Nim type parameters (#866). The generic
   route was restricted to List folds: pair swap, pair construction,

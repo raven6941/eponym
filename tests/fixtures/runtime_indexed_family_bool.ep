@@ -1,0 +1,11 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+
+# Indexed-family closure (#867): Bool-indexed family. The index is the
+# canonical Bool carrier (false = 0, true = 1); constructors fix the
+# index literally or take it from a Bool argument, and a recursive
+# child carries the same Bool index.
+data(Flag, Bool -> Univ) where
+| flagOff : Flag false
+| flagOn (x : Nat) : Flag true
+| flagWrap (b : Bool) (child : Flag b) : Flag b
