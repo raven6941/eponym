@@ -2034,8 +2034,8 @@ proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
       compositionalCollectionElemSupported(ctx, rt.sigmaFields[1], secondType)
   of repIndexedNat:
     # Indexed-family element (#867): `reprTypeOf` already admitted the
-    # index term (literal/direct/suc/add/mul for Nat, literal/direct
-    # for Bool); the boundary plan validates each element's stored
+    # index term (literal/direct/suc/add/mul/natMin/conditional
+    # for Nat, literal/direct/not/conditional for Bool); the boundary plan validates each element's stored
     # index against it, so the element composes like any other
     # validating leaf. Keep the family aligned: the checked type must
     # be that family's application.
@@ -2203,12 +2203,12 @@ proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
   ## first component is a runtime Nat (`bareOk`), or a `fst`/`snd`
   ## projection chain rooted at it when the first component is a Sigma
   ## tuple (`projOk`) — in each case under Nat arithmetic
-  ## (`suc`/`add`/`mul`). The checker guarantees a projection chain
-  ## used as a length index lands on a Nat leaf. Eliminator or
-  ## callback applications over the bound value (e.g. a Bool-first
-  ## conditional length, or calling a stored function) stay
-  ## fail-closed: boundary validation does not run checked or host
-  ## code to learn the expected length.
+  ## (`suc`/`add`/`mul`/`natMin`, `not`, or a `boolElim`
+  ## conditional over a Bool leaf). The checker guarantees a projection chain
+  ## used as a length index lands on a Nat leaf. Other eliminator or
+  ## callback applications over the bound value (e.g. calling a
+  ## stored function) stay fail-closed: boundary validation does not
+  ## run checked or host code to learn the expected length.
   if t.isNil: return true
   case t.kind
   of tR:
@@ -2232,9 +2232,26 @@ proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
       head = head.fn
     args.reverse()
     if not head.isNil and head.kind == tR and head.refId in ctx.refs and
-        ((ctx.refs[head.refId].name == "suc" and args.len == 1) or
-         (ctx.refs[head.refId].name in ["add", "mul"] and args.len == 2)):
+        ((ctx.refs[head.refId].name in ["suc", "not"] and
+          args.len == 1) or
+         (ctx.refs[head.refId].name in ["add", "mul", "natMin"] and
+          args.len == 2)):
       return args.allIt(ctx.sigmaIndexMarkerOk(it, markerRefId,
+        bareOk, projOk))
+    if not head.isNil and head.kind == tR and head.refId in ctx.refs and
+        ((ctx.refs[head.refId].name == "boolElim" and args.len == 4) or
+         (ctx.refs[head.refId].name == "ifThenElse" and
+          args.len in {3, 4})):
+      # Conditional index (#867): the boundary evaluates it as host
+      # arithmetic over the first component's Bool leaf, the same
+      # checked evaluation the descriptor conditional performs; no
+      # checked code runs. The motive/type argument carries no
+      # marker dependence that matters (it is not evaluated).
+      let parts = if ctx.refs[head.refId].name == "boolElim":
+          @[args[1], args[2], args[3]]
+        else:
+          @[args[^3], args[^2], args[^1]]
+      return parts.allIt(ctx.sigmaIndexMarkerOk(it, markerRefId,
         bareOk, projOk))
     not reprTypeMentionsMarker(t, markerRefId)
   else:
@@ -2283,6 +2300,8 @@ proc offsetSigmaMarkers(markers: SigmaMarkerEnv, by: int): SigmaMarkerEnv =
   result = initTable[int, int]()
   for k, v in markers: result[k] = v + by
 
+proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool
+
 proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
   ## The indexed-family host layout erases the index, but checked wrappers
   ## still need a runtime expression for its expected value. Keep that
@@ -2313,9 +2332,18 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
     case ctx.refs[head.refId].name
     of "suc":
       return args.len == 1 and ctx.isRuntimeNatIndexTerm(args[0])
-    of "add", "mul":
+    of "add", "mul", "natMin":
       return args.len == 2 and ctx.isRuntimeNatIndexTerm(args[0]) and
         ctx.isRuntimeNatIndexTerm(args[1])
+    of "boolElim":
+      return args.len == 4 and ctx.isRuntimeBoolIndexTerm(args[3]) and
+        ctx.isRuntimeNatIndexTerm(args[1]) and
+        ctx.isRuntimeNatIndexTerm(args[2])
+    of "ifThenElse":
+      return args.len in {3, 4} and
+        ctx.isRuntimeBoolIndexTerm(args[^3]) and
+        ctx.isRuntimeNatIndexTerm(args[^2]) and
+        ctx.isRuntimeNatIndexTerm(args[^1])
     else:
       return false
   else:
@@ -2323,9 +2351,9 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
 
 proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
   ## Bool family index language (#867): the literal constructors, a
-  ## direct Bool binder, or a dependent Sigma/record marker (or a
-  ## Bool leaf projected from one), mirroring the descriptor
-  ## derivation.
+  ## direct Bool binder, `not`, a `boolElim` conditional, or a
+  ## dependent Sigma/record marker (or a Bool leaf projected from
+  ## one), mirroring the descriptor derivation.
   if term.isNil: return false
   case term.kind
   of tV:
@@ -2341,6 +2369,28 @@ proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
         ctx.refs[term.refId].name in ["true", "false"] and
         ctx.refs[term.refId].famRefId in ctx.reps and
         ctx.reps[ctx.refs[term.refId].famRefId].eponymName == "Bool")
+  of tApp:
+    var head = term
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if head.isNil or head.kind != tR or head.refId notin ctx.refs:
+      return false
+    case ctx.refs[head.refId].name
+    of "not":
+      args.len == 1 and ctx.isRuntimeBoolIndexTerm(args[0])
+    of "boolElim":
+      args.len == 4 and ctx.isRuntimeBoolIndexTerm(args[3]) and
+        ctx.isRuntimeBoolIndexTerm(args[1]) and
+        ctx.isRuntimeBoolIndexTerm(args[2])
+    of "ifThenElse":
+      args.len in {3, 4} and ctx.isRuntimeBoolIndexTerm(args[^3]) and
+        ctx.isRuntimeBoolIndexTerm(args[^2]) and
+        ctx.isRuntimeBoolIndexTerm(args[^1])
+    else:
+      false
   else:
     false
 
@@ -2518,20 +2568,34 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     of rnieArgument:
       newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
         newLit(expr.argumentPosition))
-    of rnieSuc:
+    of rnieSuc, rnieNot:
       if expr.operand.isNil: return nil
       let operand = storedIndex(node, expr.operand[])
       if operand.isNil: return nil
-      newCall(bindSym"natIndexSucc", operand)
-    of rnieAdd, rnieMul:
+      if expr.kind == rnieSuc:
+        newCall(bindSym"natIndexSucc", operand)
+      else:
+        newCall(bindSym"boolIndexNot", operand)
+    of rnieAdd, rnieMul, rnieMin:
       if expr.left.isNil or expr.right.isNil: return nil
       let left = storedIndex(node, expr.left[])
       let right = storedIndex(node, expr.right[])
       if left.isNil or right.isNil: return nil
       if expr.kind == rnieAdd:
         newCall(bindSym"natIndexAdd", left, right)
-      else:
+      elif expr.kind == rnieMul:
         newCall(bindSym"natIndexMul", left, right)
+      else:
+        newCall(bindSym"natIndexMin", left, right)
+    of rnieIf:
+      if expr.condition.isNil or expr.thenIndex.isNil or
+          expr.elseIndex.isNil: return nil
+      let condition = storedIndex(node, expr.condition[])
+      let thenIndex = storedIndex(node, expr.thenIndex[])
+      let elseIndex = storedIndex(node, expr.elseIndex[])
+      if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+        return nil
+      newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
   let validateName = genSym(nskProc, "validateIndexedFamilyDirect")
   let nodeSym = genSym(nskParam, "indexedFamilyDirectNode")
   let expectedSym = genSym(nskParam, "indexedFamilyDirectIndex")
@@ -2828,9 +2892,9 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       # `Sig(q: Sig(Nat, Bool), Vec[T, fst q])` crosses as
       # `((int, bool), seq[T])` and the plan checks
       # `len(second) == first[0]`, after validating the first
-      # component itself recursively. Anything else (a Bool-first
-      # conditional length, a stored callback computing the index)
-      # stays fail-closed. The checker types each index position, so
+      # component itself recursively. Anything else (an eliminator
+      # application over the bound value, a stored callback
+      # computing the index) stays fail-closed. The checker types each index position, so
       # a bare Bool marker can only appear where a Bool index is
       # expected and a bare Nat marker only where a Nat index is.
       let firstIsNat = first.kind in {repInt, repBool} and
@@ -2846,8 +2910,8 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
           "Sigma codomain mentions the bound value in a live index " &
           "position; dependent Sigma admission covers Vec length " &
           "and indexed-family indices computed by Nat arithmetic " &
-          "(suc/add/mul) over a runtime Nat first component, a bare " &
-          "Bool first component as a Bool index, or leaves projected " &
+          "(suc/add/mul/natMin), not, or a boolElim conditional over " &
+          "a runtime Nat/Bool first component, or leaves projected " &
           "(fst/snd) from a Sigma first component")
     return ReprType(kind: repSigma, sigmaFields: @[first, second],
                     sigmaMarker: markerId)
@@ -2971,9 +3035,9 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
             ctx.isRuntimeNatIndexTerm(appArgs[parameterCount])):
         raise newException(CgUnsupported,
           if m.runtimeIndexedFamilyIndexIsBool:
-            "runtimeIndexedFamily Bool index is outside the true/false/direct-argument fragment"
+            "runtimeIndexedFamily Bool index is outside the true/false/direct/not/conditional fragment"
           else:
-            "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul fragment")
+            "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul/natMin/conditional fragment")
       var hostType = copyNimTree(m.nimType)
       if parameterCount > 0:
         # Parameterized family (#867): substitute the parameter
@@ -4237,8 +4301,19 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
     # denotation to register.
     if not d.tyTm.isNil:
       for dependencyId in collectReferencedRefIds(d.tyTm):
+        # Index-language heads (#867) mentioned only in a signature
+        # are evaluated by the boundary's checked host helpers
+        # (`natIndexMin`, `boolIndexNot`, conditional lowering),
+        # never called as compiled definitions -- `natMin`'s own
+        # body is outside the representation fragment, and pulling
+        # it into the runtime closure would reject definitions
+        # whose only mention is a computed index. A body reference
+        # still registers (and honestly rejects) through the body
+        # census above.
         if dependencyId in defsByRefId and
-            defsByRefId[dependencyId].name notin typeUnrep:
+            defsByRefId[dependencyId].name notin typeUnrep and
+            defsByRefId[dependencyId].name notin
+              ["add", "mul", "natMin", "not", "ifThenElse"]:
           acc[dependencyId] = true
     for dependencyId in acc.keys:
       if dependencyId in defsByRefId and
@@ -4348,7 +4423,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         context.refs[term.refId].name == "zero"
       else:
         false
-    of rnieSuc, rnieAdd, rnieMul:
+    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
@@ -4357,17 +4432,39 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       args.reverse()
       if head.kind != tR or head.refId notin context.refs: return false
       case expr.kind
-      of rnieSuc:
+      of rnieSuc, rnieNot:
         not expr.operand.isNil and
-          context.refs[head.refId].name == "suc" and args.len == 1 and
+          context.refs[head.refId].name ==
+            (if expr.kind == rnieSuc: "suc" else: "not") and
+          args.len == 1 and
           indexTermMatches(context, args[0], expr.operand[], constructorArity)
-      of rnieAdd, rnieMul:
+      of rnieAdd, rnieMul, rnieMin:
         not expr.left.isNil and not expr.right.isNil and
           context.refs[head.refId].name ==
-            (if expr.kind == rnieAdd: "add" else: "mul") and
+            (if expr.kind == rnieAdd: "add"
+             elif expr.kind == rnieMul: "mul" else: "natMin") and
           args.len == 2 and
           indexTermMatches(context, args[0], expr.left[], constructorArity) and
           indexTermMatches(context, args[1], expr.right[], constructorArity)
+      of rnieIf:
+        not expr.condition.isNil and not expr.thenIndex.isNil and
+          not expr.elseIndex.isNil and
+          ((context.refs[head.refId].name == "boolElim" and
+            args.len == 4 and
+            indexTermMatches(context, args[3], expr.condition[],
+              constructorArity) and
+            indexTermMatches(context, args[1], expr.thenIndex[],
+              constructorArity) and
+            indexTermMatches(context, args[2], expr.elseIndex[],
+              constructorArity)) or
+           (context.refs[head.refId].name == "ifThenElse" and
+            args.len in {3, 4} and
+            indexTermMatches(context, args[^3], expr.condition[],
+              constructorArity) and
+            indexTermMatches(context, args[^2], expr.thenIndex[],
+              constructorArity) and
+            indexTermMatches(context, args[^1], expr.elseIndex[],
+              constructorArity)))
       else: false
 
   var familyElims = newSeq[CgRef](motiveCount)
@@ -6796,7 +6893,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           (if expr.literal == 1: "true" else: "false")
       else:
         false
-    of rnieSuc, rnieAdd, rnieMul:
+    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
@@ -6805,17 +6902,39 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
       args.reverse()
       if head.kind != tR or head.refId notin context.refs: return false
       case expr.kind
-      of rnieSuc:
+      of rnieSuc, rnieNot:
         not expr.operand.isNil and
-          context.refs[head.refId].name == "suc" and args.len == 1 and
+          context.refs[head.refId].name ==
+            (if expr.kind == rnieSuc: "suc" else: "not") and
+          args.len == 1 and
           matchesIndexTerm(context, args[0], expr.operand[], constructorArity)
-      of rnieAdd, rnieMul:
+      of rnieAdd, rnieMul, rnieMin:
         not expr.left.isNil and not expr.right.isNil and
           context.refs[head.refId].name ==
-            (if expr.kind == rnieAdd: "add" else: "mul") and
+            (if expr.kind == rnieAdd: "add"
+             elif expr.kind == rnieMul: "mul" else: "natMin") and
           args.len == 2 and
           matchesIndexTerm(context, args[0], expr.left[], constructorArity) and
           matchesIndexTerm(context, args[1], expr.right[], constructorArity)
+      of rnieIf:
+        not expr.condition.isNil and not expr.thenIndex.isNil and
+          not expr.elseIndex.isNil and
+          ((context.refs[head.refId].name == "boolElim" and
+            args.len == 4 and
+            matchesIndexTerm(context, args[3], expr.condition[],
+              constructorArity) and
+            matchesIndexTerm(context, args[1], expr.thenIndex[],
+              constructorArity) and
+            matchesIndexTerm(context, args[2], expr.elseIndex[],
+              constructorArity)) or
+           (context.refs[head.refId].name == "ifThenElse" and
+            args.len in {3, 4} and
+            matchesIndexTerm(context, args[^3], expr.condition[],
+              constructorArity) and
+            matchesIndexTerm(context, args[^2], expr.thenIndex[],
+              constructorArity) and
+            matchesIndexTerm(context, args[^1], expr.elseIndex[],
+              constructorArity)))
       else: false
 
   var seen = newSeq[bool](constructorCount)
@@ -7644,13 +7763,17 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           context.boolToIndexCode(argumentCode)
         else:
           newCall(bindSym"natIndexAdd", argumentCode, newLit(0))
-      of rnieSuc:
+      of rnieSuc, rnieNot:
         if expr.operand.isNil:
           raise newException(CgUnsupported,
-            "runtimeIndexedFamily suc descriptor is incomplete")
-        newCall(bindSym"natIndexSucc",
-          indexExprCode(context, expr.operand[]))
-      of rnieAdd, rnieMul:
+            "runtimeIndexedFamily unary descriptor is incomplete")
+        if expr.kind == rnieSuc:
+          newCall(bindSym"natIndexSucc",
+            indexExprCode(context, expr.operand[]))
+        else:
+          newCall(bindSym"boolIndexNot",
+            indexExprCode(context, expr.operand[]))
+      of rnieAdd, rnieMul, rnieMin:
         if expr.left.isNil or expr.right.isNil:
           raise newException(CgUnsupported,
             "runtimeIndexedFamily arithmetic descriptor is incomplete")
@@ -7658,10 +7781,23 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           newCall(bindSym"natIndexAdd",
             indexExprCode(context, expr.left[]),
             indexExprCode(context, expr.right[]))
-        else:
+        elif expr.kind == rnieMul:
           newCall(bindSym"natIndexMul",
             indexExprCode(context, expr.left[]),
             indexExprCode(context, expr.right[]))
+        else:
+          newCall(bindSym"natIndexMin",
+            indexExprCode(context, expr.left[]),
+            indexExprCode(context, expr.right[]))
+      of rnieIf:
+        if expr.condition.isNil or expr.thenIndex.isNil or
+            expr.elseIndex.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily conditional descriptor is incomplete")
+        newCall(bindSym"natIndexCond",
+          indexExprCode(context, expr.condition[]),
+          indexExprCode(context, expr.thenIndex[]),
+          indexExprCode(context, expr.elseIndex[]))
     var body = newStmtList()
     body.add(newLetStmt(indexSym,
       indexExprCode(ctx, m.runtimeIndexedFamilyResultIndices[ctorIndex])))
@@ -8553,7 +8689,7 @@ type
     nipLiteral  # a literal length
     nipLeaf     # a denoted binder / record field, already resolved to
                 # its host expression by the classifying analysis
-    nipSucc, nipAdd, nipMul  # checked host arithmetic
+    nipSucc, nipAdd, nipMul, nipMin  # checked host arithmetic
     nipProject  # `fst`/`snd` of a denoted Sigma value
     nipIf       # conditional over a denoted Bool (typed surface only;
                 # the direct analysis compiles the eliminator term)
@@ -8584,7 +8720,7 @@ type
       hostExpr*: NimNode
     of nipSucc:
       operand*: NatIndexPlan
-    of nipAdd, nipMul:
+    of nipAdd, nipMul, nipMin:
       left*, right*: NatIndexPlan
     of nipProject:
       base*: NatIndexPlan
@@ -8620,6 +8756,9 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
   of nipMul:
     newCall(bindSym"natIndexMul", lowerNatIndexPlan(plan.left),
       lowerNatIndexPlan(plan.right))
+  of nipMin:
+    newCall(bindSym"natIndexMin", lowerNatIndexPlan(plan.left),
+      lowerNatIndexPlan(plan.right))
   of nipProject:
     newTree(nnkBracketExpr, lowerNatIndexPlan(plan.base),
       newLit(plan.component))
@@ -8638,7 +8777,7 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
                           env: seq[NimNode]): NatIndexPlan =
   ## Classify a checked Vec length index term into the shared plan
   ## against the boundary-check environment (#805). The arithmetic
-  ## index language — literals, denoted binders, `suc`/`add`/`mul`,
+  ## index language — literals, denoted binders, `suc`/`add`/`mul`/`natMin`,
   ## and `fst`/`snd` projections of denoted Sigma values — classifies
   ## directly. It must not depend on whether the definition body
   ## happens to call `add` or `mul`: those callees are registered for
@@ -8678,12 +8817,14 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
       if name == "suc" and args.len == 1:
         return NatIndexPlan(kind: nipSucc,
           operand: classifyTermNatIndex(ctx, args[0], env))
-      if name in ["add", "mul"] and args.len == 2:
+      if name in ["add", "mul", "natMin"] and args.len == 2:
         let left = classifyTermNatIndex(ctx, args[0], env)
         let right = classifyTermNatIndex(ctx, args[1], env)
         if name == "add":
           return NatIndexPlan(kind: nipAdd, left: left, right: right)
-        return NatIndexPlan(kind: nipMul, left: left, right: right)
+        if name == "mul":
+          return NatIndexPlan(kind: nipMul, left: left, right: right)
+        return NatIndexPlan(kind: nipMin, left: left, right: right)
   else:
     discard
   NatIndexPlan(kind: nipHost, hostExpr: cgRepr(ctx, indexTerm, env))
@@ -8742,26 +8883,70 @@ proc indexedFamilyExpectedIndex(ctx: var CodegenCtx, rt: ReprType,
         not (env[j].kind == nnkIdent and ($env[j]).startsWith("eponymN")):
       return newCall(bindSym"runtimeIndexedFamilyIndex", value)
   if mapping.runtimeIndexedFamilyIndexIsBool:
-    if indexTerm.kind == tR and indexTerm.refId in ctx.refs:
-      return newLit(if ctx.refs[indexTerm.refId].name == "true": 1
-                    else: 0)
-    if indexTerm.kind == tV:
-      return ctx.boolToIndexCode(copyNimTree(env[indexTerm.idx]))
-    if indexTerm.kind in {tFst, tSnd}:
-      # A Bool leaf projected from a dependent Sigma/record first
-      # component, resolved to its env slot by the marker walk.
-      var path: seq[int] = @[]
-      var root = indexTerm
-      while not root.isNil and root.kind in {tFst, tSnd}:
-        path.add(if root.kind == tFst: 0 else: 1)
-        root = root.sub
-      if not root.isNil and root.kind == tV and
-          root.idx >= 0 and root.idx < env.len:
-        var projected = copyNimTree(env[root.idx])
-        for i in countdown(path.high, 0):
-          projected = newTree(nnkBracketExpr, projected,
-            newLit(path[i]))
-        return ctx.boolToIndexCode(projected)
+    # Evaluate the Bool index term (#867: literal, direct binder,
+    # projection, `not`, conditional) to the canonical carrier with
+    # the same checked helpers the descriptor evaluation uses.
+    proc boolIndexCode(context: var CodegenCtx, term: Term): NimNode =
+      if term.isNil: return nil
+      if term.kind == tR and term.refId in context.refs:
+        return newLit(if context.refs[term.refId].name == "true": 1
+                      else: 0)
+      if term.kind == tV:
+        if term.idx < 0 or term.idx >= env.len: return nil
+        return context.boolToIndexCode(copyNimTree(env[term.idx]))
+      if term.kind in {tFst, tSnd}:
+        var path: seq[int] = @[]
+        var root = term
+        while not root.isNil and root.kind in {tFst, tSnd}:
+          path.add(if root.kind == tFst: 0 else: 1)
+          root = root.sub
+        if not root.isNil and root.kind == tV and
+            root.idx >= 0 and root.idx < env.len:
+          var projected = copyNimTree(env[root.idx])
+          for i in countdown(path.high, 0):
+            projected = newTree(nnkBracketExpr, projected,
+              newLit(path[i]))
+          return context.boolToIndexCode(projected)
+        return nil
+      if term.kind == tApp:
+        var head = term
+        var args: seq[Term] = @[]
+        while not head.isNil and head.kind == tApp:
+          args.add(head.arg)
+          head = head.fn
+        args.reverse()
+        if head.isNil or head.kind != tR or head.refId notin context.refs:
+          return nil
+        case context.refs[head.refId].name
+        of "not":
+          if args.len != 1: return nil
+          let operand = boolIndexCode(context, args[0])
+          if operand.isNil: return nil
+          return newCall(bindSym"boolIndexNot", operand)
+        of "boolElim":
+          if args.len != 4: return nil
+          let condition = boolIndexCode(context, args[3])
+          let thenIndex = boolIndexCode(context, args[1])
+          let elseIndex = boolIndexCode(context, args[2])
+          if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+            return nil
+          return newCall(bindSym"natIndexCond", condition, thenIndex,
+            elseIndex)
+        of "ifThenElse":
+          if args.len notin {3, 4}: return nil
+          let condition = boolIndexCode(context, args[^3])
+          let thenIndex = boolIndexCode(context, args[^2])
+          let elseIndex = boolIndexCode(context, args[^1])
+          if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+            return nil
+          return newCall(bindSym"natIndexCond", condition, thenIndex,
+            elseIndex)
+        else:
+          return nil
+      nil
+    let evaluated = boolIndexCode(ctx, indexTerm)
+    if not evaluated.isNil:
+      return evaluated
     failureReason = "indexed-family Bool index outside the " &
       "representation fragment"
     return nil

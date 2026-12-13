@@ -236,8 +236,8 @@ for (path, expected) in [
      "denoting the length at runtime"),
     ("tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
      "dependent Sigma admission covers Vec length and indexed-family " &
-     "indices computed by Nat arithmetic (suc/add/mul) over a runtime " &
-     "Nat first component, a bare Bool first component as a Bool index, " &
+     "indices computed by Nat arithmetic (suc/add/mul/natMin), not, or " &
+     "a boolElim conditional over a runtime Nat/Bool first component, " &
      "or leaves projected (fst/snd) from a Sigma first component"),
     ("tests/fixtures/embedded_err_require_compiled_dynamic.nim",
      "eponymBlock requireCompiled does not emit runtimeValue wrappers"),
@@ -334,7 +334,7 @@ if not checkFixture(
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_family_bad_arithmetic.nim",
-    "suc/add/mul indices"):
+    "suc/add/mul/natMin, or boolElim conditional indices"):
   inc failed
 
 if failed > 0:

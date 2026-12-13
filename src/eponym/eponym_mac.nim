@@ -3261,11 +3261,14 @@ proc runtimeBoolIndexExpr(n: NimNode,
 proc runtimeBoolFamilyIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
   ## Lower a Bool family index (#867) to its canonical int carrier:
-  ## the literal constructors, or a direct Bool binder. `ord` is the
-  ## identity on an int carrier and 0/1 on a native bool, so both
-  ## Bool mappings and int-valued overrides (the codec's expected
-  ## index) lower through the same expression; a noncanonical int
-  ## passes through and mismatches the node's validated index.
+  ## the literal constructors, a direct Bool binder, `not`, or a
+  ## `boolElim`/`ifThenElse` conditional. `ord` is the identity on
+  ## an int carrier and 0/1 on a native bool, so both Bool mappings
+  ## and int-valued overrides (the codec's expected index) lower
+  ## through the same expression; a noncanonical int passes through
+  ## a direct binder and mismatches the node's validated index,
+  ## while `not`/conditional evaluation rejects it by name through
+  ## the checked helpers.
   if n.kind in {nnkStmtListExpr, nnkPar}:
     if n.len != 1: return nil
     return runtimeBoolFamilyIndexExpr(n[0], overrides)
@@ -3276,6 +3279,51 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
       if $n == overrides[i].name:
         return newCall(ident"ord", copyNimTree(overrides[i].value))
     return newCall(ident"ord", copyNimTree(n))
+  if n.kind == nnkPrefix and n.len == 2 and $n[0] == "not":
+    let operand = runtimeBoolFamilyIndexExpr(n[1], overrides)
+    if operand.isNil: return nil
+    return newCall(bindSym"boolIndexNot", operand)
+  if n.kind in {nnkCall, nnkCommand} and n.len >= 2 and
+      n[0].kind in {nnkIdent, nnkSym}:
+    var argNodes: seq[NimNode] = @[]
+    if n.kind == nnkCall:
+      for i in 1 ..< n.len: argNodes.add(n[i])
+    else:
+      proc appendArg(a: NimNode) =
+        if a.kind == nnkCommand and a.len > 0:
+          appendArg(a[0])
+          for j in 1 ..< a.len:
+            appendArg(a[j])
+        else:
+          argNodes.add(a)
+      for i in 1 ..< n.len:
+        appendArg(n[i])
+    case $n[0]
+    of "not":
+      if argNodes.len != 1: return nil
+      let operand = runtimeBoolFamilyIndexExpr(argNodes[0], overrides)
+      if operand.isNil: return nil
+      return newCall(bindSym"boolIndexNot", operand)
+    of "boolElim":
+      if argNodes.len != 4: return nil
+      let condition = runtimeBoolFamilyIndexExpr(argNodes[3], overrides)
+      let thenIndex = runtimeBoolFamilyIndexExpr(argNodes[1], overrides)
+      let elseIndex = runtimeBoolFamilyIndexExpr(argNodes[2], overrides)
+      if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+        return nil
+      return newCall(bindSym"natIndexCond", condition, thenIndex,
+        elseIndex)
+    of "ifThenElse":
+      if argNodes.len notin {3, 4}: return nil
+      let condition = runtimeBoolFamilyIndexExpr(argNodes[^3], overrides)
+      let thenIndex = runtimeBoolFamilyIndexExpr(argNodes[^2], overrides)
+      let elseIndex = runtimeBoolFamilyIndexExpr(argNodes[^1], overrides)
+      if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+        return nil
+      return newCall(bindSym"natIndexCond", condition, thenIndex,
+        elseIndex)
+    else:
+      return nil
   nil
 
 proc runtimeSigmaOperandPlan(n: NimNode,
@@ -3418,14 +3466,28 @@ proc runtimeNatIndexPlan(n: NimNode,
       let index = runtimeNatIndexPlan(argNodes[0], overrides)
       if index.isNil: return nil
       return NatIndexPlan(kind: nipSucc, operand: index)
-    of "add", "mul":
+    of "add", "mul", "natMin":
       if argNodes.len != 2: return nil
       let left = runtimeNatIndexPlan(argNodes[0], overrides)
       let right = runtimeNatIndexPlan(argNodes[1], overrides)
       if left.isNil or right.isNil: return nil
       if $n[0] == "add":
         return NatIndexPlan(kind: nipAdd, left: left, right: right)
-      return NatIndexPlan(kind: nipMul, left: left, right: right)
+      if $n[0] == "mul":
+        return NatIndexPlan(kind: nipMul, left: left, right: right)
+      return NatIndexPlan(kind: nipMin, left: left, right: right)
+    of "ifThenElse":
+      # Conditional length spelled through the library conditional
+      # (#867): same conditional plan as the `boolElim` form. The
+      # implicit type argument may appear in the surface spine.
+      if argNodes.len notin {3, 4}: return nil
+      let condition = runtimeBoolIndexExpr(argNodes[^3], overrides)
+      if condition.isNil: return nil
+      let thenValue = runtimeNatIndexPlan(argNodes[^2], overrides)
+      let elseValue = runtimeNatIndexPlan(argNodes[^1], overrides)
+      if thenValue.isNil or elseValue.isNil: return nil
+      return NatIndexPlan(kind: nipIf, condition: condition,
+        thenPlan: thenValue, elsePlan: elseValue)
     else:
       # Defined-function index (#805): `double(n)` denotes a call to
       # the helper's compiled representation proc, matching the
@@ -3497,20 +3559,34 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         of rnieArgument:
           newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
             newLit(expr.argumentPosition))
-        of rnieSuc:
+        of rnieSuc, rnieNot:
           if expr.operand.isNil: return nil
           let operand = storedIndex(node, expr.operand[])
           if operand.isNil: return nil
-          newCall(bindSym"natIndexSucc", operand)
-        of rnieAdd, rnieMul:
+          if expr.kind == rnieSuc:
+            newCall(bindSym"natIndexSucc", operand)
+          else:
+            newCall(bindSym"boolIndexNot", operand)
+        of rnieAdd, rnieMul, rnieMin:
           if expr.left.isNil or expr.right.isNil: return nil
           let left = storedIndex(node, expr.left[])
           let right = storedIndex(node, expr.right[])
           if left.isNil or right.isNil: return nil
           if expr.kind == rnieAdd:
             newCall(bindSym"natIndexAdd", left, right)
-          else:
+          elif expr.kind == rnieMul:
             newCall(bindSym"natIndexMul", left, right)
+          else:
+            newCall(bindSym"natIndexMin", left, right)
+        of rnieIf:
+          if expr.condition.isNil or expr.thenIndex.isNil or
+              expr.elseIndex.isNil: return nil
+          let condition = storedIndex(node, expr.condition[])
+          let thenIndex = storedIndex(node, expr.thenIndex[])
+          let elseIndex = storedIndex(node, expr.elseIndex[])
+          if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+            return nil
+          newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
 
       let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
@@ -4884,20 +4960,34 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             decodedNatArguments[expr.argumentPosition].isNil:
           return nil
         decodedNatArguments[expr.argumentPosition]
-      of rnieSuc:
+      of rnieSuc, rnieNot:
         if expr.operand.isNil: return nil
         let operand = decodedIndex(expr.operand[])
         if operand.isNil: return nil
-        newCall(bindSym"natIndexSucc", operand)
-      of rnieAdd, rnieMul:
+        if expr.kind == rnieSuc:
+          newCall(bindSym"natIndexSucc", operand)
+        else:
+          newCall(bindSym"boolIndexNot", operand)
+      of rnieAdd, rnieMul, rnieMin:
         if expr.left.isNil or expr.right.isNil: return nil
         let left = decodedIndex(expr.left[])
         let right = decodedIndex(expr.right[])
         if left.isNil or right.isNil: return nil
         if expr.kind == rnieAdd:
           newCall(bindSym"natIndexAdd", left, right)
-        else:
+        elif expr.kind == rnieMul:
           newCall(bindSym"natIndexMul", left, right)
+        else:
+          newCall(bindSym"natIndexMin", left, right)
+      of rnieIf:
+        if expr.condition.isNil or expr.thenIndex.isNil or
+            expr.elseIndex.isNil: return nil
+        let condition = decodedIndex(expr.condition[])
+        let thenIndex = decodedIndex(expr.thenIndex[])
+        let elseIndex = decodedIndex(expr.elseIndex[])
+        if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+          return nil
+        newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
     let nodeIndex = genSym(nskLet, "indexedFamilyDecodedIndex")
     if indexPosition >= 0:
       let indexSpineArg = newCall(bindSym"whnfSpineArg", valueSym,

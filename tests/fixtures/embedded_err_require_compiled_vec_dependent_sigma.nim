@@ -8,13 +8,17 @@ eponymBlock:
   runtimeType(Bool, bool)
   runtimeVector(Vec)
 
-  # A Bool first component with a conditional Vec length: the boundary
-  # plan would have to run the eliminator over the bound value to learn
-  # the expected length. Dependent Sigma admission (#805) covers Vec
-  # length indices computed by Nat arithmetic over a runtime Nat first
-  # component, or over Nat leaves projected (fst/snd) from a Sigma
-  # first component — not eliminator applications over the bound value.
-  proc packLen(p: Sig(b: Bool,
-      Vec[Nat, boolElim(lam(u: Bool) => Nat, 1, 0, b)])): Nat =
-    boolElim(lam(u: Bool) => Nat, 1, 0, fst p)
+  # A Nat first component with an eliminator-computed Vec length:
+  # the boundary plan would have to run the eliminator over the
+  # bound value to learn the expected length. Dependent Sigma
+  # admission (#805/#867) covers Vec length and indexed-family
+  # indices computed by Nat arithmetic (suc/add/mul/natMin), `not`,
+  # or a boolElim conditional over a runtime Nat/Bool first
+  # component, or over leaves projected (fst/snd) from a Sigma
+  # first component — not other eliminator applications over the
+  # bound value.
+  proc packLen(p: Sig(n: Nat,
+      Vec[Nat, natElim(lam(u: Nat) => Nat, 1,
+        lam(i: Nat) => lam(ih: Nat) => suc(ih), n)])): Nat =
+    fst p
   requireCompiled()

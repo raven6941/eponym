@@ -376,22 +376,28 @@ site; indexed-family folds that cannot select a Vec-shaped descriptor
 fail closed by name. `test_dependent_sigma_boundary.nim` and
 `test_elim_branch_array_seq_mismatch.sh` are the evidence. Dependent Sigma
 whose length index requires running an eliminator or a stored callback over
-the bound value (a Bool-first conditional length) remains fail-closed with
-a diagnostic naming the admitted shapes; the bound value in an
-indexed-family index (bare Bool, Nat arithmetic, or fst/snd leaves)
-admits and validates against the first component (#867), as does the
+the bound value remains fail-closed with
+a diagnostic naming the admitted shapes; a Bool-first conditional
+length and the bound value in an
+indexed-family index (bare Bool, `not`, Nat arithmetic including
+`natMin`, conditionals, or fst/snd leaves)
+admit and validate against the first component (#867) as host
+arithmetic, as does the
 same dependence of a record field on an earlier field. Declaration-derived indexed-family descriptors
-(`runtimeIndexedFamily`) admit suc/add/mul over constructor Nat arguments
+(`runtimeIndexedFamily`) admit suc/add/mul/natMin and `boolElim`
+conditional indices over constructor Nat/Bool arguments
 and literals in result, recursive-child, Vec, and Mat indices (#867),
 evaluated with checked host arithmetic -- the Vec length-index language.
-Bool-indexed families admit the literal constructors and a direct Bool
-constructor argument as result and recursive-child indices, stored as
+Bool-indexed families admit the literal constructors, a direct Bool
+constructor argument, `not b`, and conditional result and
+recursive-child indices, stored as
 the canonical 0/1 carrier; literal-index constructors may carry
 payloads, and wrong or noncanonical indices reject at typed and direct
 boundaries. One uniform Univ parameter before the index admits
 (#867): the layout is a template substituted with the
 instantiation's carrier at use sites, and payload validation runs
-against the instantiation. Other computed index forms, multiple or
+against the instantiation. Other computed index forms (for example a
+defined-function index), multiple or
 non-uniform parameters, and parameterized unindexed families fail
 closed by name.
 Containers of an indexed family admit in element positions (#867):
@@ -403,8 +409,9 @@ from the earlier component/field; the direct entry also validates a
 bare indexed-family value's index, which it previously did not.
 `test_indexed_family_arithmetic_indices.nim`,
 `test_indexed_family_bool_indices.nim`,
-`test_indexed_family_containers.nim`, and
-`test_indexed_family_parameterized.nim` are the evidence.
+`test_indexed_family_containers.nim`,
+`test_indexed_family_parameterized.nim`, and
+`test_indexed_family_computed_indices.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable

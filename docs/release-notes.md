@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Computed indexed-family indices admit through
+  `runtimeIndexedFamily` (#867). A Bool family constructor at
+  `Flag (not b)`, a Nat family constructor at `Fam (natMin m n)`, and
+  a `boolElim` conditional result index over a Bool constructor
+  argument previously rejected at the declaration. The descriptor
+  now records `not`, `natMin`, and conditional index expressions and
+  evaluates them with checked host arithmetic at construction,
+  typed and direct boundary validation, eliminator matching, and
+  the Value codec; Vec length indices admit `natMin` in the same
+  shared index language, and a Bool-first conditional dependent
+  Sigma length validates as host arithmetic. Wrong indices reject
+  at both boundaries and a noncanonical Bool-as-int condition cannot
+  become a node index. Defined-function indices still fail closed
+  by name.
+
 - Parameterized indexed families admit through
   `runtimeIndexedFamily` (#867). A family with one uniform Univ
   parameter before its Nat/Bool index (`PFam : Univ -> Nat -> Univ`)
@@ -35,8 +50,7 @@
   recursive-child index, wrong indices reject at typed and direct
   boundaries, a noncanonical Bool-as-int value cannot become a node
   index, and eliminators fold over the family under either Bool
-  mapping. Computed Bool indices (`not b`) still fail closed by
-  name.
+  mapping.
 
 - Indexed-family constructor indices admit suc/add/mul (#867). The
   declaration-derived descriptor previously admitted only literal,
@@ -47,8 +61,7 @@
   indices now use that same index language, evaluated with checked
   host arithmetic; wrong indices reject at typed and direct
   boundaries, and eliminators -- including dependent Vec-valued
-  motives -- fold over suc/mul constructors. Other computed index
-  forms still fail closed by name.
+  motives -- fold over suc/mul constructors.
 
 - Univ-binder generics emit Nim type parameters (#866). The generic
   route was restricted to List folds: pair swap, pair construction,

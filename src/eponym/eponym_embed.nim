@@ -34,21 +34,31 @@ type
 
 type
   RuntimeNatIndexExprKind* = enum
-    rnieArgument, rnieLiteral, rnieSuc, rnieAdd, rnieMul
+    rnieArgument, rnieLiteral, rnieSuc, rnieAdd, rnieMul,
+    rnieNot, rnieMin, rnieIf
 
   RuntimeNatIndexExpr* = object
     ## Small checked descriptor expression. Argument positions refer to the
-    ## constructor's explicit telescope.
+    ## constructor's explicit telescope. Computed forms (#867):
+    ## `rnieNot` is Bool negation over the canonical 0/1 carrier,
+    ## `rnieMin` is `natMin`, and `rnieIf` is a `boolElim`/`ifThenElse`
+    ## conditional whose condition leaf is a Bool constructor argument
+    ## (stored canonical) and whose branches are index expressions of
+    ## the family's index type.
     case kind*: RuntimeNatIndexExprKind
     of rnieArgument:
       argumentPosition*: int
     of rnieLiteral:
       literal*: int
-    of rnieSuc:
+    of rnieSuc, rnieNot:
       operand*: ref RuntimeNatIndexExpr
-    of rnieAdd, rnieMul:
+    of rnieAdd, rnieMul, rnieMin:
       left*: ref RuntimeNatIndexExpr
       right*: ref RuntimeNatIndexExpr
+    of rnieIf:
+      condition*: ref RuntimeNatIndexExpr
+      thenIndex*: ref RuntimeNatIndexExpr
+      elseIndex*: ref RuntimeNatIndexExpr
 
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeTypeWitness`/`runtimeVector`/`runtimeList`/`runtimeOption`/
@@ -75,8 +85,8 @@ type
     runtimeIndexedFamilyHasIndex*: bool
     ## Bool-indexed family (#867): the index is the canonical Bool
     ## carrier stored in the node's int index field (false = 0,
-    ## true = 1); descriptor index expressions are literals or direct
-    ## Bool constructor arguments.
+    ## true = 1); descriptor index expressions are literals, direct
+    ## Bool constructor arguments, `not`, or conditionals (#867).
     runtimeIndexedFamilyIndexIsBool*: bool
     ## Parameterized indexed family (#867): one uniform Univ
     ## parameter before the index (`PFam : Univ -> Nat -> Univ`).
@@ -612,6 +622,29 @@ proc natIndexMul*(a, b: int): int =
   if a < 0 or b < 0 or (a != 0 and b > high(int) div a):
     raise newException(ValueError, "Nat index multiplication is outside Nim int range")
   a * b
+
+proc natIndexMin*(a, b: int): int =
+  ## Checked `natMin` for descriptor/boundary index evaluation (#867).
+  if a < 0 or b < 0:
+    raise newException(ValueError, "Nat index is outside Nim int range")
+  min(a, b)
+
+proc boolIndexNot*(b: int): int =
+  ## Checked Bool negation over the canonical 0/1 index carrier
+  ## (#867): a noncanonical value cannot become a node index.
+  if b notin {0, 1}:
+    raise newException(ValueError,
+      "Bool index is not the canonical 0/1 carrier")
+  1 - b
+
+proc natIndexCond*(condition, thenIndex, elseIndex: int): int =
+  ## Checked conditional index evaluation (#867): the condition must
+  ## be the canonical Bool carrier; both branches are already
+  ## evaluated index values (descriptor evaluation is total).
+  if condition notin {0, 1}:
+    raise newException(ValueError,
+      "Bool index condition is not the canonical 0/1 carrier")
+  if condition == 1: thenIndex else: elseIndex
 
 proc seqToVecValue*[T](items: seq[T], expectedLength: int, globals: Globals,
     familyName: string,
@@ -2147,7 +2180,8 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
             var value = new RuntimeNatIndexExpr
             value[] = operand
             value))
-      if (headIs("add") or headIs("mul")) and args.len == 2:
+      if (headIs("add") or headIs("mul") or headIs("natMin")) and
+          args.len == 2:
         let left = groupedIndexExpr(args[0], bindersInScope)
         let right = groupedIndexExpr(args[1], bindersInScope)
         let leftRef = block:
@@ -2161,10 +2195,13 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
         if headIs("add"):
           return RuntimeNatIndexExpr(kind: rnieAdd,
             left: leftRef, right: rightRef)
-        return RuntimeNatIndexExpr(kind: rnieMul,
+        if headIs("mul"):
+          return RuntimeNatIndexExpr(kind: rnieMul,
+            left: leftRef, right: rightRef)
+        return RuntimeNatIndexExpr(kind: rnieMin,
           left: leftRef, right: rightRef)
     raise newException(ValueError,
-      "runtimeIndexedFamilyGroup supports literal, direct Nat argument, or suc/add/mul child indices")
+      "runtimeIndexedFamilyGroup supports literal, direct Nat argument, or suc/add/mul/natMin child indices")
 
   for name in orderedMembers:
     let familyShape = runtimeIndexedFamilyShape(globals, name)
@@ -2241,7 +2278,9 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   ## payloads, and same-family recursive fields. A Bool index is
   ## stored in the node's int index field as the canonical carrier
   ## (false = 0, true = 1); its descriptor index language is the
-  ## literal constructors and direct Bool constructor arguments.
+  ## literal constructors, direct Bool constructor arguments, `not`,
+  ## and conditionals. Nat descriptor indices additionally admit
+  ## `natMin` and `boolElim` conditionals over Bool arguments.
   ## Descriptor argument positions exclude the parameter binder, so
   ## they align with the eliminator's constructor arity; payload
   ## types keep referencing the parameter variable.
@@ -2344,7 +2383,66 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc isZero(term: Term): bool =
     "zero" in globals and not globals["zero"].tm.isNil and
       term.kind == tR and term.refId == globals["zero"].tm.refId
+  proc spineOf(term: Term): tuple[head: Term, args: seq[Term]] =
+    var head = term
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    (head, args)
+  proc headIs(head: Term, name: string): bool =
+    name in globals and not globals[name].tm.isNil and
+      not head.isNil and head.kind == tR and
+      head.refId == globals[name].tm.refId
+  proc boxed(expr: RuntimeNatIndexExpr): ref RuntimeNatIndexExpr =
+    result = new RuntimeNatIndexExpr
+    result[] = expr
+  proc boolIndexExpr(term: Term, bindersInScope: int):
+      RuntimeNatIndexExpr =
+    ## Bool descriptor subexpression (#867): literal constructors, a
+    ## direct Bool constructor argument, `not`, and `boolElim` /
+    ## `ifThenElse` conditionals over those, all stored/evaluated as
+    ## the canonical 0/1 carrier. Anything else fails closed by name.
+    if term.isNil:
+      raise newException(ValueError,
+        "runtimeIndexedFamily has a missing Bool index")
+    if term.kind == tV:
+      let position = bindersInScope - 1 - int(term.idx)
+      if position < 0 or position >= bindersInScope:
+        raise newException(ValueError,
+          "runtimeIndexedFamily Bool index references a non-constructor argument")
+      return RuntimeNatIndexExpr(kind: rnieArgument,
+        argumentPosition: position)
+    if term.kind == tR:
+      for (ctorName, literal) in [("false", 0), ("true", 1)]:
+        if headIs(term, ctorName):
+          return RuntimeNatIndexExpr(kind: rnieLiteral, literal: literal)
+    let (head, args) = spineOf(term)
+    if headIs(head, "not") and args.len == 1:
+      return RuntimeNatIndexExpr(kind: rnieNot,
+        operand: boxed(boolIndexExpr(args[0], bindersInScope)))
+    if headIs(head, "boolElim") and args.len == 4:
+      return RuntimeNatIndexExpr(kind: rnieIf,
+        condition: boxed(boolIndexExpr(args[3], bindersInScope)),
+        thenIndex: boxed(boolIndexExpr(args[1], bindersInScope)),
+        elseIndex: boxed(boolIndexExpr(args[2], bindersInScope)))
+    if headIs(head, "ifThenElse") and args.len in {3, 4}:
+      # The implicit type argument may or may not survive in the
+      # checked spine; the last three arguments are condition/then/else.
+      return RuntimeNatIndexExpr(kind: rnieIf,
+        condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
+        thenIndex: boxed(boolIndexExpr(args[^2], bindersInScope)),
+        elseIndex: boxed(boolIndexExpr(args[^1], bindersInScope)))
+    raise newException(ValueError,
+      "runtimeIndexedFamily Bool index supports only true, false, " &
+      "a direct Bool argument, not, or a boolElim conditional")
   proc indexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr =
+    ## Nat descriptor index (#867): literals, direct Nat arguments,
+    ## suc/add/mul/natMin arithmetic, and `boolElim`/`ifThenElse`
+    ## conditionals over a Bool constructor argument -- the same
+    ## computed forms Vec length indices admit, evaluated with
+    ## checked host arithmetic wherever the descriptor is consulted.
     if term.isNil:
       raise newException(ValueError, "runtimeIndexedFamily has a missing Nat index")
     if term.kind == tV:
@@ -2359,68 +2457,45 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     if term.kind == tNatLit:
       return RuntimeNatIndexExpr(kind: rnieLiteral,
         literal: int(term.natLitVal))
-    block:
-      var head = term
-      var args: seq[Term] = @[]
-      while not head.isNil and head.kind == tApp:
-        args.add(head.arg)
-        head = head.fn
-      args.reverse()
-      proc headIs(name: string): bool =
-        name in globals and not globals[name].tm.isNil and
-          not head.isNil and head.kind == tR and
-          head.refId == globals[name].tm.refId
-      if headIs("suc") and args.len == 1:
-        let operandExpr = indexExpr(args[0], bindersInScope)
-        return RuntimeNatIndexExpr(kind: rnieSuc,
-          operand: (block:
-            var value = new RuntimeNatIndexExpr
-            value[] = operandExpr
-            value))
-      if (headIs("add") or headIs("mul")) and args.len == 2:
-        let leftExpr = indexExpr(args[0], bindersInScope)
-        let rightExpr = indexExpr(args[1], bindersInScope)
-        let leftRef = block:
-          var value = new RuntimeNatIndexExpr
-          value[] = leftExpr
-          value
-        let rightRef = block:
-          var value = new RuntimeNatIndexExpr
-          value[] = rightExpr
-          value
-        if headIs("add"):
-          return RuntimeNatIndexExpr(kind: rnieAdd,
-            left: leftRef, right: rightRef)
+    let (head, args) = spineOf(term)
+    if headIs(head, "suc") and args.len == 1:
+      return RuntimeNatIndexExpr(kind: rnieSuc,
+        operand: boxed(indexExpr(args[0], bindersInScope)))
+    if (headIs(head, "add") or headIs(head, "mul") or
+        headIs(head, "natMin")) and args.len == 2:
+      let leftRef = boxed(indexExpr(args[0], bindersInScope))
+      let rightRef = boxed(indexExpr(args[1], bindersInScope))
+      if headIs(head, "add"):
+        return RuntimeNatIndexExpr(kind: rnieAdd,
+          left: leftRef, right: rightRef)
+      if headIs(head, "mul"):
         return RuntimeNatIndexExpr(kind: rnieMul,
           left: leftRef, right: rightRef)
+      return RuntimeNatIndexExpr(kind: rnieMin,
+        left: leftRef, right: rightRef)
+    if headIs(head, "boolElim") and args.len == 4:
+      return RuntimeNatIndexExpr(kind: rnieIf,
+        condition: boxed(boolIndexExpr(args[3], bindersInScope)),
+        thenIndex: boxed(indexExpr(args[1], bindersInScope)),
+        elseIndex: boxed(indexExpr(args[2], bindersInScope)))
+    if headIs(head, "ifThenElse") and args.len in {3, 4}:
+      return RuntimeNatIndexExpr(kind: rnieIf,
+        condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
+        thenIndex: boxed(indexExpr(args[^2], bindersInScope)),
+        elseIndex: boxed(indexExpr(args[^1], bindersInScope)))
     raise newException(ValueError,
-      "runtimeIndexedFamily supports only literal, direct Nat argument, or suc/add/mul indices")
+      "runtimeIndexedFamily supports only literal, direct Nat " &
+      "argument, suc/add/mul/natMin, or boolElim conditional indices")
   proc familyIndexExpr(term: Term, bindersInScope: int):
       RuntimeNatIndexExpr =
     ## The family index expression: Nat families use the arithmetic
-    ## language above; Bool families (#867) admit the literal
-    ## constructors and a direct Bool constructor argument, stored as
-    ## the canonical 0/1 int. Computed Bool indices (`not b`) fail
-    ## closed by name.
-    if not indexedBool:
-      return indexExpr(term, bindersInScope)
-    if term.isNil:
-      raise newException(ValueError,
-        "runtimeIndexedFamily has a missing Bool index")
-    if term.kind == tV:
-      let position = bindersInScope - 1 - int(term.idx)
-      if position < 0 or position >= bindersInScope:
-        raise newException(ValueError,
-          "runtimeIndexedFamily Bool index references a non-constructor argument")
-      return RuntimeNatIndexExpr(kind: rnieArgument,
-        argumentPosition: position)
-    if term.kind == tR:
-      for (ctorName, literal) in [("false", 0), ("true", 1)]:
-        if ctorName in globals and not globals[ctorName].tm.isNil and
-            term.refId == globals[ctorName].tm.refId:
-          return RuntimeNatIndexExpr(kind: rnieLiteral, literal: literal)
-    raise newException(ValueError,
-      "runtimeIndexedFamily Bool index supports only true, false, or a direct Bool argument")
+    ## language above; Bool families (#867) use the Bool language
+    ## (literals, direct argument, `not`, conditional), stored as
+    ## the canonical 0/1 int.
+    if indexedBool:
+      boolIndexExpr(term, bindersInScope)
+    else:
+      indexExpr(term, bindersInScope)
 
   var ctors: seq[tuple[name: string, refId: int, entry: GEntry]] = @[]
   for name, entry in globals.pairs:
@@ -2468,7 +2543,12 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     for position in offset ..< binders.len:
       let binder = binders[position]
       let runtimePosition = position - offset
-      if isNat(binder.dom) or (indexedBool and isBool(binder.dom)):
+      if isNat(binder.dom) or (indexed and isBool(binder.dom)):
+        # Bool binders of an indexed family are candidate scalar
+        # arguments: a computed index may reference one (`not b`, a
+        # conditional condition) even in a Nat family (#867). The
+        # referenced filter below drops unreferenced ones back to
+        # ordinary payloads.
         ctor.natArgumentPositions.add(runtimePosition)
         if isBool(binder.dom):
           ctor.boolArgumentPositions.add(runtimePosition)
@@ -2517,32 +2597,53 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           "runtimeIndexedFamily constructor `" & name &
           "` with a fixed index must be nullary")
       ctor.fixedIndex = resultDescriptor.literal
-    proc checkIndexArguments(expr: RuntimeNatIndexExpr) =
+    proc checkIndexArguments(expr: RuntimeNatIndexExpr,
+        expectBool: bool, scope: int) =
+      ## Every descriptor leaf must be a constructor argument of the
+      ## type its position demands: Nat leaves under arithmetic,
+      ## Bool leaves under `not` and in conditional conditions
+      ## (#867). The checker already guarantees this for well-typed
+      ## constructors; the descriptor re-proves it because stored
+      ## scalar arguments are read back without their checked types.
       case expr.kind
       of rnieLiteral:
         discard
       of rnieArgument:
         if expr.argumentPosition < 0 or
-            expr.argumentPosition >= binders.len - offset or
-            not (if indexedBool:
+            expr.argumentPosition >= scope or
+            not (if expectBool:
               isBool(binders[expr.argumentPosition + offset].dom)
             else:
               isNat(binders[expr.argumentPosition + offset].dom)):
           raise newException(ValueError,
-            "runtimeIndexedFamily result index arguments must have type " &
-            (if indexedBool: "Bool" else: "Nat"))
+            "runtimeIndexedFamily index arguments must have type " &
+            (if expectBool: "Bool" else: "Nat"))
       of rnieSuc:
         if expr.operand.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete suc index")
-        checkIndexArguments(expr.operand[])
-      of rnieAdd, rnieMul:
+        checkIndexArguments(expr.operand[], false, scope)
+      of rnieNot:
+        if expr.operand.isNil:
+          raise newException(ValueError,
+            "runtimeIndexedFamily has an incomplete not index")
+        checkIndexArguments(expr.operand[], true, scope)
+      of rnieAdd, rnieMul, rnieMin:
         if expr.left.isNil or expr.right.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete arithmetic index")
-        checkIndexArguments(expr.left[])
-        checkIndexArguments(expr.right[])
-    checkIndexArguments(resultDescriptor)
+        checkIndexArguments(expr.left[], false, scope)
+        checkIndexArguments(expr.right[], false, scope)
+      of rnieIf:
+        if expr.condition.isNil or expr.thenIndex.isNil or
+            expr.elseIndex.isNil:
+          raise newException(ValueError,
+            "runtimeIndexedFamily has an incomplete conditional index")
+        checkIndexArguments(expr.condition[], true, scope)
+        checkIndexArguments(expr.thenIndex[], expectBool, scope)
+        checkIndexArguments(expr.elseIndex[], expectBool, scope)
+    checkIndexArguments(resultDescriptor, indexedBool,
+      binders.len - offset)
     ctor.resultIndex = resultDescriptor
     if resultDescriptor.kind == rnieArgument:
       ctor.indexArgumentPosition = resultDescriptor.argumentPosition
@@ -2597,6 +2698,15 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       # Record indexed-family payload metadata without treating a different
       # family's value as a recursive child of this family.
       recordExternalIndexedFamily(ctor, runtimePosition, dom)
+    for i, childIndex in ctor.recursiveArgumentIndices:
+      checkIndexArguments(childIndex, indexedBool,
+        ctor.recursiveArgumentPositions[i])
+    for i, vectorIndex in ctor.vectorPayloadIndices:
+      checkIndexArguments(vectorIndex, false,
+        ctor.vectorPayloadArguments[i])
+    for i, dims in ctor.matrixPayloadIndices:
+      for dim in dims:
+        checkIndexArguments(dim, false, ctor.matrixPayloadArguments[i])
     if ctor.boolArgumentPositions.len > 0:
       # A Bool binder the descriptor never references is an ordinary
       # payload field; only index-referenced Bool binders are stored
@@ -2607,16 +2717,27 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         of rnieArgument:
           if expr.argumentPosition notin referenced:
             referenced.add(expr.argumentPosition)
-        of rnieSuc:
+        of rnieSuc, rnieNot:
           if not expr.operand.isNil: collectReferenced(expr.operand[])
-        of rnieAdd, rnieMul:
+        of rnieAdd, rnieMul, rnieMin:
           if not expr.left.isNil: collectReferenced(expr.left[])
           if not expr.right.isNil: collectReferenced(expr.right[])
+        of rnieIf:
+          if not expr.condition.isNil:
+            collectReferenced(expr.condition[])
+          if not expr.thenIndex.isNil:
+            collectReferenced(expr.thenIndex[])
+          if not expr.elseIndex.isNil:
+            collectReferenced(expr.elseIndex[])
         of rnieLiteral:
           discard
       collectReferenced(resultDescriptor)
       for childIndex in ctor.recursiveArgumentIndices:
         collectReferenced(childIndex)
+      for vectorIndex in ctor.vectorPayloadIndices:
+        collectReferenced(vectorIndex)
+      for dims in ctor.matrixPayloadIndices:
+        for dim in dims: collectReferenced(dim)
       ctor.boolArgumentPositions =
         ctor.boolArgumentPositions.filterIt(it in referenced)
       ctor.natArgumentPositions = ctor.natArgumentPositions.filterIt(
