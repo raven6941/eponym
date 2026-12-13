@@ -167,6 +167,11 @@ callbacks stored in a List may return `Option[List[Nat]]`; typed and direct
 wrappers preserve `none`/`some` and reject a negative Nat in the nested
 result, covered by
 [`test_list_callback_nested_result.nim`](../tests/test_list_callback_nested_result.nim);
+a dependent callback with type `Pi(n: Nat, Pi(xs: Vec[Nat, n], Vec[Nat, n]))`
+also composes as an `Option` payload; typed and direct entries reject a
+wrong-length result even when the surrounding checked function consumes it,
+covered by
+[`test_dependent_callable_composition.nim`](../tests/test_dependent_callable_composition.nim);
 bare and partially-applied constructor values (`suc` passed to `map`,
 `cons Nat x` awaiting its tail) eta-expand at expected function positions,
 covered by

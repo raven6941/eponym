@@ -675,9 +675,15 @@ Callbacks in a List may also return `Option[List[Nat]]`; both typed and direct
 wrappers validate the nested result, including rejecting a negative Nat. This
 tested signature is covered by
 [`test_list_callback_nested_result.nim`](../tests/test_list_callback_nested_result.nim).
-The callback's Nim body and effects remain trusted. Dependent Pi shapes and
-callables whose domains or results lack direct representations remain
-unsupported as collection elements.
+The callback's Nim body and effects remain trusted. One dependent-Vec callback
+shape, `Pi(n: Nat, Pi(xs: Vec[Nat, n], Vec[Nat, n]))`, is also supported as an
+`Option` payload: the invocation adapter checks the input and result lengths
+against `n` on every call. See
+[`test_dependent_callable_composition.nim`](../tests/test_dependent_callable_composition.nim).
+General dependent Pi shapes (including dependent results or later domains
+outside the tested Vec-length relation), and callables whose domains or
+results lack direct representations, remain unsupported as collection
+elements; see #868.
 A bare or partially-applied constructor at a position with a known expected
 function representation eta-expands into a typed closure over the saturated
 constructor: `suc` can be passed to `map`, `cons Nat x` can await its tail,
