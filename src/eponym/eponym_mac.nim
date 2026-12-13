@@ -7206,19 +7206,6 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   if params.len == 0 or params[0].kind == nnkEmpty:
     return (nil, "procedure '" & defName &
       "' has no explicit runtime result type")
-  # Plan array names (`eponymN<i>`) refer to the compiled direct
-  # telescope. Only a source static Nat generic has a matching Nim
-  # static array parameter; ordinary runtime binders stay unmapped so
-  # the existing static/runtime mismatch diagnostic can fire.
-  var planArrayLengthNames = newSeq[string](generic.genericNames.len)
-  for i, gname in generic.genericNames:
-    if i < generic.genericNatArgs.len and generic.genericNatArgs[i]:
-      planArrayLengthNames[i] = $gname
-  for i in 1 ..< params.len:
-    let p = params[i]
-    if p.kind == nnkIdentDefs:
-      for j in 0 ..< p.len - 2:
-        planArrayLengthNames.add("")
   var pureLengthNames: seq[string] = @[]
   for i, gname in generic.genericNames:
     let name = $gname
@@ -7243,8 +7230,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   # surface AST (`runtimeNimType`). The surface walk remains the
   # admission gate while its broader runtime-type consumers are being
   # reconciled with the plan. Where it admits, the plan spelling is
-  # authoritative, including symbolic lengths translated from internal
-  # `eponymN<i>` slots to source wrapper binders -- data positions
+  # authoritative, including symbolic length names recorded on array
+  # plan nodes -- data positions
   # and arrow/Pi callbacks alike (the plan records Pi binder names;
   # anonymous binders spell `runtimeCallbackArg<i>`). The walk also
   # remains the spelling source for positions the plan does not
@@ -7260,19 +7247,23 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if piValueSlots.slots[slot]: inc runtimeArgSlots
   let planAligned = directReprTypes.len > 0 and piSlotsAlignedToSource and
     runtimeArgSlots == directReprTypes.len - 1
+  # The plan records the checked binder's source name, but that name is
+  # usable in an `array[...]` wrapper signature only when the Nim wrapper
+  # declares it as a static generic. Ordinary Nat value binders keep the
+  # surface walk's seq spelling.
   var reprResultType = runtimeNimTypeStaticArrays(params[0], codecMappings,
     records, pureLengthNames)
   if planAligned and not reprResultType.isNil and
       not containsProcType(params[0]):
     let planSpelling = nimSurfaceType(directReprTypes[^1],
-      allowArray = true, symbolicArrayNames = planArrayLengthNames)
+      allowArray = true, staticArrayNames = pureLengthNames)
     if not planSpelling.isNil: reprResultType = planSpelling
   var valueResultType = runtimeNimType(params[0], codecMappings, records,
     allowDependentSigma, allowArray = false)
   if planAligned and not valueResultType.isNil and
       not containsProcType(params[0]):
     let planSpelling = nimSurfaceType(directReprTypes[^1],
-      allowArray = false, symbolicArrayNames = planArrayLengthNames)
+      allowArray = false, staticArrayNames = pureLengthNames)
     if not planSpelling.isNil: valueResultType = planSpelling
   if reprResultType.isNil or valueResultType.isNil:
     return (nil, "result type '" & repr(params[0]) & "': " &
@@ -7313,14 +7304,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if planAligned and not q0Slot and not reprArgType.isNil and
           not containsProcType(p[^2]):
         let planSpelling = nimSurfaceType(planArg, allowArray = true,
-          symbolicArrayNames = planArrayLengthNames)
+          staticArrayNames = pureLengthNames)
         if not planSpelling.isNil: reprArgType = planSpelling
       var valueArgType = runtimeNimType(p[^2], codecMappings, records,
         allowDependentSigma, allowArray = false)
       if planAligned and not q0Slot and not valueArgType.isNil and
           not containsProcType(p[^2]):
         let planSpelling = nimSurfaceType(planArg, allowArray = false,
-          symbolicArrayNames = planArrayLengthNames)
+          staticArrayNames = pureLengthNames)
         if not planSpelling.isNil: valueArgType = planSpelling
       let erased = q0Slot and (reprArgType.isNil or valueArgType.isNil)
       if erased:

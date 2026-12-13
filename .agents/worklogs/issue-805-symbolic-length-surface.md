@@ -1,0 +1,6 @@
+1. Slice: record the wrapper-visible name for a symbolic `Vec` length on the runtime representation plan.
+2. Previous split: the plan produced an internal `eponymN<i>` length slot, while `typedRuntimeWrapper` independently mapped that slot to names from its own telescope.
+3. Change: `reprSigWithArrayNames` now records the checked Pi binder hint on each symbolic array node. `nimSurfaceType` uses that field only when the wrapper confirms the name is one of its static generic binders.
+4. Preserve: internal `arrayLenName` remains the compiled direct generic name and diagnostic key; only typed wrapper surface spelling uses the recorded source name. The wrapper's `pureLengthNames` is used as an authorization filter, so an ordinary runtime binder with the same spelling cannot become an invalid Nim array parameter. Runtime-only indices continue to demote to sequence carriers.
+5. Evidence target: the plan spelling fixture distinguishes `array[n, bool]` from the direct `array[eponymN0, bool]` and rejects an unapproved surface name; existing `idNatVec(n, xs: Vec[Nat, n])` coverage protects ordinary runtime-binder fallback.
+6. Broader #805 R1 work remains open: record field host types, dependent index environments, carrier/admission unification, and export registration still need shared plan coverage.

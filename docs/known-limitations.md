@@ -794,7 +794,9 @@ direct representation plan when it aligns with the source telescope,
 not re-decided from the surface syntax; a position written as a Nim
 proc type (its pragmas and parameter grouping are surface facts) still
 spells from the surface. Typed first-order symbolic arrays use the
-plan's length slot translated to the source binder; the dynamic and
+source binder name recorded on the plan node when the wrapper declares
+it as static; ordinary runtime binders retain the surface-walk spelling.
+The dynamic and
 runtimeValue wrappers take the seq discipline throughout, and
 their generic-binder formals keep the recorded binder
 classification's spellings (the plan has no generic-binder

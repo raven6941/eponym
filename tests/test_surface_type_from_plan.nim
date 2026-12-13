@@ -88,13 +88,17 @@ eponymBlock:
 
 static:
   var symbolicArrayPlan = ReprType(kind: repArray, arrayLen: -1,
-    arrayLenName: "eponymN0")
+    arrayLenName: "eponymN0", arrayLenSurfaceName: "n")
   new(symbolicArrayPlan.elem)
   symbolicArrayPlan.elem[] = ReprType(kind: repBool)
+  doAssert nimReprType(symbolicArrayPlan).repr == "array[eponymN0, bool]"
   doAssert nimSurfaceType(symbolicArrayPlan,
-    symbolicArrayNames = @["n"]).repr == "array[n, bool]"
+    staticArrayNames = @["n"]).repr == "array[n, bool]"
+  doAssert nimSurfaceType(symbolicArrayPlan).isNil,
+    "a plan binder name alone does not prove the wrapper declares it static"
   doAssert nimSurfaceType(symbolicArrayPlan, allowArray = false,
-    symbolicArrayNames = @["n"]).repr == "seq[bool]"
+    staticArrayNames = @["n"]).repr ==
+    "seq[bool]"
 
 # Signatures: scalar, unit, array/seq Vec, Option, Sigma, dependent
 # Sigma, and nested Vec spellings all come from the plan now and are

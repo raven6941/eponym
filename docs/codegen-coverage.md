@@ -282,8 +282,9 @@ the plan, anonymous binders spell `runtimeCallbackArg<i>`), so
 carrier selection has one
 authority; the surface-syntax walk remains for Nim proc types
 (pragmas/grouping are surface facts) and wrappers without an aligned
-plan. Typed first-order symbolic arrays translate the plan's internal
-length slot through the source telescope. The
+plan. Typed first-order symbolic arrays use the source binder name recorded
+on the plan node when that binder is declared as a wrapper static generic;
+ordinary runtime binders keep the existing surface-walk spelling. The
 dynamic and runtimeValue wrappers spell their argument/result
 positions from the plan the same way, in the seq discipline
 throughout; generic-binder formals keep the recorded binder
@@ -680,8 +681,8 @@ by the direct entry and recorded by the typed adapter plan. The
 typed adapter plan's recursive decisions (identity collapse, Bool
 conversion, container rebuild, callback wrapping) derive from the
 plan nodes; the surface spelling contributes only carrier-shape
-validation, the symbolic array length, and output element
-spellings, and the checked type's surface AST only the Vec length
+validation, symbolic length expression, and output element spellings, and
+the checked type's surface AST only the Vec length
 denotation proof and dependent Sigma binder name
 (`tests/test_adapter_plan_from_plan.nim`).
 These checks enforce only the runtime shape;
