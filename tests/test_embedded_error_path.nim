@@ -336,6 +336,10 @@ if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_family_bad_arithmetic.nim",
     "must take only Nat arguments and return Nat"):
   inc failed
+if not checkFixture(
+    "tests/fixtures/embedded_err_runtime_indexed_family_nonuniform.nim",
+    "does not match expected type (SwapFam A B n)"):
+  inc failed
 
 if failed > 0:
   echo failed, " error-path fixture(s) misbehaved"

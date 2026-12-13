@@ -306,16 +306,18 @@ Sigma/record earlier component/field) and wrong-index elements
 rejected at both boundaries and through the Value codec
 (`test_indexed_family_containers.nim`). A bare wrong-index value is
 likewise rejected at the direct entry, which previously did not
-validate the index at all. A parameterized indexed family with one
-uniform Univ parameter before the index (`PFam : Univ -> Nat -> Univ`,
-#867) admits through the same plan: the declared layout is a
-template whose parameter payload fields substitute the
-instantiation's host carrier at every use site, payload scalar
-domains validate against the instantiation, and construction, the
-eliminator, containers, dependent Sigma, callbacks, generic
-definitions, and the Value codec compose, with wrong-index values
-rejected at typed and direct boundaries
-(`test_indexed_family_parameterized.nim`). A defined Nat function
+validate the index at all. A parameterized indexed family with uniform
+Univ parameters before the index (`PFam : Univ -> Nat -> Univ`,
+`MFam : Univ -> Univ -> Nat -> Univ`, #867) admits through the
+same plan: the declared layout is a template with one placeholder
+per parameter, each substituted with its instantiation argument's
+host carrier at every use site, each payload's scalar domain
+validates against its own parameter's instantiation, and
+construction, the eliminator, containers, dependent Sigma,
+callbacks, generic definitions, and the Value codec compose, with
+wrong-index values rejected at typed and direct boundaries
+(`test_indexed_family_parameterized.nim`,
+`test_indexed_family_multi_parameterized.nim`). A defined Nat function
 index (`DFam (dbl n)`, #867) admits in result, recursive-child, Vec,
 and Mat positions: the descriptor records the call and every
 evaluation site -- construction, typed guard, direct validator,
@@ -324,8 +326,10 @@ compiled representation proc, seeded into the block closure from the
 descriptor itself, so recursive and nested defined functions work
 and wrong indices reject at both boundaries
 (`test_indexed_family_defined_indices.nim`). Generic and
-Bool-argument/result defined-function indices, multiple or
-non-uniform parameters, parameterized unindexed families, and
+Bool-argument/result defined-function indices, non-uniform
+parameters (a constructor changing or swapping a parameter
+mid-tree), duplicate parameter names, parameterized unindexed
+families, and
 mutual-family recursive edges are not part of this single-family
 mapping and fail closed by name.
 `runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and

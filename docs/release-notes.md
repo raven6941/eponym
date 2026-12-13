@@ -57,18 +57,20 @@
   become a node index.
 
 - Parameterized indexed families admit through
-  `runtimeIndexedFamily` (#867). A family with one uniform Univ
-  parameter before its Nat/Bool index (`PFam : Univ -> Nat -> Univ`)
-  previously rejected at the declaration. The declared layout is
-  now a template: parameter payload fields substitute the
-  instantiation's host carrier at every use site, so `PFam[Nat, n]`
-  and `PFam[Bool, n]` are distinct node layouts, payload scalar
-  domains validate against the instantiation, and construction,
+  `runtimeIndexedFamily` (#867). A family with uniform Univ
+  parameters before its Nat/Bool index (`PFam : Univ -> Nat ->
+  Univ`, `MFam : Univ -> Univ -> Nat -> Univ`) previously rejected
+  at the declaration. The declared layout is now a template with
+  one placeholder per parameter: parameter payload fields
+  substitute their instantiation argument's host carrier at every
+  use site, so `MFam[Nat, Bool, n]` and `MFam[Bool, Nat, n]` are
+  distinct node layouts, each payload's scalar domain validates
+  against its own parameter's instantiation, and construction,
   the eliminator, containers, dependent Sigma, callbacks, generic
   definitions, and the Value codec compose, with wrong-index
-  values rejected at typed and direct boundaries. Multiple or
-  non-uniform parameters and parameterized unindexed families
-  still fail closed by name.
+  values rejected at typed and direct boundaries. Non-uniform
+  parameters, duplicate parameter names, and parameterized
+  unindexed families still fail closed by name.
 
 - Containers of indexed families admit at runtime boundaries (#867).
   `Option`/`List`/`Vec` elements, Sigma components, record fields,

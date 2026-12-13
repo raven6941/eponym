@@ -1,0 +1,17 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/vec.ep"
+
+# Indexed-family closure (#867): multiple uniform Univ parameters
+# before the index. Every recursive child carries both parameters
+# unchanged; payloads mention each parameter directly and inside
+# containers, so the layout template needs one placeholder per
+# parameter.
+data(MFam, [A: Univ, B: Univ], Nat -> Univ) where
+| mEmpty : MFam A B zero
+| mNode (n : Nat) (x : A) (y : B) (child : MFam A B n) : MFam A B (suc n)
+| mWrap (n : Nat) (xs : Vec B n) (child : MFam A B n) : MFam A B n
+
+data(MFlag, [A: Univ, B: Univ], Bool -> Univ) where
+| mfOff : MFlag A B false
+| mfOn (x : A) (y : B) : MFlag A B true

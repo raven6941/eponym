@@ -151,10 +151,11 @@ eponymBlock:
   elements, Sigma components, and record fields carrying a Nat- or
   Bool-indexed family cross checked boundaries with per-element index
   validation; see `tests/test_indexed_family_containers.nim`.
-  A parameterized indexed family with one uniform Univ parameter
-  (`PFam : Univ -> Nat -> Univ`) admits through the same mapping:
-  its layout template substitutes the instantiation's carrier at use
-  sites; see `tests/test_indexed_family_parameterized.nim`.
+  A parameterized indexed family with uniform Univ parameters
+  (`MFam : Univ -> Univ -> Nat -> Univ`) admits through the same
+  mapping: its layout template substitutes each instantiation
+  argument's carrier at use sites; see
+  `tests/test_indexed_family_multi_parameterized.nim`.
   Computed constructor indices (`Flag (not b)`, `Fam (natMin m n)`,
   `boolElim` conditionals) admit in the same descriptor language;
   see `tests/test_indexed_family_computed_indices.nim`. Defined Nat
