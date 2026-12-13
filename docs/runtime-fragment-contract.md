@@ -380,9 +380,11 @@ site; indexed-family folds that cannot select a Vec-shaped descriptor
 fail closed by name. `test_dependent_sigma_boundary.nim` and
 `test_elim_branch_array_seq_mismatch.sh` are the evidence. Dependent Sigma
 whose length index requires running an eliminator or a stored callback over
-the bound value (a Bool-first conditional length), or with the bound value
-in an indexed-family index, remains fail-closed with a diagnostic naming
-the admitted shapes. Declaration-derived indexed-family descriptors
+the bound value (a Bool-first conditional length) remains fail-closed with
+a diagnostic naming the admitted shapes; the bound value in an
+indexed-family index (bare Bool, Nat arithmetic, or fst/snd leaves)
+admits and validates against the first component (#867), as does the
+same dependence of a record field on an earlier field. Declaration-derived indexed-family descriptors
 (`runtimeIndexedFamily`) admit suc/add/mul over constructor Nat arguments
 and literals in result, recursive-child, Vec, and Mat indices (#867),
 evaluated with checked host arithmetic -- the Vec length-index language.
@@ -392,8 +394,16 @@ the canonical 0/1 carrier; literal-index constructors may carry
 payloads, and wrong or noncanonical indices reject at typed and direct
 boundaries. Other computed index forms and parameterized
 indexed families fail closed by name.
-`test_indexed_family_arithmetic_indices.nim` and
-`test_indexed_family_bool_indices.nim` are the evidence.
+Containers of an indexed family admit in element positions (#867):
+Option/List/Vec elements, Sigma components, record fields, nested
+containers, and callback argument/result positions validate every
+element's stored index at typed and direct boundaries (and through
+the Value codec), including dependent Sigma/record indices taken
+from the earlier component/field; the direct entry also validates a
+bare indexed-family value's index, which it previously did not.
+`test_indexed_family_arithmetic_indices.nim`,
+`test_indexed_family_bool_indices.nim`, and
+`test_indexed_family_containers.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable

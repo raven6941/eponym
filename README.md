@@ -147,6 +147,10 @@ eponymBlock:
   Mutually recursive indexed families can opt into
   `runtimeIndexedFamilyGroup(F, G, ...)` for a shared typed node layout,
   checked host boundaries, and direct folds for the supported bounded shape.
+  Indexed families also compose inside containers: `Option`/`List`/`Vec`
+  elements, Sigma components, and record fields carrying a Nat- or
+  Bool-indexed family cross checked boundaries with per-element index
+  validation; see `tests/test_indexed_family_containers.nim`.
   Direct `Nat` wrappers validate non-negative `int` arguments and results;
   exported direct-representation procedures validate `Nat` and Bool-as-`int`
   values at their scalar boundaries. For `Nat` and `Bool` mapped to `int`,

@@ -350,8 +350,12 @@ or stored-callback application over the bound value (a Bool-first
 conditional length) remains a named compile-time rejection, naming the
 admitted shapes, in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim),
-as do bound values in indexed-family indices and other structural collection
-elements outside the supported fragment.
+as do bound values in other structural collection
+elements outside the supported fragment. Bound values in
+indexed-family indices admit (#867): the second component may carry
+a family indexed by the bound Bool, by Nat arithmetic over a Nat
+first component, or by fst/snd leaves, validated against the first
+component at the boundary.
 For `List[A]` with a `Univ` type parameter, direct codegen emits `A` as a Nim
 generic type and the list as `seq[A]`. Generic `listElim` folds, append, and
 map through a generic Nim callback use this path without an Eponym scalar
@@ -474,7 +478,15 @@ distinct cases:
   mutual-family edges remain unsupported and fail closed by name. Covered by
   [`test_indexed_family_arithmetic_indices.nim`](../tests/test_indexed_family_arithmetic_indices.nim),
   including a dependent Vec-valued motive, and
-  [`test_indexed_family_bool_indices.nim`](../tests/test_indexed_family_bool_indices.nim). For mapped `Nat`/`Bool` payloads, the same generated boundary walk validates
+  [`test_indexed_family_bool_indices.nim`](../tests/test_indexed_family_bool_indices.nim).
+  Containers of an indexed family admit in element positions (#867):
+  Option/List/Vec elements, Sigma components, record fields, nested
+  containers, and callback argument/result positions, with per-element
+  stored-index validation at typed and direct boundaries and through
+  the Value codec, dependent Sigma/record indices included; the
+  direct entry now also validates a bare value's index. Covered by
+  [`test_indexed_family_containers.nim`](../tests/test_indexed_family_containers.nim).
+  For mapped `Nat`/`Bool` payloads, the same generated boundary walk validates
   scalar values nested through supported `Vec`, `List`, and `Option` containers
   (#734); host-mutation coverage is in
   [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim)

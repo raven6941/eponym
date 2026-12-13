@@ -2032,10 +2032,37 @@ proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
       Term(kind: tR, refId: rt.sigmaMarker))
     compositionalCollectionElemSupported(ctx, rt.sigmaFields[0], ty.dom) and
       compositionalCollectionElemSupported(ctx, rt.sigmaFields[1], secondType)
-  else:
-    # Indexed families and fixed arrays retain their separately checked
-    # admission rules; this recursive closure does not erase those contracts.
-    false
+  of repIndexedNat:
+    # Indexed-family element (#867): `reprTypeOf` already admitted the
+    # index term (literal/direct/suc/add/mul for Nat, literal/direct
+    # for Bool); the boundary plan validates each element's stored
+    # index against it, so the element composes like any other
+    # validating leaf. Keep the family aligned: the checked type must
+    # be that family's application.
+    var head = ty
+    var args: seq[Term] = @[]
+    while head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    if head.kind != tR or head.refId notin ctx.reps: return false
+    let mapping = ctx.reps[head.refId]
+    (mapping.isRuntimeIndexedFamily or mapping.isRuntimeIndexedNat) and
+      args.len == 1
+  of repArray:
+    # Fixed-array element (a literal/static-length Vec nested in a
+    # collection): the element descriptor recurses the same way; the
+    # array length itself is static, so no length obligation arises.
+    if rt.elem.isNil: return false
+    var head = ty
+    var args: seq[Term] = @[]
+    while head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if head.kind != tR or head.refId notin ctx.reps: return false
+    let mapping = ctx.reps[head.refId]
+    mapping.isRuntimeVector and args.len == 2 and
+      compositionalCollectionElemSupported(ctx, rt.elem[], args[0])
 
 proc reprTypeVarsAtEnv(ctx: CodegenCtx, env: seq[NimNode]): seq[NimNode] =
   ## Add slots for locally opened term binders that are visible to the
@@ -2111,12 +2138,14 @@ proc reprTypeLiveMentionsMarker(rt: ReprType, markerRefId: int): bool =
 
 proc reprLiveMarkerOnlyVecIndices(rt: ReprType, markerRefId: int): bool =
   ## A dependent Sigma is admitted when every live mention of its first
-  ## component in the second component is a `Vec` length index whose
-  ## value the boundary plan can compute from the first component's host
-  ## value (see `sigmaIndexMarkerOk`): the tuple layout is then
-  ## index-independent (`seq` carries no length) and the boundary plan
-  ## validates each length against the first component. Indexed-family
-  ## indices and other live positions remain fail-closed.
+  ## component in the second component is a `Vec` length index or an
+  ## indexed-family index (#867) whose value the boundary plan can
+  ## compute from the first component's host value (see
+  ## `sigmaIndexMarkerOk`, applied to both index languages by the
+  ## admission sites): the tuple layout is then index-independent
+  ## (`seq` carries no length, the family node carries its index) and
+  ## the boundary plan validates each length/index against the first
+  ## component. Other live positions remain fail-closed.
   case rt.kind
   of repSeq:
     (rt.elem.isNil or reprLiveMarkerOnlyVecIndices(rt.elem[], markerRefId))
@@ -2130,13 +2159,19 @@ proc reprLiveMarkerOnlyVecIndices(rt: ReprType, markerRefId: int): bool =
     reprLiveMarkerOnlyVecIndices(rt.funcDom[], markerRefId) and
       reprLiveMarkerOnlyVecIndices(rt.funcCod[], markerRefId)
   of repIndexedNat:
-    not reprTypeMentionsMarker(rt.index, markerRefId)
+    true
   else:
     true
 
 proc collectVecIndexTerms(rt: ReprType, terms: var seq[Term]) =
-  ## Every `Vec` length index term in a representation descriptor.
+  ## Every `Vec` length index term and indexed-family index term
+  ## (#867) in a representation descriptor: both are index positions
+  ## a dependent Sigma/record admission must prove computable from
+  ## the earlier component/field.
   case rt.kind
+  of repIndexedNat:
+    if not rt.index.isNil:
+      terms.add(rt.index)
   of repSeq:
     if rt.isVector and not rt.index.isNil:
       terms.add(rt.index)
@@ -2256,8 +2291,16 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
   case term.kind
   of tV, tNatLit:
     return true
+  of tFst, tSnd:
+    # A Nat leaf projected from a dependent Sigma/record marker
+    # (`Fam[fst q]`), mirroring the Vec length language.
+    var root = term.sub
+    while not root.isNil and root.kind in {tFst, tSnd}:
+      root = root.sub
+    return not root.isNil and root.kind == tR and root.refId <= -401
   of tR:
-    return term.refId in ctx.refs and ctx.refs[term.refId].name == "zero"
+    return term.refId <= -401 or
+      (term.refId in ctx.refs and ctx.refs[term.refId].name == "zero")
   of tApp:
     var head = term
     var args: seq[Term] = @[]
@@ -2279,17 +2322,25 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
     return false
 
 proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
-  ## Bool family index language (#867): the literal constructors or a
-  ## direct Bool binder, mirroring the descriptor derivation.
+  ## Bool family index language (#867): the literal constructors, a
+  ## direct Bool binder, or a dependent Sigma/record marker (or a
+  ## Bool leaf projected from one), mirroring the descriptor
+  ## derivation.
   if term.isNil: return false
   case term.kind
   of tV:
     true
+  of tFst, tSnd:
+    var root = term.sub
+    while not root.isNil and root.kind in {tFst, tSnd}:
+      root = root.sub
+    not root.isNil and root.kind == tR and root.refId <= -401
   of tR:
-    term.refId in ctx.refs and
-      ctx.refs[term.refId].name in ["true", "false"] and
-      ctx.refs[term.refId].famRefId in ctx.reps and
-      ctx.reps[ctx.refs[term.refId].famRefId].eponymName == "Bool"
+    term.refId <= -401 or
+      (term.refId in ctx.refs and
+        ctx.refs[term.refId].name in ["true", "false"] and
+        ctx.refs[term.refId].famRefId in ctx.reps and
+        ctx.reps[ctx.refs[term.refId].famRefId].eponymName == "Bool")
   else:
     false
 
@@ -2358,6 +2409,234 @@ proc appendRuntimeScalarChecks(ctx: CodegenCtx, eponymType: Term,
               newDotExpr(copyNimTree(value), ident"isSome"), nestedChecks)))
   else:
     discard
+
+proc indexedPayloadScalarCheck(ctx: CodegenCtx, surfaceType,
+    value: NimNode): NimNode =
+  ## Scalar-domain check for one indexed-family payload field, from its
+  ## recorded surface type: plain-int Nat/Bool leaves through the
+  ## structural containers. Mirrors the typed guard's payload walk;
+  ## opaque/custom payloads stay trusted.
+  if surfaceType.isNil: return nil
+  var head = surfaceType
+  var args: seq[NimNode] = @[]
+  if head.kind == nnkBracketExpr and head.len >= 2:
+    for i in 1 ..< head.len: args.add(head[i])
+    head = head[0]
+  elif head.kind in {nnkCall, nnkCommand} and head.len >= 2:
+    for i in 1 ..< head.len: args.add(head[i])
+    head = head[0]
+  if head.kind notin {nnkIdent, nnkSym}: return nil
+  let name = $head
+  if name in ["Nat", "Bool"] and args.len == 0:
+    for _, m in ctx.reps.pairs:
+      if m.eponymName == name and m.isPlainIntMapping:
+        return newCall(
+          if name == "Nat": bindSym"validateRuntimeNatPayload"
+          else: bindSym"validateRuntimeBoolIntPayload", value)
+    return nil
+  for _, m in ctx.reps.pairs:
+    if m.eponymName != name: continue
+    if (m.isRuntimeList and args.len == 1) or
+        (m.isRuntimeVector and args.len == 2):
+      let item = genSym(nskForVar, "cgIndexedPayloadItem")
+      let nested = ctx.indexedPayloadScalarCheck(args[0], item)
+      if nested.isNil: return nil
+      return newTree(nnkForStmt, item, copyNimTree(value),
+        newStmtList(nested))
+    if m.isRuntimeOption and args.len == 1:
+      let nested = ctx.indexedPayloadScalarCheck(args[0],
+        newDotExpr(copyNimTree(value), ident"get"))
+      if nested.isNil: return nil
+      return newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newDotExpr(copyNimTree(value), ident"isSome"),
+        newStmtList(nested)))
+  if name == "Sig" and args.len == 2:
+    let first = ctx.indexedPayloadScalarCheck(args[0],
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(0)))
+    let second = ctx.indexedPayloadScalarCheck(args[1],
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(1)))
+    if first.isNil and second.isNil: return nil
+    result = newStmtList()
+    if not first.isNil: result.add(first)
+    if not second.isNil: result.add(second)
+    return
+  nil
+
+proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
+    value, expected: NimNode): NimNode =
+  ## Direct-entry validation of one indexed-family node (#867): the
+  ## same descriptor walk the typed guard generates -- shallow
+  ## tag/index/family check, descriptor result/child index match,
+  ## payload scalar domains, Vec/Mat payload lengths, recursive
+  ## children. Before containers of indexed families were admitted,
+  ## the direct entry validated no index at all: a wrong-index value
+  ## passed `eponymCompiledRepr_<name>` unchecked and only the typed
+  ## wrapper's top-level guard (or an eliminator fold) caught it.
+  ## Returns nil when the descriptor cannot be threaded (the caller
+  ## fails closed).
+  proc intSeq(values: seq[int]): NimNode =
+    var items = newNimNode(nnkBracket)
+    for item in values: items.add(newLit(item))
+    newTree(nnkPrefix, ident"@", items)
+  proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr): NimNode =
+    case expr.kind
+    of rnieLiteral:
+      newLit(expr.literal)
+    of rnieArgument:
+      newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
+        newLit(expr.argumentPosition))
+    of rnieSuc:
+      if expr.operand.isNil: return nil
+      let operand = storedIndex(node, expr.operand[])
+      if operand.isNil: return nil
+      newCall(bindSym"natIndexSucc", operand)
+    of rnieAdd, rnieMul:
+      if expr.left.isNil or expr.right.isNil: return nil
+      let left = storedIndex(node, expr.left[])
+      let right = storedIndex(node, expr.right[])
+      if left.isNil or right.isNil: return nil
+      if expr.kind == rnieAdd:
+        newCall(bindSym"natIndexAdd", left, right)
+      else:
+        newCall(bindSym"natIndexMul", left, right)
+  let validateName = genSym(nskProc, "validateIndexedFamilyDirect")
+  let nodeSym = genSym(nskParam, "indexedFamilyDirectNode")
+  let expectedSym = genSym(nskParam, "indexedFamilyDirectIndex")
+  let expectedFamilySym = genSym(nskParam, "indexedFamilyDirectFamily")
+  let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
+  var childCounts: seq[int] = @[]
+  for positions in mapping.runtimeIndexedFamilyRecursiveArgumentPositions:
+    childCounts.add(positions.len)
+  let childCountsAst = intSeq(childCounts)
+  var childFamilyTags: seq[int] = @[]
+  for families in mapping.runtimeIndexedFamilyRecursiveArgumentFamilies:
+    for childIndex in 0 ..< mapping.runtimeIndexedFamilyMaxChildren:
+      childFamilyTags.add(if childIndex < families.len:
+        families[childIndex] else: -1)
+  let childFamilyTagsAst = intSeq(childFamilyTags)
+  let familyTagsAst = intSeq(
+    mapping.runtimeIndexedFamilyConstructorFamilyTags)
+  var body = if mapping.isRuntimeIndexedFamilyGroup:
+    newStmtList(newCall(
+      bindSym"validateRuntimeIndexedFamilyGroupValueShallow", nodeSym,
+      expectedFamilySym, expectedSym, familyTagsAst, fixedIndices,
+      childCountsAst, childFamilyTagsAst))
+  else:
+    newStmtList(newCall(
+      bindSym"validateRuntimeIndexedFamilyValueShallow", nodeSym,
+      expectedSym, fixedIndices, childCountsAst))
+  var dispatch = newNimNode(nnkCaseStmt)
+  dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
+  for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
+    var branch = newStmtList()
+    let descriptorResultIndex = storedIndex(nodeSym,
+      mapping.runtimeIndexedFamilyResultIndices[ctorIndex])
+    if descriptorResultIndex.isNil: return nil
+    branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, ident"!=",
+        newCall(bindSym"runtimeIndexedFamilyIndex", nodeSym),
+        descriptorResultIndex),
+      newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
+        ident"ValueError", newLit(
+          "runtime indexed-family result index does not match its descriptor")))))))
+    var payload = newCall(bindSym"runtimeIndexedFamilyPayload", nodeSym)
+    for _ in 0 ..< ctorIndex:
+      payload = newDotExpr(payload, ident"b")
+    if ctorIndex < mapping.runtimeIndexedFamilyConstructorNames.len - 1:
+      payload = newDotExpr(payload, ident"a")
+    for fieldIndex, fieldType in
+        mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
+      let field = newDotExpr(copyNimTree(payload),
+        ident("field" & $fieldIndex))
+      let scalarCheck = ctx.indexedPayloadScalarCheck(fieldType, field)
+      if not scalarCheck.isNil: branch.add(scalarCheck)
+    let payloadPositions =
+      mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
+    for position in mapping.runtimeIndexedFamilyVectorPayloadArguments[
+        ctorIndex]:
+      let fieldIndex = payloadPositions.find(position)
+      if fieldIndex < 0: return nil
+      let field = newDotExpr(copyNimTree(payload),
+        ident("field" & $fieldIndex))
+      let expectedLen = storedIndex(nodeSym,
+        mapping.runtimeIndexedFamilyVectorPayloadIndices[ctorIndex][
+          mapping.runtimeIndexedFamilyVectorPayloadArguments[
+            ctorIndex].find(position)])
+      if expectedLen.isNil: return nil
+      branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"!=", newDotExpr(field, ident"len"),
+          expectedLen),
+        newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
+          ident"ValueError", newLit(
+            "runtime indexed-family Vec payload length does not match its index")))))))
+    for matrixIx, position in
+        mapping.runtimeIndexedFamilyMatrixPayloadArguments[ctorIndex]:
+      let fieldIndex = payloadPositions.find(position)
+      if fieldIndex < 0: return nil
+      let field = newDotExpr(copyNimTree(payload),
+        ident("field" & $fieldIndex))
+      let dims = mapping.runtimeIndexedFamilyMatrixPayloadIndices[
+        ctorIndex][matrixIx]
+      let rows = storedIndex(nodeSym, dims[0])
+      let columns = storedIndex(nodeSym, dims[1])
+      if rows.isNil or columns.isNil: return nil
+      branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newTree(nnkPrefix, ident"not",
+          newCall(bindSym"runtimeMatrixDimensionsMatch", field,
+            rows, columns)),
+        newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
+          ident"ValueError", newLit(
+            "runtime indexed-family Mat payload dimensions do not match its indices")))))))
+    for childIndex in 0 ..< childCounts[ctorIndex]:
+      let descriptorChildIndex = storedIndex(nodeSym,
+        mapping.runtimeIndexedFamilyRecursiveArgumentIndices[
+          ctorIndex][childIndex])
+      if descriptorChildIndex.isNil: return nil
+      branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"!=",
+          newCall(bindSym"runtimeIndexedFamilyChildExpectedIndex",
+            nodeSym, newLit(childIndex)),
+          descriptorChildIndex),
+        newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
+          ident"ValueError", newLit(
+            "runtime indexed-family child index does not match its descriptor")))))))
+      let childSym = genSym(nskLet, "indexedFamilyDirectChild")
+      branch.add(newLetStmt(childSym,
+        newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
+          newLit(childIndex))))
+      if mapping.isRuntimeIndexedFamilyGroup:
+        branch.add(newCall(validateName, childSym,
+          newLit(mapping.runtimeIndexedFamilyRecursiveArgumentFamilies[
+            ctorIndex][childIndex]),
+          descriptorChildIndex))
+      else:
+        branch.add(newCall(validateName, childSym, descriptorChildIndex))
+    dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex), branch))
+  dispatch.add(newTree(nnkElse, newStmtList()))
+  body.add(dispatch)
+  var formal = newNimNode(nnkFormalParams)
+  formal.add(newEmptyNode())
+  formal.add(newIdentDefs(nodeSym, copyNimTree(mapping.nimType),
+    newEmptyNode()))
+  if mapping.isRuntimeIndexedFamilyGroup:
+    formal.add(newIdentDefs(expectedFamilySym, ident"int",
+      newEmptyNode()))
+  formal.add(newIdentDefs(expectedSym, ident"int", newEmptyNode()))
+  var validator = newNimNode(nnkProcDef)
+  validator.add(validateName)
+  validator.add(newEmptyNode())
+  validator.add(newEmptyNode())
+  validator.add(formal)
+  validator.add(newEmptyNode())
+  validator.add(newEmptyNode())
+  validator.add(body)
+  let validatorCall = if mapping.isRuntimeIndexedFamilyGroup:
+    newCall(validateName, value,
+      newLit(mapping.runtimeIndexedFamilyFamilyTag), expected)
+  else:
+    newCall(validateName, value, expected)
+  newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
+    validator, validatorCall))
 
 proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[],
@@ -2454,10 +2733,10 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
               for j in 0 ..< i:
                 if not reprTypeMentionsMarker(f.ty, plan[j].marker):
                   continue
-                let earlierIsNat = fields[j].rt.kind == repInt and
+                let earlierIsNat = fields[j].rt.kind in {repInt, repBool} and
                   not plan[j].ty.isNil and plan[j].ty.kind == tR and
                   plan[j].ty.refId in ctx.refs and
-                  ctx.refs[plan[j].ty.refId].name == "Nat"
+                  ctx.refs[plan[j].ty.refId].name in ["Nat", "Bool"]
                 if not reprLiveMarkerOnlyVecIndices(frt, plan[j].marker) or
                     not indexTerms.allIt(ctx.sigmaIndexMarkerOk(it,
                       plan[j].marker, earlierIsNat,
@@ -2499,20 +2778,25 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
     let second = ctx.reprTypeOf(opened, allowArray, typeVars,
                                 markerDepth + 1)
     if reprTypeLiveMentionsMarker(second, markerId):
-      # Admitted when the dependence is only in Vec length indices the
-      # boundary plan can evaluate from the first component's host
-      # value: Nat arithmetic over the value itself when the first
-      # component is a runtime Nat, or over Nat leaves projected
-      # (`fst`/`snd`) from it when it is a Sigma tuple — e.g.
+      # Admitted when the dependence is only in Vec length indices
+      # or indexed-family indices (#867) the boundary plan can
+      # evaluate from the first component's host value: Nat
+      # arithmetic over the value itself when the first component is
+      # a runtime Nat (the bare marker itself for a Bool index when
+      # it is a runtime Bool), or over leaves projected (`fst`/`snd`)
+      # from it when it is a Sigma tuple — e.g.
       # `Sig(q: Sig(Nat, Bool), Vec[T, fst q])` crosses as
       # `((int, bool), seq[T])` and the plan checks
       # `len(second) == first[0]`, after validating the first
       # component itself recursively. Anything else (a Bool-first
-      # conditional length, a stored callback computing the length,
-      # an indexed-family index) stays fail-closed.
-      let firstIsNat = first.kind == repInt and not t.dom.isNil and
-        t.dom.kind == tR and t.dom.refId in ctx.refs and
-        ctx.refs[t.dom.refId].name == "Nat"
+      # conditional length, a stored callback computing the index)
+      # stays fail-closed. The checker types each index position, so
+      # a bare Bool marker can only appear where a Bool index is
+      # expected and a bare Nat marker only where a Nat index is.
+      let firstIsNat = first.kind in {repInt, repBool} and
+        not t.dom.isNil and t.dom.kind == tR and
+        t.dom.refId in ctx.refs and
+        ctx.refs[t.dom.refId].name in ["Nat", "Bool"]
       var indexTerms: seq[Term] = @[]
       collectVecIndexTerms(second, indexTerms)
       if not reprLiveMarkerOnlyVecIndices(second, markerId) or
@@ -2521,8 +2805,9 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
         raise newException(CgUnsupported,
           "Sigma codomain mentions the bound value in a live index " &
           "position; dependent Sigma admission covers Vec length " &
-          "indices computed by Nat arithmetic (suc/add/mul) over a " &
-          "runtime Nat first component, or over Nat leaves projected " &
+          "and indexed-family indices computed by Nat arithmetic " &
+          "(suc/add/mul) over a runtime Nat first component, a bare " &
+          "Bool first component as a Bool index, or leaves projected " &
           "(fst/snd) from a Sigma first component")
     return ReprType(kind: repSigma, sigmaFields: @[first, second],
                     sigmaMarker: markerId)
@@ -2770,14 +3055,15 @@ proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
       caps.incl(rcapInspect)
     elif rt.kind == repIndexedNat:
       # Transparent indexed family: tag/index inspectable, but the
-      # declared host layout correspondence is trusted. A Bool index
-      # (#867) additionally carries a validation obligation: the
-      # stored carrier must be canonical and match the position's
-      # index, checked by the typed guard and the eliminator fold.
+      # declared host layout correspondence is trusted. The position
+      # carries a validation obligation (#867): the stored index
+      # must match the position's index (canonical for a Bool index),
+      # checked at both boundaries -- the typed guard and the direct
+      # entry's boundary walk, per element inside containers -- and
+      # by the eliminator fold.
       caps.incl(rcapInspect)
-      if mapping.runtimeIndexedFamilyIndexIsBool:
-        caps.incl(rcapValidate)
-        conversion = max(conversion, rconvValidating)
+      caps.incl(rcapValidate)
+      conversion = max(conversion, rconvValidating)
       trust = rtcOpaqueHost
     else:
       # Opaque identity mapping, a user type asserted as `int`, or a
@@ -8321,6 +8607,123 @@ proc cgVecIndexExpr(ctx: var CodegenCtx, indexTerm: Term,
   ## boundaries use.
   lowerNatIndexPlan(classifyTermNatIndex(ctx, indexTerm, env))
 
+proc reprTypeHasIndexedFamily(rt: ReprType): bool =
+  ## Does the representation contain an indexed-family node anywhere?
+  ## Such positions carry the index-validation obligation (#867) the
+  ## boundary walk discharges per element.
+  case rt.kind
+  of repIndexedNat: true
+  of repSeq, repArray, repOption:
+    not rt.elem.isNil and reprTypeHasIndexedFamily(rt.elem[])
+  of repSigma: rt.sigmaFields.anyIt(reprTypeHasIndexedFamily(it))
+  of repOpaque: rt.recordFields.anyIt(reprTypeHasIndexedFamily(it.rt))
+  of repFunc:
+    (not rt.funcDom.isNil and reprTypeHasIndexedFamily(rt.funcDom[])) or
+      (not rt.funcCod.isNil and reprTypeHasIndexedFamily(rt.funcCod[]))
+  else: false
+
+proc indexedFamilyExpectedIndex(ctx: var CodegenCtx, rt: ReprType,
+    mapping: HostRuntimeType, value: NimNode, env: seq[NimNode],
+    preQtys: seq[Quantity], markers: SigmaMarkerEnv,
+    failureReason: var string): NimNode =
+  ## The expected stored index for one indexed-family position,
+  ## evaluated against the boundary-check environment: Nat indices
+  ## through the shared index language, Bool indices as the canonical
+  ## carrier (literal constructor or direct binder, validated when
+  ## the binder crosses as plain int). An index mentioning an erased
+  ## (quantity-0, non-static) binder has no direct-entry denotation --
+  ## the binder is not in the direct ABI -- so the expected index is
+  ## the node's own stored index: the descriptor walk still checks
+  ## tag, result/child descriptor match, and payloads, and the typed
+  ## guard (which sees the declared binder) is the authority for the
+  ## index match itself, exactly as for a top-level binder-index
+  ## position before containers were admitted.
+  if mapping.isRuntimeIndexedFamily and
+      not mapping.runtimeIndexedFamilyHasIndex:
+    return newLit(0)
+  let indexTerm = resolveSigmaMarkers(rt.index, markers)
+  var idxVars = initTable[int, bool]()
+  collectTVarIndices(indexTerm, idxVars)
+  for j in idxVars.keys:
+    if j < 0 or j >= env.len:
+      failureReason = "indexed-family index outside the " &
+        "representation fragment"
+      return nil
+    if j < preQtys.len and preQtys[j] == q0 and
+        not (env[j].kind == nnkIdent and ($env[j]).startsWith("eponymN")):
+      return newCall(bindSym"runtimeIndexedFamilyIndex", value)
+  if mapping.runtimeIndexedFamilyIndexIsBool:
+    if indexTerm.kind == tR and indexTerm.refId in ctx.refs:
+      return newLit(if ctx.refs[indexTerm.refId].name == "true": 1
+                    else: 0)
+    if indexTerm.kind == tV:
+      return ctx.boolToIndexCode(copyNimTree(env[indexTerm.idx]))
+    if indexTerm.kind in {tFst, tSnd}:
+      # A Bool leaf projected from a dependent Sigma/record first
+      # component, resolved to its env slot by the marker walk.
+      var path: seq[int] = @[]
+      var root = indexTerm
+      while not root.isNil and root.kind in {tFst, tSnd}:
+        path.add(if root.kind == tFst: 0 else: 1)
+        root = root.sub
+      if not root.isNil and root.kind == tV and
+          root.idx >= 0 and root.idx < env.len:
+        var projected = copyNimTree(env[root.idx])
+        for i in countdown(path.high, 0):
+          projected = newTree(nnkBracketExpr, projected,
+            newLit(path[i]))
+        return ctx.boolToIndexCode(projected)
+    failureReason = "indexed-family Bool index outside the " &
+      "representation fragment"
+    return nil
+  try:
+    cgVecIndexExpr(ctx, indexTerm, env)
+  except CgUnsupported as e:
+    failureReason = "indexed-family index outside the " &
+      "representation fragment: " & e.msg
+    nil
+
+proc indexedFamilyBoundaryCheck(ctx: var CodegenCtx, rt: ReprType,
+    value: NimNode, env: seq[NimNode], preQtys: seq[Quantity],
+    markers: SigmaMarkerEnv, failureReason: var string): NimNode =
+  ## One indexed-family position's direct-entry check (#867), or nil
+  ## with `failureReason` set when the position cannot be planned.
+  if rt.identityRef notin ctx.reps:
+    failureReason = "indexed-family position has no checked " &
+      "representation boundary plan"
+    return nil
+  let mapping = ctx.reps[rt.identityRef]
+  if mapping.isRuntimeIndexedNat and not mapping.isRuntimeIndexedFamily:
+    # The legacy same-index family: its validator checks the stored
+    # index directly. An erased index binder defers to the typed
+    # guard, as above; the legacy node types have no uniform stored
+    # index accessor to validate the descriptor against.
+    let indexTerm = resolveSigmaMarkers(rt.index, markers)
+    var idxVars = initTable[int, bool]()
+    collectTVarIndices(indexTerm, idxVars)
+    for j in idxVars.keys:
+      if j >= 0 and j < env.len and j < preQtys.len and
+          preQtys[j] == q0 and
+          not (env[j].kind == nnkIdent and
+            ($env[j]).startsWith("eponymN")):
+        return newStmtList()
+    let expected = ctx.indexedFamilyExpectedIndex(rt, mapping, value,
+      env, preQtys, markers, failureReason)
+    if expected.isNil: return nil
+    return newCall(bindSym"validateRuntimeIndexedNatValue", value,
+      expected)
+  if not mapping.isRuntimeIndexedFamily:
+    failureReason = "indexed-family position has no checked " &
+      "representation boundary plan"
+    return nil
+  let expected = ctx.indexedFamilyExpectedIndex(rt, mapping, value,
+    env, preQtys, markers, failureReason)
+  if expected.isNil: return nil
+  result = ctx.indexedFamilyValidatorCall(mapping, value, expected)
+  if result.isNil:
+    failureReason = "indexed-family descriptor has no checked " &
+      "representation boundary plan"
+
 proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
                            eponymType: Term, value: NimNode,
                            env: seq[NimNode], preQtys: seq[Quantity],
@@ -8340,9 +8743,19 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
   ## `failureReason` set when a length index has no runtime denotation.
   if failureReason.len > 0: return nil
   if not reprTypeHasLiveVector(rt) and
-      not reprPlanNeedsInvocationAdapter(rt):
+      not reprPlanNeedsInvocationAdapter(rt) and
+      not reprTypeHasIndexedFamily(rt):
     return copyNimTree(value)
   case rt.kind
+  of repIndexedNat:
+    # Indexed-family leaf in a callback signature (#867): validate
+    # the stored index per invocation, against the callback's own
+    # earlier binders where the index mentions them.
+    let check = ctx.indexedFamilyBoundaryCheck(rt, value, env,
+      preQtys, markers, failureReason)
+    if check.isNil: return nil
+    return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      check, copyNimTree(value)))
   of repFunc:
     if eponymType.isNil or eponymType.kind != tPi:
       failureReason = "Vec length inside a callback without a checked " &
@@ -8477,7 +8890,8 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
           newStmtList(newTree(nnkRaiseStmt,
             newCall(ident"newException", ident"ValueError", message))))))
     if not reprPlanNeedsInvocationAdapter(rt.elem[]) and
-        not reprTypeHasLiveVector(rt.elem[]):
+        not reprTypeHasLiveVector(rt.elem[]) and
+        not reprTypeHasIndexedFamily(rt.elem[]):
       if statements.len == 0: return copyNimTree(value)
       statements.add(copyNimTree(value))
       return newTree(nnkBlockExpr, newEmptyNode(), statements)
@@ -8774,7 +9188,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           callbackAdapters.add(newLetStmt(checkedSym, adapted))
           appendRuntimeScalarChecks(ctx, etaTy.dom, psym, callbackAdapters)
           envSym = checkedSym
-        elif reprTypeHasLiveVector(rt):
+        elif reprTypeHasLiveVector(rt) or reprTypeHasIndexedFamily(rt):
           var preQtys: seq[Quantity] = @[]
           var preEnv: seq[NimNode] = @[]
           for i in countdown(qtyOuterToInner.high, 0):
@@ -8932,7 +9346,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           body = callbackBody)
         callbackAdapters.add(newLetStmt(checkedSym, checkedProc))
         envSym = checkedSym
-      if reprTypeHasLiveVector(rt) and not needsVecCallbackAdapt:
+      if (reprTypeHasLiveVector(rt) or reprTypeHasIndexedFamily(rt)) and
+          not needsVecCallbackAdapt:
         var preQtys: seq[Quantity] = @[]
         var preEnv: seq[NimNode] = @[]
         for i in countdown(qtyOuterToInner.high, 0):
@@ -9049,6 +9464,15 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           else:
             "nested Vec has no checked representation boundary plan"
         return
+      if rt.kind == repIndexedNat:
+        # Indexed-family leaf (#867): validate the stored index
+        # against the position's index, per element inside
+        # containers (the container recursion below reaches here).
+        let check = ctx.indexedFamilyBoundaryCheck(rt, value, env,
+          preQtys, markers, failureReason)
+        if check.isNil: return
+        scalarChecks.add(check)
+        return
       appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
         dischargeBool)
       return
@@ -9164,7 +9588,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     if i >= paramRts.len:
       appendRuntimeScalarChecks(ctx, paramEponymTypes[i], psym, prologue,
         dischargeBoolArgs)
-    elif not reprTypeHasLiveVector(paramRts[i]):
+    elif not reprTypeHasLiveVector(paramRts[i]) and
+        not reprTypeHasIndexedFamily(paramRts[i]):
       # Scalar-only positions validate before Vec positions, in
       # parameter order within each group -- the order the two walks
       # emitted, preserved by the unified walk's callers.

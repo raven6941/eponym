@@ -3595,6 +3595,77 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
     return newCall(validator, value, expected)
   nil
 
+proc runtimeIndexedFamilyGuardExpr(eponymType, value: NimNode,
+    mappings: seq[HostRuntimeType],
+    records: seq[HostRecord],
+    overrides: seq[tuple[name: string, value: NimNode]]): NimNode =
+  ## Typed-boundary indexed-family validation (#867), recursing
+  ## through the structural containers and Sigma components so an
+  ## element's stored index is checked against the position's index
+  ## -- including a declared binder index (`Option[Flag[b]]`), which
+  ## the direct entry cannot see because the binder is erased from
+  ## its ABI and its descriptor walk defers the index match here.
+  ## Literal-index elements are also checked by the direct entry;
+  ## this guard is the authority exactly where the binder is.
+  if eponymType.isNil or value.isNil: return nil
+  let leaf = runtimeIndexedNatGuardExpr(eponymType, value, mappings,
+    records, overrides)
+  if not leaf.isNil: return leaf
+  for mapping in mappings:
+    var elementType: NimNode
+    var containerKind = ""
+    if mapping.isRuntimeVector:
+      let components = runtimeVectorComponents(eponymType,
+        mapping.eponymName)
+      if not components.elementType.isNil:
+        elementType = components.elementType
+        containerKind = "sequence"
+    elif mapping.isRuntimeList:
+      elementType = runtimeListElementType(eponymType,
+        mapping.eponymName)
+      if not elementType.isNil: containerKind = "sequence"
+    elif mapping.isRuntimeOption:
+      elementType = runtimeOptionElementType(eponymType,
+        mapping.eponymName)
+      if not elementType.isNil: containerKind = "option"
+    if elementType.isNil: continue
+    case containerKind
+    of "sequence":
+      let element = genSym(nskForVar, "indexedFamilyElement")
+      let nested = runtimeIndexedFamilyGuardExpr(elementType, element,
+        mappings, records, overrides)
+      if nested.isNil: return nil
+      return newTree(nnkForStmt, element, copyNimTree(value),
+        newStmtList(nested))
+    of "option":
+      let nested = runtimeIndexedFamilyGuardExpr(elementType,
+        newCall(bindSym"get", copyNimTree(value)), mappings, records,
+        overrides)
+      if nested.isNil: return nil
+      return newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newCall(bindSym"isSome", copyNimTree(value)),
+        newStmtList(nested)))
+    else:
+      discard
+  let sigma = runtimeSigmaComponents(eponymType, allowDependent = true)
+  if not sigma.first.isNil:
+    let firstGuard = runtimeIndexedFamilyGuardExpr(sigma.first,
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(0)),
+      mappings, records, overrides)
+    var secondOverrides = overrides
+    if sigma.binder.len > 0:
+      secondOverrides.add((sigma.binder,
+        newTree(nnkBracketExpr, copyNimTree(value), newLit(0))))
+    let secondGuard = runtimeIndexedFamilyGuardExpr(sigma.second,
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(1)),
+      mappings, records, secondOverrides)
+    if firstGuard.isNil and secondGuard.isNil: return nil
+    result = newStmtList()
+    if not firstGuard.isNil: result.add(firstGuard)
+    if not secondGuard.isNil: result.add(secondGuard)
+    return
+  nil
+
 proc runtimeIndexedNatMatrixArgsAst(n: NimNode,
     familyName: string): seq[NimNode] =
   if n.kind == nnkBracketExpr and n.len >= 2 and
@@ -3723,12 +3794,40 @@ proc runtimeEponymPiParts(n: NimNode): RuntimeProcParts =
     return RuntimeProcParts()
   result.resultType = current
 
+proc surfaceIndexDependencyOk(n: NimNode, binder: string): bool =
+  ## May this surface index expression mention the dependent binder?
+  ## The boundary evaluates it against the earlier component/field's
+  ## host value, so mentions must be structural: the binder itself, a
+  ## `fst`/`snd` projection of it, or Nat arithmetic over those.
+  if n.isNil: return true
+  if not mentionsName(n, binder): return true
+  case n.kind
+  of nnkIdent, nnkSym:
+    $n == binder
+  of nnkCall, nnkCommand, nnkBracketExpr:
+    if n.len == 0 or n[0].kind notin {nnkIdent, nnkSym}: return false
+    if $n[0] notin ["suc", "add", "mul", "fst", "snd"]: return false
+    for i in 1 ..< n.len:
+      if not surfaceIndexDependencyOk(n[i], binder): return false
+    true
+  of nnkPar:
+    n.len == 1 and surfaceIndexDependencyOk(n[0], binder)
+  else:
+    false
+
 proc runtimeIndexDependencyCodecSupports(n: NimNode, binder: string,
     mappings: seq[HostRuntimeType]): bool =
   ## Check that every occurrence of an outer Sigma index is guarded by a
   ## structural codec that validates the corresponding host value.
   if not mentionsName(n, binder): return true
   for mapping in mappings:
+    if mapping.isRuntimeIndexedFamily or mapping.isRuntimeIndexedNat:
+      # Indexed-family element (#867): the boundary validates the
+      # stored index against this index expression, evaluated
+      # against the earlier component/field.
+      let indexAst = runtimeIndexedNatIndexAst(n, mapping.eponymName)
+      if not indexAst.isNil:
+        return surfaceIndexDependencyOk(indexAst, binder)
     if mapping.isRuntimeVector:
       let vector = runtimeVectorComponents(n, mapping.eponymName)
       if not vector.elementType.isNil and
@@ -3797,7 +3896,8 @@ proc runtimeSigmaComponentsForCodec(n: NimNode,
   let dependent = runtimeSigmaComponents(n, allowDependent = true)
   if dependent.first.isNil or dependent.binder.len == 0:
     return
-  let firstIsNatOrSigma = simpleRuntimeCodec(dependent.first) == "nat" or
+  let firstIsNatOrSigma = simpleRuntimeCodec(dependent.first) in
+      ["nat", "bool"] or
     not runtimeSigmaComponents(dependent.first,
       allowDependent = true).first.isNil
   if (firstIsNatOrSigma and
@@ -3817,7 +3917,7 @@ proc runtimeRecordDependenciesCodecSupported(record: HostRecord,
       let earlier = record.fields[earlierIndex]
       if not mentionsName(field.eponymType, earlier.name):
         continue
-      if simpleRuntimeCodec(earlier.eponymType) != "nat" or
+      if simpleRuntimeCodec(earlier.eponymType) notin ["nat", "bool"] or
           not runtimeIndexDependencyCodecSupports(field.eponymType,
             earlier.name, mappings):
         return false
@@ -6921,6 +7021,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       codecMappings, records):
     values.add(genericArg)
   var wrapperIndexOverrides: seq[tuple[name: string, value: NimNode]] = @[]
+  for genericName in generic.genericNames:
+    wrapperIndexOverrides.add(($genericName, ident($genericName)))
   for i, argSym in argSyms:
     if argSym.isNil:
       values.add(newCall(bindSym"unitValue"))
@@ -7243,7 +7345,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
             records)
           if not genericTypeGuard.isNil:
             reprStatements.add(genericTypeGuard)
-        let guard = runtimeIndexedNatGuardExpr(argEponymTypes[i], argSym,
+        let guard = runtimeIndexedFamilyGuardExpr(argEponymTypes[i], argSym,
           codecMappings, records, wrapperIndexOverrides)
         if not guard.isNil: reprStatements.add(guard)
         let vectorDataGuard = runtimeVectorDataGuardExpr(argEponymTypes[i],
@@ -7264,7 +7366,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           params[0], reprResult, reprFormal[0], codecMappings, records)
         if not genericResultTypeGuard.isNil:
           reprStatements.add(genericResultTypeGuard)
-      let resultGuard = runtimeIndexedNatGuardExpr(params[0], reprResult,
+      let resultGuard = runtimeIndexedFamilyGuardExpr(params[0], reprResult,
         codecMappings, records, wrapperIndexOverrides)
       if not resultGuard.isNil: reprStatements.add(resultGuard)
       let vectorDataResultGuard = runtimeVectorDataGuardExpr(params[0],
