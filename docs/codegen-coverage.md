@@ -706,7 +706,11 @@ indices, as are `not b` Bool indices (#867;
 function indices (`DFam (dbl n)`) admit in the same positions,
 evaluated through the callee's compiled representation proc seeded
 from the descriptor (#867;
-`tests/test_indexed_family_defined_indices.nim`). Direct mutually recursive group nodes and boundary codecs use
+`tests/test_indexed_family_defined_indices.nim`). General dependent
+motives admit for a single family: Sigma, container, family-valued,
+callback, and computed-index motive results fold with per-node
+validation against the expected index (#867;
+`tests/test_indexed_family_dependent_motives.nim`). Direct mutually recursive group nodes and boundary codecs use
 `runtimeIndexedFamilyGroup(F, G, ...)`. Generated mutual folds support
 parameter-free Nat-/Bool-indexed groups with index-independent motives that share
 one mapped result representation; constructor methods must match the checked

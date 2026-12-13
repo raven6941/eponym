@@ -4797,6 +4797,21 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
 proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
+proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
+    eponymType: Term, value: NimNode, env: seq[NimNode],
+    preQtys: seq[Quantity], shapeObligations: bool,
+    shapeChecks, scalarChecks: NimNode,
+    failureReason: var string,
+    markers: SigmaMarkerEnv = initTable[int, int](),
+    dischargeBool = false, indexedChecksOnly = false)  # forward
+proc reprPlanNeedsInvocationAdapter*(rt: ReprType): bool  # forward
+proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
+    eponymType: Term, value: NimNode,
+    env: seq[NimNode], preQtys: seq[Quantity],
+    typeVars: seq[NimNode],
+    failureReason: var string,
+    markers: SigmaMarkerEnv =
+      initTable[int, int]()): NimNode  # forward
 proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
@@ -4828,6 +4843,31 @@ proc sameReprType(a, b: ReprType): bool =
     a.checkedDependentVecCallback == b.checkedDependentVecCallback and
       sameReprType(a.funcDom[], b.funcDom[]) and
       sameReprType(a.funcCod[], b.funcCod[])
+
+proc sameReprHostShape(a, b: ReprType): bool =
+  ## `sameReprType` ignoring `checkedDependentVecCallback`: that flag
+  ## records whether a signature position's index mentions an earlier
+  ## binder, not a host-layout difference. A dependent motive result
+  ## `Pi(y, Vec A i)` and the definition result `Pi(y, Vec A n)` share
+  ## one closure carrier although only the latter's index is a binder
+  ## in scope (#867).
+  if a.kind != b.kind: return false
+  case a.kind
+  of repUnit, repInt, repBool: true
+  of repSeq: a.isVector == b.isVector and
+      sameReprHostShape(a.elem[], b.elem[])
+  of repArray: a.arrayLen == b.arrayLen and
+      sameReprHostShape(a.elem[], b.elem[])
+  of repOption: sameReprHostShape(a.elem[], b.elem[])
+  of repOpaque: sameNimTypeName(a.hostType, b.hostType)
+  of repIndexedNat: sameNimTypeName(a.hostType, b.hostType)
+  of repSigma:
+    a.sigmaFields.len == b.sigmaFields.len and
+      toSeq(0 ..< a.sigmaFields.len).allIt(
+        sameReprHostShape(a.sigmaFields[it], b.sigmaFields[it]))
+  of repFunc:
+    sameReprHostShape(a.funcDom[], b.funcDom[]) and
+      sameReprHostShape(a.funcCod[], b.funcCod[])
 
 proc motiveCodomain(motive: Term): Term  # forward
 proc motiveTypeVars(ctx: CodegenCtx, motive: Term): seq[NimNode]  # forward
@@ -6610,17 +6650,46 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     # descriptor. Fail closed by name where selection could matter
     # instead of letting the descriptor leak into scrutinee or
     # method compilation.
+    var familyMapping: HostRuntimeType
+    var found = false
+    for ctorId, _ in r.cases.pairs:
+      if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
+        raise newException(CgUnsupported,
+          "indexed-family eliminator has an unknown constructor")
+      let familyId = ctx.refs[ctorId].famRefId
+      if familyId notin ctx.reps:
+        raise newException(CgUnsupported, "eliminator '" & r.name &
+          "' outside the representation fragment")
+      familyMapping = ctx.reps[familyId]
+      found = true
+    if not found:
+      raise newException(CgUnsupported,
+        "indexed-family eliminator has no constructor case")
     if ctx.hasExpectedRepr and reprContainsVecShape(ctx.expectedRepr):
       # No selection is needed when the motive result already denotes
       # the expected shape (e.g. a Vec-valued indexed fold in a seq
       # position); only a shape the fold methods would have to select
-      # at construction sites fails closed.
+      # at construction sites fails closed. A parameterized family's
+      # motive follows its uniform parameter arguments (#867).
+      let motivePosition = if familyMapping.isRuntimeIndexedFamily:
+          familyMapping.runtimeIndexedFamilyParameterCount
+        else: 0
       var motiveMatches = false
-      if appArgs.len > 0:
+      if motivePosition < appArgs.len:
         try:
-          let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[0]),
-            typeVars = ctx.motiveTypeVars(appArgs[0]))
-          motiveMatches = sameReprType(ctx.expectedRepr, resultRt)
+          var resultRt = ctx.reprTypeOf(
+            motiveCodomain(appArgs[motivePosition]),
+            typeVars = ctx.motiveTypeVars(appArgs[motivePosition]))
+          # An eta-expanded definition applies the fold result, so
+          # the expected descriptor may sit under the motive
+          # result's function codomains (#867 callback motive).
+          while not motiveMatches:
+            motiveMatches = sameReprHostShape(ctx.expectedRepr, resultRt)
+            if not motiveMatches and resultRt.kind == repFunc and
+                not resultRt.funcCod.isNil:
+              resultRt = resultRt.funcCod[]
+            else:
+              break
         except CgUnsupported:
           motiveMatches = false
       if not motiveMatches:
@@ -6637,21 +6706,6 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     defer:
       ctx.hasExpectedRepr = savedHasExpected
       ctx.expectedRepr = savedExpected
-    var familyMapping: HostRuntimeType
-    var found = false
-    for ctorId, _ in r.cases.pairs:
-      if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
-        raise newException(CgUnsupported,
-          "indexed-family eliminator has an unknown constructor")
-      let familyId = ctx.refs[ctorId].famRefId
-      if familyId notin ctx.reps:
-        raise newException(CgUnsupported, "eliminator '" & r.name &
-          "' outside the representation fragment")
-      familyMapping = ctx.reps[familyId]
-      found = true
-    if not found:
-      raise newException(CgUnsupported,
-        "indexed-family eliminator has no constructor case")
     if familyMapping.isRuntimeCExpr:
       return cgReprCExprElim(ctx, r, appArgs, env, familyMapping)
     if familyMapping.isRuntimeIndexedFamily:
@@ -6945,8 +6999,39 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     else:
       false
 
+  proc dependsOnFamilyValue(t: Term, depth = 0): bool =
+    if t.isNil: return false
+    case t.kind
+    of tV:
+      t.idx == depth
+    of tApp:
+      dependsOnFamilyValue(t.fn, depth) or
+        dependsOnFamilyValue(t.arg, depth)
+    of tPi, tSi, tLam:
+      dependsOnFamilyValue(t.dom, depth) or
+        dependsOnFamilyValue(t.scope.bdy, depth + 1)
+    of tLet:
+      dependsOnFamilyValue(t.letTy, depth) or
+        dependsOnFamilyValue(t.letVal, depth) or
+        dependsOnFamilyValue(t.letScope.bdy, depth + 1)
+    of tPair:
+      dependsOnFamilyValue(t.pFst, depth) or
+        dependsOnFamilyValue(t.pSnd, depth) or
+        dependsOnFamilyValue(t.pScope.bdy, depth + 1)
+    of tFst, tSnd, tAbsurd:
+      dependsOnFamilyValue(t.sub, depth)
+    of tMeta:
+      for arg in t.metaSpine:
+        if dependsOnFamilyValue(arg, depth): return true
+      false
+    of tPrim:
+      dependsOnFamilyValue(t.primTy, depth)
+    else:
+      false
+
   var dependentVectorDataResult = false
   var dependentVecResult = false
+  var dependentMotiveResult = false
   if mapping.runtimeIndexedFamilyHasIndex and
       dependsOnFamilyIndex(motiveResult):
     var resultHead = motiveResult
@@ -6967,9 +7052,21 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           resultArgs[1].kind == tV and resultArgs[1].idx == 1:
         dependentVecResult = true
     if not (dependentVectorDataResult or dependentVecResult):
-      raise newException(CgUnsupported,
-        "runtimeIndexedFamily motive has an unsupported index-dependent result; " &
-        "expected VectorData[index] or Vec A index")
+      # General dependent motive (#867): any data-shaped or callable
+      # result whose representation the plan records -- Sigma,
+      # Option/List/Vec containers, the family itself, a callback
+      # returning an index-dependent Vec, a computed Vec index
+      # (`Vec A (suc i)`). The fold validates each node's result
+      # against the expected index with the shared boundary walk
+      # (shape and indexed-family obligations; scalar domains stay
+      # with checked construction, as for the Vec motive). A motive
+      # depending on the scrutinee value itself has no host
+      # denotation for its result obligations and fails closed.
+      if dependsOnFamilyValue(motiveResult):
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily motive dependent on the scrutinee " &
+          "value is not supported; the motive may depend on the index")
+      dependentMotiveResult = true
   let resultRt = ctx.reprTypeOf(motiveResult,
     typeVars = ctx.reprTypeVars)
 
@@ -7228,7 +7325,25 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     for arg in methodArgs.reversed:
       bodyEnv.add(arg)
     bodyEnv.add(env)
-    branch.add(cgRepr(ctx, methodBody, bodyEnv))
+    # The method body is in the motive result's position (#867): a
+    # callback motive's lambda compiles through the func-value path
+    # under the result descriptor, and data constructions select
+    # their shape from it.
+    let savedExpected = ctx.expectedRepr
+    let savedHasExpected = ctx.hasExpectedRepr
+    ctx.expectedRepr = resultRt
+    ctx.hasExpectedRepr = true
+    let methodCode = if resultRt.kind == repFunc:
+        # Force the closure convention: a capture-free base branch
+        # would otherwise infer nimcall and clash with a capturing
+        # recursive branch in the dispatch case (#867).
+        cgReprFuncValue(ctx, methodBody, bodyEnv, resultRt,
+          forceClosure = true)
+      else:
+        cgRepr(ctx, methodBody, bodyEnv)
+    ctx.expectedRepr = savedExpected
+    ctx.hasExpectedRepr = savedHasExpected
+    branch.add(methodCode)
     dispatch.add(newTree(nnkOfBranch, newLit(ordinal), branch))
   dispatch.add(newTree(nnkElse, newStmtList(newTree(nnkRaiseStmt,
     newCall(bindSym"newException", ident"ValueError",
@@ -7244,6 +7359,62 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         expectedSym)
     foldBody.add(validateResult)
     foldBody.add(foldedResult)
+  elif dependentMotiveResult:
+    # Validate this node's result against the expected index (#867):
+    # the motive result's de Bruijn context is [value, index], so the
+    # check environment binds the node and the expected index (as the
+    # canonical Bool carrier's host value for a Bool-indexed family).
+    # A callable result gets the invocation adapter, so a forged
+    # wrong-length return rejects per call; data positions run the
+    # shared boundary walk's shape and indexed-family obligations.
+    let foldedResult = genSym(nskLet, "indexedFamilyFoldResult")
+    # Annotate with the motive result carrier: a callback motive's
+    # base branch may be a capture-free (nimcall) proc literal while
+    # a recursive branch captures, and case-branch inference would
+    # otherwise fix the nimcall convention (#867).
+    foldBody.add(newTree(nnkLetSection,
+      newIdentDefs(foldedResult, nimReprType(resultRt), dispatch)))
+    let motiveEnv = @[nodeSym,
+      if mapping.runtimeIndexedFamilyIndexIsBool:
+        ctx.indexToBoolCode(expectedSym)
+      else:
+        expectedSym]
+    let motiveQtys = @[qOmega, qOmega]
+    var motiveFailure = ""
+    if reprPlanNeedsInvocationAdapter(resultRt):
+      let adapted = adaptVecCallbackValue(ctx, resultRt, motiveResult,
+        foldedResult, motiveEnv, motiveQtys, ctx.reprTypeVars,
+        motiveFailure)
+      if adapted.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily dependent motive result cannot be " &
+          "validated: " & motiveFailure)
+      let discardedShape = newStmtList()
+      let dataChecks = newStmtList()
+      appendBoundaryChecks(ctx, resultRt, motiveResult, foldedResult,
+        motiveEnv, motiveQtys, false, discardedShape, dataChecks,
+        motiveFailure, indexedChecksOnly = true)
+      if motiveFailure.len > 0:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily dependent motive result cannot be " &
+          "validated: " & motiveFailure)
+      for stmt in dataChecks: foldBody.add(stmt)
+      let adaptedSym = genSym(nskLet, "indexedFamilyFoldAdapted")
+      foldBody.add(newLetStmt(adaptedSym, adapted))
+      foldBody.add(adaptedSym)
+    else:
+      let shapeChecks = newStmtList()
+      let indexedChecks = newStmtList()
+      appendBoundaryChecks(ctx, resultRt, motiveResult, foldedResult,
+        motiveEnv, motiveQtys, true, shapeChecks, indexedChecks,
+        motiveFailure, indexedChecksOnly = true)
+      if motiveFailure.len > 0:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily dependent motive result cannot be " &
+          "validated: " & motiveFailure)
+      for stmt in shapeChecks: foldBody.add(stmt)
+      for stmt in indexedChecks: foldBody.add(stmt)
+      foldBody.add(foldedResult)
   else:
     foldBody.add(dispatch)
 
@@ -9487,7 +9658,7 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
     shapeChecks, scalarChecks: NimNode,
     failureReason: var string,
     markers: SigmaMarkerEnv = initTable[int, int](),
-    dischargeBool = false) =
+    dischargeBool = false, indexedChecksOnly = false) =
   ## One recursion over the representation plan emits both phases of
   ## direct-entry validation for a data position (#805): Vec length
   ## (shape) checks into `shapeChecks`, scalar domain checks (Nat
@@ -9508,6 +9679,12 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
   ## scalar and indexed-family checks still recurse. Callback
   ## invocation sites keep using appendRuntimeScalarChecks beside
   ## their invocation adapter, which owns the indexed positions.
+  ## `indexedChecksOnly` (#867 dependent motives) keeps the shape
+  ## phase and indexed-family checks but drops scalar domain checks:
+  ## a fold result is built by checked methods at every node, so
+  ## re-checking element domains per node would be quadratic; the
+  ## obligations a forged method result could violate are the
+  ## index-dependent ones.
   if eponymType.isNil: return
   if rt.recordFields.len > 0:
     # Mapped record (#865): validate fields in declared order,
@@ -9521,7 +9698,7 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
       appendBoundaryChecks(ctx, f.rt, f.ty,
         recordFieldAccess(rt, value, i), fieldEnv, fieldQtys,
         shapeObligations, shapeChecks, scalarChecks,
-        failureReason, fieldMarkers, dischargeBool)
+        failureReason, fieldMarkers, dischargeBool, indexedChecksOnly)
       if failureReason.len > 0: return
       fieldMarkers[f.marker] = fieldEnv.len
       fieldEnv.add(recordFieldAccess(rt, value, i))
@@ -9534,7 +9711,7 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
     appendBoundaryChecks(ctx, rt.sigmaFields[0], eponymType.dom,
       newTree(nnkBracketExpr, copyNimTree(value), newLit(0)), env,
       preQtys, shapeObligations, shapeChecks, scalarChecks,
-      failureReason, markers, dischargeBool)
+      failureReason, markers, dischargeBool, indexedChecksOnly)
     if failureReason.len > 0: return
     # Dependent Sigma (#805): append the first component's host value
     # to the check environment (existing de Bruijn indices unchanged)
@@ -9546,7 +9723,8 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
       newTree(nnkBracketExpr, value, newLit(1)),
       env & @[newTree(nnkBracketExpr, copyNimTree(value), newLit(0))],
       preQtys & @[qOmega], shapeObligations, shapeChecks,
-      scalarChecks, failureReason, secondMarkers, dischargeBool)
+      scalarChecks, failureReason, secondMarkers, dischargeBool,
+      indexedChecksOnly)
     return
   if rt.kind == repFunc:
     if shapeObligations and reprTypeHasLiveVector(rt):
@@ -9581,8 +9759,9 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
       if check.isNil: return
       scalarChecks.add(check)
       return
-    appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
-      dischargeBool)
+    if not indexedChecksOnly:
+      appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
+        dischargeBool)
     return
   let elemLive = reprTypeHasLiveVector(rt.elem[])
   # Shape admission for this node, decided before recursing, as the
@@ -9626,8 +9805,9 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
       not (shapeObligations and rt.kind == repSeq and rt.isVector):
     # No container recursion in either phase; a mismatched checked
     # type still gets exactly the old scalar walk.
-    appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
-      dischargeBool)
+    if not indexedChecksOnly:
+      appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
+        dischargeBool)
     return
   if rt.kind == repSeq and rt.isVector and shapeObligations:
     let indexTerm = resolveSigmaMarkers(rt.index, markers)
@@ -9673,7 +9853,7 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
     else: item
   appendBoundaryChecks(ctx, rt.elem[], args[0], elemValue, env,
     preQtys, shapeObligations, nestedShape, nestedScalar,
-    failureReason, markers, dischargeBool)
+    failureReason, markers, dischargeBool, indexedChecksOnly)
   if failureReason.len > 0: return
   if nestedShape.len > 0:
     if rt.kind == repOption:
@@ -9750,6 +9930,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var bodyReprTypeVars: seq[NimNode] = @[]
   var etaExpanded = false
   var etaExpected: ReprType
+  var etaResultTy: Term  # result type after eta domains (#867)
   var sigIdx = 0
   var ty = d.tyTm
   var binderPos = 0
@@ -9839,6 +10020,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         return nil
       etaExpanded = true
       etaExpected = returnedFunc
+      etaResultTy = etaTy
       break
     if body.qty != ty.qty:
       failureReason = "checked lambda structure does not match its Pi type"
@@ -10130,6 +10312,15 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   for s in prologue:
     bodyStmts.add(s)
   let checkedResult = genSym(nskLet, "cgReprScalarResult")
+  # Result obligations are stated in the result type's context: an
+  # eta-expanded result's indices may mention the eta binders, which
+  # the body environment does not contain (#867).
+  var resultEnv = env
+  if etaExpanded:
+    resultEnv = @[]
+    for i in countdown(etaParams.high, 0):
+      resultEnv.add(etaParams[i])
+    for v in env: resultEnv.add(v)
   let resultChecks = newStmtList()
   var resultValue = checkedResult
   if reprPlanNeedsInvocationAdapter(sig[^1]):
@@ -10139,8 +10330,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     var resultQtys: seq[Quantity] = @[]
     for i in countdown(qtyOuterToInner.high, 0):
       resultQtys.add(qtyOuterToInner[i])
-    let adapted = adaptVecCallbackValue(ctx, sig[^1], ty, checkedResult,
-      env, resultQtys, reprTypeVars, failureReason)
+    let adapted = adaptVecCallbackValue(ctx, sig[^1],
+      if etaExpanded: etaResultTy else: ty, checkedResult,
+      resultEnv, resultQtys, reprTypeVars, failureReason)
     if adapted.isNil: return nil
     let adaptedSym = genSym(nskLet, "cgCheckedVecCallbackResult")
     resultChecks.add(newLetStmt(adaptedSym, adapted))
@@ -10148,7 +10340,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     # The adapter owns the lengths; the scalar phase still runs on
     # the data parts of the result position.
     let discardedShape = newStmtList()
-    appendBoundaryChecks(ctx, sig[^1], ty, checkedResult, env,
+    appendBoundaryChecks(ctx, sig[^1],
+      if etaExpanded: etaResultTy else: ty, checkedResult, resultEnv,
       resultQtys, false, discardedShape, resultChecks, failureReason)
     if failureReason.len > 0: return nil
   else:
@@ -10157,7 +10350,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       resultQtys.add(qtyOuterToInner[i])
     let shapeChecks = newStmtList()
     let scalarChecks = newStmtList()
-    appendBoundaryChecks(ctx, sig[^1], ty, checkedResult, env,
+    appendBoundaryChecks(ctx, sig[^1],
+      if etaExpanded: etaResultTy else: ty, checkedResult, resultEnv,
       resultQtys, reprTypeHasLiveVector(sig[^1]), shapeChecks,
       scalarChecks, failureReason)
     if failureReason.len > 0: return nil

@@ -325,7 +325,19 @@ eliminator child matching, and the Value codec -- calls the callee's
 compiled representation proc, seeded into the block closure from the
 descriptor itself, so recursive and nested defined functions work
 and wrong indices reject at both boundaries
-(`test_indexed_family_defined_indices.nim`). Generic and
+(`test_indexed_family_defined_indices.nim`). General dependent motives admit for a single
+family (#867): a motive result mentioning the index -- Sigma,
+Option/List/Vec containers, the family itself, a callback returning
+an index-dependent Vec, or a computed Vec index (`Vec A (suc i)`) --
+folds with each node's result validated against the expected index
+(shape and indexed-family obligations through the shared boundary
+walk; a callable result gets the invocation adapter, so a forged
+wrong-length return rejects per call), where previously only
+`Vec A index` and `VectorData[index]` admitted and every other
+dependent motive rejected at codegen. A motive depending on the
+scrutinee value itself, and dependent motives for mutual groups,
+still fail closed by name
+(`test_indexed_family_dependent_motives.nim`). Generic and
 Bool-argument/result defined-function indices, non-uniform
 parameters (a constructor changing or swapping a parameter
 mid-tree), duplicate parameter names, and

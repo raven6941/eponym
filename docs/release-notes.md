@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- General dependent motives for indexed families admit (#867). A
+  single-family eliminator whose motive result mentions the index --
+  Sigma, Option/List/Vec containers, the family itself, a callback
+  returning an index-dependent Vec, or a computed Vec index such as
+  `Vec A (suc i)` -- previously rejected at codegen unless the result
+  was exactly `Vec A index` or `VectorData[index]`. The fold now
+  validates each node's result against the expected index through
+  the shared boundary walk, and a callable result gets the
+  invocation adapter so a forged wrong-length return rejects per
+  call. Motives depending on the scrutinee value and dependent
+  mutual-group motives still fail closed by name.
+
 - Symbolic Vec wrapper lengths now use the source binder name recorded in the
   representation plan (#805), after confirming the typed wrapper declares
   that binder as a static generic. Runtime binders that cannot be static keep
