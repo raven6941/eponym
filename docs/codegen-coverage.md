@@ -496,6 +496,11 @@ distinct cases:
   non-uniform parameters fail closed by name. Covered by
   [`test_indexed_family_parameterized.nim`](../tests/test_indexed_family_parameterized.nim)
   and [`test_indexed_family_multi_parameterized.nim`](../tests/test_indexed_family_multi_parameterized.nim).
+  A parameterized unindexed family (`PTree : Univ -> Univ`) admits
+  the same way, storing the fixed index 0 with payload validation
+  against the instantiation, and mutual-group members may share
+  one uniform Univ parameter telescope; covered by
+  [`test_indexed_family_parameterized_unindexed.nim`](../tests/test_indexed_family_parameterized_unindexed.nim).
   Containers of an indexed family admit in element positions (#867):
   Option/List/Vec elements, Sigma components, record fields, nested
   containers, and callback argument/result positions, with per-element

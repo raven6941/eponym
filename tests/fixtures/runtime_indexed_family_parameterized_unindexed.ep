@@ -1,0 +1,24 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/vec.ep"
+
+# Indexed-family closure (#867): a parameterized unindexed family.
+# The Univ parameter is uniform (every recursive child carries the
+# same parameter); there is no index, so the node stores the fixed
+# index 0 and the descriptor validator checks payload domains
+# against the instantiation.
+data(PTree, [A: Univ], Univ) where
+| pLeaf : PTree A
+| pNode (x : A) (n : Nat) (child : PTree A) : PTree A
+| pWrap (n : Nat) (xs : Vec A n) (child : PTree A) : PTree A
+
+# Parameterized mutual group (#867): both members share the one
+# uniform Univ parameter telescope; cross-family fields carry the
+# parameter variable unchanged before their Nat index.
+mutual
+data(GA, [A: Univ], Nat -> Univ) where
+| gaLeaf : GA A zero
+| gaNode (n : Nat) (x : A) (child : GB A n) : GA A (suc n)
+data(GB, [A: Univ], Nat -> Univ) where
+| gbLeaf : GB A zero
+| gbNode (n : Nat) (x : A) (child : GA A n) : GB A (suc n)

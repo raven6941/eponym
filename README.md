@@ -155,7 +155,11 @@ eponymBlock:
   (`MFam : Univ -> Univ -> Nat -> Univ`) admits through the same
   mapping: its layout template substitutes each instantiation
   argument's carrier at use sites; see
-  `tests/test_indexed_family_multi_parameterized.nim`.
+  `tests/test_indexed_family_multi_parameterized.nim`. A
+  parameterized unindexed family (`PTree : Univ -> Univ`) and
+  mutual-group members sharing one uniform parameter telescope
+  admit too; see
+  `tests/test_indexed_family_parameterized_unindexed.nim`.
   Computed constructor indices (`Flag (not b)`, `Fam (natMin m n)`,
   `boolElim` conditionals) admit in the same descriptor language;
   see `tests/test_indexed_family_computed_indices.nim`. Defined Nat

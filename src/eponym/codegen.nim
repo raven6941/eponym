@@ -1882,7 +1882,14 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
   if m.isRuntimeIndexedNat:
     return repIndexedNat
   if m.isRuntimeIndexedFamily:
-    return if m.runtimeIndexedFamilyHasIndex: repIndexedNat else: repOpaque
+    # A parameterized unindexed family (#867) is a transparent
+    # node like an indexed one -- its layout template substitutes
+    # per instantiation and the descriptor validator checks
+    # payload domains -- while a parameter-free unindexed family
+    # keeps the opaque transport it has always had.
+    return if m.runtimeIndexedFamilyHasIndex or
+        m.runtimeIndexedFamilyParameterCount > 0: repIndexedNat
+      else: repOpaque
   if m.isRuntimeCExpr:
     return repOpaque
   if m.isRuntimeVariant:
@@ -2048,7 +2055,9 @@ proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
     if head.kind != tR or head.refId notin ctx.reps: return false
     let mapping = ctx.reps[head.refId]
     (mapping.isRuntimeIndexedFamily or mapping.isRuntimeIndexedNat) and
-      args.len == 1 + mapping.runtimeIndexedFamilyParameterCount
+      args.len == mapping.runtimeIndexedFamilyParameterCount +
+        (if mapping.runtimeIndexedFamilyHasIndex or
+            not mapping.isRuntimeIndexedFamily: 1 else: 0)
   of repArray:
     # Fixed-array element (a literal/static-length Vec nested in a
     # collection): the element descriptor recurses the same way; the
@@ -3050,11 +3059,13 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       return ReprType(kind: repOption, elem: boxRepr(elem))
     if m.isRuntimeIndexedFamily:
       let parameterCount = m.runtimeIndexedFamilyParameterCount
-      if appArgs.len != 1 + parameterCount or
-          not (if m.runtimeIndexedFamilyIndexIsBool:
-            ctx.isRuntimeBoolIndexTerm(appArgs[parameterCount])
-          else:
-            ctx.isRuntimeNatIndexTerm(appArgs[parameterCount])):
+      let indexCount = if m.runtimeIndexedFamilyHasIndex: 1 else: 0
+      if appArgs.len != indexCount + parameterCount or
+          (indexCount == 1 and
+            not (if m.runtimeIndexedFamilyIndexIsBool:
+              ctx.isRuntimeBoolIndexTerm(appArgs[parameterCount])
+            else:
+              ctx.isRuntimeNatIndexTerm(appArgs[parameterCount]))):
         raise newException(CgUnsupported,
           if m.runtimeIndexedFamilyIndexIsBool:
             "runtimeIndexedFamily Bool index is outside the true/false/direct/not/conditional fragment"
@@ -3072,7 +3083,12 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
           parameterCarriers.add(nimReprType(parameterRt))
         hostType = substIndexedFamilyParameters(hostType,
           parameterCarriers)
-      return ReprType(kind: repIndexedNat, index: appArgs[parameterCount],
+      # A parameterized unindexed family stores the fixed index 0;
+      # the boundary check reads the mapping's hasIndex flag and
+      # expects that literal.
+      let indexTerm = if indexCount == 1: appArgs[parameterCount]
+        else: Term(kind: tNatLit, natLitVal: 0)
+      return ReprType(kind: repIndexedNat, index: indexTerm,
         hostType: hostType)
     if m.isRuntimeIndexedNat:
       let isZeroNat = appArgs.len == 1 and appArgs[0].kind == tR and
@@ -4391,9 +4407,14 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   let members = mapping.runtimeIndexedFamilyMemberNames
   let constructorCount = mapping.runtimeIndexedFamilyConstructorNames.len
   let motiveCount = members.len
+  # A parameterized group (#867) binds its shared Univ parameter
+  # telescope before the motives, mirroring the single-family
+  # eliminator; the fold node type substitutes the instantiation.
+  let parameterCount = mapping.runtimeIndexedFamilyParameterCount
   if motiveCount < 2 or constructorCount == 0 or
-      mapping.runtimeIndexedFamilyHasIndex.not or r.nParams != 0 or
-      appArgs.len != motiveCount + constructorCount + 2 or
+      mapping.runtimeIndexedFamilyHasIndex.not or
+      r.nParams != parameterCount or
+      appArgs.len != parameterCount + motiveCount + constructorCount + 2 or
       r.nargs != appArgs.len:
     raise newException(CgUnsupported,
       "runtimeIndexedFamilyGroup eliminator requires every group motive, " &
@@ -4430,7 +4451,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       false
 
   var resultRt: ReprType
-  for motiveIx, motive in appArgs[0 ..< motiveCount]:
+  for motiveIx, motive in appArgs[parameterCount ..< parameterCount + motiveCount]:
     var resultTy = motive
     for binder in 0 .. 1:
       if resultTy.isNil or resultTy.kind != tLam or resultTy.qty == q0 or
@@ -4534,7 +4555,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         familyElims[familyTag] = candidate
         found = true
         break
-    if not found or familyElims[familyTag].nParams != 0 or
+    if not found or familyElims[familyTag].nParams != parameterCount or
         familyElims[familyTag].nargs != appArgs.len:
       raise newException(CgUnsupported,
         "runtimeIndexedFamilyGroup is missing a matching family eliminator")
@@ -4628,7 +4649,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       "runtimeIndexedFamilyGroup is missing a constructor reduction")
 
   for ordinal in 0 ..< constructorCount:
-    var methodTerm = appArgs[motiveCount + ordinal]
+    var methodTerm = appArgs[parameterCount + motiveCount + ordinal]
     for _ in 0 ..< methodArities[ordinal]:
       if methodTerm.isNil or methodTerm.kind != tLam or
           methodTerm.qty == q0 or methodTerm.dom.isNil:
@@ -4726,7 +4747,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         fieldValue = newDotExpr(fieldValue, ident("field" & $payloadOrdinal))
         branch.add(newLetStmt(fieldSym, fieldValue))
       methodArgs.add(fieldSym)
-    var methodBody = appArgs[motiveCount + ordinal]
+    var methodBody = appArgs[parameterCount + motiveCount + ordinal]
     for _ in 0 ..< methodArities[ordinal]:
       methodBody = methodBody.scope.bdy
     var bodyEnv: seq[NimNode] = @[]
@@ -4743,10 +4764,18 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   foldProc.add(foldSym)
   foldProc.add(newEmptyNode())
   foldProc.add(newEmptyNode())
+  var foldNodeType = copyNimTree(mapping.nimType)
+  if parameterCount > 0:
+    var parameterCarriers: seq[NimNode] = @[]
+    for parameterIndex in 0 ..< parameterCount:
+      let parameterRt = ctx.reprTypeOf(appArgs[parameterIndex],
+        typeVars = ctx.reprTypeVarsAtEnv(env))
+      parameterCarriers.add(nimReprType(parameterRt))
+    foldNodeType = substIndexedFamilyParameters(foldNodeType,
+      parameterCarriers)
   var foldFormal = newNimNode(nnkFormalParams)
   foldFormal.add(nimReprType(resultRt))
-  foldFormal.add(newIdentDefs(nodeSym, copyNimTree(mapping.nimType),
-    newEmptyNode()))
+  foldFormal.add(newIdentDefs(nodeSym, foldNodeType, newEmptyNode()))
   foldFormal.add(newIdentDefs(familySym, ident"int", newEmptyNode()))
   foldFormal.add(newIdentDefs(expectedSym, ident"int", newEmptyNode()))
   foldProc.add(foldFormal)
@@ -4754,7 +4783,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   foldProc.add(newEmptyNode())
   foldProc.add(foldBody)
   let valueCode = cgRepr(ctx, appArgs[^1], env)
-  let indexCode = cgRepr(ctx, appArgs[motiveCount + constructorCount], env)
+  let indexCode = cgRepr(ctx, appArgs[parameterCount + motiveCount + constructorCount], env)
   let expectedIndex = if mapping.runtimeIndexedFamilyIndexIsBool:
       ctx.boolToIndexCode(indexCode)
     else:
@@ -7089,7 +7118,11 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               raise newException(CgUnsupported,
                 "runtimeIndexedFamily induction hypothesis uses the wrong descriptor-derived child index")
             continue
-          let expectedVar = if argPos == recArgs.len - 2: 2
+          # The penultimate argument is the index only for an
+          # indexed family; an unindexed family's penultimate
+          # argument is its last method (#867).
+          let expectedVar = if mapping.runtimeIndexedFamilyHasIndex and
+              argPos == recArgs.len - 2: 2
             else: branch.ctorArity + recArgs.len - 2 - argPos
           if recArgs[argPos].isNil or recArgs[argPos].kind != tV or
               recArgs[argPos].idx != expectedVar:
@@ -8000,7 +8033,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         m.runtimeIndexedFamilyConstructorFamilyTags[ctorIndex]), 0)
       initArgs.insert(newTree(nnkPrefix, ident"@", childFamilyTags), 5)
       newTree(nnkBracketExpr, bindSym"initRuntimeIndexedFamilyGroupNode",
-        newLit(m.runtimeFamilyKey), m.nimType[2],
+        newLit(m.runtimeFamilyKey), nodeLayout,
         newLit(m.runtimeIndexedFamilyMaxChildren))
     else:
       newTree(nnkBracketExpr,
