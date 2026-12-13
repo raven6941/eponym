@@ -35,7 +35,7 @@ type
 type
   RuntimeNatIndexExprKind* = enum
     rnieArgument, rnieLiteral, rnieSuc, rnieAdd, rnieMul,
-    rnieNot, rnieMin, rnieIf
+    rnieNot, rnieMin, rnieIf, rnieCall
 
   RuntimeNatIndexExpr* = object
     ## Small checked descriptor expression. Argument positions refer to the
@@ -44,7 +44,16 @@ type
     ## `rnieMin` is `natMin`, and `rnieIf` is a `boolElim`/`ifThenElse`
     ## conditional whose condition leaf is a Bool constructor argument
     ## (stored canonical) and whose branches are index expressions of
-    ## the family's index type.
+    ## the family's index type. `rnieCall` is a defined Nat function
+    ## (`dbl n`): the descriptor records the callee and argument
+    ## subexpressions, and every evaluation site calls the callee's
+    ## compiled representation proc -- the same host computation the
+    ## signature-side index lowering uses for `Vec[Nat, dbl(n)]`
+    ## (#861) -- so recursive index functions work and no second
+    ## arithmetic language is interpreted at the boundary. Only
+    ## Nat-argument/Nat-result defined functions classify; generic,
+    ## Bool-argument/result, postulate, and eliminator heads fail
+    ## closed by name at the declaration.
     case kind*: RuntimeNatIndexExprKind
     of rnieArgument:
       argumentPosition*: int
@@ -59,6 +68,10 @@ type
       condition*: ref RuntimeNatIndexExpr
       thenIndex*: ref RuntimeNatIndexExpr
       elseIndex*: ref RuntimeNatIndexExpr
+    of rnieCall:
+      calleeName*: string
+      calleeRefId*: int
+      callArgs*: seq[ref RuntimeNatIndexExpr]
 
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeTypeWitness`/`runtimeVector`/`runtimeList`/`runtimeOption`/
@@ -2108,6 +2121,58 @@ proc substIndexedFamilyParameterName*(node: NimNode, parameterName: string,
     result.add(substIndexedFamilyParameterName(child, parameterName,
       replacement))
 
+proc definedNatIndexFunction*(globals: Globals, head: Term):
+    tuple[name: string, refId: int, arity: int] =
+  ## Classify a descriptor index head as a defined Nat function
+  ## (#867): a checked definition (not a constructor, eliminator, or
+  ## postulate) whose binders and result are all Nat. Returns an
+  ## empty name when the head is not a defined function at all; a
+  ## defined function of an unsupported shape (generic Univ binder,
+  ## Bool or other argument/result, erased binder) raises by name
+  ## so the declaration diagnostic says which restriction bit.
+  result = (name: "", refId: -1, arity: 0)
+  if head.isNil or head.kind != tR or not head.refIsDefn: return
+  if "Nat" notin globals or globals["Nat"].tm.isNil: return
+  let natId = globals["Nat"].tm.refId
+  var calleeName = ""
+  var calleeEntry: GEntry
+  for candidateName, candidateEntry in globals.pairs:
+    if not candidateEntry.tm.isNil and candidateEntry.tm.kind == tR and
+        candidateEntry.tm.refId == head.refId:
+      calleeName = candidateName
+      calleeEntry = candidateEntry
+      break
+  if calleeName.len == 0 or calleeEntry.isDataConstructor or
+      calleeEntry.isElim or calleeEntry.isPostulate:
+    return (name: "", refId: -1, arity: 0)
+  if calleeName in ["add", "mul", "natMin", "not", "ifThenElse",
+      "suc", "boolElim"]:
+    # Index-language heads classify through their own descriptor
+    # forms, never as calls: their bodies are outside the
+    # representation fragment and must not enter the runtime closure.
+    return (name: "", refId: -1, arity: 0)
+  var ty = calleeEntry.ty
+  var arity = 0
+  while not ty.isNil and ty.kind == tPi:
+    if ty.dom.isNil or ty.dom.kind != tR or ty.dom.refId != natId:
+      raise newException(ValueError,
+        "runtimeIndexedFamily defined-function index `" & calleeName &
+        "` must take only Nat arguments and return Nat; generic " &
+        "and Bool-argument index functions are not yet supported")
+    if ty.qty == q0 or ty.impl:
+      raise newException(ValueError,
+        "runtimeIndexedFamily defined-function index `" & calleeName &
+        "` has an erased or implemented binder; only plain Nat " &
+        "arguments are supported")
+    inc arity
+    ty = ty.scope.bdy
+  if ty.isNil or ty.kind != tR or ty.refId != natId:
+    raise newException(ValueError,
+      "runtimeIndexedFamily defined-function index `" & calleeName &
+      "` must take only Nat arguments and return Nat; generic " &
+      "and Bool-result index functions are not yet supported")
+  result = (name: calleeName, refId: head.refId, arity: arity)
+
 type RuntimeIndexedFamilyGroupShape* = object
   members*: seq[string]
   ## Per-member index kind (#867): a group may mix Nat- and
@@ -2225,8 +2290,17 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
             left: leftRef, right: rightRef)
         return RuntimeNatIndexExpr(kind: rnieMin,
           left: leftRef, right: rightRef)
+      let callee = definedNatIndexFunction(globals, head)
+      if callee.name.len > 0 and args.len == callee.arity:
+        var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
+        for arg in args:
+          callArgs.add(boxedGrouped(
+            groupedIndexExpr(arg, bindersInScope)))
+        return RuntimeNatIndexExpr(kind: rnieCall,
+          calleeName: callee.name, calleeRefId: callee.refId,
+          callArgs: callArgs)
     raise newException(ValueError,
-      "runtimeIndexedFamilyGroup supports literal, direct argument, suc/add/mul/natMin, not, or conditional child indices")
+      "runtimeIndexedFamilyGroup supports literal, direct argument, suc/add/mul/natMin, not, conditional, or defined Nat function child indices")
 
   for name in orderedMembers:
     let familyShape = runtimeIndexedFamilyShape(globals, name)
@@ -2299,6 +2373,9 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
               collectEdgeReferenced(expr.thenIndex[])
             if not expr.elseIndex.isNil:
               collectEdgeReferenced(expr.elseIndex[])
+          of rnieCall:
+            for arg in expr.callArgs:
+              if not arg.isNil: collectEdgeReferenced(arg[])
           of rnieLiteral:
             discard
         for edgeIndex in ctor.recursiveArgumentIndices:
@@ -2535,6 +2612,13 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
         thenIndex: boxed(boolIndexExpr(args[^2], bindersInScope)),
         elseIndex: boxed(boolIndexExpr(args[^1], bindersInScope)))
+    let callee = definedNatIndexFunction(globals, head)
+    if callee.name.len > 0:
+      raise newException(ValueError,
+        "runtimeIndexedFamily Bool index defined-function indices " &
+        "(`" & callee.name & "`) are not yet supported; only true, " &
+        "false, a direct Bool argument, not, or a boolElim " &
+        "conditional classify")
     raise newException(ValueError,
       "runtimeIndexedFamily Bool index supports only true, false, " &
       "a direct Bool argument, not, or a boolElim conditional")
@@ -2584,9 +2668,18 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
         thenIndex: boxed(indexExpr(args[^2], bindersInScope)),
         elseIndex: boxed(indexExpr(args[^1], bindersInScope)))
+    let callee = definedNatIndexFunction(globals, head)
+    if callee.name.len > 0 and args.len == callee.arity:
+      var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
+      for arg in args:
+        callArgs.add(boxed(indexExpr(arg, bindersInScope)))
+      return RuntimeNatIndexExpr(kind: rnieCall,
+        calleeName: callee.name, calleeRefId: callee.refId,
+        callArgs: callArgs)
     raise newException(ValueError,
       "runtimeIndexedFamily supports only literal, direct Nat " &
-      "argument, suc/add/mul/natMin, or boolElim conditional indices")
+      "argument, suc/add/mul/natMin, boolElim conditional, or " &
+      "defined Nat function indices")
   proc familyIndexExpr(term: Term, bindersInScope: int):
       RuntimeNatIndexExpr =
     ## The family index expression: Nat families use the arithmetic
@@ -2743,6 +2836,12 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         checkIndexArguments(expr.condition[], true, scope)
         checkIndexArguments(expr.thenIndex[], expectBool, scope)
         checkIndexArguments(expr.elseIndex[], expectBool, scope)
+      of rnieCall:
+        for arg in expr.callArgs:
+          if arg.isNil:
+            raise newException(ValueError,
+              "runtimeIndexedFamily has an incomplete defined-function index")
+          checkIndexArguments(arg[], false, scope)
     checkIndexArguments(resultDescriptor, indexedBool,
       binders.len - offset)
     ctor.resultIndex = resultDescriptor
@@ -2830,6 +2929,9 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             collectReferenced(expr.thenIndex[])
           if not expr.elseIndex.isNil:
             collectReferenced(expr.elseIndex[])
+        of rnieCall:
+          for arg in expr.callArgs:
+            if not arg.isNil: collectReferenced(arg[])
         of rnieLiteral:
           discard
       collectReferenced(resultDescriptor)

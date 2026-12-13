@@ -2345,7 +2345,13 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
         ctx.isRuntimeNatIndexTerm(args[^2]) and
         ctx.isRuntimeNatIndexTerm(args[^1])
     else:
-      return false
+      # Defined-function index (#867): `DFam[dbl(n)]` evaluates
+      # through the callee's compiled representation proc at the
+      # boundary, like a Vec length index. Admission is shape-only
+      # here; an uncompiled or generic callee fails closed by name
+      # where the expected index is lowered.
+      return ctx.refs[head.refId].kind == cgkDefn and
+        args.allIt(ctx.isRuntimeNatIndexTerm(it))
   else:
     return false
 
@@ -2596,6 +2602,19 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       if condition.isNil or thenIndex.isNil or elseIndex.isNil:
         return nil
       newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
+    of rnieCall:
+      # Defined-function index (#867): evaluate through the callee's
+      # compiled representation proc, seeded into the block closure
+      # from the descriptor. Absent a compiled proc the descriptor
+      # cannot be threaded and the caller fails closed.
+      if expr.calleeRefId notin ctx.reprProcs: return nil
+      var call = newCall(ident(ctx.reprProcs[expr.calleeRefId].name))
+      for arg in expr.callArgs:
+        if arg.isNil: return nil
+        let argCode = storedIndex(node, arg[])
+        if argCode.isNil: return nil
+        call.add(argCode)
+      newCall(bindSym"natIndexAdd", call, newLit(0))
   let validateName = genSym(nskProc, "validateIndexedFamilyDirect")
   let nodeSym = genSym(nskParam, "indexedFamilyDirectNode")
   let expectedSym = genSym(nskParam, "indexedFamilyDirectIndex")
@@ -3037,7 +3056,7 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
           if m.runtimeIndexedFamilyIndexIsBool:
             "runtimeIndexedFamily Bool index is outside the true/false/direct/not/conditional fragment"
           else:
-            "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul/natMin/conditional fragment")
+            "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul/natMin/conditional/defined-function fragment")
       var hostType = copyNimTree(m.nimType)
       if parameterCount > 0:
         # Parameterized family (#867): substitute the parameter
@@ -4426,7 +4445,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         context.refs[term.refId].name == "true"
       else:
         false
-    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf:
+    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf, rnieCall:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
@@ -4468,6 +4487,17 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               constructorArity) and
             indexTermMatches(context, args[^1], expr.elseIndex[],
               constructorArity)))
+      of rnieCall:
+        context.refs[head.refId].name == expr.calleeName and
+          args.len == expr.callArgs.len and
+          (block:
+            var allMatch = true
+            for i, argExpr in expr.callArgs:
+              if argExpr.isNil or not indexTermMatches(context, args[i], argExpr[],
+                  constructorArity):
+                allMatch = false
+                break
+            allMatch)
       else: false
 
   var familyElims = newSeq[CgRef](motiveCount)
@@ -6910,7 +6940,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           (if expr.literal == 1: "true" else: "false")
       else:
         false
-    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf:
+    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf, rnieCall:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
@@ -6952,6 +6982,17 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               constructorArity) and
             matchesIndexTerm(context, args[^1], expr.elseIndex[],
               constructorArity)))
+      of rnieCall:
+        context.refs[head.refId].name == expr.calleeName and
+          args.len == expr.callArgs.len and
+          (block:
+            var allMatch = true
+            for i, argExpr in expr.callArgs:
+              if argExpr.isNil or not matchesIndexTerm(context, args[i], argExpr[],
+                  constructorArity):
+                allMatch = false
+                break
+            allMatch)
       else: false
 
   var seen = newSeq[bool](constructorCount)
@@ -7815,6 +7856,18 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           indexExprCode(context, expr.condition[]),
           indexExprCode(context, expr.thenIndex[]),
           indexExprCode(context, expr.elseIndex[]))
+      of rnieCall:
+        if expr.calleeRefId notin context.reprProcs:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily defined-function index `" &
+            expr.calleeName & "` has no compiled representation proc")
+        var call = newCall(ident(context.reprProcs[expr.calleeRefId].name))
+        for arg in expr.callArgs:
+          if arg.isNil:
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamily defined-function descriptor is incomplete")
+          call.add(indexExprCode(context, arg[]))
+        newCall(bindSym"natIndexAdd", call, newLit(0))
     var body = newStmtList()
     body.add(newLetStmt(indexSym,
       indexExprCode(ctx, m.runtimeIndexedFamilyResultIndices[ctorIndex])))

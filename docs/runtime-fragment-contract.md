@@ -388,6 +388,15 @@ same dependence of a record field on an earlier field. Declaration-derived index
 conditional indices over constructor Nat/Bool arguments
 and literals in result, recursive-child, Vec, and Mat indices (#867),
 evaluated with checked host arithmetic -- the Vec length-index language.
+A defined Nat function index (`DFam (dbl n)`) admits in the same
+positions: the descriptor records the call, the callee (and its
+transitive definition closure) is seeded into the block's compiled
+set from the descriptor, and construction, typed and direct
+validation, eliminator child matching, and the Value codec evaluate
+it through the callee's compiled representation proc -- the same
+host computation a signature-side `Vec[Nat, dbl(n)]` index uses, so
+recursive and nested defined functions compose and no second
+arithmetic language is interpreted at the boundary.
 Bool-indexed families admit the literal constructors, a direct Bool
 constructor argument, `not b`, and conditional result and
 recursive-child indices, stored as
@@ -396,8 +405,8 @@ payloads, and wrong or noncanonical indices reject at typed and direct
 boundaries. One uniform Univ parameter before the index admits
 (#867): the layout is a template substituted with the
 instantiation's carrier at use sites, and payload validation runs
-against the instantiation. Other computed index forms (for example a
-defined-function index), multiple or
+against the instantiation. Generic and Bool-argument/result
+defined-function indices, multiple or
 non-uniform parameters, and parameterized unindexed families fail
 closed by name.
 Containers of an indexed family admit in element positions (#867):
@@ -417,8 +426,9 @@ binder defer as erased binders do at the direct entry.
 `test_indexed_family_containers.nim`,
 `test_indexed_family_parameterized.nim`,
 `test_indexed_family_computed_indices.nim`,
-`test_indexed_family_mutual_bool_groups.nim`, and
-`test_indexed_family_postulate_forwarder.nim` are the evidence.
+`test_indexed_family_mutual_bool_groups.nim`,
+`test_indexed_family_postulate_forwarder.nim`, and
+`test_indexed_family_defined_indices.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable

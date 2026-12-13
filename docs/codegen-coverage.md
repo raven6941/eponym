@@ -692,7 +692,11 @@ descriptor-driven folds. Suc/add/mul/natMin and `boolElim` conditional
 indices over constructor Nat/Bool arguments and
 non-negative literals are supported in result, recursive-child, Vec, and Mat
 indices, as are `not b` Bool indices (#867;
-`tests/test_indexed_family_computed_indices.nim`). Direct mutually recursive group nodes and boundary codecs use
+`tests/test_indexed_family_computed_indices.nim`). Defined Nat
+function indices (`DFam (dbl n)`) admit in the same positions,
+evaluated through the callee's compiled representation proc seeded
+from the descriptor (#867;
+`tests/test_indexed_family_defined_indices.nim`). Direct mutually recursive group nodes and boundary codecs use
 `runtimeIndexedFamilyGroup(F, G, ...)`. Generated mutual folds support
 parameter-free Nat-/Bool-indexed groups with index-independent motives that share
 one mapped result representation; constructor methods must match the checked

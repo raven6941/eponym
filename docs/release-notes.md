@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Defined-function indexed-family indices admit (#867). A
+  constructor at `DFam (dbl n)` previously rejected at the
+  `runtimeIndexedFamily` declaration, even though a signature index
+  `Vec[Nat, dbl(n)]` already evaluated through the helper's compiled
+  representation proc. The descriptor now records the defined Nat
+  function call in result, recursive-child, Vec, and Mat positions,
+  the callee and its transitive definition closure are seeded into
+  the block's compiled set from the descriptor itself, and
+  construction, typed and direct boundary validation, eliminator
+  child matching, mutual-group cross-family children, and the Value
+  codec all evaluate through that compiled proc -- so recursive and
+  nested defined functions work and wrong indices reject at both
+  boundaries. Generic and Bool-argument/result index functions fail
+  closed by name at the declaration.
+
 - Postulate forwarders validate indexed-family indices (#867). A
   host-bound postulate whose type mentions an indexed family crossed
   through its representation-tier forwarder with only scalar-domain
@@ -39,8 +54,7 @@
   shared index language, and a Bool-first conditional dependent
   Sigma length validates as host arithmetic. Wrong indices reject
   at both boundaries and a noncanonical Bool-as-int condition cannot
-  become a node index. Defined-function indices still fail closed
-  by name.
+  become a node index.
 
 - Parameterized indexed families admit through
   `runtimeIndexedFamily` (#867). A family with one uniform Univ
