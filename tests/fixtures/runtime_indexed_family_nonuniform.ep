@@ -1,0 +1,11 @@
+import "../../lib/nat.ep"
+
+# Indexed-family closure (#867): a constructor that swaps the two
+# Univ parameters in its recursive field is non-uniform -- the
+# node layout would change mid-tree. The elaborator's own data
+# uniformity check rejects it before the descriptor is consulted;
+# the descriptor's uniformity check is the second line of defense
+# for shapes that reach it.
+data(SwapFam, [A: Univ, B: Univ], Nat -> Univ) where
+| swapEmpty : SwapFam A B zero
+| swapNode (n : Nat) (child : SwapFam B A n) : SwapFam A B (suc n)
