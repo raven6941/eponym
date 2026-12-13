@@ -3,6 +3,7 @@
 import json
 import os
 import osproc
+import streams
 import strutils
 import tables
 import lsp
@@ -24,6 +25,35 @@ proc check(cond: bool, label: string) =
   else:
     echo "FAIL: ", label
     quit(1)
+
+proc request(input, output: Stream, id: int, methodName: string,
+             params: JsonNode): JsonNode =
+  ## Send one JSON-RPC request and ignore asynchronous notifications until
+  ## the response carrying this request's id arrives.
+  writeMessage(input, %*{"jsonrpc": "2.0", "id": id,
+    "method": methodName, "params": params})
+  while true:
+    result = readMessage(output)
+    if result.isNil:
+      raise newException(IOError,
+        "stdio server exited before responding to " & methodName)
+    if "id" in result:
+      if result["id"].getInt(-1) != id:
+        raise newException(IOError,
+          "stdio server returned the wrong response for " & methodName &
+            ": " & $result)
+      return
+
+proc notification(input, output: Stream, methodName: string,
+                  params: JsonNode): JsonNode =
+  writeMessage(input, %*{"jsonrpc": "2.0", "method": methodName,
+    "params": params})
+  result = readMessage(output)
+  if result.isNil or result.getOrDefault("method").getStr() !=
+      "textDocument/publishDiagnostics":
+    raise newException(IOError,
+      "stdio server returned an unexpected notification for " & methodName &
+        ": " & $result)
 
 proc compileFixture(path, scratch: string; run = false;
     sourceRoot = RepoRoot; workingDir = ""): tuple[ok: bool, output: string] =
@@ -133,63 +163,117 @@ check(compiledBefore.ok,
   "agent host fixture compiles with an open proof goal: " & compiledBefore.output)
 if not compiledBefore.ok: quit(1)
 
-var producer = LspServer(documents: initTable[string, string](),
+var directProducer = LspServer(documents: initTable[string, string](),
   stateNodeCache: initNodeCache(4096))
-producer.documents[uri] = source
-let bootResponse = handleMessage(producer, %*{"jsonrpc": "2.0", "id": 1,
-  "method": "eponym/createShedState",
+directProducer.documents[uri] = source
+let directBootResponse = handleMessage(directProducer, %*{"jsonrpc": "2.0",
+  "id": 1, "method": "eponym/createShedState",
   "params": {"textDocument": {"uri": uri}}})
-check("result" in bootResponse, "agent inspects the open fold-fusion goal")
+check("result" in directBootResponse,
+  "direct server path discovers the fold-fusion goal")
+let directBoot = directBootResponse["result"]
+var directGoalId = ""
+for goal in directBoot["goals"]:
+  if goal["name"].getStr() == "foldFusionGoal":
+    directGoalId = goal["goalId"].getStr()
+check(directGoalId.len > 0, "direct server path returns the goal ID")
+let directRejected = handleMessage(directProducer, %*{"jsonrpc": "2.0",
+  "id": 20, "method": "eponym/applyLemmaShed", "params": {
+    "textDocument": {"uri": uri},
+    "stateId": directBoot["stateId"].getStr(),
+    "goalId": directGoalId,
+    "lemma": {"file": (RepoRoot / "examples" / "refinement-fold-fusion.ep"),
+      "proc": "lengthAfterMap", "arguments": ["xs"]},
+    "nodes": directBoot["nodes"]}})
+check("error" in directRejected and readFile(nimFile) == source and
+    directProducer.documents[uri] == source,
+  "rejected direct action leaves the accepted source unchanged")
+
+let nim = findExe("nim")
+if nim.len == 0: quit("nim not on PATH (agent fold-fusion consumer test)")
+let serverPath = scratch / "lsp"
+let serverBuild = quoteShell(nim) & " c --hints:off --path:" &
+  quoteShell(RepoRoot / "src") & " --path:" &
+  quoteShell(RepoRoot / "src" / "eponym") &
+  " --nimcache:" & quoteShell(scratch / "nimcache-server") &
+  " -o:" & quoteShell(serverPath) & " " &
+  quoteShell(RepoRoot / "src" / "eponym" / "lsp.nim")
+let (serverBuildOutput, serverBuildCode) = execCmdEx(serverBuild)
+check(serverBuildCode == 0,
+  "build public stdio LSP server: " & serverBuildOutput)
+if serverBuildCode != 0: quit(1)
+
+var child = startProcess(serverPath, options = {poUsePath})
+let input = child.inputStream
+let output = child.outputStream
+let initialized = request(input, output, 1, "initialize", %*{"capabilities": {}})
+check("result" in initialized, "fold-fusion stdio initialize succeeds")
+writeMessage(input, %*{"jsonrpc": "2.0", "method": "initialized",
+  "params": {}})
+let opened = notification(input, output, "textDocument/didOpen",
+  %*{"textDocument": {"uri": uri, "languageId": "nim", "version": 1,
+    "text": source}})
+check("params" in opened,
+  "stdio client opens the fold-fusion proof document")
+let bootResponse = request(input, output, 2, "eponym/createShedState",
+  %*{"textDocument": {"uri": uri}})
+check("result" in bootResponse,
+  "stdio agent inspects the open fold-fusion goal")
 let boot = bootResponse["result"]
 var goalId = ""
 for goal in boot["goals"]:
   if goal["name"].getStr() == "foldFusionGoal":
     goalId = goal["goalId"].getStr()
-check(goalId.len > 0, "agent receives a stable fold-fusion goal ID")
+check(goalId.len > 0, "stdio agent receives the fold-fusion goal ID")
 
-let rejected = handleMessage(producer, %*{"jsonrpc": "2.0", "id": 20,
-  "method": "eponym/applyLemmaShed", "params": {
-    "textDocument": {"uri": uri}, "stateId": boot["stateId"].getStr(),
-    "goalId": goalId,
-    "lemma": {"file": (RepoRoot / "examples" / "refinement-fold-fusion.ep"),
-      "proc": "lengthAfterMap", "arguments": ["xs"]},
-    "nodes": boot["nodes"]}})
-check("error" in rejected and readFile(nimFile) == source and
-    producer.documents[uri] == source,
-  "rejected agent action leaves the accepted source unchanged")
+let stdioRejected = request(input, output, 3, "eponym/applyLemmaShed", %*{
+  "textDocument": {"uri": uri}, "stateId": boot["stateId"].getStr(),
+  "goalId": goalId,
+  "lemma": {"file": (RepoRoot / "examples" / "refinement-fold-fusion.ep"),
+    "proc": "lengthAfterMap", "arguments": ["xs"]},
+  "nodes": boot["nodes"]})
+check("error" in stdioRejected and readFile(nimFile) == source,
+  "stdio rejected action leaves the client source unchanged")
 
-let applied = handleMessage(producer, %*{"jsonrpc": "2.0", "id": 2,
-  "method": "eponym/applyLemmaShed", "params": {
-    "textDocument": {"uri": uri}, "stateId": boot["stateId"].getStr(),
-    "goalId": goalId,
-    "lemma": {"file": (RepoRoot / "examples" / "refinement-fold-fusion.ep"),
-      "proc": "mapThenLengthProof", "arguments": ["xs"]},
-    "nodes": boot["nodes"]}})
-check("result" in applied, "agent applies the pinned fold-fusion theorem")
-let proposedSource = applied["result"]["documentText"].getStr()
+let applied = request(input, output, 4, "eponym/applyLemmaShed", %*{
+  "textDocument": {"uri": uri}, "stateId": boot["stateId"].getStr(),
+  "goalId": goalId,
+  "lemma": {"file": (RepoRoot / "examples" / "refinement-fold-fusion.ep"),
+    "proc": "mapThenLengthProof", "arguments": ["xs"]},
+  "nodes": boot["nodes"]})
+check("result" in applied,
+  "stdio agent applies the pinned fold-fusion theorem")
+let appliedResult = applied["result"]
+let proposedSource = appliedResult["documentText"].getStr()
 check(proposedSource.contains("mapThenLengthProof (xs)"),
-  "agent proposal names the verified projection witness")
+  "stdio proposal names the verified projection witness")
 writeFile(nimFile, proposedSource)
-producer.documents[uri] = proposedSource
 
 let compiledAfter = compileFixture(nimFile, producerDir)
-check(compiledAfter.ok, "client adopts and recompiles the proposal: " &
+check(compiledAfter.ok, "stdio client adopts and recompiles the proposal: " &
   compiledAfter.output)
 if not compiledAfter.ok: quit(1)
-let adoptedResponse = handleMessage(producer, %*{"jsonrpc": "2.0", "id": 3,
-  "method": "eponym/createShedState",
-  "params": {"textDocument": {"uri": uri}}})
-check("result" in adoptedResponse and adoptedResponse["result"]["goals"].len == 0,
-  "adopted agent result has no remaining goals")
-let adopted = adoptedResponse["result"]
-let committed = handleMessage(producer, %*{"jsonrpc": "2.0", "id": 4,
-  "method": "eponym/commit", "params": {
-    "textDocument": {"uri": uri}, "stateId": adopted["stateId"].getStr(),
-    "nodes": adopted["nodes"]}})
-check("result" in committed, "producer commits the checked adopted state")
+let changed = notification(input, output, "textDocument/didChange", %*{
+  "textDocument": {"uri": uri, "version": 2},
+  "contentChanges": [{"text": proposedSource}]})
+check("params" in changed,
+  "stdio client synchronizes the adopted proposal")
+check(appliedResult["goals"].len == 0,
+  "stdio proposal has no remaining goals")
+let committed = request(input, output, 5, "eponym/commit", %*{
+  "textDocument": {"uri": uri},
+  "stateId": appliedResult["successorStateId"].getStr(),
+  "nodes": appliedResult["nodes"]})
+check("result" in committed and committed["result"]["committed"].getBool(),
+  "stdio producer commits the client-adopted checked state")
+check(committed["result"]["documentText"].getStr() == proposedSource,
+  "stdio commit acknowledges the adopted source exactly")
 let receipt = committed["result"]["receipt"]
 check(receipt["schema"].getStr() == "eponym.checked-state-receipt/v1",
-  "commit returns a versioned checked-source receipt")
+  "stdio commit returns a versioned checked-source receipt")
+writeMessage(input, %*{"jsonrpc": "2.0", "method": "exit"})
+check(child.waitForExit(5000) == 0, "fold-fusion stdio server exits cleanly")
+close(child)
 
 # Persist only caller-visible contents and the producer receipt, through
 # the public exporter tool in a separate process. The trusted policy
