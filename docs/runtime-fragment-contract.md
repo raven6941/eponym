@@ -408,9 +408,15 @@ boundaries. Uniform Univ parameters before the index admit
 parameter, substituted with each instantiation argument's carrier
 at use sites, and payload validation runs against each payload's
 own parameter instantiation. Generic and Bool-argument/result
-defined-function indices, non-uniform parameters, duplicate
-parameter names, and parameterized unindexed families fail closed
-by name.
+defined-function indices, non-uniform parameters, and duplicate
+parameter names fail closed
+by name. A parameterized unindexed family (`PTree : Univ -> Univ`)
+admits the same way, storing the fixed index 0 with payload
+validation against the instantiation, and a mutual group may
+share one uniform Univ parameter telescope across its members,
+cross-family fields carrying the parameter variables unchanged;
+mismatched telescopes and non-uniform cross-family parameter
+arguments fail closed by name.
 Containers of an indexed family admit in element positions (#867):
 Option/List/Vec elements, Sigma components, record fields, nested
 containers, and callback argument/result positions validate every
@@ -430,8 +436,9 @@ binder defer as erased binders do at the direct entry.
 `test_indexed_family_multi_parameterized.nim`,
 `test_indexed_family_computed_indices.nim`,
 `test_indexed_family_mutual_bool_groups.nim`,
-`test_indexed_family_postulate_forwarder.nim`, and
-`test_indexed_family_defined_indices.nim` are the evidence.
+`test_indexed_family_postulate_forwarder.nim`,
+`test_indexed_family_defined_indices.nim`, and
+`test_indexed_family_parameterized_unindexed.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable

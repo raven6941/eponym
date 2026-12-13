@@ -74,8 +74,21 @@
   the eliminator, containers, dependent Sigma, callbacks, generic
   definitions, and the Value codec compose, with wrong-index
   values rejected at typed and direct boundaries. Non-uniform
-  parameters, duplicate parameter names, and parameterized
-  unindexed families still fail closed by name.
+  parameters and duplicate parameter names still fail closed by
+  name.
+
+- Parameterized unindexed families and parameterized mutual-group
+  members admit at runtime boundaries (#867). A family with uniform
+  Univ parameters and no index (`PTree : Univ -> Univ`) previously
+  rejected at the declaration, as did a mutual group whose members
+  declare parameters. The unindexed node stores the fixed index 0,
+  its layout template substitutes per instantiation, and payload
+  scalar domains validate against the instantiation at typed,
+  direct, container, dependent-Sigma, callback, and Value-codec
+  boundaries. Mutual-group members must share one identical
+  parameter telescope and cross-family fields must carry the
+  parameter variables unchanged; mismatched telescopes and
+  non-uniform cross-family parameter arguments fail closed by name.
 
 - Containers of indexed families admit at runtime boundaries (#867).
   `Option`/`List`/`Vec` elements, Sigma components, record fields,

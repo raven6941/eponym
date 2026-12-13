@@ -328,21 +328,31 @@ and wrong indices reject at both boundaries
 (`test_indexed_family_defined_indices.nim`). Generic and
 Bool-argument/result defined-function indices, non-uniform
 parameters (a constructor changing or swapping a parameter
-mid-tree), duplicate parameter names, parameterized unindexed
-families, and
+mid-tree), duplicate parameter names, and
 mutual-family recursive edges are not part of this single-family
-mapping and fail closed by name.
+mapping and fail closed by name. A parameterized unindexed family
+(`PTree : Univ -> Univ`, #867) admits through the same mapping:
+the layout template substitutes per instantiation, the node stores
+the fixed index 0, and payload scalar domains validate against the
+instantiation at typed, direct, container, dependent-Sigma,
+callback, and Value-codec boundaries, with construction and the
+eliminator composing (`test_indexed_family_parameterized_unindexed.nim`).
 `runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and
-descriptor-checked codecs for bounded mutual groups of parameter-free
-Nat- or Bool-indexed families (#867; members may mix index kinds, each
-index crossing as its canonical int carrier). Members must come from one
+descriptor-checked codecs for bounded mutual groups of Nat- or
+Bool-indexed families (#867; members may mix index kinds, each
+index crossing as its canonical int carrier), optionally sharing
+one uniform Univ parameter telescope across members, with
+cross-family fields carrying the parameter variables unchanged.
+Members must come from one
 checked source, and recursive
 fields must be direct first-order group-family applications. Wrappers and Value
 codecs check family tags, constructor layout, and child family/index after host
-mutation. Direct generated mutual folds support bounded parameter-free,
-Nat-/Bool-indexed groups with index-independent common motive results and matching
+mutation. Direct generated mutual folds support bounded
+Nat-/Bool-indexed groups (parameterized groups included) with index-independent common motive results and matching
 constructor methods; nested,
-higher-order, indirect, and constructor-index group occurrences fail closed.
+higher-order, indirect, and constructor-index group occurrences fail closed,
+as do mismatched parameter telescopes and non-uniform cross-family
+parameter arguments.
 Direct typed wrappers validate plain-`int` `Nat` arguments and results;
 exported direct-representation procedures validate plain-`int` `Nat` and
 Bool values before and after checked computation. `Nat` must be non-negative

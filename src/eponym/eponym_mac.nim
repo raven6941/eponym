@@ -2131,6 +2131,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               indexedFamilyNames)
             shapeConstructors = shape.constructors
             indexedFamilyHasIndex = true
+            indexedFamilyParameterCount = shape.parameterCount
+            indexedFamilyParameterNames = shape.parameterNames
             indexedFamilyMaxChildren = shape.maxChildren
             indexedFamilyFamilyTag = shape.members.find(name)
             indexedFamilyNames = shape.members
@@ -3011,12 +3013,15 @@ proc runtimeIndexedNatIndexAst(n: NimNode, familyName: string,
 
 proc runtimeIndexedFamilyParameterAsts(n: NimNode,
     mapping: HostRuntimeType): seq[NimNode] =
-  ## The Univ parameter arguments of a parameterized indexed-family
-  ## surface type (`Nat`, `Bool` in `MFam[Nat, Bool, 2]`), or empty
-  ## when the family is parameter-free or the shape does not match.
+  ## The Univ parameter arguments of a parameterized family
+  ## surface type (`Nat`, `Bool` in `MFam[Nat, Bool, 2]`, `Nat` in
+  ## the parameterized unindexed `PTree[Nat]`), or empty when the
+  ## family is parameter-free or the shape does not match.
   if mapping.runtimeIndexedFamilyParameterCount == 0: return @[]
+  let expectedLen = 1 + mapping.runtimeIndexedFamilyParameterCount +
+    (if mapping.runtimeIndexedFamilyHasIndex: 1 else: 0)
   if n.kind notin {nnkCall, nnkCommand, nnkObjConstr, nnkBracketExpr} or
-      n.len != 2 + mapping.runtimeIndexedFamilyParameterCount or
+      n.len != expectedLen or
       n[0].kind notin {nnkIdent, nnkSym} or
       $n[0] != mapping.eponymName:
     return @[]
@@ -3046,6 +3051,21 @@ proc indexedFamilyNodeType(mapping: HostRuntimeType, eponymType: NimNode,
     if hostType.isNil: return nil
     hostTypes.add(hostType)
   substIndexedFamilyParameters(mapping.nimType, hostTypes)
+
+proc indexedFamilySurfaceShapeOk(mapping: HostRuntimeType, n: NimNode,
+    indexAst: NimNode): bool =
+  ## Does a surface type carry exactly the arguments the family
+  ## declaration demands: parameters plus index for an indexed
+  ## family, parameters alone for a parameterized unindexed
+  ## family (#867), and the bare name for a parameter-free
+  ## unindexed family?
+  if mapping.runtimeIndexedFamilyHasIndex:
+    not indexAst.isNil
+  elif mapping.runtimeIndexedFamilyParameterCount > 0:
+    runtimeIndexedFamilyParameterAsts(n, mapping).len ==
+      mapping.runtimeIndexedFamilyParameterCount
+  else:
+    indexAst.isNil
 
 proc runtimeListElementType(n: NimNode, familyName: string): NimNode =
   if n.kind notin {nnkCall, nnkCommand, nnkObjConstr, nnkBracketExpr} or
@@ -4203,7 +4223,7 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
       if mapping.isRuntimeIndexedFamily and mapping.eponymName == $typeHead:
         let indexAst = runtimeIndexedNatIndexAst(n, mapping.eponymName,
           mapping.runtimeIndexedFamilyParameterCount)
-        if mapping.runtimeIndexedFamilyHasIndex == indexAst.isNil: return nil
+        if not indexedFamilySurfaceShapeOk(mapping, n, indexAst): return nil
         return indexedFamilyNodeType(mapping, n, mappings, records)
   for mapping in mappings:
     if mapping.isRuntimeVector:
@@ -4667,16 +4687,18 @@ proc indexedFamilyAppliedType(globals, familyName, index: NimNode,
     hasIndex: bool, indexIsBool = false,
     parameterValues: seq[NimNode] = @[]): NimNode =
   let familyValue = newCall(bindSym"runtimeGlobalValue", globals, familyName)
-  if not hasIndex: return familyValue
-  let indexValue = if indexIsBool:
-      newCall(bindSym"boolToValue",
-        newTree(nnkInfix, ident"!=", copyNimTree(index), newLit(0)), globals)
-    else:
-      newCall(bindSym"natToValue", index, globals)
+  if not hasIndex and parameterValues.len == 0: return familyValue
   var typeArgs = newNimNode(nnkBracket)
   for parameterValue in parameterValues:
     typeArgs.add(parameterValue)
-  typeArgs.add(indexValue)
+  if hasIndex:
+    let indexValue = if indexIsBool:
+        newCall(bindSym"boolToValue",
+          newTree(nnkInfix, ident"!=", copyNimTree(index), newLit(0)),
+          globals)
+      else:
+        newCall(bindSym"natToValue", index, globals)
+    typeArgs.add(indexValue)
   newCall(bindSym"callRuntimeValue", familyValue, typeArgs)
 
 proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
@@ -4686,7 +4708,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     indexOverrides: seq[tuple[name: string, value: NimNode]]): NimNode =
   let indexAst = runtimeIndexedNatIndexAst(eponymType, mapping.eponymName,
     mapping.runtimeIndexedFamilyParameterCount)
-  if mapping.runtimeIndexedFamilyHasIndex == indexAst.isNil: return nil
+  if not indexedFamilySurfaceShapeOk(mapping, eponymType, indexAst): return nil
   let outerIndex = if not mapping.runtimeIndexedFamilyHasIndex: newLit(0)
     elif mapping.runtimeIndexedFamilyIndexIsBool:
       runtimeBoolFamilyIndexExpr(indexAst, indexOverrides)
@@ -4757,7 +4779,13 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             found = true
             break
         if not found: return nil
-        let localType = newCall(ident(familyMember), expectedSym)
+        # Group members share the parameter telescope (#867), so
+        # the outer position's parameter arguments instantiate
+        # every member's guard type.
+        var localType = newCall(ident(familyMember))
+        for parameterAst in parameterAsts:
+          localType.add(copyNimTree(parameterAst))
+        localType.add(expectedSym)
         let nodeGuard = runtimeIndexedNatGuardExpr(localType, nodeSym,
           mappings, records, @[("runtimeIndexedFamilyIndex", expectedSym)],
           validateChildren = false)
@@ -4769,11 +4797,13 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           newLit("runtime indexed-family group has an unknown family tag"))))))
       body.add(groupGuard)
     else:
-      let localType = if mapping.runtimeIndexedFamilyHasIndex:
+      let localType = if mapping.runtimeIndexedFamilyHasIndex or
+            parameterAsts.len > 0:
           var localCall = newCall(ident(mapping.eponymName))
           for parameterAst in parameterAsts:
             localCall.add(copyNimTree(parameterAst))
-          localCall.add(expectedSym)
+          if mapping.runtimeIndexedFamilyHasIndex:
+            localCall.add(expectedSym)
           localCall
         else: ident(mapping.eponymName)
       let nodeGuard = runtimeIndexedNatGuardExpr(localType, nodeSym, mappings,
@@ -4933,11 +4963,13 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
   if mapping.isRuntimeIndexedFamilyGroup:
     var validateFamily = newNimNode(nnkCaseStmt)
     validateFamily.add(expectedFamilySym)
+    let groupParameterValues = parameterTypeValues(globalsSym)
+    if groupParameterValues.len != parameterAsts.len: return nil
     for familyTag, familyMember in mapping.runtimeIndexedFamilyMemberNames:
       let expectedType = indexedFamilyAppliedType(globalsSym,
         newLit(familyMember), expectedSym,
         mapping.runtimeIndexedFamilyHasIndex,
-        memberIndexIsBool(familyMember))
+        memberIndexIsBool(familyMember), groupParameterValues)
       validateFamily.add(newTree(nnkOfBranch, newLit(familyTag),
         newStmtList(newCall(bindSym"validateRuntimeValueAgainstType",
           valueSym, expectedType, globalsSym))))
@@ -5137,7 +5169,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     if mapping.isRuntimeIndexedFamilyGroup:
       initializer = newTree(nnkBracketExpr,
         bindSym"initRuntimeIndexedFamilyGroupNode",
-        newLit(mapping.runtimeFamilyKey), mapping.nimType[2],
+        newLit(mapping.runtimeFamilyKey), nodeType[2],
         newLit(mapping.runtimeIndexedFamilyMaxChildren))
       initArgs.add(newLit(
         mapping.runtimeIndexedFamilyConstructorFamilyTags[ctorIndex]))

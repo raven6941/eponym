@@ -2971,7 +2971,7 @@ proc mentionsFam(pre: PreTerm, famName: string): bool =
   of pkAnn: mentionsFam(pre.c1, famName) or mentionsFam(pre.c2, famName)
   else: false
 
-proc mutualRecursiveTarget(fieldTy: PreTerm, names: HashSet[string],
+proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc): string
 
 proc substPreN(t: PreTerm, subs: seq[(string, PreTerm)],
@@ -3215,18 +3215,22 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
     tuple[ty: PreTerm, methodNames: seq[string]] =
   ## A family-specific eliminator over the common group motives and methods.
   ## Every constructor contributes a method; direct group-recursive fields
-  ## contribute an interleaved IH at that field's target family.
-  var familyNames = initHashSet[string]()
-  for d in decls: familyNames.incl(d.dname)
+  ## contribute an interleaved IH at that field's target family. A
+  ## parameterized group (#867) binds its shared Univ parameter
+  ## telescope first, before the motives, mirroring the single-family
+  ## eliminator.
   var methodTys: seq[PreTerm] = @[]
   var methodIx = 0
   for familyIx, d in decls:
     for ctor in d.ctors:
       inc methodIx
       var ctorApp = mkVar(ctor.name, loc)
+      for param in d.params:
+        ctorApp = mkApp(ctorApp, mkVar(param.name, loc), loc)
       for field in ctor.tele:
         ctorApp = mkApp(ctorApp, mkVar(field.name, loc), loc)
-      let retIndex = extractIndices(ctor.retTy, d.dname, 0, ctor.cloc)[0]
+      let retIndex = extractIndices(ctor.retTy, d.dname, d.params.len,
+        ctor.cloc)[0]
       let mRet = mkApp(mkApp(mkVar(motiveNames[familyIx], loc),
         retIndex, loc), ctorApp, loc)
       var mTy = mRet
@@ -3237,7 +3241,7 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
       var ihCount = 0
       for fieldIx in countdown(ctor.tele.high, 0):
         let field = ctor.tele[fieldIx]
-        let target = mutualRecursiveTarget(field.ty, familyNames, ctor.name,
+        let target = mutualRecursiveTarget(field.ty, decls, ctor.name,
           field.name, ctor.cloc)
         if target.len > 0:
           var targetIx = -1
@@ -3245,7 +3249,7 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
             if member.dname == target: targetIx = i
           if targetIx < 0:
             raise elabErr(ctor.cloc, "unknown mutual family '" & target & "'")
-          let childIndex = flattenAppSpine(field.ty)[1]
+          let childIndex = flattenAppSpine(field.ty)[^1]
           var ihTy = mkApp(mkApp(mkVar(motiveNames[targetIx], loc),
             childIndex, loc), mkVar(field.name, loc), loc)
           let ihName = freshMutualName("__eponym_mutual_ih_" &
@@ -3283,6 +3287,9 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
     let (motiveIndexTele, _) = flattenPiPre(decls[i].indexTy)
     motiveBody = mkPi(motiveIndex, motiveIndexTele[0].ty, motiveBody, loc)
     elimTy = mkPi(motiveName, motiveBody, elimTy, loc)
+  for i in countdown(decls[0].params.high, 0):
+    elimTy = mkPi(decls[0].params[i].name, decls[0].params[i].ty, elimTy,
+      loc, decls[0].params[i].impl)
   (elimTy, methodNames)
 
 proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
@@ -3290,8 +3297,6 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
     seq[SurfDecl] =
   ## Reductions for one group's family-specific eliminator. Recursive children
   ## call the eliminator belonging to their declared target family.
-  var familyNames = initHashSet[string]()
-  for d in decls: familyNames.incl(d.dname)
   var methodByCtor = initTable[string, string]()
   var allCtors: seq[DataCtor] = @[]
   for d in decls:
@@ -3303,6 +3308,8 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
   let elimName = elimNameFor(family.dname)
   for ctor in family.ctors:
     var lhs = mkVar(elimName, loc)
+    for param in decls[0].params:
+      lhs = mkApp(lhs, mkVar(param.name, loc), loc)
     for name in motiveNames: lhs = mkApp(lhs, mkVar(name, loc), loc)
     for name in methodNames: lhs = mkApp(lhs, mkVar(name, loc), loc)
     var usedNames = mutualGeneratedNameBase(decls, globalNames)
@@ -3311,22 +3318,26 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
     let indexName = freshMutualName("__eponym_mutual_red_index", usedNames)
     lhs = mkApp(lhs, mkVar(indexName, loc), loc)
     var sc = mkVar(ctor.name, loc)
+    for param in family.params:
+      sc = mkApp(sc, mkVar(param.name, loc), loc)
     for field in ctor.tele: sc = mkApp(sc, mkVar(field.name, loc), loc)
     lhs = mkApp(lhs, sc, loc)
 
     var rhs = mkVar(methodByCtor[ctor.name], loc)
     for field in ctor.tele:
       rhs = mkApp(rhs, mkVar(field.name, loc), loc)
-      let target = mutualRecursiveTarget(field.ty, familyNames, ctor.name,
+      let target = mutualRecursiveTarget(field.ty, decls, ctor.name,
         field.name, ctor.cloc)
       if target.len > 0:
         let targetElim = mkVar(elimNameFor(target), loc)
         var recursiveCall = targetElim
+        for param in decls[0].params:
+          recursiveCall = mkApp(recursiveCall, mkVar(param.name, loc), loc)
         for name in motiveNames:
           recursiveCall = mkApp(recursiveCall, mkVar(name, loc), loc)
         for name in methodNames:
           recursiveCall = mkApp(recursiveCall, mkVar(name, loc), loc)
-        let childIndex = flattenAppSpine(field.ty)[1]
+        let childIndex = flattenAppSpine(field.ty)[^1]
         recursiveCall = mkApp(recursiveCall, childIndex, loc)
         recursiveCall = mkApp(recursiveCall, mkVar(field.name, loc), loc)
         rhs = mkApp(rhs, recursiveCall, loc)
@@ -3482,12 +3493,8 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
           var recursivePositions: seq[int] = @[]
           var recursiveSupported = indexTele.len == 0
           for fieldIndex, field in ctor.tele:
-            let groupNames = block:
-              var found = initHashSet[string]()
-              for member in mutualGroup: found.incl(member.dname)
-              found
             let groupTarget = if mutualGroup.len > 0:
-              mutualRecursiveTarget(field.ty, groupNames, ctor.name,
+              mutualRecursiveTarget(field.ty, mutualGroup, ctor.name,
                 field.name, ctor.cloc)
             else: ""
             if groupTarget.len > 0 or mentionsFam(field.ty, d.dname):
@@ -3557,18 +3564,35 @@ proc occursInFamilyGroup(t: PreTerm, names: HashSet[string]): bool =
     if mentionsFam(t, name): return true
   false
 
-proc mutualRecursiveTarget(fieldTy: PreTerm, names: HashSet[string],
+proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc): string =
   ## The first #724 slice accepts only a direct first-order occurrence of a
   ## group family. Nested and higher-order recursive fields are rejected.
+  ## A parameterized group (#867) shares one Univ parameter telescope
+  ## across members, and a recursive field must carry those parameter
+  ## variables unchanged before its index.
+  var names = initHashSet[string]()
+  for d in decls: names.incl(d.dname)
   if not occursInFamilyGroup(fieldTy, names): return ""
   let spine = flattenAppSpine(fieldTy)
-  if spine.len != 2 or spine[0].kind != pkVar or
+  if spine.len == 0 or spine[0].kind != pkVar or
       spine[0].name notin names:
     raise elabErr(loc, "mutual data constructor '" & ctorName &
       "' field '" & fieldName &
       "' has a nested, higher-order, or unsupported family occurrence")
-  if occursInFamilyGroup(spine[1], names):
+  var target: SurfDecl
+  for d in decls:
+    if d.dname == spine[0].name: target = d
+  if spine.len != 2 + target.params.len:
+    raise elabErr(loc, "mutual data constructor '" & ctorName &
+      "' field '" & fieldName &
+      "' has a nested, higher-order, or unsupported family occurrence")
+  for i, param in target.params:
+    if spine[1 + i].kind != pkVar or spine[1 + i].name != param.name:
+      raise elabErr(loc, "mutual data constructor '" & ctorName &
+        "' field '" & fieldName &
+        "' must carry the shared uniform Univ parameters")
+  if occursInFamilyGroup(spine[^1], names):
     raise elabErr(loc, "mutual data constructor '" & ctorName &
       "' field '" & fieldName & "' uses a group family in its index")
   spine[0].name
@@ -3576,8 +3600,9 @@ proc mutualRecursiveTarget(fieldTy: PreTerm, names: HashSet[string],
 proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
     globals: var Globals, supply: var Supply, ms: var MetaStore,
     dataInfos: var Table[string, SurfDecl]) =
-  ## Issue #724/#725: predeclare a bounded group of parameter-free
-  ## Nat- or Bool-indexed family heads (#867), validate direct
+  ## Issue #724/#725: predeclare a bounded group of Nat- or
+  ## Bool-indexed family heads (#867), optionally sharing one
+  ## uniform Univ parameter telescope, validate direct
   ## first-order cross-family
   ## occurrences, create family-specific eliminators with shared motives and
   ## methods, then register their target-family induction hypotheses.
@@ -3589,9 +3614,21 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
       raise elabErr(blocLoc, "mutual data contains a non-data declaration")
     names.incl(d.dname)
   for d in decls:
-    if d.params.len != 0:
+    # One shared parameter telescope (#867): the eliminators bind
+    # it once and cross-family fields carry its variables, so
+    # every member must declare the same plain Univ parameters.
+    if d.params.len != decls[0].params.len:
       raise elabErr(d.daloc,
-        "mutual data currently supports parameter-free families only")
+        "mutual data families must share one uniform Univ " &
+        "parameter telescope")
+    for i, param in d.params:
+      if param.name != decls[0].params[i].name or
+          not (param.ty.kind == pkUniv or
+            (param.ty.kind == pkUnivN and param.ty.intVal == 0)) or
+          param.impl or param.erased:
+        raise elabErr(d.daloc,
+          "mutual data families must share one uniform Univ " &
+          "parameter telescope")
     let (indexTele, resultTy) = flattenPiPre(d.indexTy)
     if indexTele.len != 1 or indexTele[0].ty.kind != pkVar or
         indexTele[0].ty.name notin ["Nat", "Bool"] or
@@ -3600,13 +3637,14 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
       raise elabErr(d.daloc,
         "mutual data currently supports only Nat- or Bool-indexed families")
     for ctor in d.ctors:
-      let retIndices = extractIndices(ctor.retTy, d.dname, 0, ctor.cloc)
+      let retIndices = extractIndices(ctor.retTy, d.dname, d.params.len,
+        ctor.cloc)
       for idx in retIndices:
         if occursInFamilyGroup(idx, names):
           raise elabErr(ctor.cloc, "mutual data constructor '" & ctor.name &
             "' uses a group family in its result index")
       for field in ctor.tele:
-        discard mutualRecursiveTarget(field.ty, names, ctor.name, field.name,
+        discard mutualRecursiveTarget(field.ty, decls, ctor.name, field.name,
           ctor.cloc)
 
   # All family heads must be visible before any constructor telescope is
@@ -3649,7 +3687,7 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
       for ctor in d.ctors:
         var positions: seq[int] = @[]
         for fieldIx, field in ctor.tele:
-          if mutualRecursiveTarget(field.ty, names, ctor.name, field.name,
+          if mutualRecursiveTarget(field.ty, decls, ctor.name, field.name,
               ctor.cloc).len > 0:
             positions.add(fieldIx)
         setRedCaseRecursiveFields(globals[elimNameFor(d.dname)].tm,
