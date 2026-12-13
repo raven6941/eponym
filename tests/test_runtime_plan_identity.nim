@@ -18,6 +18,8 @@ data(Colour, Univ) where
 | crimson : Colour
 | verdant : Colour
 postulate(Box, Univ)
+postulate(Mystery, Univ)
+postulate(mysteryValue, Mystery)
 proc idInt (x: Int): Int = x
 proc idNat (x: Nat): Nat = x
 proc idBool (x: Bool): Bool = x
@@ -28,6 +30,8 @@ proc applyIntCb (f: Int -> Int): Int = f(0)
 proc applyCbList (fs: List[Nat -> Bool]): List[Nat -> Bool] = fs
 proc idColour (c: Colour): Colour = c
 proc idBox (b: Box): Box = b
+proc consumeMystery (x: Mystery): Int = 0
+proc returnMystery (x: Int): Mystery = mysteryValue
 """
   let checked = elabCheckDirStateAll(source, repoRoot / "lib")
   let mappings = @[
@@ -77,6 +81,24 @@ proc idBox (b: Box): Box = b
   doAssert sameReprSignature(intSig, intSig)
   doAssert not sameReprSignature(intSig, natSig)
   doAssert not sameReprSignature(intSig, boolSig)
+
+  # Unsupported signatures retain the exact runtime argument/result path
+  # when representation planning fails, so callers can locate the shape
+  # that needs a mapping.
+  var argFailure = ""
+  try:
+    discard ctx.reprSigOfType(defType("consumeMystery"))
+  except CgUnsupported as e:
+    argFailure = e.msg
+  doAssert argFailure ==
+    "non-atomic binder domain (arg0: type has no runtime representation mapping)"
+  var resultFailure = ""
+  try:
+    discard ctx.reprSigOfType(defType("returnMystery"))
+  except CgUnsupported as e:
+    resultFailure = e.msg
+  doAssert resultFailure ==
+    "result (type has no runtime representation mapping)"
   doAssert not sameReprSignature(natSig, boolSig)
 
   # Nominal identity + source path (#805 item 3): the descriptor names
