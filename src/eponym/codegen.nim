@@ -3202,7 +3202,8 @@ proc nimReprType*(rt: ReprType): NimNode =
     pragmas.add(ident"closure")
     newTree(nnkProcTy, formal, pragmas)
 
-proc nimSurfaceType*(rt: ReprType, allowArray = true): NimNode =
+proc nimSurfaceType*(rt: ReprType, allowArray = true,
+                     symbolicArrayNames: seq[string] = @[]): NimNode =
   ## The typed-wrapper surface spelling of one plan position, derived
   ## from the descriptor alone (#805 roadmap (4): type-mapping
   ## unification). The surface carrier differs from the direct carrier
@@ -3232,11 +3233,10 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true): NimNode =
   ## the plan does not record, and spelling it from the plan would
   ## silently change the calling convention.
   ##
-  ## Returns nil for positions whose surface spelling the plan does
-  ## not determine: symbolic-length arrays (the surface length names
-  ## the wrapper's static binder, while the plan records the direct
-  ## proc's internal `eponymN<i>`) and anything containing one.
-  ## Callers fall back to the surface walk for those positions only.
+  ## Symbolic-length arrays use the caller's source-telescope names to
+  ## translate the plan's internal `eponymN<i>` binder name into the
+  ## wrapper's static parameter spelling. With no matching source name,
+  ## return nil and let callers retain their existing surface fallback.
   case rt.kind
   of repUnit: newNimNode(nnkTupleTy)  # `tuple[]`
   of repInt:
@@ -3247,20 +3247,33 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true): NimNode =
   of repBool: ident"bool"
   of repSeq:
     if rt.elem.isNil: return nil
-    let elem = nimSurfaceType(rt.elem[], allowArray = false)
+    let elem = nimSurfaceType(rt.elem[], allowArray = false,
+      symbolicArrayNames = symbolicArrayNames)
     if elem.isNil: return nil
     newTree(nnkBracketExpr, ident"seq", elem)
   of repArray:
     if rt.elem.isNil: return nil
-    let elem = nimSurfaceType(rt.elem[], allowArray = false)
+    let elem = nimSurfaceType(rt.elem[], allowArray = false,
+      symbolicArrayNames = symbolicArrayNames)
     if elem.isNil: return nil
     if not allowArray:
       return newTree(nnkBracketExpr, ident"seq", elem)
-    if rt.arrayLen < 0: return nil
-    newTree(nnkBracketExpr, ident"array", newLit(rt.arrayLen), elem)
+    if rt.arrayLen >= 0:
+      return newTree(nnkBracketExpr, ident"array", newLit(rt.arrayLen), elem)
+    if rt.arrayLenName.startsWith("eponymN"):
+      try:
+        let index = parseInt(rt.arrayLenName[7 .. ^1])
+        if index >= 0 and index < symbolicArrayNames.len and
+            symbolicArrayNames[index].len > 0:
+          return newTree(nnkBracketExpr, ident"array",
+            ident(symbolicArrayNames[index]), elem)
+      except ValueError:
+        discard
+    return nil
   of repOption:
     if rt.elem.isNil: return nil
-    let elem = nimSurfaceType(rt.elem[], allowArray = false)
+    let elem = nimSurfaceType(rt.elem[], allowArray = false,
+      symbolicArrayNames = symbolicArrayNames)
     if elem.isNil: return nil
     newTree(nnkBracketExpr, ident"Option", elem)
   of repIndexedNat, repOpaque:
@@ -3280,7 +3293,8 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true): NimNode =
   of repSigma:
     var tup = newNimNode(nnkTupleConstr)
     for f in rt.sigmaFields:
-      let field = nimSurfaceType(f, allowArray)
+      let field = nimSurfaceType(f, allowArray = allowArray,
+        symbolicArrayNames = symbolicArrayNames)
       if field.isNil: return nil
       tup.add(field)
     tup
@@ -3296,12 +3310,14 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true): NimNode =
       doms.add(cur.funcDom[])
       names.add(cur.funcBinderName)
       cur = cur.funcCod[]
-    let resultType = nimSurfaceType(cur, allowArray = false)
+    let resultType = nimSurfaceType(cur, allowArray = false,
+      symbolicArrayNames = symbolicArrayNames)
     if resultType.isNil: return nil
     var formal = newNimNode(nnkFormalParams)
     formal.add(resultType)
     for i, d in doms:
-      let domType = nimSurfaceType(d, allowArray = false)
+      let domType = nimSurfaceType(d, allowArray = false,
+        symbolicArrayNames = symbolicArrayNames)
       if domType.isNil: return nil
       let name = if names[i] in ["", "_"]:
           "runtimeCallbackArg" & $i
