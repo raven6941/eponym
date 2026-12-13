@@ -1,0 +1,25 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+
+# Indexed-family closure (#867): mutual Bool-indexed families, plus a
+# mixed Nat/Bool group. Cross-family fields carry the other family's
+# Bool index directly, computed (`not b`), or fixed literally; one
+# constructor's Bool binder is referenced only by the cross-family
+# child index (`pingGateTrue`).
+mutual
+data(Ping, Bool -> Univ) where
+| pingOff : Ping false
+| pingPong (b : Bool) (p : Pong b) : Ping b
+| pingNot (b : Bool) (p : Pong (not b)) : Ping b
+| pingGateTrue (b : Bool) (p : Pong b) : Ping true
+data(Pong, Bool -> Univ) where
+| pongOn (x : Nat) : Pong true
+| pongPing (b : Bool) (p : Ping b) : Pong b
+
+mutual
+data(Count, Nat -> Univ) where
+| countLeaf : Count zero
+| countFlag (n : Nat) (f : FlagM true) : Count n
+data(FlagM, Bool -> Univ) where
+| flagMOn (x : Nat) : FlagM true
+| flagMCount (b : Bool) (n : Nat) (c : Count n) : FlagM b

@@ -1961,6 +1961,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyMaxChildren = 0
       var indexedFamilyHasIndex = false
       var indexedFamilyIndexIsBool = false
+      var indexedFamilyMemberIndexIsBool: seq[bool] = @[]
       var indexedFamilyParameterCount = 0
       var indexedFamilyParameterName = ""
       var indexedFamilyBoolArgumentPositions: seq[seq[int]] = @[]
@@ -2133,6 +2134,10 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             indexedFamilyMaxChildren = shape.maxChildren
             indexedFamilyFamilyTag = shape.members.find(name)
             indexedFamilyNames = shape.members
+            indexedFamilyMemberIndexIsBool = shape.memberIndexIsBool
+            if indexedFamilyFamilyTag >= 0:
+              indexedFamilyIndexIsBool =
+                shape.memberIndexIsBool[indexedFamilyFamilyTag]
           else:
             let shape = runtimeIndexedFamilyShape(checkedGlobals, name)
             shapeConstructors = shape.constructors
@@ -2422,6 +2427,9 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           var memberMapping = manual
           memberMapping.eponymName = familyName
           memberMapping.runtimeIndexedFamilyFamilyTag = familyTag
+          if familyTag < indexedFamilyMemberIndexIsBool.len:
+            memberMapping.runtimeIndexedFamilyIndexIsBool =
+              indexedFamilyMemberIndexIsBool[familyTag]
           if familyName in checkedGlobals:
             let entry = checkedGlobals[familyName]
             if not entry.tm.isNil and entry.tm.kind == tR:
@@ -4677,6 +4685,15 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
   let familyName = newLit(mapping.eponymName)
   let constructorCount = mapping.runtimeIndexedFamilyConstructorNames.len
   if constructorCount == 0: return nil
+  proc memberIndexIsBool(memberName: string): bool =
+    ## A mutual group may mix Nat- and Bool-indexed members (#867);
+    ## codec index conversion follows the constructor's own family,
+    ## not the mapping the codec was entered through.
+    for candidate in mappings:
+      if candidate.eponymName == memberName and
+          candidate.isRuntimeIndexedFamily:
+        return candidate.runtimeIndexedFamilyIndexIsBool
+    mapping.runtimeIndexedFamilyIndexIsBool
 
   if toValue:
     let encodeName = genSym(nskProc, "encodeIndexedFamilyValue")
@@ -4792,7 +4809,8 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         args.add(parameterValue)
       for argumentPosition in 0 ..< argCount:
         if argumentPosition == indexPosition:
-          if mapping.runtimeIndexedFamilyIndexIsBool:
+          if argumentPosition in
+              mapping.runtimeIndexedFamilyBoolArgumentPositions[ctorIndex]:
             args.add(newCall(bindSym"boolToValue",
               newTree(nnkInfix, ident"!=", nodeIndex, newLit(0)),
               globalsSym))
@@ -4835,7 +4853,8 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
       branch.add(newCall(bindSym"validateRuntimeValueAgainstType", encoded,
         indexedFamilyAppliedType(globalsSym, constructorFamilyName, nodeIndex,
           mapping.runtimeIndexedFamilyHasIndex,
-          mapping.runtimeIndexedFamilyIndexIsBool, appliedParameterValue),
+          memberIndexIsBool(constructorFamilyName.strVal),
+          appliedParameterValue),
         globalsSym))
       branch.add(newTree(nnkReturnStmt, encoded))
       dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex), branch))
@@ -4879,7 +4898,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
       let expectedType = indexedFamilyAppliedType(globalsSym,
         newLit(familyMember), expectedSym,
         mapping.runtimeIndexedFamilyHasIndex,
-        mapping.runtimeIndexedFamilyIndexIsBool)
+        memberIndexIsBool(familyMember))
       validateFamily.add(newTree(nnkOfBranch, newLit(familyTag),
         newStmtList(newCall(bindSym"validateRuntimeValueAgainstType",
           valueSym, expectedType, globalsSym))))
@@ -4992,7 +5011,8 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     if indexPosition >= 0:
       let indexSpineArg = newCall(bindSym"whnfSpineArg", valueSym,
         newLit(indexPosition + spineOffset))
-      let decodedNodeIndex = if mapping.runtimeIndexedFamilyIndexIsBool:
+      let decodedNodeIndex = if indexPosition in
+            mapping.runtimeIndexedFamilyBoolArgumentPositions[ctorIndex]:
           newCall(ident"ord",
             newCall(bindSym"valueToBool", indexSpineArg, globalsSym))
         else:
