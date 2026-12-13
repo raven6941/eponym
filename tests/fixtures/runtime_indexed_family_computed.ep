@@ -1,0 +1,23 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+import "../../lib/option.ep"
+
+# Indexed-family closure (#867): computed descriptor indices.
+# Bool family: result index is `not b`, recursive child at `b`.
+data(NFlag, Bool -> Univ) where
+| nOff : NFlag false
+| nOn (x : Nat) : NFlag true
+| nFlip (b : Bool) (child : NFlag b) : NFlag (not b)
+
+# Nat family: result index is `natMin m n`; a recursive child at
+# `natMin m n` under a `suc` result; a conditional result index over
+# a Bool constructor argument; a Vec payload at a `natMin` length.
+data(MFam, Nat -> Univ) where
+| mLeaf (m : Nat) (n : Nat) : MFam (natMin m n)
+| mWrap (m : Nat) (n : Nat) (child : MFam (natMin m n)) :
+    MFam (suc (natMin m n))
+| mPick (b : Bool) (m : Nat) (n : Nat) :
+    MFam (boolElim (lam(u : Bool) => Nat) m n b)
+| mVec (m : Nat) (n : Nat) (xs : Vec Nat (natMin m n)) :
+    MFam (natMin m n)

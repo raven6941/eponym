@@ -682,9 +682,11 @@ Other generic definitions keep call-site specialization when their body
 cannot be lowered parametrically. The declaration-derived
 `runtimeIndexedFamily` path supports a bounded fragment that includes
 index-changing constructors, cross-family indexed payloads, and supported
-descriptor-driven folds. Addition over constructor Nat arguments and
-non-negative literals is supported in result, recursive-child, Vec, and Mat
-indices. Direct mutually recursive group nodes and boundary codecs use
+descriptor-driven folds. Suc/add/mul/natMin and `boolElim` conditional
+indices over constructor Nat/Bool arguments and
+non-negative literals are supported in result, recursive-child, Vec, and Mat
+indices, as are `not b` Bool indices (#867;
+`tests/test_indexed_family_computed_indices.nim`). Direct mutually recursive group nodes and boundary codecs use
 `runtimeIndexedFamilyGroup(F, G, ...)`. Generated mutual folds support
 parameter-free Nat-indexed groups with index-independent motives that share
 one mapped result representation; constructor methods must match the checked

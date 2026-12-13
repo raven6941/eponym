@@ -277,20 +277,25 @@ child arity, child family/index, Vec lengths, and Mat dimensions recursively.
 Explicit Value encode/decode boundaries use that same validator while keeping typed node
 storage internally. The initializer remains exported, so arbitrary host
 construction is possible, but wrappers and codecs validate before checked
-consumption. The generic descriptor supports suc/add/mul over constructor Nat
-arguments and non-negative literals in result, recursive-child, Vec, and Mat
+consumption. The generic descriptor supports suc/add/mul/natMin and
+`boolElim` conditional indices over constructor Nat/Bool arguments and
+non-negative literals in result, recursive-child, Vec, and Mat
 indices (#867) -- the same index language as Vec lengths, evaluated with
-checked host arithmetic -- so the Vec-cons shape `F (suc n)` and
-representation-changing indices such as `F (mul(n, m))` admit, with wrong
-indices rejected at typed and direct boundaries and eliminators (including
-dependent Vec-valued motives) folding over them. Bool-indexed families
-(`Flag : Bool -> Univ`, #867) admit the literal constructors and a direct
-Bool constructor argument as result and recursive-child indices, stored
+checked host arithmetic -- so the Vec-cons shape `F (suc n)`,
+representation-changing indices such as `F (mul(n, m))`, a constructor
+at `F (natMin m n)`, and a conditional result index over a Bool
+constructor argument admit, with wrong indices rejected at typed and
+direct boundaries and eliminators (including dependent Vec-valued
+motives) folding over them. Bool-indexed families
+(`Flag : Bool -> Univ`, #867) admit the literal constructors, a direct
+Bool constructor argument, `not b`, and conditional result and
+recursive-child indices, stored
 as the canonical 0/1 carrier in the node's index field; literal-index
 constructors may carry payloads, wrong indices reject at typed and
 direct boundaries, a noncanonical Bool-as-int value cannot become a node
 index, and the eliminator folds over them
-(`test_indexed_family_bool_indices.nim`). Containers of an indexed
+(`test_indexed_family_bool_indices.nim`,
+`test_indexed_family_computed_indices.nim`). Containers of an indexed
 family admit in element positions (#867): `Option`/`List`/`Vec`
 (array and static-length) elements, Sigma components, record fields,
 nested containers, callback arguments/results, and returned callbacks
@@ -311,7 +316,7 @@ eliminator, containers, dependent Sigma, callbacks, generic
 definitions, and the Value codec compose, with wrong-index values
 rejected at typed and direct boundaries
 (`test_indexed_family_parameterized.nim`). Other computed index
-forms (for example `natMin` or `not b`), multiple or non-uniform
+forms (for example a defined-function index), multiple or non-uniform
 parameters, parameterized unindexed families, and mutual-family
 recursive edges are not part of this single-family mapping and fail
 closed by name.

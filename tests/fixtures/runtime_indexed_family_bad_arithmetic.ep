@@ -1,5 +1,10 @@
 import "../../lib/nat.ep"
 
+# A defined-function index is outside the descriptor language
+# (literal/direct/suc/add/mul/natMin/conditional, #867) and fails
+# closed by name at the runtimeIndexedFamily declaration.
+proc badDouble (n : Nat) : Nat = add n n
+
 data(BadArithmetic, Nat -> Univ) where
-| badArithmetic (leftIndex : Nat) (rightIndex : Nat) :
-    BadArithmetic (natMin(leftIndex, rightIndex))
+| badArithmetic (leftIndex : Nat) :
+    BadArithmetic (badDouble leftIndex)
