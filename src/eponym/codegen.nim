@@ -3709,10 +3709,15 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
         result.add(rt)
       except CgUnsupported as e:
         raise newException(CgUnsupported,
-          "non-atomic binder domain (" & e.msg & ")")
+          "non-atomic binder domain (arg" & $result.len & ": " &
+          e.msg & ")")
     inc pos
     t = t.scope.bdy
-  var res = ctx.reprTypeOf(t, allowArray = true)
+  var res: ReprType
+  try:
+    res = ctx.reprTypeOf(t, allowArray = true)
+  except CgUnsupported as e:
+    raise newException(CgUnsupported, "result (" & e.msg & ")")
   annotateArrayNames(res, pos)
   annotateSourcePaths(res, "result")
   result.add(res)
@@ -3889,12 +3894,17 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
         result.add(rt)
       except CgUnsupported as e:
         raise newException(CgUnsupported,
-          "non-atomic binder domain (" & e.msg & ")")
+          "non-atomic binder domain (arg" & $result.len & ": " &
+          e.msg & ")")
     typeVars = @[if ctx.isUniverseDomain(cur.dom):
       genericTypeName(cur, pos) else: NimNode(nil)] & typeVars
     inc pos
     cur = cur.scope.bdy
-  var rt = ctx.reprTypeOf(cur, allowArray = true, typeVars = typeVars)
+  var rt: ReprType
+  try:
+    rt = ctx.reprTypeOf(cur, allowArray = true, typeVars = typeVars)
+  except CgUnsupported as e:
+    raise newException(CgUnsupported, "result (" & e.msg & ")")
   annotateArrayNames(rt, pos)
   annotateSourcePaths(rt, "result")
   result.add(rt)
