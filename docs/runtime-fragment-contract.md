@@ -130,8 +130,9 @@ consumers are being reconciled with the plan. It remains the spelling
 source for a Nim proc type, whose pragmas and parameter grouping are
 surface facts -- spelling `{.cdecl.}` from the plan would silently
 change the calling convention -- and for Value-only wrappers with no
-aligned plan. Typed first-order wrapper arrays use the plan's internal
-length slot translated through the source telescope; dynamic and runtimeValue
+aligned plan. Typed first-order wrapper arrays use the source binder
+name recorded on the plan node when the wrapper declares it static;
+ordinary runtime binders keep the surface-walk spelling. Dynamic and runtimeValue
 wrappers take the seq discipline throughout (the Value-facing
 carrier, never the first-order array); their generic-binder
 formals keep the recorded binder classification's spellings, since
@@ -146,9 +147,9 @@ descriptor's kind, nominal identity, children, and recorded binder
 names instead of re-decided by walking the checked type's surface
 AST and the generated spelling in parallel. The surface spelling is
 consulted only for carrier-shape validation where the walk spelled
-the position, the symbolic array length expression, and the output
-element spelling; the checked type's surface AST only for the Vec
-length denotation proof and the dependent Sigma binder name that
+the position, the symbolic array length expression, and output element
+spelling; the checked type's surface AST only for the Vec length
+denotation proof and dependent Sigma binder name that
 proof resolves against. A callable with no component conversion
 crosses the typed wrapper unwrapped even when it carries a
 validation obligation: the direct entry's invocation adapter is the

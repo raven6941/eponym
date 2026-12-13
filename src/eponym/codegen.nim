@@ -149,6 +149,7 @@ type
     index*: Term  # for repSeq+isVector: the length index term
     arrayLen*: int  # for repArray: the literal length, or -1 when symbolic
     arrayLenName*: string  # for symbolic repArray: the emitted static param
+    arrayLenSurfaceName*: string  # source binder name for typed wrapper spelling
     arrayLenTerm*: Term  # for symbolic repArray: the source length term
     elem*: ref ReprType  # for repSeq/repArray/repOption: the element representation
     hostType*: NimNode  # for repOpaque: the declared Nim type AST
@@ -3286,7 +3287,7 @@ proc nimReprType*(rt: ReprType): NimNode =
     newTree(nnkProcTy, formal, pragmas)
 
 proc nimSurfaceType*(rt: ReprType, allowArray = true,
-                     symbolicArrayNames: seq[string] = @[]): NimNode =
+                     staticArrayNames: seq[string] = @[]): NimNode =
   ## The typed-wrapper surface spelling of one plan position, derived
   ## from the descriptor alone (#805 roadmap (4): type-mapping
   ## unification). The surface carrier differs from the direct carrier
@@ -3316,10 +3317,13 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true,
   ## the plan does not record, and spelling it from the plan would
   ## silently change the calling convention.
   ##
-  ## Symbolic-length arrays use the caller's source-telescope names to
-  ## translate the plan's internal `eponymN<i>` binder name into the
-  ## wrapper's static parameter spelling. With no matching source name,
-  ## return nil and let callers retain their existing surface fallback.
+  ## Symbolic-length arrays record both the generated direct parameter
+  ## (`arrayLenName`) and its source binder spelling
+  ## (`arrayLenSurfaceName`) on the plan. A wrapper may use that name
+  ## only when it actually declares the corresponding static generic;
+  ## `staticArrayNames` carries that declaration fact. A plain runtime
+  ## binder with the same source spelling must retain the surface-walk
+  ## fallback (usually `seq`), since Nim cannot use it in an array type.
   case rt.kind
   of repUnit: newNimNode(nnkTupleTy)  # `tuple[]`
   of repInt:
@@ -3331,32 +3335,26 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true,
   of repSeq:
     if rt.elem.isNil: return nil
     let elem = nimSurfaceType(rt.elem[], allowArray = false,
-      symbolicArrayNames = symbolicArrayNames)
+      staticArrayNames = staticArrayNames)
     if elem.isNil: return nil
     newTree(nnkBracketExpr, ident"seq", elem)
   of repArray:
     if rt.elem.isNil: return nil
     let elem = nimSurfaceType(rt.elem[], allowArray = false,
-      symbolicArrayNames = symbolicArrayNames)
+      staticArrayNames = staticArrayNames)
     if elem.isNil: return nil
     if not allowArray:
       return newTree(nnkBracketExpr, ident"seq", elem)
     if rt.arrayLen >= 0:
       return newTree(nnkBracketExpr, ident"array", newLit(rt.arrayLen), elem)
-    if rt.arrayLenName.startsWith("eponymN"):
-      try:
-        let index = parseInt(rt.arrayLenName[7 .. ^1])
-        if index >= 0 and index < symbolicArrayNames.len and
-            symbolicArrayNames[index].len > 0:
-          return newTree(nnkBracketExpr, ident"array",
-            ident(symbolicArrayNames[index]), elem)
-      except ValueError:
-        discard
-    return nil
+    if rt.arrayLenSurfaceName.len == 0 or
+        rt.arrayLenSurfaceName notin staticArrayNames: return nil
+    return newTree(nnkBracketExpr, ident"array",
+      ident(rt.arrayLenSurfaceName), elem)
   of repOption:
     if rt.elem.isNil: return nil
     let elem = nimSurfaceType(rt.elem[], allowArray = false,
-      symbolicArrayNames = symbolicArrayNames)
+      staticArrayNames = staticArrayNames)
     if elem.isNil: return nil
     newTree(nnkBracketExpr, ident"Option", elem)
   of repIndexedNat, repOpaque:
@@ -3377,7 +3375,7 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true,
     var tup = newNimNode(nnkTupleConstr)
     for f in rt.sigmaFields:
       let field = nimSurfaceType(f, allowArray = allowArray,
-        symbolicArrayNames = symbolicArrayNames)
+        staticArrayNames = staticArrayNames)
       if field.isNil: return nil
       tup.add(field)
     tup
@@ -3394,13 +3392,13 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true,
       names.add(cur.funcBinderName)
       cur = cur.funcCod[]
     let resultType = nimSurfaceType(cur, allowArray = false,
-      symbolicArrayNames = symbolicArrayNames)
+      staticArrayNames = staticArrayNames)
     if resultType.isNil: return nil
     var formal = newNimNode(nnkFormalParams)
     formal.add(resultType)
     for i, d in doms:
       let domType = nimSurfaceType(d, allowArray = false,
-        symbolicArrayNames = symbolicArrayNames)
+        staticArrayNames = staticArrayNames)
       if domType.isNil: return nil
       let name = if names[i] in ["", "_"]:
           "runtimeCallbackArg" & $i
@@ -3664,7 +3662,8 @@ proc nimTypeMatchesRepr*(n: NimNode, rt: ReprType): bool =
       if p.kind in {nnkIdent, nnkSym} and $p == "closure": return true
     false
 
-proc annotateArrayNames(rt: var ReprType, binderPos: int)
+proc annotateArrayNames(rt: var ReprType, binderPos: int,
+                        binderNames: seq[string])
 
 proc annotateSourcePaths*(rt: var ReprType, path: string) =
   ## Root a descriptor in its signature plan: record the position path
@@ -3696,6 +3695,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   ## outside the fragment.
   var t = ty
   var pos = 0
+  var binderNames: seq[string] = @[]
   while t != nil and t.kind == tPi:
     if t.qty != q0:
       # Issue #386: a binder domain outside the representation fragment
@@ -3704,13 +3704,14 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
       # so the report names the real cause.
       try:
         var rt = ctx.reprTypeOf(t.dom, allowArray = true)
-        annotateArrayNames(rt, pos)
+        annotateArrayNames(rt, pos, binderNames)
         annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
         raise newException(CgUnsupported,
           "non-atomic binder domain (arg" & $result.len & ": " &
           e.msg & ")")
+    binderNames.add(t.scope.adv)
     inc pos
     t = t.scope.bdy
   var res: ReprType
@@ -3718,7 +3719,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
     res = ctx.reprTypeOf(t, allowArray = true)
   except CgUnsupported as e:
     raise newException(CgUnsupported, "result (" & e.msg & ")")
-  annotateArrayNames(res, pos)
+  annotateArrayNames(res, pos, binderNames)
   annotateSourcePaths(res, "result")
   result.add(res)
 
@@ -3805,20 +3806,25 @@ proc pureLengthBinders(ctx: CodegenCtx, ty, body: Term): seq[bool] =
     if termUsesBinder(body, -i - 1): continue
     result[i] = true
 
-proc annotateArrayNames(rt: var ReprType, binderPos: int) =
+proc annotateArrayNames(rt: var ReprType, binderPos: int,
+                        binderNames: seq[string]) =
   case rt.kind
   of repArray:
     if rt.arrayLen < 0 and not rt.arrayLenTerm.isNil and
         rt.arrayLenTerm.kind == tV:
       let binder = binderPos - 1 - rt.arrayLenTerm.idx
       rt.arrayLenName = "eponymN" & $binder
+      if binder >= 0 and binder < binderNames.len and
+          binderNames[binder].strip() notin ["", "_"]:
+        rt.arrayLenSurfaceName = binderNames[binder]
   of repSigma:
-    for f in rt.sigmaFields.mitems: annotateArrayNames(f, binderPos)
+    for f in rt.sigmaFields.mitems:
+      annotateArrayNames(f, binderPos, binderNames)
   of repFunc:
-    annotateArrayNames(rt.funcDom[], binderPos)
-    annotateArrayNames(rt.funcCod[], binderPos)
+    annotateArrayNames(rt.funcDom[], binderPos, binderNames)
+    annotateArrayNames(rt.funcCod[], binderPos, binderNames)
   of repSeq, repOption:
-    annotateArrayNames(rt.elem[], binderPos)
+    annotateArrayNames(rt.elem[], binderPos, binderNames)
   else: discard
 
 proc demoteNonStaticArrays(ctx: CodegenCtx, rt: var ReprType, binderPos: int,
@@ -3877,6 +3883,7 @@ proc genericTypeName(binder: Term, binderPos: int): NimNode =
 
 proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   var typeVars: seq[NimNode] = @[]
+  var binderNames: seq[string] = @[]
   var cur = ty
   var pos = 0
   while cur != nil and cur.kind == tPi:
@@ -3889,7 +3896,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
       try:
         var rt = ctx.reprTypeOf(cur.dom, allowArray = true,
                                 typeVars = typeVars)
-        annotateArrayNames(rt, pos)
+        annotateArrayNames(rt, pos, binderNames)
         annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
@@ -3898,6 +3905,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
           e.msg & ")")
     typeVars = @[if ctx.isUniverseDomain(cur.dom):
       genericTypeName(cur, pos) else: NimNode(nil)] & typeVars
+    binderNames.add(cur.scope.adv)
     inc pos
     cur = cur.scope.bdy
   var rt: ReprType
@@ -3905,7 +3913,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
     rt = ctx.reprTypeOf(cur, allowArray = true, typeVars = typeVars)
   except CgUnsupported as e:
     raise newException(CgUnsupported, "result (" & e.msg & ")")
-  annotateArrayNames(rt, pos)
+  annotateArrayNames(rt, pos, binderNames)
   annotateSourcePaths(rt, "result")
   result.add(rt)
 

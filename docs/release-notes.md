@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Symbolic Vec wrapper lengths now use the source binder name recorded in the
+  representation plan (#805), after confirming the typed wrapper declares
+  that binder as a static generic. Runtime binders that cannot be static keep
+  the existing sequence-backed Vec spelling and runtime length check.
+
 - Defined-function indexed-family indices admit (#867). A
   constructor at `DFam (dbl n)` previously rejected at the
   `runtimeIndexedFamily` declaration, even though a signature index
