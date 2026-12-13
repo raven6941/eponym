@@ -474,11 +474,17 @@ distinct cases:
   direct-Bool-argument result/recursive-child indices as the canonical
   0/1 carrier, with payload-carrying literal-index constructors and
   wrong/noncanonical index rejection at typed and direct boundaries;
-  other computed index forms, parameterized indexed families, and
-  mutual-family edges remain unsupported and fail closed by name. Covered by
+  other computed index forms and mutual-family edges remain
+  unsupported and fail closed by name. Covered by
   [`test_indexed_family_arithmetic_indices.nim`](../tests/test_indexed_family_arithmetic_indices.nim),
   including a dependent Vec-valued motive, and
   [`test_indexed_family_bool_indices.nim`](../tests/test_indexed_family_bool_indices.nim).
+  One uniform Univ parameter before the index admits (#867): the
+  layout template substitutes the instantiation's carrier at use
+  sites, payload scalar domains validate against the
+  instantiation, and construction/eliminator/containers/dependent
+  Sigma/callbacks/generic definitions/Value codec compose. Covered
+  by [`test_indexed_family_parameterized.nim`](../tests/test_indexed_family_parameterized.nim).
   Containers of an indexed family admit in element positions (#867):
   Option/List/Vec elements, Sigma components, record fields, nested
   containers, and callback argument/result positions, with per-element
