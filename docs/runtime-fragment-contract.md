@@ -479,8 +479,11 @@ shape, not general dependent Pi support (#868).
   carriers need an explicit Eponym type witness; an opaque generic carrier
   must remain opaque.
 - Indexed families use declaration-derived metadata only for their tested
-  constructor, index, and eliminator fragment. Unrecognized dependent motives
-  and representation-changing indices remain rejected.
+  constructor, index, and eliminator fragment. A single family's dependent
+  motive result is validated per fold node against the expected index
+  (shape and indexed-family obligations; callable results through the
+  invocation adapter); motives depending on the scrutinee value and
+  dependent mutual-group motives remain rejected.
 - `unitTy`/`unitv` is a runtime value capability distinct from q0 erasure and
   compile-time-only proofs. Its carrier is Nim `tuple[]` (issue #864): a
   storable zero-information type that composes in containers, Sigma
