@@ -315,11 +315,19 @@ domains validate against the instantiation, and construction, the
 eliminator, containers, dependent Sigma, callbacks, generic
 definitions, and the Value codec compose, with wrong-index values
 rejected at typed and direct boundaries
-(`test_indexed_family_parameterized.nim`). Other computed index
-forms (for example a defined-function index), multiple or non-uniform
-parameters, parameterized unindexed families, and mutual-family
-recursive edges are not part of this single-family mapping and fail
-closed by name.
+(`test_indexed_family_parameterized.nim`). A defined Nat function
+index (`DFam (dbl n)`, #867) admits in result, recursive-child, Vec,
+and Mat positions: the descriptor records the call and every
+evaluation site -- construction, typed guard, direct validator,
+eliminator child matching, and the Value codec -- calls the callee's
+compiled representation proc, seeded into the block closure from the
+descriptor itself, so recursive and nested defined functions work
+and wrong indices reject at both boundaries
+(`test_indexed_family_defined_indices.nim`). Generic and
+Bool-argument/result defined-function indices, multiple or
+non-uniform parameters, parameterized unindexed families, and
+mutual-family recursive edges are not part of this single-family
+mapping and fail closed by name.
 `runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and
 descriptor-checked codecs for bounded mutual groups of parameter-free
 Nat- or Bool-indexed families (#867; members may mix index kinds, each

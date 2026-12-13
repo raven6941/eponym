@@ -3595,6 +3595,18 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           if condition.isNil or thenIndex.isNil or elseIndex.isNil:
             return nil
           newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
+        of rnieCall:
+          # Defined-function index (#867): the callee's compiled
+          # representation proc, seeded from the descriptor into the
+          # block closure; absent it the guard cannot be threaded.
+          if expr.calleeName notin indexHelperReprProcs: return nil
+          var call = newCall(ident(indexHelperReprProcs[expr.calleeName]))
+          for arg in expr.callArgs:
+            if arg.isNil: return nil
+            let argCode = storedIndex(node, arg[])
+            if argCode.isNil: return nil
+            call.add(argCode)
+          newCall(bindSym"natIndexAdd", call, newLit(0))
 
       let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
@@ -5007,6 +5019,15 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         if condition.isNil or thenIndex.isNil or elseIndex.isNil:
           return nil
         newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
+      of rnieCall:
+        if expr.calleeName notin indexHelperReprProcs: return nil
+        var call = newCall(ident(indexHelperReprProcs[expr.calleeName]))
+        for arg in expr.callArgs:
+          if arg.isNil: return nil
+          let argCode = decodedIndex(arg[])
+          if argCode.isNil: return nil
+          call.add(argCode)
+        newCall(bindSym"natIndexAdd", call, newLit(0))
     let nodeIndex = genSym(nskLet, "indexedFamilyDecodedIndex")
     if indexPosition >= 0:
       let indexSpineArg = newCall(bindSym"whnfSpineArg", valueSym,
@@ -9542,6 +9563,90 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       compileTimeOnlyDefs[d.name] =
         "stagedType descriptor residual emitted separately"
   codegenDefs = codegenDefs.filterIt(it.name notin compileTimeOnlyDefs)
+  # Issue #867: defined-function descriptor indices (`DFam (dbl n)`)
+  # evaluate through the callee's compiled representation proc at
+  # construction, boundary validation, eliminator matching, and the
+  # Value codec. The callee may be mentioned nowhere else -- not in
+  # any signature or body census -- so seed it (and its transitive
+  # definition closure) into the compiled set from the descriptor
+  # itself, ahead of the definitions that may construct or validate
+  # the family.
+  block:
+    var descriptorCallees: seq[string] = @[]
+    proc collectDescriptorCallees(expr: RuntimeNatIndexExpr) =
+      case expr.kind
+      of rnieCall:
+        if expr.calleeName notin descriptorCallees:
+          descriptorCallees.add(expr.calleeName)
+        for arg in expr.callArgs:
+          if not arg.isNil: collectDescriptorCallees(arg[])
+      of rnieSuc, rnieNot:
+        if not expr.operand.isNil: collectDescriptorCallees(expr.operand[])
+      of rnieAdd, rnieMul, rnieMin:
+        if not expr.left.isNil: collectDescriptorCallees(expr.left[])
+        if not expr.right.isNil: collectDescriptorCallees(expr.right[])
+      of rnieIf:
+        if not expr.condition.isNil:
+          collectDescriptorCallees(expr.condition[])
+        if not expr.thenIndex.isNil:
+          collectDescriptorCallees(expr.thenIndex[])
+        if not expr.elseIndex.isNil:
+          collectDescriptorCallees(expr.elseIndex[])
+      of rnieArgument, rnieLiteral:
+        discard
+    for mapping in runtimeTypes:
+      if not mapping.isRuntimeIndexedFamily: continue
+      for expr in mapping.runtimeIndexedFamilyResultIndices:
+        collectDescriptorCallees(expr)
+      for indices in mapping.runtimeIndexedFamilyRecursiveArgumentIndices:
+        for expr in indices: collectDescriptorCallees(expr)
+      for indices in mapping.runtimeIndexedFamilyVectorPayloadIndices:
+        for expr in indices: collectDescriptorCallees(expr)
+      for dims in mapping.runtimeIndexedFamilyMatrixPayloadIndices:
+        for indices in dims:
+          for expr in indices: collectDescriptorCallees(expr)
+    if descriptorCallees.len > 0:
+      var defsByName = initTable[string, ElabDef]()
+      var defNameByRefId = initTable[int, string]()
+      for d in allDefs:
+        defsByName[d.name] = d
+        if d.name in checkedGlobals and
+            not checkedGlobals[d.name].tm.isNil and
+            checkedGlobals[d.name].tm.kind == tR:
+          defNameByRefId[checkedGlobals[d.name].tm.refId] = d.name
+      var seededNames: seq[string] = @[]
+      var pending = descriptorCallees
+      while pending.len > 0:
+        let name = pending.pop()
+        if name in seededNames or name in gatedNames or
+            name in compileTimeOnlyDefs or
+            name in compileTimeOnlyNames:
+          continue
+        if name notin defsByName: continue
+        seededNames.add(name)
+        let d = defsByName[name]
+        # Body references register unconditionally (`dbl`'s body
+        # calls `add`, whose representation proc must exist);
+        # signature references skip the index-language heads, whose
+        # signature-only mentions are evaluated by checked host
+        # helpers and whose bodies may be unrepresentable -- the
+        # same split the runtime closure census makes.
+        if not d.tmTm.isNil:
+          for refId in collectReferencedRefIds(d.tmTm):
+            if refId in defNameByRefId:
+              pending.add(defNameByRefId[refId])
+        if not d.tyTm.isNil:
+          for refId in collectReferencedRefIds(d.tyTm):
+            if refId in defNameByRefId:
+              let depName = defNameByRefId[refId]
+              if depName notin ["add", "mul", "natMin", "not",
+                  "ifThenElse", "suc", "boolElim"]:
+                pending.add(depName)
+      var seededDefs: seq[ElabDef] = @[]
+      for name in seededNames:
+        if codegenDefs.allIt(it.name != name):
+          seededDefs.add(defsByName[name])
+      codegenDefs = seededDefs & codegenDefs
   # Issue #401: host-bound postulates whose types are fully within the
   # representation fragment get direct-call forwarders, so repr-tier
   # bodies never route postulate calls through the interpreter.

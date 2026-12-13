@@ -157,7 +157,10 @@ eponymBlock:
   sites; see `tests/test_indexed_family_parameterized.nim`.
   Computed constructor indices (`Flag (not b)`, `Fam (natMin m n)`,
   `boolElim` conditionals) admit in the same descriptor language;
-  see `tests/test_indexed_family_computed_indices.nim`. Mutual
+  see `tests/test_indexed_family_computed_indices.nim`. Defined Nat
+  function indices (`DFam (dbl n)`) admit too, evaluated through the
+  callee's compiled representation proc;
+  see `tests/test_indexed_family_defined_indices.nim`. Mutual
   groups may be Bool-indexed or mix Nat and Bool members;
   see `tests/test_indexed_family_mutual_bool_groups.nim`.
   Direct `Nat` wrappers validate non-negative `int` arguments and results;

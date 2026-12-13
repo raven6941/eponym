@@ -1,0 +1,32 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+import "../../lib/option.ep"
+
+# Indexed-family closure (#867): defined-function descriptor
+# indices. `dbl` is a plain defined Nat function, `dblR` computes
+# by recursion (natElim), and `quad` nests one defined function
+# inside another's argument position at the use site.
+proc dbl (n : Nat) : Nat = add n n
+
+proc dblR (n : Nat) : Nat =
+  natElim (lam(u: Nat) => Nat) zero
+    (lam(p: Nat) => lam(ih: Nat) => suc (suc ih)) n
+
+proc quad (n : Nat) : Nat = dbl (dbl n)
+
+# Result index, recursive-child index, and Vec payload length all
+# computed by a defined function; one constructor each for the
+# recursive and nested defined functions.
+data(DFam, Nat -> Univ) where
+| dLeaf (n : Nat) : DFam (dbl n)
+| dWrap (n : Nat) (child : DFam (dbl n)) : DFam (suc (dbl n))
+| dVec (n : Nat) (xs : Vec Nat (dbl n)) : DFam (dbl n)
+| dQuad (n : Nat) : DFam (quad n)
+| dRec (n : Nat) : DFam (dblR n)
+
+# Cross-family child at a defined-function index, for the mutual
+# group descriptor.
+data(GFam, Nat -> Univ) where
+| gLeaf (n : Nat) : GFam n
+| gWrap (n : Nat) (child : DFam (dbl n)) : GFam (suc n)

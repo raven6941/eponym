@@ -1,10 +1,11 @@
 import "../../lib/nat.ep"
 
-# A defined-function index is outside the descriptor language
-# (literal/direct/suc/add/mul/natMin/conditional, #867) and fails
-# closed by name at the runtimeIndexedFamily declaration.
-proc badDouble (n : Nat) : Nat = add n n
+# A generic defined-function index is outside the descriptor
+# language (#867): defined Nat functions classify, but a Univ
+# binder has no host carrier to evaluate through, so the
+# runtimeIndexedFamily declaration fails closed by name.
+proc badGen (A : Univ) (x : A) : Nat = zero
 
 data(BadArithmetic, Nat -> Univ) where
 | badArithmetic (leftIndex : Nat) :
-    BadArithmetic (badDouble leftIndex)
+    BadArithmetic (badGen Nat leftIndex)
