@@ -905,7 +905,15 @@ representation.
 
 Postulates bound with `bindPostulate` / `bindPostulatePair[Trusted]` whose
 types are fully representable get direct-call forwarders, so compiled bodies
-never route postulate calls through the interpreter. Definitions referenced
+never route postulate calls through the interpreter. The forwarder validates
+its arguments and result like a definition boundary: scalar domains and
+indexed-family stored indices (bare, in containers, dependent on earlier
+value binders) reject before the host runs and before a forged host result
+reaches checked code (#867). Vec lengths and indices mentioning a dropped
+index binder have no denotation in the host ABI, so those defer as an erased
+binder defers at the direct entry; the descriptor walk still checks tag and
+payloads. See
+[`test_indexed_family_postulate_forwarder.nim`](../tests/test_indexed_family_postulate_forwarder.nim). Definitions referenced
 only from type positions — for example `Session`-valued protocol constructors
 consumed solely as `Chan` indices — are classified compile-time-only and
 excluded from the runtime closure; they get no Nim wrapper, since no Nim proc
