@@ -630,7 +630,37 @@ for (label, doc) in [
       "let mention = r\"\"\"\nmapThenLength\n\"\"\"\n" &
       "import eponym_mac\n\neponymBlock:\n" &
       "  import \"examples/refinement-fold-fusion.ep\"\n" &
-      "  proc unrelated (n: Nat) : Nat = suc n\n")]:
+      "  proc unrelated (n: Nat) : Nat = suc n\n"),
+    # A member, qualified, field-name, or named-argument mention spells
+    # the entry name without referencing the accepted implementation:
+    # `box.mapThenLength` is the box's field, `Box(mapThenLength: 1)`
+    # names a field, and `show(mapThenLength = 1)` names a parameter.
+    # None of them touches the in-scope binding, so a document whose
+    # only mention is one of those is a mismatched runtime entry too.
+    ("member-entry",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n" &
+      "type Box = object\n  mapThenLength: int\n" &
+      "echo Box(mapThenLength: 1).mapThenLength\n"),
+    ("field-entry",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n" &
+      "type Box = object\n  mapThenLength: int\n" &
+      "echo 1\n"),
+    ("named-arg-entry",
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n" &
+      "proc show(x: int): int = x\n" &
+      "echo show(mapThenLength = 1)\n"),
+    ("qualified-entry",
+      "import std/strutils\n" &
+      "import eponym_mac\n\neponymBlock:\n" &
+      "  import \"examples/refinement-fold-fusion.ep\"\n" &
+      "  proc unrelated (n: Nat) : Nat = suc n\n" &
+      "echo strutils.mapThenLength\n")]:
   var mismatched = parseJson($bundle)
   mismatched["document"]["source"] = %doc
   mismatched["producerReceipt"]["sourceDigests"][0]["sha256"] =
@@ -848,6 +878,24 @@ for (label, line) in [
   check(renamedOk,
     "consumer accepts a " & label &
       " document: " & renamedReport)
+
+# A member/field mention alongside a real bare reference is fine: the
+# field named like the entry does not shadow it, and the document
+# still references the accepted implementation.
+var memberMention = parseJson($bundle)
+let memberMentionDoc = proposedSource &
+  "\ntype Box = object\n  mapThenLength: int\n" &
+  "echo Box(mapThenLength: 1).mapThenLength\n"
+memberMention["document"]["source"] = %memberMentionDoc
+memberMention["producerReceipt"]["sourceDigests"][0]["sha256"] =
+  %sha256Hex(memberMentionDoc)
+let memberMentionPath = producerDir / "bundle-member-mention.json"
+writeFile(memberMentionPath, $memberMention)
+let (memberMentionOk, memberMentionReport) = acceptBundle(
+  memberMentionPath, scratch / "consumer-member-mention",
+  FoldPolicyDigest)
+check(memberMentionOk,
+  "consumer accepts a member-mention document: " & memberMentionReport)
 
 # An `include` splices a file that is never in the bundle into the
 # document, so its definitions — including one binding the entry

@@ -449,14 +449,67 @@ proc documentCode(source: string): string =
       inc pos
 
 proc referencesIdentifier(code, name: string): bool =
-  var at = code.find(name)
-  while at >= 0:
-    let beforeOk = at == 0 or code[at - 1] notin IdentChars
-    let afterAt = at + name.len
-    let afterOk = afterAt >= code.len or code[afterAt] notin IdentChars
-    if beforeOk and afterOk:
+  ## Whether `code` (comments/strings already blanked) contains a bare
+  ## reference to `name`. A member or qualified mention
+  ## (`box.name`, `module.name`), an object/tuple field name
+  ## (`Box(name: 1)`, a field declaration at line start), and a named
+  ## argument (`f(name = 1)`) all spell the name without referencing
+  ## the binding it names in scope, so none of them counts: a document
+  ## whose only mention is one of those never touches the accepted
+  ## implementation. A range endpoint (`1 .. name`) is a bare
+  ## reference, as is a condition (`when name:`).
+  var depth = 0
+  var pos = 0
+  while pos < code.len:
+    let c = code[pos]
+    if c in {'(', '[', '{'}:
+      inc depth
+      inc pos
+    elif c in {')', ']', '}'}:
+      if depth > 0: dec depth
+      inc pos
+    elif c in IdentStartChars or c == '`':
+      let start = pos
+      var ident = ""
+      if c == '`':
+        inc pos
+        while pos < code.len and code[pos] != '`':
+          ident.add(code[pos])
+          inc pos
+        if pos < code.len: inc pos
+      else:
+        while pos < code.len and code[pos] in IdentChars:
+          ident.add(code[pos])
+          inc pos
+      if ident != name:
+        continue
+      var prev = start - 1
+      while prev >= 0 and code[prev] in {' ', '\t', '\r', '\n'}:
+        dec prev
+      if prev >= 0 and code[prev] == '.' and
+          not (prev > 0 and code[prev - 1] == '.'):
+        continue # member/qualified mention, not the in-scope binding
+      if prev >= 0 and code[prev] in IdentChars:
+        var prevStart = prev
+        while prevStart > 0 and code[prevStart - 1] in IdentChars:
+          dec prevStart
+        if code[prevStart .. prev] in ["block", "break"]:
+          continue # a label, not a reference
+      var next = pos
+      while next < code.len and code[next] in {' ', '\t', '\r'}:
+        inc next
+      if next < code.len and code[next] == ':':
+        var lineStart = start
+        while lineStart > 0 and code[lineStart - 1] in {' ', '\t'}:
+          dec lineStart
+        if depth > 0 or lineStart == 0 or code[lineStart - 1] == '\n':
+          continue # field name in a construction or declaration
+      if next < code.len and code[next] == '=' and depth > 0 and
+          not (next + 1 < code.len and code[next + 1] == '='):
+        continue # named argument, not a reference
       return true
-    at = code.find(name, at + 1)
+    else:
+      inc pos
   false
 
 proc normalizeIdent(name: string): string =
@@ -1094,10 +1147,13 @@ proc checkBundlePins*(bundle: Bundle) =
   # (`projection.term`). Otherwise a document that imports the proof but
   # runs something unrelated entirely — a mismatched runtime entry, with
   # a refreshed receipt digest — would ride on the proof's acceptance.
-  # The reference must be in code: a mention in a comment or string does
-  # not count. Like the import check this is structural only; it does
-  # not compile the document or verify that the reference is the entry
-  # point actually run.
+  # The reference must be a bare reference in code: a mention in a
+  # comment or string does not count, and neither does a member,
+  # qualified, field-name, or named-argument mention (`box.entry`,
+  # `Box(entry: 1)`, `f(entry = 1)`), which spells the name without
+  # touching the accepted implementation. Like the import check this
+  # is structural only; it does not compile the document or verify
+  # that the reference is the entry point actually run.
   let entry = policy.getOrDefault("projection").getOrDefault("term").getStr()
   if entry.len == 0 or not entry.allCharsInSet(IdentChars):
     raise newException(ValueError,
