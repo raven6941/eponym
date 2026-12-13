@@ -57,10 +57,13 @@ arguments and results, including calls that bypass ordinary typed wrappers.
 `Int` remains unrestricted. Focused embedded coverage is in
 [`test_runtime_direct_scalar_boundary.nim`](../tests/test_runtime_direct_scalar_boundary.nim).
 The same scalar validation recurses through Sigma/List/Option/Vec payloads,
-postulate forwarders, and — via a generated invocation adapter — callback
+postulate forwarders (which also validate indexed-family stored indices on
+arguments and result, #867), and — via a generated invocation adapter — callback
 signatures wherever the callable sits, so a noncanonical value is rejected
 on the call even when checked code consumes it internally; see
-[`test_callback_scalar_validation.nim`](../tests/test_callback_scalar_validation.nim).
+[`test_callback_scalar_validation.nim`](../tests/test_callback_scalar_validation.nim);
+the postulate-forwarder indexed check is
+[`test_indexed_family_postulate_forwarder.nim`](../tests/test_indexed_family_postulate_forwarder.nim).
 Vec length indices are one language at both boundaries: the direct
 analysis classifies the checked index term and the typed analysis the
 surface AST into a shared `NatIndexPlan`, lowered once to checked host

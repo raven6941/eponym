@@ -407,11 +407,18 @@ element's stored index at typed and direct boundaries (and through
 the Value codec), including dependent Sigma/record indices taken
 from the earlier component/field; the direct entry also validates a
 bare indexed-family value's index, which it previously did not.
+Host-bound postulate forwarders validate the same positions on
+arguments and result (#867), so a host implementation returning a
+wrong-index node rejects at the forwarder instead of forging a value
+checked code then consumes; indices mentioning a dropped index
+binder defer as erased binders do at the direct entry.
 `test_indexed_family_arithmetic_indices.nim`,
 `test_indexed_family_bool_indices.nim`,
 `test_indexed_family_containers.nim`,
-`test_indexed_family_parameterized.nim`, and
-`test_indexed_family_computed_indices.nim` are the evidence.
+`test_indexed_family_parameterized.nim`,
+`test_indexed_family_computed_indices.nim`,
+`test_indexed_family_mutual_bool_groups.nim`, and
+`test_indexed_family_postulate_forwarder.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable
