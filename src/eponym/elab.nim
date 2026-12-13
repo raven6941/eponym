@@ -3181,6 +3181,7 @@ proc mutualGeneratedNameBase(decls: seq[SurfDecl],
   result = initHashSet[string]()
   for name in globalNames: result.incl(name)
   result.incl("Nat")
+  result.incl("Bool")
   result.incl("Univ")
   result.incl("v")
   for d in decls:
@@ -3266,7 +3267,8 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
   var scrutineeTy = famAppPre(family.dname, family.params,
     @[mkVar(indexName, loc)], loc)
   var elimTy = mkPi(valueName, scrutineeTy, body, loc)
-  elimTy = mkPi(indexName, mkVar("Nat", loc), elimTy, loc)
+  let (familyIndexTele, _) = flattenPiPre(family.indexTy)
+  elimTy = mkPi(indexName, familyIndexTele[0].ty, elimTy, loc)
   for i in countdown(methodNames.high, 0):
     elimTy = mkPi(methodNames[i], methodTys[i], elimTy, loc)
   var motiveUsed = mutualGeneratedNameBase(decls, globalNames)
@@ -3278,7 +3280,8 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
     var motiveBody = mkArrow(
       famAppPre(decls[i].dname, decls[i].params,
         @[mkVar(motiveIndex, loc)], loc), mkUniv(loc), loc)
-    motiveBody = mkPi(motiveIndex, mkVar("Nat", loc), motiveBody, loc)
+    let (motiveIndexTele, _) = flattenPiPre(decls[i].indexTy)
+    motiveBody = mkPi(motiveIndex, motiveIndexTele[0].ty, motiveBody, loc)
     elimTy = mkPi(motiveName, motiveBody, elimTy, loc)
   (elimTy, methodNames)
 
@@ -3574,7 +3577,8 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
     globals: var Globals, supply: var Supply, ms: var MetaStore,
     dataInfos: var Table[string, SurfDecl]) =
   ## Issue #724/#725: predeclare a bounded group of parameter-free
-  ## Nat-indexed family heads, validate direct first-order cross-family
+  ## Nat- or Bool-indexed family heads (#867), validate direct
+  ## first-order cross-family
   ## occurrences, create family-specific eliminators with shared motives and
   ## methods, then register their target-family induction hypotheses.
   if decls.len < 2:
@@ -3590,11 +3594,11 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
         "mutual data currently supports parameter-free families only")
     let (indexTele, resultTy) = flattenPiPre(d.indexTy)
     if indexTele.len != 1 or indexTele[0].ty.kind != pkVar or
-        indexTele[0].ty.name != "Nat" or
+        indexTele[0].ty.name notin ["Nat", "Bool"] or
         resultTy.kind notin {pkUniv, pkUnivN} or
         (resultTy.kind == pkUnivN and resultTy.intVal != 0):
       raise elabErr(d.daloc,
-        "mutual data currently supports only Nat-indexed families")
+        "mutual data currently supports only Nat- or Bool-indexed families")
     for ctor in d.ctors:
       let retIndices = extractIndices(ctor.retTy, d.dname, 0, ctor.cloc)
       for idx in retIndices:

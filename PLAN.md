@@ -113,7 +113,7 @@ type layout, host-boundary checks/conversions, operation/motive support,
 generic/import behavior, trust, and backend selection distinct. A supported
 Nim carrier does not imply every eliminator or motive over it has codegen.
 
-Checked mutual Nat-indexed data declarations, family-specific eliminators,
+Checked mutual Nat-/Bool-indexed data declarations (#867 for Bool and mixed groups), family-specific eliminators,
 shared typed representations/codecs, and bounded direct mutual folds have
 landed (#724/#725, #721/#722). Direct scalar payload-domain checks for mapped
 `Nat` and `Bool` fields have also landed (#728). The final #581 parity audit

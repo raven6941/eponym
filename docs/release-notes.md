@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Mutual Bool-indexed family groups admit (#867). `mutual data`
+  previously admitted only Nat-indexed families and
+  `runtimeIndexedFamilyGroup` rejected Bool members, so two
+  Bool-indexed families referring to each other -- or a mixed
+  Nat/Bool pair -- could not be declared or cross a boundary. Each
+  member's index now crosses as its canonical int carrier through
+  the shared group descriptor: cross-family fields at direct,
+  computed (`not b`), and literal Bool indices, construction, the
+  mutual eliminator fold, and the Value codec compose, with
+  wrong-index values rejected at typed and direct boundaries and a
+  noncanonical Bool-as-int value unable to become a node index.
+  Parameterized group members still fail closed by name.
+
 - Computed indexed-family indices admit through
   `runtimeIndexedFamily` (#867). A Bool family constructor at
   `Flag (not b)`, a Nat family constructor at `Fam (natMin m n)`, and
