@@ -151,6 +151,10 @@ eponymBlock:
   elements, Sigma components, and record fields carrying a Nat- or
   Bool-indexed family cross checked boundaries with per-element index
   validation; see `tests/test_indexed_family_containers.nim`.
+  A parameterized indexed family with one uniform Univ parameter
+  (`PFam : Univ -> Nat -> Univ`) admits through the same mapping:
+  its layout template substitutes the instantiation's carrier at use
+  sites; see `tests/test_indexed_family_parameterized.nim`.
   Direct `Nat` wrappers validate non-negative `int` arguments and results;
   exported direct-representation procedures validate `Nat` and Bool-as-`int`
   values at their scalar boundaries. For `Nat` and `Bool` mapped to `int`,

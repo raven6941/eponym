@@ -1,0 +1,20 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+# Indexed-family closure (#867): parameterized indexed family. The
+# type parameter is uniform (every recursive child carries the same
+# parameter); the Nat index follows the suc/add/mul fragment.
+data(PFam, [A: Univ], Nat -> Univ) where
+| pEmpty : PFam A zero
+| pNode (n : Nat) (x : A) (child : PFam A n) : PFam A (suc n)
+| pWrap (n : Nat) (child : PFam A n) : PFam A n
+
+import "../../lib/vec.ep"
+
+data(PVec, [A: Univ], Nat -> Univ) where
+| pvNil : PVec A zero
+| pvCons (n : Nat) (xs : Vec A n) : PVec A (suc n)
+
+data(PFlag, [A: Univ], Bool -> Univ) where
+| pfOff : PFlag A false
+| pfOn (x : A) : PFlag A true

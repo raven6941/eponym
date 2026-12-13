@@ -78,6 +78,15 @@ type
     ## true = 1); descriptor index expressions are literals or direct
     ## Bool constructor arguments.
     runtimeIndexedFamilyIndexIsBool*: bool
+    ## Parameterized indexed family (#867): one uniform Univ
+    ## parameter before the index (`PFam : Univ -> Nat -> Univ`).
+    ## Descriptor argument positions exclude the parameter binder;
+    ## the declared layout is a template whose payload fields spell
+    ## the parameter as `runtimeIndexedFamilyParameterPlaceholder`,
+    ## substituted with the instantiation's host carrier at every
+    ## use site. Zero for parameter-free families.
+    runtimeIndexedFamilyParameterCount*: int
+    runtimeIndexedFamilyParameterName*: string
     runtimeIndexedFamilyBoolArgumentPositions*: seq[seq[int]]
     runtimeIndexedFamilyFamilyTag*: int
     runtimeIndexedFamilyConstructorRefIds*: seq[int]
@@ -2032,6 +2041,39 @@ type RuntimeIndexedFamilyShape* = object
   maxChildren*: int
   hasIndex*: bool
   indexIsBool*: bool
+  ## One uniform Univ parameter before the index (#867); descriptor
+  ## argument positions exclude the parameter binder.
+  parameterCount*: int
+  parameterName*: string
+
+const runtimeIndexedFamilyParameterPlaceholder* =
+  "EponymIndexedFamilyParameter"
+  ## Placeholder ident in a parameterized family's layout template,
+  ## substituted with the instantiation's host carrier at use sites.
+
+proc substIndexedFamilyParameter*(node, replacement: NimNode): NimNode =
+  ## Copy `node`, replacing the parameter placeholder ident with
+  ## `replacement` (itself copied at each occurrence).
+  if node.isNil: return nil
+  if node.kind in {nnkIdent, nnkSym} and
+      $node == runtimeIndexedFamilyParameterPlaceholder:
+    return copyNimTree(replacement)
+  result = copyNimNode(node)
+  for child in node:
+    result.add(substIndexedFamilyParameter(child, replacement))
+
+proc substIndexedFamilyParameterName*(node: NimNode, parameterName: string,
+    replacement: NimNode): NimNode =
+  ## Copy a surface type AST, replacing the parameter name ident
+  ## with the instantiation's surface type.
+  if node.isNil: return nil
+  if parameterName.len > 0 and node.kind in {nnkIdent, nnkSym} and
+      $node == parameterName:
+    return copyNimTree(replacement)
+  result = copyNimNode(node)
+  for child in node:
+    result.add(substIndexedFamilyParameterName(child, parameterName,
+      replacement))
 
 type RuntimeIndexedFamilyGroupShape* = object
   members*: seq[string]
@@ -2192,13 +2234,17 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
 
 proc runtimeIndexedFamilyShape*(globals: Globals,
     familyName: string): RuntimeIndexedFamilyShape =
-  ## Describe a parameter-free unindexed, Nat-indexed, or Bool-indexed
-  ## family with literal/variable/arithmetic result indices,
-  ## scalar/Vec/opaque payloads, cross-family indexed payloads, and
-  ## same-family recursive fields. A Bool index (#867) is stored in
-  ## the node's int index field as the canonical carrier (false = 0,
-  ## true = 1); its descriptor index language is the literal
-  ## constructors and direct Bool constructor arguments.
+  ## Describe an unindexed, Nat-indexed, or Bool-indexed family --
+  ## optionally with one uniform Univ parameter before the index
+  ## (#867) -- with literal/variable/arithmetic result indices,
+  ## scalar/Vec/opaque/parameter payloads, cross-family indexed
+  ## payloads, and same-family recursive fields. A Bool index is
+  ## stored in the node's int index field as the canonical carrier
+  ## (false = 0, true = 1); its descriptor index language is the
+  ## literal constructors and direct Bool constructor arguments.
+  ## Descriptor argument positions exclude the parameter binder, so
+  ## they align with the eliminator's constructor arity; payload
+  ## types keep referencing the parameter variable.
   if familyName notin globals or "Nat" notin globals:
     raise newException(ValueError,
       "runtimeIndexedFamily requires family and Nat declarations")
@@ -2209,25 +2255,52 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   if family.tm.isNil or family.tm.kind != tR or family.tm.refIsDefn or
       family.ty.isNil:
     raise newException(ValueError,
-      "runtimeIndexedFamily supports parameter-free data families only")
-  let indexedNat = family.ty.kind == tPi and not family.ty.dom.isNil and
-    family.ty.dom.kind == tR and family.ty.dom.refId == natId and
-    not family.ty.scope.bdy.isNil and family.ty.scope.bdy.kind == tType
-  let indexedBool = boolId >= 0 and family.ty.kind == tPi and
-    not family.ty.dom.isNil and family.ty.dom.kind == tR and
-    family.ty.dom.refId == boolId and
-    not family.ty.scope.bdy.isNil and family.ty.scope.bdy.kind == tType
+      "runtimeIndexedFamily supports data families only")
+  var familyTy = family.ty
+  var parameterCount = 0
+  var parameterName = ""
+  if familyTy.kind == tPi and not familyTy.dom.isNil and
+      familyTy.dom.kind == tType:
+    # One uniform Univ parameter before the index. A second Univ
+    # binder, or a parameter with no index, fails closed by name.
+    parameterCount = 1
+    parameterName = if familyTy.scope.adv.len > 0 and
+        familyTy.scope.adv != "_": familyTy.scope.adv else: "A"
+    if familyTy.qty == q0 or familyTy.impl:
+      raise newException(ValueError,
+        "runtimeIndexedFamily does not support erased or implemented families")
+    familyTy = familyTy.scope.bdy
+    if not familyTy.isNil and familyTy.kind == tPi and
+        not familyTy.dom.isNil and familyTy.dom.kind == tType:
+      raise newException(ValueError,
+        "runtimeIndexedFamily supports at most one Univ parameter")
+    if not familyTy.isNil and familyTy.kind == tType:
+      raise newException(ValueError,
+        "runtimeIndexedFamily parameterized unindexed families are " &
+        "not yet supported; the parameter must precede a Nat or " &
+        "Bool index")
+  let indexedNat = not familyTy.isNil and familyTy.kind == tPi and
+    not familyTy.dom.isNil and familyTy.dom.kind == tR and
+    familyTy.dom.refId == natId and
+    not familyTy.scope.bdy.isNil and familyTy.scope.bdy.kind == tType
+  let indexedBool = boolId >= 0 and not familyTy.isNil and
+    familyTy.kind == tPi and not familyTy.dom.isNil and
+    familyTy.dom.kind == tR and familyTy.dom.refId == boolId and
+    not familyTy.scope.bdy.isNil and familyTy.scope.bdy.kind == tType
   let indexed = indexedNat or indexedBool
-  let unindexed = family.ty.kind == tType
-  if indexed and (family.ty.qty == q0 or family.ty.impl):
+  let unindexed = parameterCount == 0 and familyTy.kind == tType
+  if indexed and (familyTy.qty == q0 or familyTy.impl):
     raise newException(ValueError,
       "runtimeIndexedFamily does not support erased or implemented families")
   if not indexed and not unindexed:
     raise newException(ValueError,
-      "runtimeIndexedFamily supports unindexed, Nat -> Univ, or " &
-      "Bool -> Univ families")
+      "runtimeIndexedFamily supports unindexed, Nat -> Univ, " &
+      "Bool -> Univ, or one Univ parameter before a Nat/Bool index")
   result.hasIndex = indexed
   result.indexIsBool = indexedBool
+  result.parameterCount = parameterCount
+  result.parameterName = parameterName
+  let offset = parameterCount
 
   proc args(term: Term): seq[Term] =
     if term.isNil: return
@@ -2369,27 +2442,39 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       binders.add(ret)
       ret = ret.scope.bdy
     let resultArgs = familyAppliedTo(ret, family.tm.refId)
-    if indexed and resultArgs.len != 1 or
+    if indexed and resultArgs.len != 1 + offset or
         unindexed and not isPlainFamily(ret):
       raise newException(ValueError,
         "runtimeIndexedFamily constructor `" & name &
         "` must return the declared family at its supported index shape")
+    if offset > 0 and (binders.len == 0 or binders[0].dom.isNil or
+        binders[0].dom.kind != tType or resultArgs[0].kind != tV or
+        resultArgs[0].idx != binders.len - 1):
+      # The parameter must be uniform: every constructor returns the
+      # family at its own parameter variable (#867). A constructor
+      # returning `PFam Nat n` inside `PFam A` would change the
+      # layout mid-tree and fails closed by name.
+      raise newException(ValueError,
+        "runtimeIndexedFamily constructor `" & name &
+        "` must return the family at its uniform Univ parameter")
     for binder in binders:
       if binder.qty == q0 or binder.impl or binder.dom.isNil:
         raise newException(ValueError,
           "runtimeIndexedFamily constructor `" & name &
           "` has an erased or unsupported field")
     var ctor = RuntimeIndexedFamilyConstructorShape(name: name,
-      refId: refId, argumentCount: binders.len, indexArgumentPosition: -1,
-      fixedIndex: -1)
-    for position, binder in binders:
+      refId: refId, argumentCount: binders.len - offset,
+      indexArgumentPosition: -1, fixedIndex: -1)
+    for position in offset ..< binders.len:
+      let binder = binders[position]
+      let runtimePosition = position - offset
       if isNat(binder.dom) or (indexedBool and isBool(binder.dom)):
-        ctor.natArgumentPositions.add(position)
+        ctor.natArgumentPositions.add(runtimePosition)
         if isBool(binder.dom):
-          ctor.boolArgumentPositions.add(position)
+          ctor.boolArgumentPositions.add(runtimePosition)
         ctor.natArgumentBinderNames.add(
           if binder.scope.adv.len > 0 and binder.scope.adv != "_":
-            binder.scope.adv else: "runtimeIndexedArg" & $position)
+            binder.scope.adv else: "runtimeIndexedArg" & $runtimePosition)
       else:
         ctor.natArgumentBinderNames.add("")
     if unindexed:
@@ -2418,15 +2503,16 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         ctor.recursiveArgumentPositions.len)
       result.constructors.add(ctor)
       continue
-    let resultIndex = resultArgs[0]
-    let resultDescriptor = familyIndexExpr(resultIndex, binders.len)
+    let resultIndex = resultArgs[offset]
+    let resultDescriptor = familyIndexExpr(resultIndex,
+      binders.len - offset)
     if resultDescriptor.kind == rnieLiteral:
       # A Nat family fixed-index constructor stays nullary; a Bool
       # family constructor at a literal index may carry payload and
       # recursive fields (`flagOn (x : Nat) : Flag true`, #867) --
       # the descriptor, guard, and codec already validate payloads
       # per constructor, so only the nullary restriction lifts.
-      if binders.len != 0 and not indexedBool:
+      if binders.len != offset and not indexedBool:
         raise newException(ValueError,
           "runtimeIndexedFamily constructor `" & name &
           "` with a fixed index must be nullary")
@@ -2437,11 +2523,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         discard
       of rnieArgument:
         if expr.argumentPosition < 0 or
-            expr.argumentPosition >= binders.len or
+            expr.argumentPosition >= binders.len - offset or
             not (if indexedBool:
-              isBool(binders[expr.argumentPosition].dom)
+              isBool(binders[expr.argumentPosition + offset].dom)
             else:
-              isNat(binders[expr.argumentPosition].dom)):
+              isNat(binders[expr.argumentPosition + offset].dom)):
           raise newException(ValueError,
             "runtimeIndexedFamily result index arguments must have type " &
             (if indexedBool: "Bool" else: "Nat"))
@@ -2460,19 +2546,25 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ctor.resultIndex = resultDescriptor
     if resultDescriptor.kind == rnieArgument:
       ctor.indexArgumentPosition = resultDescriptor.argumentPosition
-    for position in 0 ..< binders.len:
-      if position == ctor.indexArgumentPosition: continue
+    for position in offset ..< binders.len:
+      let runtimePosition = position - offset
+      if runtimePosition == ctor.indexArgumentPosition: continue
       let dom = binders[position].dom
       let recursiveArgs = familyAppliedTo(dom, family.tm.refId)
       if recursiveArgs.len > 0:
-        if recursiveArgs.len != 1:
+        if recursiveArgs.len != 1 + offset:
           raise newException(ValueError,
             "runtimeIndexedFamily constructor `" & name &
             "` recursive field must have one " &
             (if indexedBool: "Bool" else: "Nat") & " index")
-        ctor.recursiveArgumentPositions.add(position)
+        if offset > 0 and (recursiveArgs[0].kind != tV or
+            recursiveArgs[0].idx != position - 1):
+          raise newException(ValueError,
+            "runtimeIndexedFamily constructor `" & name &
+            "` recursive field must carry the uniform Univ parameter")
+        ctor.recursiveArgumentPositions.add(runtimePosition)
         ctor.recursiveArgumentIndices.add(
-          familyIndexExpr(recursiveArgs[0], position))
+          familyIndexExpr(recursiveArgs[offset], runtimePosition))
         ctor.recursiveArgumentFamilies.add(0)
         continue
       if isPlainFamily(dom):
@@ -2487,22 +2579,24 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           raise newException(ValueError,
             "runtimeIndexedFamily constructor `" & name &
             "` Vec payload must have a Nat index")
-        ctor.vectorPayloadArguments.add(position)
-        ctor.vectorPayloadIndices.add(indexExpr(vectorArgs[1], position))
+        ctor.vectorPayloadArguments.add(runtimePosition)
+        ctor.vectorPayloadIndices.add(
+          indexExpr(vectorArgs[1], runtimePosition))
       let matrixArgs = if "Mat" in globals and not globals["Mat"].tm.isNil:
         familyAppliedTo(dom, globals["Mat"].tm.refId) else: @[]
       if matrixArgs.len > 0:
         if matrixArgs.len != 2:
           raise newException(ValueError,
             "runtimeIndexedFamily Mat payload must have two Nat indices")
-        ctor.matrixPayloadArguments.add(position)
-        ctor.matrixPayloadIndices.add(@[indexExpr(matrixArgs[0], position),
-          indexExpr(matrixArgs[1], position)])
-      ctor.payloadArgumentPositions.add(position)
+        ctor.matrixPayloadArguments.add(runtimePosition)
+        ctor.matrixPayloadIndices.add(@[
+          indexExpr(matrixArgs[0], runtimePosition),
+          indexExpr(matrixArgs[1], runtimePosition)])
+      ctor.payloadArgumentPositions.add(runtimePosition)
       ctor.payloadTypes.add(dom)
       # Record indexed-family payload metadata without treating a different
       # family's value as a recursive child of this family.
-      recordExternalIndexedFamily(ctor, position, dom)
+      recordExternalIndexedFamily(ctor, runtimePosition, dom)
     if ctor.boolArgumentPositions.len > 0:
       # A Bool binder the descriptor never references is an ordinary
       # payload field; only index-referenced Bool binders are stored
@@ -2526,7 +2620,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       ctor.boolArgumentPositions =
         ctor.boolArgumentPositions.filterIt(it in referenced)
       ctor.natArgumentPositions = ctor.natArgumentPositions.filterIt(
-        it in referenced or isNat(binders[it].dom))
+        it in referenced or isNat(binders[it + offset].dom))
     result.maxChildren = max(result.maxChildren,
       ctor.recursiveArgumentPositions.len)
     result.constructors.add(ctor)

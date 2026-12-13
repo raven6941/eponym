@@ -2047,7 +2047,7 @@ proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
     if head.kind != tR or head.refId notin ctx.reps: return false
     let mapping = ctx.reps[head.refId]
     (mapping.isRuntimeIndexedFamily or mapping.isRuntimeIndexedNat) and
-      args.len == 1
+      args.len == 1 + mapping.runtimeIndexedFamilyParameterCount
   of repArray:
     # Fixed-array element (a literal/static-length Vec nested in a
     # collection): the element descriptor recurses the same way; the
@@ -2462,8 +2462,41 @@ proc indexedPayloadScalarCheck(ctx: CodegenCtx, surfaceType,
     return
   nil
 
+proc indexedParameterSurfaceType(ctx: CodegenCtx, term: Term): NimNode =
+  ## Surface spelling of a parameterized family's instantiation
+  ## argument, for payload scalar-domain checks against the
+  ## instantiation (`PFam[Nat, n]` payloads are Nat leaves). A type
+  ## variable instantiation has no surface scalar domain here; the
+  ## specializing boundary validates.
+  if term.isNil: return nil
+  case term.kind
+  of tR:
+    if term.refId in ctx.refs: return ident(ctx.refs[term.refId].name)
+    elif term.refId in ctx.reps:
+      return ident(ctx.reps[term.refId].eponymName)
+    else: return nil
+  of tApp:
+    var head = term
+    var args: seq[Term] = @[]
+    while head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    let headNode = ctx.indexedParameterSurfaceType(head)
+    if headNode.isNil: return nil
+    result = newTree(nnkBracketExpr, headNode)
+    for arg in args:
+      let argNode = ctx.indexedParameterSurfaceType(arg)
+      if argNode.isNil: return nil
+      result.add(argNode)
+  of tNatLit:
+    return newLit(int(term.natLitVal))
+  else:
+    return nil
+
 proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
-    value, expected: NimNode): NimNode =
+    value, expected: NimNode, nodeType: NimNode = nil,
+    parameterSurfaceType: NimNode = nil): NimNode =
   ## Direct-entry validation of one indexed-family node (#867): the
   ## same descriptor walk the typed guard generates -- shallow
   ## tag/index/family check, descriptor result/child index match,
@@ -2548,7 +2581,11 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
       let field = newDotExpr(copyNimTree(payload),
         ident("field" & $fieldIndex))
-      let scalarCheck = ctx.indexedPayloadScalarCheck(fieldType, field)
+      let instantiatedFieldType = if parameterSurfaceType.isNil: fieldType
+        else: substIndexedFamilyParameterName(fieldType,
+          mapping.runtimeIndexedFamilyParameterName, parameterSurfaceType)
+      let scalarCheck = ctx.indexedPayloadScalarCheck(
+        instantiatedFieldType, field)
       if not scalarCheck.isNil: branch.add(scalarCheck)
     let payloadPositions =
       mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
@@ -2616,8 +2653,9 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
   body.add(dispatch)
   var formal = newNimNode(nnkFormalParams)
   formal.add(newEmptyNode())
-  formal.add(newIdentDefs(nodeSym, copyNimTree(mapping.nimType),
-    newEmptyNode()))
+  formal.add(newIdentDefs(nodeSym,
+    if nodeType.isNil: copyNimTree(mapping.nimType)
+    else: copyNimTree(nodeType), newEmptyNode()))
   if mapping.isRuntimeIndexedFamilyGroup:
     formal.add(newIdentDefs(expectedFamilySym, ident"int",
       newEmptyNode()))
@@ -2637,6 +2675,8 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     newCall(validateName, value, expected)
   newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
     validator, validatorCall))
+
+proc nimReprType*(rt: ReprType): NimNode
 
 proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[],
@@ -2923,18 +2963,28 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
                                         markerDepth)
       return ReprType(kind: repOption, elem: boxRepr(elem))
     if m.isRuntimeIndexedFamily:
-      if appArgs.len != 1 or
+      let parameterCount = m.runtimeIndexedFamilyParameterCount
+      if appArgs.len != 1 + parameterCount or
           not (if m.runtimeIndexedFamilyIndexIsBool:
-            ctx.isRuntimeBoolIndexTerm(appArgs[0])
+            ctx.isRuntimeBoolIndexTerm(appArgs[parameterCount])
           else:
-            ctx.isRuntimeNatIndexTerm(appArgs[0])):
+            ctx.isRuntimeNatIndexTerm(appArgs[parameterCount])):
         raise newException(CgUnsupported,
           if m.runtimeIndexedFamilyIndexIsBool:
             "runtimeIndexedFamily Bool index is outside the true/false/direct-argument fragment"
           else:
             "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul fragment")
-      return ReprType(kind: repIndexedNat, index: appArgs[0],
-        hostType: copyNimTree(m.nimType))
+      var hostType = copyNimTree(m.nimType)
+      if parameterCount > 0:
+        # Parameterized family (#867): substitute the parameter
+        # placeholder in the layout template with the
+        # instantiation's direct carrier.
+        let parameterRt = ctx.reprTypeOf(appArgs[0],
+          typeVars = typeVars, markerDepth = markerDepth)
+        hostType = substIndexedFamilyParameter(hostType,
+          nimReprType(parameterRt))
+      return ReprType(kind: repIndexedNat, index: appArgs[parameterCount],
+        hostType: hostType)
     if m.isRuntimeIndexedNat:
       let isZeroNat = appArgs.len == 1 and appArgs[0].kind == tR and
         appArgs[0].refId in ctx.refs and
@@ -6649,14 +6699,18 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
   ## constructor refs to those descriptor entries.
   let constructorCount = mapping.runtimeIndexedFamilyConstructorNames.len
   let indexCount = if mapping.runtimeIndexedFamilyHasIndex: 1 else: 0
-  let expectedNargs = constructorCount + indexCount + 2 # motive + methods + indices + value
-  if constructorCount == 0 or r.nParams != 0 or r.nargs != expectedNargs or
+  let parameterCount = mapping.runtimeIndexedFamilyParameterCount
+  # motive + methods + indices + value, preceded by the uniform Univ
+  # parameter argument for a parameterized family (#867)
+  let expectedNargs = constructorCount + indexCount + 2 + parameterCount
+  if constructorCount == 0 or r.nParams != parameterCount or
+      r.nargs != expectedNargs or
       appArgs.len != expectedNargs or r.cases.len != constructorCount:
     raise newException(CgUnsupported,
       "runtimeIndexedFamily eliminator requires its mapped constructors, " &
       "methods, index arguments, and scrutinee")
 
-  let motive = appArgs[0]
+  let motive = appArgs[parameterCount]
   var motiveResult = motive
   for _ in 0 ..< indexCount + 1:
     if motiveResult.isNil or motiveResult.kind != tLam or
@@ -6849,7 +6903,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
 
   var methods = newSeq[Term](constructorCount)
   for ordinal in 0 ..< constructorCount:
-    let methodTerm = appArgs[ordinal + 1]
+    let methodTerm = appArgs[ordinal + 1 + parameterCount]
     methods[ordinal] = methodTerm
     var rest = methodTerm
     for _ in 0 ..< methodArities[ordinal]:
@@ -6964,10 +7018,15 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
   foldProc.add(foldSym)
   foldProc.add(newEmptyNode())
   foldProc.add(newEmptyNode())
+  var foldNodeType = copyNimTree(mapping.nimType)
+  if parameterCount > 0:
+    let parameterRt = ctx.reprTypeOf(appArgs[0],
+      typeVars = ctx.reprTypeVarsAtEnv(env))
+    foldNodeType = substIndexedFamilyParameter(foldNodeType,
+      nimReprType(parameterRt))
   var foldFormal = newNimNode(nnkFormalParams)
   foldFormal.add(nimReprType(resultRt))
-  foldFormal.add(newIdentDefs(nodeSym, copyNimTree(mapping.nimType),
-    newEmptyNode()))
+  foldFormal.add(newIdentDefs(nodeSym, foldNodeType, newEmptyNode()))
   foldFormal.add(newIdentDefs(expectedSym, ident"int", newEmptyNode()))
   foldProc.add(foldFormal)
   foldProc.add(newEmptyNode())
@@ -6977,7 +7036,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
   let valueCode = cgRepr(ctx, appArgs[^1], env)
   var expectedIndex: NimNode
   if mapping.runtimeIndexedFamilyHasIndex:
-    let indexCode = cgRepr(ctx, appArgs[constructorCount + 1], env)
+    let indexCode = cgRepr(ctx,
+      appArgs[constructorCount + 1 + parameterCount], env)
     expectedIndex = if mapping.runtimeIndexedFamilyIndexIsBool:
         ctx.boolToIndexCode(indexCode)
       else:
@@ -7548,10 +7608,20 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         m.runtimeIndexedFamilyArgumentCounts.len:
       raise newException(CgUnsupported,
         "runtimeIndexedFamily constructor is absent from its checked descriptor")
+    let parameterCount = m.runtimeIndexedFamilyParameterCount
     let expectedArgs = m.runtimeIndexedFamilyArgumentCounts[ctorIndex]
-    if appArgs.len != expectedArgs:
+    if appArgs.len != expectedArgs + parameterCount:
       raise newException(CgUnsupported,
         "runtimeIndexedFamily constructor application has an unsupported arity")
+    # Descriptor positions exclude the parameter binder; the checked
+    # spine carries it first (#867).
+    let spineArgs = appArgs[parameterCount .. ^1]
+    var nodeLayout = m.nimType[2]
+    if parameterCount > 0:
+      let parameterRt = ctx.reprTypeOf(appArgs[0],
+        typeVars = ctx.reprTypeVarsAtEnv(env))
+      nodeLayout = substIndexedFamilyParameter(nodeLayout,
+        nimReprType(parameterRt))
     let indexSym = genSym(nskLet, "indexedFamilyIndex")
     let payloadSyms = m.runtimeIndexedFamilyPayloadArgumentPositions[
       ctorIndex].mapIt(genSym(nskLet, "indexedFamilyPayload"))
@@ -7563,11 +7633,12 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       of rnieLiteral:
         newLit(expr.literal)
       of rnieArgument:
-        if expr.argumentPosition < 0 or expr.argumentPosition >= appArgs.len:
+        if expr.argumentPosition < 0 or
+            expr.argumentPosition >= spineArgs.len:
           raise newException(CgUnsupported,
             "runtimeIndexedFamily index descriptor has an invalid argument")
         let argumentCode = cgRepr(context,
-          appArgs[expr.argumentPosition], env)
+          spineArgs[expr.argumentPosition], env)
         if expr.argumentPosition in
             m.runtimeIndexedFamilyBoolArgumentPositions[ctorIndex]:
           context.boolToIndexCode(argumentCode)
@@ -7597,7 +7668,8 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     let payloadPositions =
       m.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
     for i, position in payloadPositions:
-      body.add(newLetStmt(payloadSyms[i], cgRepr(ctx, appArgs[position], env)))
+      body.add(newLetStmt(payloadSyms[i],
+        cgRepr(ctx, spineArgs[position], env)))
     let vectorPositions =
       m.runtimeIndexedFamilyVectorPayloadArguments[ctorIndex]
     for i, position in vectorPositions:
@@ -7635,14 +7707,15 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
               newLit(message)))))))
     for i, position in m.runtimeIndexedFamilyRecursiveArgumentPositions[
         ctorIndex]:
-      body.add(newLetStmt(childSyms[i], cgRepr(ctx, appArgs[position], env)))
+      body.add(newLetStmt(childSyms[i],
+        cgRepr(ctx, spineArgs[position], env)))
 
     var tupleExpr = newNimNode(nnkTupleConstr)
     for sym in payloadSyms: tupleExpr.add(sym)
     # The bracket node is [head, key, Layout, maxChildren]; the payload
     # Layout is child 2 because child 0 is the generic type constructor.
     var layoutTypes: seq[NimNode] = @[]
-    var layoutType = m.nimType[2]
+    var layoutType = nodeLayout
     while layoutType.kind == nnkBracketExpr and layoutType.len == 3 and
         layoutType[0].kind in {nnkIdent, nnkSym} and
         $layoutType[0] == "RuntimeEither":
@@ -7667,7 +7740,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     var natArguments = newNimNode(nnkBracket)
     for position in 0 ..< expectedArgs:
       if position in m.runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
-        let argumentCode = cgRepr(ctx, appArgs[position], env)
+        let argumentCode = cgRepr(ctx, spineArgs[position], env)
         natArguments.add(
           if position in
               m.runtimeIndexedFamilyBoolArgumentPositions[ctorIndex]:
@@ -7697,7 +7770,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     else:
       newTree(nnkBracketExpr,
         bindSym"initRuntimeIndexedFamilyWithChildIndices",
-        newLit(m.runtimeFamilyKey), m.nimType[2],
+        newLit(m.runtimeFamilyKey), nodeLayout,
         newLit(m.runtimeIndexedFamilyMaxChildren))
     body.add(newCall(relationInitProc, initArgs))
     return newTree(nnkBlockExpr, newEmptyNode(), body)
@@ -8735,7 +8808,19 @@ proc indexedFamilyBoundaryCheck(ctx: var CodegenCtx, rt: ReprType,
   let expected = ctx.indexedFamilyExpectedIndex(rt, mapping, value,
     env, preQtys, markers, failureReason)
   if expected.isNil: return nil
-  result = ctx.indexedFamilyValidatorCall(mapping, value, expected)
+  var parameterSurfaceType: NimNode = nil
+  if mapping.runtimeIndexedFamilyParameterCount > 0 and
+      not rt.checkedType.isNil:
+    var head = rt.checkedType
+    var args: seq[Term] = @[]
+    while head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if args.len > 0:
+      parameterSurfaceType = ctx.indexedParameterSurfaceType(args[0])
+  result = ctx.indexedFamilyValidatorCall(mapping, value, expected,
+    rt.hostType, parameterSurfaceType)
   if result.isNil:
     failureReason = "indexed-family descriptor has no checked " &
       "representation boundary plan"

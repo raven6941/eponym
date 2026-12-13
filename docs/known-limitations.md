@@ -301,10 +301,20 @@ Sigma/record earlier component/field) and wrong-index elements
 rejected at both boundaries and through the Value codec
 (`test_indexed_family_containers.nim`). A bare wrong-index value is
 likewise rejected at the direct entry, which previously did not
-validate the index at all. Other computed index forms
-(for example `natMin` or `not b`), parameterized indexed
-families, and mutual-family recursive edges are not part of this
-single-family mapping and fail closed by name.
+validate the index at all. A parameterized indexed family with one
+uniform Univ parameter before the index (`PFam : Univ -> Nat -> Univ`,
+#867) admits through the same plan: the declared layout is a
+template whose parameter payload fields substitute the
+instantiation's host carrier at every use site, payload scalar
+domains validate against the instantiation, and construction, the
+eliminator, containers, dependent Sigma, callbacks, generic
+definitions, and the Value codec compose, with wrong-index values
+rejected at typed and direct boundaries
+(`test_indexed_family_parameterized.nim`). Other computed index
+forms (for example `natMin` or `not b`), multiple or non-uniform
+parameters, parameterized unindexed families, and mutual-family
+recursive edges are not part of this single-family mapping and fail
+closed by name.
 `runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and
 descriptor-checked codecs for bounded mutual groups of parameter-free
 Nat-indexed families. Members must come from one checked source, and recursive
