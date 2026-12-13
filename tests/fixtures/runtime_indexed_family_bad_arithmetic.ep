@@ -2,4 +2,4 @@ import "../../lib/nat.ep"
 
 data(BadArithmetic, Nat -> Univ) where
 | badArithmetic (leftIndex : Nat) (rightIndex : Nat) :
-    BadArithmetic (mul(leftIndex, rightIndex))
+    BadArithmetic (natMin(leftIndex, rightIndex))

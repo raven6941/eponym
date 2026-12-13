@@ -370,7 +370,13 @@ fail closed by name. `test_dependent_sigma_boundary.nim` and
 whose length index requires running an eliminator or a stored callback over
 the bound value (a Bool-first conditional length), or with the bound value
 in an indexed-family index, remains fail-closed with a diagnostic naming
-the admitted shapes.
+the admitted shapes. Declaration-derived indexed-family descriptors
+(`runtimeIndexedFamily`) admit suc/add/mul over constructor Nat arguments
+and literals in result, recursive-child, Vec, and Mat indices (#867),
+evaluated with checked host arithmetic -- the Vec length-index language;
+other computed index forms, Bool-indexed families, and parameterized
+indexed families fail closed by name.
+`test_indexed_family_arithmetic_indices.nim` is the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable

@@ -1,0 +1,18 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+# Indexed-family closure (#867): constructor result, recursive-child, and
+# Vec payload indices in the suc/add/mul fragment, matching the Vec
+# length-index language. `famNode` is the Vec-cons shape (suc result);
+# `famMul` changes the index by multiplication; `famGrid` carries a
+# Vec payload whose length is a product.
+data(Fam, Nat -> Univ) where
+| famEmpty : Fam zero
+| famNode (n : Nat) (x : Nat) (child : Fam n) : Fam (suc n)
+| famMul (n : Nat) (m : Nat) (child : Fam n) : Fam (mul(n, m))
+| famGrid (n : Nat) (m : Nat) (cells : Vec Nat (mul(n, m))) :
+    Fam (mul(n, m))
+
+data(GFam, Nat -> Univ) where
+| gEmpty : GFam zero
+| gNode (n : Nat) (x : Nat) (child : GFam n) : GFam (suc n)

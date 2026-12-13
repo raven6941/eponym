@@ -2237,11 +2237,16 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
       args.add(head.arg)
       head = head.fn
     args.reverse()
-    if head.isNil or head.kind != tR or head.refId notin ctx.refs or
-        ctx.refs[head.refId].name != "add" or args.len != 2:
+    if head.isNil or head.kind != tR or head.refId notin ctx.refs:
       return false
-    return ctx.isRuntimeNatIndexTerm(args[0]) and
-      ctx.isRuntimeNatIndexTerm(args[1])
+    case ctx.refs[head.refId].name
+    of "suc":
+      return args.len == 1 and ctx.isRuntimeNatIndexTerm(args[0])
+    of "add", "mul":
+      return args.len == 2 and ctx.isRuntimeNatIndexTerm(args[0]) and
+        ctx.isRuntimeNatIndexTerm(args[1])
+    else:
+      return false
   else:
     return false
 
@@ -2578,7 +2583,7 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       if appArgs.len != 1 or
           not ctx.isRuntimeNatIndexTerm(appArgs[0]):
         raise newException(CgUnsupported,
-          "runtimeIndexedFamily index is outside the direct/literal/addition fragment")
+          "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul fragment")
       return ReprType(kind: repIndexedNat, index: appArgs[0],
         hostType: copyNimTree(m.nimType))
     if m.isRuntimeIndexedNat:
@@ -3921,18 +3926,27 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         context.refs[term.refId].name == "zero"
       else:
         false
-    of rnieAdd:
-      if expr.left.isNil or expr.right.isNil: return false
+    of rnieSuc, rnieAdd, rnieMul:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
         args.add(head.arg)
         head = head.fn
       args.reverse()
-      head.kind == tR and head.refId in context.refs and
-        context.refs[head.refId].name == "add" and args.len == 2 and
-        indexTermMatches(context, args[0], expr.left[], constructorArity) and
-        indexTermMatches(context, args[1], expr.right[], constructorArity)
+      if head.kind != tR or head.refId notin context.refs: return false
+      case expr.kind
+      of rnieSuc:
+        not expr.operand.isNil and
+          context.refs[head.refId].name == "suc" and args.len == 1 and
+          indexTermMatches(context, args[0], expr.operand[], constructorArity)
+      of rnieAdd, rnieMul:
+        not expr.left.isNil and not expr.right.isNil and
+          context.refs[head.refId].name ==
+            (if expr.kind == rnieAdd: "add" else: "mul") and
+          args.len == 2 and
+          indexTermMatches(context, args[0], expr.left[], constructorArity) and
+          indexTermMatches(context, args[1], expr.right[], constructorArity)
+      else: false
 
   var familyElims = newSeq[CgRef](motiveCount)
   for familyTag, familyName in members:
@@ -6352,18 +6366,27 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         context.refs[term.refId].name == "zero"
       else:
         false
-    of rnieAdd:
-      if expr.left.isNil or expr.right.isNil: return false
+    of rnieSuc, rnieAdd, rnieMul:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
         args.add(head.arg)
         head = head.fn
       args.reverse()
-      head.kind == tR and head.refId in context.refs and
-        context.refs[head.refId].name == "add" and args.len == 2 and
-        matchesIndexTerm(context, args[0], expr.left[], constructorArity) and
-        matchesIndexTerm(context, args[1], expr.right[], constructorArity)
+      if head.kind != tR or head.refId notin context.refs: return false
+      case expr.kind
+      of rnieSuc:
+        not expr.operand.isNil and
+          context.refs[head.refId].name == "suc" and args.len == 1 and
+          matchesIndexTerm(context, args[0], expr.operand[], constructorArity)
+      of rnieAdd, rnieMul:
+        not expr.left.isNil and not expr.right.isNil and
+          context.refs[head.refId].name ==
+            (if expr.kind == rnieAdd: "add" else: "mul") and
+          args.len == 2 and
+          matchesIndexTerm(context, args[0], expr.left[], constructorArity) and
+          matchesIndexTerm(context, args[1], expr.right[], constructorArity)
+      else: false
 
   var seen = newSeq[bool](constructorCount)
   var methodArities = newSeq[int](constructorCount)
@@ -7154,13 +7177,24 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
             "runtimeIndexedFamily index descriptor has an invalid argument")
         newCall(bindSym"natIndexAdd",
           cgRepr(context, appArgs[expr.argumentPosition], env), newLit(0))
-      of rnieAdd:
+      of rnieSuc:
+        if expr.operand.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily suc descriptor is incomplete")
+        newCall(bindSym"natIndexSucc",
+          indexExprCode(context, expr.operand[]))
+      of rnieAdd, rnieMul:
         if expr.left.isNil or expr.right.isNil:
           raise newException(CgUnsupported,
-            "runtimeIndexedFamily addition descriptor is incomplete")
-        newCall(bindSym"natIndexAdd",
-          indexExprCode(context, expr.left[]),
-          indexExprCode(context, expr.right[]))
+            "runtimeIndexedFamily arithmetic descriptor is incomplete")
+        if expr.kind == rnieAdd:
+          newCall(bindSym"natIndexAdd",
+            indexExprCode(context, expr.left[]),
+            indexExprCode(context, expr.right[]))
+        else:
+          newCall(bindSym"natIndexMul",
+            indexExprCode(context, expr.left[]),
+            indexExprCode(context, expr.right[]))
     var body = newStmtList()
     body.add(newLetStmt(indexSym,
       indexExprCode(ctx, m.runtimeIndexedFamilyResultIndices[ctorIndex])))

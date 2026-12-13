@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Indexed-family constructor indices admit suc/add/mul (#867). The
+  declaration-derived descriptor previously admitted only literal,
+  direct-argument, and addition indices, so the Vec-cons shape
+  `F (suc n)` and any `mul` index rejected at the
+  `runtimeIndexedFamily` declaration even though Vec length indices
+  already admitted suc/add/mul. Result, recursive-child, Vec, and Mat
+  indices now use that same index language, evaluated with checked
+  host arithmetic; wrong indices reject at typed and direct
+  boundaries, and eliminators -- including dependent Vec-valued
+  motives -- fold over suc/mul constructors. Other computed index
+  forms, Bool-indexed families, and parameterized indexed families
+  still fail closed by name.
+
 - Univ-binder generics emit Nim type parameters (#866). The generic
   route was restricted to List folds: pair swap, pair construction,
   `Option` map, and composition over abstract types kept call-site
