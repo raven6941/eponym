@@ -125,17 +125,13 @@ type, callbacks as `{.closure.}` proc types over the flattened
 telescope with the Pi binder names the plan records and
 `runtimeCallbackArg<i>` for anonymous binders) instead of
 re-deciding layout by walking the surface AST.
-The surface walk remains the admission gate for shapes the plan
-does not record (dependent record fields are now planned
-structurally -- fields validated in declared order, dependent Vec
-lengths against earlier fields -- so that exclusion is recorded in
-the plan) and the spelling source for positions the
-plan does not determine (a Nim proc type, whose pragmas and
-parameter grouping are surface facts -- spelling `{.cdecl.}` from
-the plan would silently change the calling convention;
-symbolic-length arrays, whose surface
-length names the wrapper's static binder), and for Value-only
-wrappers with no aligned plan. The dynamic and runtimeValue
+The surface walk remains the admission gate while other runtime-type
+consumers are being reconciled with the plan. It remains the spelling
+source for a Nim proc type, whose pragmas and parameter grouping are
+surface facts -- spelling `{.cdecl.}` from the plan would silently
+change the calling convention -- and for Value-only wrappers with no
+aligned plan. Typed first-order wrapper arrays use the plan's internal
+length slot translated through the source telescope; dynamic and runtimeValue
 wrappers take the seq discipline throughout (the Value-facing
 carrier, never the first-order array); their generic-binder
 formals keep the recorded binder classification's spellings, since

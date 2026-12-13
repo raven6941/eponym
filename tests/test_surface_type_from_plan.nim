@@ -9,12 +9,11 @@
 ## type mapping that could drift from the plan. When the plan aligns
 ## with the source telescope, the wrapper formals/result are now
 ## spelled from the plan nodes (`nimSurfaceType` in codegen.nim); the
-## surface walk remains only for positions the plan does not
-## determine (symbolic-length arrays, Nim proc types), Value-only
-## wrappers, and q0 binders; it also remains the admission gate for
-## shapes the plan admits as opaque transport but the typed boundary
-## must not cross unvalidated (dependent record fields, #865), which
-## the plan does not yet record.
+## symbolic-length arrays are rendered from the plan's telescope slot
+## and the wrapper's source binder names. The surface walk remains for
+## Nim proc types, Value-only wrappers, and q0 binders; it also remains
+## the current admission gate while the broader runtime-type consumers
+## are being reconciled with the plan.
 ##
 ## Callback positions spell from the plan too: the plan records Pi
 ## binder names (`funcBinderName`), anonymous (arrow) binders spell
@@ -32,6 +31,7 @@
 ## and pins rejection at the typed boundary.
 import std/options
 import eponym_mac
+import eponym/codegen
 import std/[macros, strutils]
 
 macro signatureContains(x: typed, needle: static string): untyped =
@@ -85,6 +85,16 @@ eponymBlock:
   proc sigmaCb(p: Sig(Bool -> Bool, Nat), b: Bool): Bool = fst(p)(b)
   proc procTyCb(f: proc(value: Nat): Nat {.closure.}, x: Nat): Nat = f(x)
   requireCompiled()
+
+static:
+  var symbolicArrayPlan = ReprType(kind: repArray, arrayLen: -1,
+    arrayLenName: "eponymN0")
+  new(symbolicArrayPlan.elem)
+  symbolicArrayPlan.elem[] = ReprType(kind: repBool)
+  doAssert nimSurfaceType(symbolicArrayPlan,
+    symbolicArrayNames = @["n"]).repr == "array[n, bool]"
+  doAssert nimSurfaceType(symbolicArrayPlan, allowArray = false,
+    symbolicArrayNames = @["n"]).repr == "seq[bool]"
 
 # Signatures: scalar, unit, array/seq Vec, Option, Sigma, dependent
 # Sigma, and nested Vec spellings all come from the plan now and are

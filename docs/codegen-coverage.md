@@ -276,8 +276,9 @@ source telescope (`nimSurfaceType`; Pi binder names are recorded in
 the plan, anonymous binders spell `runtimeCallbackArg<i>`), so
 carrier selection has one
 authority; the surface-syntax walk remains for Nim proc types
-(pragmas/grouping are surface facts),
-symbolic-length arrays, and wrappers without an aligned plan. The
+(pragmas/grouping are surface facts) and wrappers without an aligned
+plan. Typed first-order symbolic arrays translate the plan's internal
+length slot through the source telescope. The
 dynamic and runtimeValue wrappers spell their argument/result
 positions from the plan the same way, in the seq discipline
 throughout; generic-binder formals keep the recorded binder
