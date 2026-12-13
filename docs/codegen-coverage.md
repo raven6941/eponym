@@ -485,12 +485,16 @@ distinct cases:
   [`test_indexed_family_arithmetic_indices.nim`](../tests/test_indexed_family_arithmetic_indices.nim),
   including a dependent Vec-valued motive, and
   [`test_indexed_family_bool_indices.nim`](../tests/test_indexed_family_bool_indices.nim).
-  One uniform Univ parameter before the index admits (#867): the
-  layout template substitutes the instantiation's carrier at use
-  sites, payload scalar domains validate against the
-  instantiation, and construction/eliminator/containers/dependent
-  Sigma/callbacks/generic definitions/Value codec compose. Covered
-  by [`test_indexed_family_parameterized.nim`](../tests/test_indexed_family_parameterized.nim).
+  Uniform Univ parameters before the index admit (#867): the
+  layout template carries one placeholder per parameter,
+  substituted with each instantiation argument's carrier at use
+  sites, each payload's scalar domain validates against its own
+  parameter's instantiation, and
+  construction/eliminator/containers/dependent
+  Sigma/callbacks/generic definitions/Value codec compose;
+  non-uniform parameters fail closed by name. Covered by
+  [`test_indexed_family_parameterized.nim`](../tests/test_indexed_family_parameterized.nim)
+  and [`test_indexed_family_multi_parameterized.nim`](../tests/test_indexed_family_multi_parameterized.nim).
   Containers of an indexed family admit in element positions (#867):
   Option/List/Vec elements, Sigma components, record fields, nested
   containers, and callback argument/result positions, with per-element

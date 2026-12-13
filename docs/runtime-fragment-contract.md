@@ -402,13 +402,14 @@ constructor argument, `not b`, and conditional result and
 recursive-child indices, stored as
 the canonical 0/1 carrier; literal-index constructors may carry
 payloads, and wrong or noncanonical indices reject at typed and direct
-boundaries. One uniform Univ parameter before the index admits
-(#867): the layout is a template substituted with the
-instantiation's carrier at use sites, and payload validation runs
-against the instantiation. Generic and Bool-argument/result
-defined-function indices, multiple or
-non-uniform parameters, and parameterized unindexed families fail
-closed by name.
+boundaries. Uniform Univ parameters before the index admit
+(#867): the layout is a template with one placeholder per
+parameter, substituted with each instantiation argument's carrier
+at use sites, and payload validation runs against each payload's
+own parameter instantiation. Generic and Bool-argument/result
+defined-function indices, non-uniform parameters, duplicate
+parameter names, and parameterized unindexed families fail closed
+by name.
 Containers of an indexed family admit in element positions (#867):
 Option/List/Vec elements, Sigma components, record fields, nested
 containers, and callback argument/result positions validate every
@@ -425,6 +426,7 @@ binder defer as erased binders do at the direct entry.
 `test_indexed_family_bool_indices.nim`,
 `test_indexed_family_containers.nim`,
 `test_indexed_family_parameterized.nim`,
+`test_indexed_family_multi_parameterized.nim`,
 `test_indexed_family_computed_indices.nim`,
 `test_indexed_family_mutual_bool_groups.nim`,
 `test_indexed_family_postulate_forwarder.nim`, and
