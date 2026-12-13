@@ -235,9 +235,10 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_require_compiled_callback_erased_index.nim",
      "denoting the length at runtime"),
     ("tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
-     "dependent Sigma admission covers Vec length indices computed by " &
-     "Nat arithmetic (suc/add/mul) over a runtime Nat first component, " &
-     "or over Nat leaves projected (fst/snd) from a Sigma first component"),
+     "dependent Sigma admission covers Vec length and indexed-family " &
+     "indices computed by Nat arithmetic (suc/add/mul) over a runtime " &
+     "Nat first component, a bare Bool first component as a Bool index, " &
+     "or leaves projected (fst/snd) from a Sigma first component"),
     ("tests/fixtures/embedded_err_require_compiled_dynamic.nim",
      "eponymBlock requireCompiled does not emit runtimeValue wrappers"),
     ("tests/fixtures/embedded_err_staged_type_staging.nim",

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Containers of indexed families admit at runtime boundaries (#867).
+  `Option`/`List`/`Vec` elements, Sigma components, record fields,
+  nested containers, and callback argument/result positions carrying
+  a Nat- or Bool-indexed family previously rejected; they now cross
+  typed and direct boundaries with every element's stored index
+  validated against the element type's index, including dependent
+  Sigma/record indices taken from the earlier component/field, and
+  wrong-index elements reject at both boundaries and through the
+  Value codec. The direct entry now also validates a bare
+  indexed-family value's index, which it previously did not check.
+
 - Bool-indexed families admit through `runtimeIndexedFamily` (#867).
   A `Bool -> Univ` family previously rejected at the declaration. The
   index now crosses as the canonical Bool carrier (false = 0,

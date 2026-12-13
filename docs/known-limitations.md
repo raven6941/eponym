@@ -290,7 +290,18 @@ as the canonical 0/1 carrier in the node's index field; literal-index
 constructors may carry payloads, wrong indices reject at typed and
 direct boundaries, a noncanonical Bool-as-int value cannot become a node
 index, and the eliminator folds over them
-(`test_indexed_family_bool_indices.nim`). Other computed index forms
+(`test_indexed_family_bool_indices.nim`). Containers of an indexed
+family admit in element positions (#867): `Option`/`List`/`Vec`
+(array and static-length) elements, Sigma components, record fields,
+nested containers, callback arguments/results, and returned callbacks
+carrying a Nat- or Bool-indexed family cross typed and direct
+boundaries, with every element's stored index validated against the
+element type's index (literal, binder, or dependent
+Sigma/record earlier component/field) and wrong-index elements
+rejected at both boundaries and through the Value codec
+(`test_indexed_family_containers.nim`). A bare wrong-index value is
+likewise rejected at the direct entry, which previously did not
+validate the index at all. Other computed index forms
 (for example `natMin` or `not b`), parameterized indexed
 families, and mutual-family recursive edges are not part of this
 single-family mapping and fail closed by name.
@@ -419,8 +430,14 @@ definition's boundary shape and use of its length:
   closed by name. Dependent Sigma whose length index would require running
   an eliminator or a stored callback over the bound value (a Bool-first
   conditional length, a record projection function), or with the bound
-  value in an indexed-family index or another live position, remains
-  fail-closed with a diagnostic naming the admitted shapes. See
+  value in another live position, remains fail-closed with a diagnostic
+  naming the admitted shapes. The bound value may appear in an
+  indexed-family index in the second component (#867) -- bare Bool,
+  Nat arithmetic over a Nat first component, or fst/snd leaves of a
+  Sigma first component -- validated against the first component at
+  the boundary, mirroring the Vec length rule; dependent record
+  fields admit the same indexed-family dependence on an earlier
+  field. See
   `test_dependent_sigma_boundary.nim`, `test_option_sigma_composition.nim`,
   and `test_option_sigma_bool_int.nim` for Sigma coverage.
   See `tests/test_checked_vec_sigma.nim`,
