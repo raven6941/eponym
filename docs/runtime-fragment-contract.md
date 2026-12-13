@@ -404,6 +404,13 @@ boundaries, with nested negative-Nat values rejected. See
 `test_list_callback_nested_result.nim`. This does not establish uniform
 callback-result validation for all dependent or imported generic signatures.
 
+The exact dependent Vec callback `Pi(n: Nat, Pi(xs: Vec[Nat, n], Vec[Nat, n]))`
+also composes through an `Option` payload. Its typed and direct invocation
+adapters reject a malformed result length even when checked code consumes the
+callback result as an input to another operation; see
+`test_dependent_callable_composition.nim`. This is one supported dependent
+shape, not general dependent Pi support (#868).
+
 ## Current boundary and exclusions
 
 - `runtimeType`, `runtimeTypeWitness`, `runtimeCodec`, and postulate bindings

@@ -348,6 +348,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_option_callable_composition.nim
 run_step nim c -r $NC --hints:off $P "tests/test_list_option_callable_composition.nim"
 # Nested callback result codecs compose through List and Option (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_list_callback_nested_result.nim"
+# A dependent Vec callback composes as an Option payload and validates results (#868).
+run_step nim c -r $NC --hints:off $P "tests/test_dependent_callable_composition.nim"
 # Bare/partially-applied constructors eta-expand at function-typed positions (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_ctor_function_value.nim"
 # Bare/partially-applied generic helpers eta-expand likewise (#805).
