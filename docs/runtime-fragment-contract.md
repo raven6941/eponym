@@ -49,6 +49,11 @@ The intended recursive laws are:
   boundary plan can evaluate from the first component's host value: Nat
   arithmetic over a runtime `Nat` first component, or over `Nat` leaves
   projected (`fst`/`snd`) from a Sigma first component.
+- `Runtime(R) => Layout(R)` for a derived finite named product, when each
+  declared field has a supported child plan. That same plan composes through
+  `List`, `Option`, and `Vec`; generated boundaries recursively validate
+  scalar fields. This does not infer arbitrary Nim object layouts or enable
+  recursive named records.
 - `Runtime(A) and Runtime(B) => Layout(Pi(A,B))` only for a supported
   invocation adapter. Current closure support is bounded; it does not make
   arbitrary dependent callbacks representable.
@@ -56,6 +61,13 @@ The intended recursive laws are:
 These are contracts to make compositional, not a statement that every current
 backend path already satisfies the laws. `runtime-capabilities.json` records
 the implemented fragment and its evidence separately from gaps.
+
+The generated record plan is shared with the runtime representation backend:
+field order and checked child types come from `runtimeDerive`, and collection
+admission reuses the recursive child rules. See
+[`test_runtime_record_collections.nim`](../tests/test_runtime_record_collections.nim)
+for direct `List`, nested `List[Option]`, and `Vec` boundaries, including
+rejection of negative Nat fields.
 
 ## Representation identity (R1, in progress)
 

@@ -351,6 +351,14 @@ runtime values. Common runtime representations include:
 - non-dependent `Sig` pairs, named records, and the standard `Vec`, `List`,
   and `Option` types.
 
+Derived finite records with supported fields also compose as collection
+elements in direct code generation. `runtimeDerive` supplies the ordered
+checked field plan, so direct and typed boundaries recursively validate Nat
+fields in `List[Record]`, `List[Option[Record]]`, and `Vec[Record, n]`. This
+does not admit recursive records, dependent field layouts, or arbitrary Nim
+objects; those remain fail-closed or require an explicit trusted codec. See
+[`test_runtime_record_collections.nim`](../tests/test_runtime_record_collections.nim).
+
 For `runtimeVector(Vec)`, the Nim representation follows the checked
 definition's boundary shape and use of its length:
 

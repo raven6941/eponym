@@ -407,6 +407,10 @@ roadmap; the limitations page is the source of truth for runtime support.
    primitive, opaque, and nested non-dependent record fields recurse through
    their codecs. 200-case properties cover mixed `Nat` and opaque fields and
    recursively nested records, while dependent fields fail wrapper generation.
+  Direct runtime representation now reuses the derived record's ordered
+  checked field types, so finite records compose through List/Option/Vec and
+  recursively validate scalar fields; see
+  `tests/test_runtime_record_collections.nim`.
 - [x] Add `bindPostulatePair` for typed Nim adapters with one to three
    arguments and a `(B, C)` result, bound to `A1 -> ... -> An -> Sig(B, C)`.
    The macro validates the postulate's argument type heads and non-dependent

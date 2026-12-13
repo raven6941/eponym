@@ -52,6 +52,7 @@ type
     ## One product component or one variant constructor payload.
     name*: string
     spec*: DerivedSpec
+    checkedType*: Term
 
   DerivedSpec* = ref object
     kind*: DerivedKind
@@ -248,7 +249,7 @@ proc deriveRecordProduct(ctx: DeriveCtx, name: string,
           "' depends on the value of an earlier field to select its " &
           "representation; no constant host layout exists")
       fields.add(DerivedField(name: fname,
-        spec: ctx.deriveType(dom, path & @[fname])))
+        spec: ctx.deriveType(dom, path & @[fname]), checkedType: dom))
       markerFields[marker.refId] = pos
       inc pos
     cty = subst(cty.scope.bdy, 0, marker)
@@ -890,4 +891,5 @@ proc derivedCodecMapping*(spec: DerivedSpec, name: string,
     raise deriveErr("derived codec mappings need a product spec, got " &
       $spec.kind & " for '" & spec.typeName & "'")
   HostRuntimeType(eponymName: name, nimType: copyNimTree(spec.nimType),
-                  isRuntimeCodec: true, encoder: encoder, decoder: decoder)
+                  isRuntimeCodec: true, encoder: encoder, decoder: decoder,
+                  runtimeProductFieldTypes: spec.fields.mapIt(it.checkedType))

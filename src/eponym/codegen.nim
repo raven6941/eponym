@@ -1995,6 +1995,15 @@ proc compositionalCollectionElemSupported(ctx: CodegenCtx, rt: ReprType,
     return mapping.isRuntimeList and args.len == 1 and
       compositionalCollectionElemSupported(ctx, rt.elem[], args[0])
   of repSigma:
+    if ty.kind == tR and ty.refId in ctx.reps:
+      let mapping = ctx.reps[ty.refId]
+      if not mapping.isRuntimeCodec or mapping.runtimeProductFieldTypes.len == 0 or
+          mapping.runtimeProductFieldTypes.len != rt.sigmaFields.len:
+        return false
+      for i, fieldTy in mapping.runtimeProductFieldTypes:
+        if not compositionalCollectionElemSupported(ctx, rt.sigmaFields[i], fieldTy):
+          return false
+      return true
     if rt.sigmaFields.len != 2 or ty.kind != tSi: return false
     # Dependent Sigma admission (dependence only in Vec length indices
     # computable from the first component) is decided when the
@@ -2269,6 +2278,14 @@ proc appendRuntimeScalarChecks(ctx: CodegenCtx, eponymType: Term,
           recordFieldAccess(hostType, f.name, value, i), checks,
           dischargeBool)
       return
+    if eponymType.refId in ctx.reps:
+      let mapping = ctx.reps[eponymType.refId]
+      if mapping.isRuntimeCodec and mapping.runtimeProductFieldTypes.len > 0:
+        for i, fieldType in mapping.runtimeProductFieldTypes:
+          let fieldValue = newTree(nnkBracketExpr, copyNimTree(value), newLit(i))
+          ctx.appendRuntimeScalarChecks(fieldType, fieldValue, checks,
+                                        dischargeBool)
+        return
     let guard = reprScalarBoundaryGuard(ctx, eponymType, value, dischargeBool)
     if not guard.isNil: checks.add(guard)
   of tSi:
@@ -2336,6 +2353,13 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
     raise newException(CgUnsupported,
       "type variable outside the generic representation fragment")
   if t.kind == tR:
+    if t.refId in ctx.reps:
+      let mapping = ctx.reps[t.refId]
+      if mapping.isRuntimeCodec and mapping.runtimeProductFieldTypes.len > 0:
+        var fields: seq[ReprType] = @[]
+        for fieldType in mapping.runtimeProductFieldTypes:
+          fields.add(ctx.reprTypeOf(fieldType, allowArray, typeVars))
+        return ReprType(kind: repSigma, sigmaFields: fields)
     let k = ctx.reprKindOf(t.refId)
     if k == repOpaque:
       result = ReprType(kind: repOpaque,
