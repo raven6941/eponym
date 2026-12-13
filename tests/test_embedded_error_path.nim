@@ -333,7 +333,7 @@ if not checkFixture(
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_family_bad_arithmetic.nim",
-    "addition indices"):
+    "suc/add/mul indices"):
   inc failed
 
 if failed > 0:

@@ -277,10 +277,16 @@ child arity, child family/index, Vec lengths, and Mat dimensions recursively.
 Explicit Value encode/decode boundaries use that same validator while keeping typed node
 storage internally. The initializer remains exported, so arbitrary host
 construction is possible, but wrappers and codecs validate before checked
-consumption. The generic descriptor supports addition over constructor Nat
+consumption. The generic descriptor supports suc/add/mul over constructor Nat
 arguments and non-negative literals in result, recursive-child, Vec, and Mat
-indices; other computed index forms and mutual-family recursive edges are not
-part of this single-family mapping.
+indices (#867) -- the same index language as Vec lengths, evaluated with
+checked host arithmetic -- so the Vec-cons shape `F (suc n)` and
+representation-changing indices such as `F (mul(n, m))` admit, with wrong
+indices rejected at typed and direct boundaries and eliminators (including
+dependent Vec-valued motives) folding over them. Other computed index forms
+(for example `natMin`), Bool-indexed families, parameterized indexed
+families, and mutual-family recursive edges are not part of this
+single-family mapping and fail closed by name.
 `runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and
 descriptor-checked codecs for bounded mutual groups of parameter-free
 Nat-indexed families. Members must come from one checked source, and recursive

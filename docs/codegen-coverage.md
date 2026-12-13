@@ -458,10 +458,14 @@ distinct cases:
   boundary representation, while typed nodes retain their structural payload
   layout and fixed-size child array.
   Unsupported result-index or payload shapes fail during macro expansion with
-  the constructor identified in the diagnostic. Addition over constructor Nat
-  arguments and non-negative literals is supported in result, recursive-child,
-  Vec, and Mat indices; other computed index forms and mutual-family edges
-  remain unsupported. For mapped `Nat`/`Bool` payloads, the same generated boundary walk validates
+  the constructor identified in the diagnostic. Suc/add/mul over constructor
+  Nat arguments and non-negative literals is supported in result,
+  recursive-child, Vec, and Mat indices (#867, checked host arithmetic, the
+  Vec length-index language); other computed index forms, Bool-indexed and
+  parameterized indexed families, and mutual-family edges remain unsupported
+  and fail closed by name. Covered by
+  [`test_indexed_family_arithmetic_indices.nim`](../tests/test_indexed_family_arithmetic_indices.nim),
+  including a dependent Vec-valued motive. For mapped `Nat`/`Bool` payloads, the same generated boundary walk validates
   scalar values nested through supported `Vec`, `List`, and `Option` containers
   (#734); host-mutation coverage is in
   [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim)

@@ -3398,10 +3398,20 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         of rnieArgument:
           newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
             newLit(expr.argumentPosition))
-        of rnieAdd:
+        of rnieSuc:
+          if expr.operand.isNil: return nil
+          let operand = storedIndex(node, expr.operand[])
+          if operand.isNil: return nil
+          newCall(bindSym"natIndexSucc", operand)
+        of rnieAdd, rnieMul:
           if expr.left.isNil or expr.right.isNil: return nil
-          newCall(bindSym"natIndexAdd", storedIndex(node, expr.left[]),
-            storedIndex(node, expr.right[]))
+          let left = storedIndex(node, expr.left[])
+          let right = storedIndex(node, expr.right[])
+          if left.isNil or right.isNil: return nil
+          if expr.kind == rnieAdd:
+            newCall(bindSym"natIndexAdd", left, right)
+          else:
+            newCall(bindSym"natIndexMul", left, right)
 
       let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
@@ -4535,12 +4545,20 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             decodedNatArguments[expr.argumentPosition].isNil:
           return nil
         decodedNatArguments[expr.argumentPosition]
-      of rnieAdd:
+      of rnieSuc:
+        if expr.operand.isNil: return nil
+        let operand = decodedIndex(expr.operand[])
+        if operand.isNil: return nil
+        newCall(bindSym"natIndexSucc", operand)
+      of rnieAdd, rnieMul:
         if expr.left.isNil or expr.right.isNil: return nil
         let left = decodedIndex(expr.left[])
         let right = decodedIndex(expr.right[])
         if left.isNil or right.isNil: return nil
-        newCall(bindSym"natIndexAdd", left, right)
+        if expr.kind == rnieAdd:
+          newCall(bindSym"natIndexAdd", left, right)
+        else:
+          newCall(bindSym"natIndexMul", left, right)
     let nodeIndex = genSym(nskLet, "indexedFamilyDecodedIndex")
     if indexPosition >= 0:
       branch.add(newLetStmt(nodeIndex, newCall(bindSym"valueToNat",
