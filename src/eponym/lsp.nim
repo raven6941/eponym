@@ -3998,11 +3998,23 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
   of "eponym/define":
     let id = msg["id"]
-    let params = msg["params"]
+    let params = if "params" in msg: msg["params"] else: newJNull()
+    if params.kind != JObject:
+      return agentError(id, -32602, "define params must be an object",
+        "action-arguments")
     for key in ["file", "name", "type", "kind"]:
       if key notin params:
         return agentError(id, -32602, "define needs file, name, type, and kind",
           "action-arguments")
+      if params[key].kind != JString:
+        return agentError(id, -32602, "define " & key & " must be a string",
+          "action-arguments")
+    if "term" in params and params["term"].kind != JString:
+      return agentError(id, -32602, "define term must be a string",
+        "action-arguments")
+    if params["kind"].getStr() notin ["proc", "lemma"]:
+      return agentError(id, -32602, "define kind must be proc or lemma",
+        "action-arguments")
     let term = if "term" in params: params["term"].getStr() else: ""
     let r = agentDefine(params["file"].getStr(), params["name"].getStr(),
       params["type"].getStr(), term, params["kind"].getStr())
@@ -4011,9 +4023,18 @@ proc handleMessage*(server: var LspServer, msg: JsonNode): JsonNode =
     return %*{"jsonrpc": "2.0", "id": id, "result": r.result}
   of "eponym/replay":
     let id = msg["id"]
-    let params = msg["params"]
+    let params = if "params" in msg: msg["params"] else: newJNull()
+    if params.kind != JObject:
+      return agentError(id, -32602, "replay params must be an object",
+        "action-arguments")
     if "artifact" notin params:
       return agentError(id, -32602, "replay needs artifact", "action-arguments")
+    if params["artifact"].kind != JObject:
+      return agentError(id, -32602, "replay artifact must be an object",
+        "action-arguments")
+    if "baseDir" in params and params["baseDir"].kind != JString:
+      return agentError(id, -32602, "replay baseDir must be a string",
+        "action-arguments")
     let baseDir = if "baseDir" in params: params["baseDir"].getStr() else: getCurrentDir()
     let r = agentReplay(params["artifact"], baseDir)
     if not r.ok:
