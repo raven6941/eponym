@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Postulate forwarders validate indexed-family indices (#867). A
+  host-bound postulate whose type mentions an indexed family crossed
+  through its representation-tier forwarder with only scalar-domain
+  checks, so a host implementation returning a wrong-index node
+  forged a value checked code then consumed unchecked. The forwarder
+  now runs the shared boundary validation on arguments and result —
+  bare, in Option/List containers, and dependent on earlier value
+  binders — rejecting before the host runs and before a forged
+  result reaches checked code. Indices mentioning a dropped index
+  binder defer as erased binders do at the direct entry, with the
+  descriptor walk still checking tag and payloads.
+
 - Mutual Bool-indexed family groups admit (#867). `mutual data`
   previously admitted only Nat-indexed families and
   `runtimeIndexedFamilyGroup` rejected Bool members, so two

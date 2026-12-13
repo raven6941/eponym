@@ -9374,6 +9374,217 @@ proc cgReprRecordProjection(defName: string, env: seq[NimNode],
       inc fieldIndex
   nil
 
+proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
+    eponymType: Term, value: NimNode, env: seq[NimNode],
+    preQtys: seq[Quantity], shapeObligations: bool,
+    shapeChecks, scalarChecks: NimNode,
+    failureReason: var string,
+    markers: SigmaMarkerEnv = initTable[int, int](),
+    dischargeBool = false) =
+  ## One recursion over the representation plan emits both phases of
+  ## direct-entry validation for a data position (#805): Vec length
+  ## (shape) checks into `shapeChecks`, scalar domain checks (Nat
+  ## nonnegativity, Bool-as-int canonicality) into `scalarChecks`.
+  ## The caller appends every shape check before every scalar check
+  ## for the position, preserving the precedence the previous two
+  ## walks (appendVecShapeChecks, then appendRuntimeScalarChecks)
+  ## had: a malformed shape reports as a length mismatch even when
+  ## an earlier element, or an earlier Sigma component, also
+  ## violates its scalar domain. Interleaving the phases in the
+  ## generated code would change which error a doubly-invalid value
+  ## reports, so the phases stay separate statement lists; what is
+  ## unified is the traversal and every per-node decision.
+  ## `shapeObligations` is false where another mechanism owns the
+  ## lengths (the invocation adapter, the postulate forwarder whose
+  ## dropped index binders cannot denote a length) or no live Vec
+  ## exists: shape checks and their admission failures are skipped,
+  ## scalar and indexed-family checks still recurse. Callback
+  ## invocation sites keep using appendRuntimeScalarChecks beside
+  ## their invocation adapter, which owns the indexed positions.
+  if eponymType.isNil: return
+  if rt.recordFields.len > 0:
+    # Mapped record (#865): validate fields in declared order,
+    # appending each earlier field's host value to the check
+    # environment under its marker so a dependent field's Vec
+    # length index evaluates against it.
+    var fieldEnv = env
+    var fieldQtys = preQtys
+    var fieldMarkers = markers
+    for i, f in rt.recordFields:
+      appendBoundaryChecks(ctx, f.rt, f.ty,
+        recordFieldAccess(rt, value, i), fieldEnv, fieldQtys,
+        shapeObligations, shapeChecks, scalarChecks,
+        failureReason, fieldMarkers, dischargeBool)
+      if failureReason.len > 0: return
+      fieldMarkers[f.marker] = fieldEnv.len
+      fieldEnv.add(recordFieldAccess(rt, value, i))
+      fieldQtys.add(qOmega)
+    return
+  if rt.kind == repSigma and eponymType.kind == tSi and
+      rt.sigmaFields.len == 2:
+    let marker = Term(kind: tR, refId: rt.sigmaMarker)
+    let secondType = subst(eponymType.scope.bdy, 0, marker)
+    appendBoundaryChecks(ctx, rt.sigmaFields[0], eponymType.dom,
+      newTree(nnkBracketExpr, copyNimTree(value), newLit(0)), env,
+      preQtys, shapeObligations, shapeChecks, scalarChecks,
+      failureReason, markers, dischargeBool)
+    if failureReason.len > 0: return
+    # Dependent Sigma (#805): append the first component's host value
+    # to the check environment (existing de Bruijn indices unchanged)
+    # and record its position under this Sigma's marker, so Vec length
+    # indices in the second component evaluate against it.
+    var secondMarkers = markers
+    secondMarkers[rt.sigmaMarker] = env.len
+    appendBoundaryChecks(ctx, rt.sigmaFields[1], secondType,
+      newTree(nnkBracketExpr, value, newLit(1)),
+      env & @[newTree(nnkBracketExpr, copyNimTree(value), newLit(0))],
+      preQtys & @[qOmega], shapeObligations, shapeChecks,
+      scalarChecks, failureReason, secondMarkers, dischargeBool)
+    return
+  if rt.kind == repFunc:
+    if shapeObligations and reprTypeHasLiveVector(rt):
+      failureReason =
+        "Vec length inside an unsupported callback parameter"
+    return
+  var head = eponymType
+  var args: seq[Term] = @[]
+  while not head.isNil and head.kind == tApp:
+    args.add(head.arg)
+    head = head.fn
+  args.reverse()
+  let mapping = if not head.isNil and head.kind == tR and
+      head.refId in ctx.reps: ctx.reps[head.refId]
+    else: HostRuntimeType()
+  if rt.kind notin {repOption, repSeq, repArray} or rt.elem.isNil:
+    # Leaf position, or a plan/type mismatch the plan builder does
+    # not produce: the scalar phase is exactly the old scalar walk,
+    # and a live Vec the shape phase cannot plan fails closed.
+    if shapeObligations and reprTypeHasLiveVector(rt):
+      failureReason = if rt.kind == repSeq and rt.isVector:
+          "Vec length has no checked runtime descriptor"
+        else:
+          "nested Vec has no checked representation boundary plan"
+      return
+    if rt.kind == repIndexedNat:
+      # Indexed-family leaf (#867): validate the stored index
+      # against the position's index, per element inside
+      # containers (the container recursion below reaches here).
+      let check = ctx.indexedFamilyBoundaryCheck(rt, value, env,
+        preQtys, markers, failureReason)
+      if check.isNil: return
+      scalarChecks.add(check)
+      return
+    appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
+      dischargeBool)
+    return
+  let elemLive = reprTypeHasLiveVector(rt.elem[])
+  # Shape admission for this node, decided before recursing, as the
+  # shape walk decided it: container kinds validate the checked
+  # family only when a nested Vec needs planning, a Vec validates
+  # its own descriptor unconditionally.
+  if shapeObligations:
+    case rt.kind
+    of repOption:
+      if elemLive and (head.isNil or head.kind != tR or
+          head.refId notin ctx.reps or
+          not mapping.isRuntimeOption or args.len != 1):
+        failureReason = "nested Vec has no checked Option boundary plan"
+        return
+    of repSeq:
+      if rt.isVector:
+        if head.isNil or head.kind != tR or head.refId notin ctx.reps or
+            not mapping.isRuntimeVector or args.len != 2:
+          failureReason = "Vec length has no checked runtime descriptor"
+          return
+      elif elemLive and (head.isNil or head.kind != tR or
+          head.refId notin ctx.reps or not mapping.isRuntimeList or
+          args.len != 1):
+        failureReason = "nested Vec has no checked List boundary plan"
+        return
+    of repArray:
+      if elemLive and (head.isNil or head.kind != tR or
+          head.refId notin ctx.reps or
+          not mapping.isRuntimeVector or args.len != 2):
+        failureReason =
+          "nested Vec has no checked fixed-array boundary plan"
+        return
+    else: discard
+  # The scalar phase recurses by the checked family's mapping, as
+  # the scalar walk did; a family the scalar walk did not recurse
+  # into contributes no scalar checks below this node.
+  let scalarContainer = (mapping.isRuntimeVector and args.len == 2) or
+    (mapping.isRuntimeList and args.len == 1) or
+    (mapping.isRuntimeOption and args.len == 1)
+  if not scalarContainer and not (shapeObligations and elemLive) and
+      not (shapeObligations and rt.kind == repSeq and rt.isVector):
+    # No container recursion in either phase; a mismatched checked
+    # type still gets exactly the old scalar walk.
+    appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
+      dischargeBool)
+    return
+  if rt.kind == repSeq and rt.isVector and shapeObligations:
+    let indexTerm = resolveSigmaMarkers(rt.index, markers)
+    var idxVars = initTable[int, bool]()
+    collectTVarIndices(indexTerm, idxVars)
+    for j in idxVars.keys:
+      if j < 0 or j >= env.len or j >= preQtys.len:
+        failureReason =
+          "Vec length index outside the representation fragment"
+        return
+      if preQtys[j] == q0:
+        failureReason = "Vec length index mentions an erased binder; " &
+          "denote the length at runtime (compute with the binder in " &
+          "the body) or use a literal or static length"
+        return
+    let expected = try:
+      cgVecIndexExpr(ctx, indexTerm, env)
+    except CgUnsupported as e:
+      failureReason = "Vec length index outside the representation " &
+        "fragment: " & e.msg
+      return
+    let expectedSym = genSym(nskLet, "cgVecLen")
+    shapeChecks.add(newLetStmt(expectedSym, expected))
+    let message = newTree(nnkInfix, ident"&",
+      newTree(nnkInfix, ident"&",
+        newLit("repr Vec length mismatch: expected "),
+        newCall(ident"$", expectedSym)),
+      newTree(nnkInfix, ident"&",
+        newLit(", got "),
+        newCall(ident"$", newCall(bindSym"len", value))))
+    shapeChecks.add(newTree(nnkIfStmt,
+      newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"!=", newCall(bindSym"len", value),
+          expectedSym),
+        newStmtList(newTree(nnkRaiseStmt,
+          newCall(ident"newException", ident"ValueError", message))))))
+  if args.len == 0: return
+  let nestedShape = newStmtList()
+  let nestedScalar = newStmtList()
+  let item = genSym(nskForVar, "cgBoundaryElement")
+  let elemValue = if mapping.isRuntimeOption and args.len == 1:
+      newDotExpr(copyNimTree(value), ident"get")
+    else: item
+  appendBoundaryChecks(ctx, rt.elem[], args[0], elemValue, env,
+    preQtys, shapeObligations, nestedShape, nestedScalar,
+    failureReason, markers, dischargeBool)
+  if failureReason.len > 0: return
+  if nestedShape.len > 0:
+    if rt.kind == repOption:
+      shapeChecks.add(newTree(nnkIfStmt,
+        newTree(nnkElifBranch,
+          newDotExpr(copyNimTree(value), ident"isSome"), nestedShape)))
+    else:
+      shapeChecks.add(newTree(nnkForStmt, item, copyNimTree(value),
+        nestedShape))
+  if scalarContainer and nestedScalar.len > 0:
+    if mapping.isRuntimeOption:
+      scalarChecks.add(newTree(nnkIfStmt,
+        newTree(nnkElifBranch,
+          newDotExpr(copyNimTree(value), ident"isSome"), nestedScalar)))
+    else:
+      scalarChecks.add(newTree(nnkForStmt, item, copyNimTree(value),
+        nestedScalar))
+
 proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                         locFile: string, locLine: int,
                         failureReason: var string,
@@ -9687,215 +9898,6 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var prologue = newStmtList()
   for adapter in callbackAdapters:
     prologue.add(adapter)
-  proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
-      eponymType: Term, value: NimNode, env: seq[NimNode],
-      preQtys: seq[Quantity], shapeObligations: bool,
-      shapeChecks, scalarChecks: NimNode,
-      failureReason: var string,
-      markers: SigmaMarkerEnv = initTable[int, int](),
-      dischargeBool = false) =
-    ## One recursion over the representation plan emits both phases of
-    ## direct-entry validation for a data position (#805): Vec length
-    ## (shape) checks into `shapeChecks`, scalar domain checks (Nat
-    ## nonnegativity, Bool-as-int canonicality) into `scalarChecks`.
-    ## The caller appends every shape check before every scalar check
-    ## for the position, preserving the precedence the previous two
-    ## walks (appendVecShapeChecks, then appendRuntimeScalarChecks)
-    ## had: a malformed shape reports as a length mismatch even when
-    ## an earlier element, or an earlier Sigma component, also
-    ## violates its scalar domain. Interleaving the phases in the
-    ## generated code would change which error a doubly-invalid value
-    ## reports, so the phases stay separate statement lists; what is
-    ## unified is the traversal and every per-node decision.
-    ## `shapeObligations` is false where another mechanism owns the
-    ## lengths (the invocation adapter) or no live Vec exists: shape
-    ## checks and their admission failures are skipped, scalar checks
-    ## still recurse. Scalar-only sites outside the direct entry
-    ## (callback invocation, postulate forwarders) keep using
-    ## appendRuntimeScalarChecks, which has no shape phase to merge.
-    if eponymType.isNil: return
-    if rt.recordFields.len > 0:
-      # Mapped record (#865): validate fields in declared order,
-      # appending each earlier field's host value to the check
-      # environment under its marker so a dependent field's Vec
-      # length index evaluates against it.
-      var fieldEnv = env
-      var fieldQtys = preQtys
-      var fieldMarkers = markers
-      for i, f in rt.recordFields:
-        appendBoundaryChecks(ctx, f.rt, f.ty,
-          recordFieldAccess(rt, value, i), fieldEnv, fieldQtys,
-          shapeObligations, shapeChecks, scalarChecks,
-          failureReason, fieldMarkers, dischargeBool)
-        if failureReason.len > 0: return
-        fieldMarkers[f.marker] = fieldEnv.len
-        fieldEnv.add(recordFieldAccess(rt, value, i))
-        fieldQtys.add(qOmega)
-      return
-    if rt.kind == repSigma and eponymType.kind == tSi and
-        rt.sigmaFields.len == 2:
-      let marker = Term(kind: tR, refId: rt.sigmaMarker)
-      let secondType = subst(eponymType.scope.bdy, 0, marker)
-      appendBoundaryChecks(ctx, rt.sigmaFields[0], eponymType.dom,
-        newTree(nnkBracketExpr, copyNimTree(value), newLit(0)), env,
-        preQtys, shapeObligations, shapeChecks, scalarChecks,
-        failureReason, markers, dischargeBool)
-      if failureReason.len > 0: return
-      # Dependent Sigma (#805): append the first component's host value
-      # to the check environment (existing de Bruijn indices unchanged)
-      # and record its position under this Sigma's marker, so Vec length
-      # indices in the second component evaluate against it.
-      var secondMarkers = markers
-      secondMarkers[rt.sigmaMarker] = env.len
-      appendBoundaryChecks(ctx, rt.sigmaFields[1], secondType,
-        newTree(nnkBracketExpr, value, newLit(1)),
-        env & @[newTree(nnkBracketExpr, copyNimTree(value), newLit(0))],
-        preQtys & @[qOmega], shapeObligations, shapeChecks,
-        scalarChecks, failureReason, secondMarkers, dischargeBool)
-      return
-    if rt.kind == repFunc:
-      if shapeObligations and reprTypeHasLiveVector(rt):
-        failureReason =
-          "Vec length inside an unsupported callback parameter"
-      return
-    var head = eponymType
-    var args: seq[Term] = @[]
-    while not head.isNil and head.kind == tApp:
-      args.add(head.arg)
-      head = head.fn
-    args.reverse()
-    let mapping = if not head.isNil and head.kind == tR and
-        head.refId in ctx.reps: ctx.reps[head.refId]
-      else: HostRuntimeType()
-    if rt.kind notin {repOption, repSeq, repArray} or rt.elem.isNil:
-      # Leaf position, or a plan/type mismatch the plan builder does
-      # not produce: the scalar phase is exactly the old scalar walk,
-      # and a live Vec the shape phase cannot plan fails closed.
-      if shapeObligations and reprTypeHasLiveVector(rt):
-        failureReason = if rt.kind == repSeq and rt.isVector:
-            "Vec length has no checked runtime descriptor"
-          else:
-            "nested Vec has no checked representation boundary plan"
-        return
-      if rt.kind == repIndexedNat:
-        # Indexed-family leaf (#867): validate the stored index
-        # against the position's index, per element inside
-        # containers (the container recursion below reaches here).
-        let check = ctx.indexedFamilyBoundaryCheck(rt, value, env,
-          preQtys, markers, failureReason)
-        if check.isNil: return
-        scalarChecks.add(check)
-        return
-      appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
-        dischargeBool)
-      return
-    let elemLive = reprTypeHasLiveVector(rt.elem[])
-    # Shape admission for this node, decided before recursing, as the
-    # shape walk decided it: container kinds validate the checked
-    # family only when a nested Vec needs planning, a Vec validates
-    # its own descriptor unconditionally.
-    if shapeObligations:
-      case rt.kind
-      of repOption:
-        if elemLive and (head.isNil or head.kind != tR or
-            head.refId notin ctx.reps or
-            not mapping.isRuntimeOption or args.len != 1):
-          failureReason = "nested Vec has no checked Option boundary plan"
-          return
-      of repSeq:
-        if rt.isVector:
-          if head.isNil or head.kind != tR or head.refId notin ctx.reps or
-              not mapping.isRuntimeVector or args.len != 2:
-            failureReason = "Vec length has no checked runtime descriptor"
-            return
-        elif elemLive and (head.isNil or head.kind != tR or
-            head.refId notin ctx.reps or not mapping.isRuntimeList or
-            args.len != 1):
-          failureReason = "nested Vec has no checked List boundary plan"
-          return
-      of repArray:
-        if elemLive and (head.isNil or head.kind != tR or
-            head.refId notin ctx.reps or
-            not mapping.isRuntimeVector or args.len != 2):
-          failureReason =
-            "nested Vec has no checked fixed-array boundary plan"
-          return
-      else: discard
-    # The scalar phase recurses by the checked family's mapping, as
-    # the scalar walk did; a family the scalar walk did not recurse
-    # into contributes no scalar checks below this node.
-    let scalarContainer = (mapping.isRuntimeVector and args.len == 2) or
-      (mapping.isRuntimeList and args.len == 1) or
-      (mapping.isRuntimeOption and args.len == 1)
-    if not scalarContainer and not (shapeObligations and elemLive) and
-        not (shapeObligations and rt.kind == repSeq and rt.isVector):
-      # No container recursion in either phase; a mismatched checked
-      # type still gets exactly the old scalar walk.
-      appendRuntimeScalarChecks(ctx, eponymType, value, scalarChecks,
-        dischargeBool)
-      return
-    if rt.kind == repSeq and rt.isVector and shapeObligations:
-      let indexTerm = resolveSigmaMarkers(rt.index, markers)
-      var idxVars = initTable[int, bool]()
-      collectTVarIndices(indexTerm, idxVars)
-      for j in idxVars.keys:
-        if j < 0 or j >= env.len or j >= preQtys.len:
-          failureReason =
-            "Vec length index outside the representation fragment"
-          return
-        if preQtys[j] == q0:
-          failureReason = "Vec length index mentions an erased binder; " &
-            "denote the length at runtime (compute with the binder in " &
-            "the body) or use a literal or static length"
-          return
-      let expected = try:
-        cgVecIndexExpr(ctx, indexTerm, env)
-      except CgUnsupported as e:
-        failureReason = "Vec length index outside the representation " &
-          "fragment: " & e.msg
-        return
-      let expectedSym = genSym(nskLet, "cgVecLen")
-      shapeChecks.add(newLetStmt(expectedSym, expected))
-      let message = newTree(nnkInfix, ident"&",
-        newTree(nnkInfix, ident"&",
-          newLit("repr Vec length mismatch: expected "),
-          newCall(ident"$", expectedSym)),
-        newTree(nnkInfix, ident"&",
-          newLit(", got "),
-          newCall(ident"$", newCall(bindSym"len", value))))
-      shapeChecks.add(newTree(nnkIfStmt,
-        newTree(nnkElifBranch,
-          newTree(nnkInfix, ident"!=", newCall(bindSym"len", value),
-            expectedSym),
-          newStmtList(newTree(nnkRaiseStmt,
-            newCall(ident"newException", ident"ValueError", message))))))
-    if args.len == 0: return
-    let nestedShape = newStmtList()
-    let nestedScalar = newStmtList()
-    let item = genSym(nskForVar, "cgBoundaryElement")
-    let elemValue = if mapping.isRuntimeOption and args.len == 1:
-        newDotExpr(copyNimTree(value), ident"get")
-      else: item
-    appendBoundaryChecks(ctx, rt.elem[], args[0], elemValue, env,
-      preQtys, shapeObligations, nestedShape, nestedScalar,
-      failureReason, markers, dischargeBool)
-    if failureReason.len > 0: return
-    if nestedShape.len > 0:
-      if rt.kind == repOption:
-        shapeChecks.add(newTree(nnkIfStmt,
-          newTree(nnkElifBranch,
-            newDotExpr(copyNimTree(value), ident"isSome"), nestedShape)))
-      else:
-        shapeChecks.add(newTree(nnkForStmt, item, copyNimTree(value),
-          nestedShape))
-    if scalarContainer and nestedScalar.len > 0:
-      if mapping.isRuntimeOption:
-        scalarChecks.add(newTree(nnkIfStmt,
-          newTree(nnkElifBranch,
-            newDotExpr(copyNimTree(value), ident"isSome"), nestedScalar)))
-      else:
-        scalarChecks.add(newTree(nnkForStmt, item, copyNimTree(value),
-          nestedScalar))
   for i, psym in params:
     if i >= paramEponymTypes.len: continue
     if i >= paramRts.len:
@@ -10128,6 +10130,14 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   ## a fixed array and is passed directly to the host procedure. The host
   ## declaration is the contract at this identity boundary.
   ## A `Sig` result is the host tuple the bound procedure returns.
+  ## Arguments and result still validate at the forwarder (#867):
+  ## scalar domains and indexed-family stored indices (bare, in
+  ## containers, dependent on earlier value binders) reject before
+  ## the host runs and before a forged result reaches checked code.
+  ## Vec lengths and indices mentioning a dropped index binder have
+  ## no denotation here -- the binder is not in the host ABI -- so
+  ## those defer exactly as an erased binder defers at the direct
+  ## entry; the descriptor walk still checks tag and payloads.
   ##
   ## Returns nil when the postulate's type is outside the representation
   ## fragment, or when the representable arity disagrees with the binding's
@@ -10195,14 +10205,70 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   var call = newCall(copyNimTree(binding.implementation))
   for s in argSyms:
     call.add(s)
+  # Boundary-check environments (#867): every Pi binder in order,
+  # innermost-first per position. Representable binders denote their
+  # formal; quantity-0 and dropped index binders get a placeholder
+  # at quantity 0, which defers index matches mentioning them (the
+  # descriptor walk still runs) as at the direct entry.
+  var argEnvs: seq[seq[NimNode]] = @[]
+  var argEnvQtys: seq[seq[Quantity]] = @[]
+  var envOuterToInner: seq[NimNode] = @[]
+  var qtyOuterToInner: seq[Quantity] = @[]
+  var envTy = ty
+  var envBinderPos = 0
+  var envArgIdx = 0
+  while not envTy.isNil and envTy.kind == tPi:
+    let representable = envBinderPos < fullQtys.len and
+      fullQtys[envBinderPos] != q0 and
+      (envBinderPos >= indexPositions.len or
+        not indexPositions[envBinderPos])
+    if representable:
+      var preEnv: seq[NimNode] = @[]
+      var preQtys: seq[Quantity] = @[]
+      for i in countdown(envOuterToInner.high, 0):
+        preEnv.add(envOuterToInner[i])
+        preQtys.add(qtyOuterToInner[i])
+      argEnvs.add(preEnv)
+      argEnvQtys.add(preQtys)
+      if envArgIdx < argSyms.len:
+        envOuterToInner.add(argSyms[envArgIdx])
+      else:
+        envOuterToInner.add(ident("cgReprPostDropped" & $envBinderPos))
+      qtyOuterToInner.add(fullQtys[envBinderPos])
+      inc envArgIdx
+    else:
+      envOuterToInner.add(ident("cgReprPostDropped" & $envBinderPos))
+      qtyOuterToInner.add(q0)
+    envTy = envTy.scope.bdy
+    inc envBinderPos
+  var resultEnv: seq[NimNode] = @[]
+  var resultEnvQtys: seq[Quantity] = @[]
+  for i in countdown(envOuterToInner.high, 0):
+    resultEnv.add(envOuterToInner[i])
+    resultEnvQtys.add(qtyOuterToInner[i])
   var body = newStmtList()
   for i, argSym in argSyms:
-    if i >= argEponymTypes.len: continue
-    appendRuntimeScalarChecks(ctx, argEponymTypes[i], argSym, body)
+    if i >= argEponymTypes.len or i >= sig.len - 1: continue
+    let shapeChecks = newStmtList()
+    let scalarChecks = newStmtList()
+    appendBoundaryChecks(ctx, sig[i], argEponymTypes[i], argSym,
+      argEnvs[i], argEnvQtys[i], false, shapeChecks, scalarChecks,
+      failureReason)
+    if failureReason.len > 0: return nil
+    for check in shapeChecks: body.add(check)
+    for check in scalarChecks: body.add(check)
   let checkedResult = genSym(nskLet, "cgReprPostScalarResult")
-  let resultChecks = newStmtList()
-  appendRuntimeScalarChecks(ctx, resultEponymType, checkedResult,
-    resultChecks)
+  let resultShapeChecks = newStmtList()
+  var resultChecks = newStmtList()
+  appendBoundaryChecks(ctx, sig[^1], resultEponymType, checkedResult,
+    resultEnv, resultEnvQtys, false, resultShapeChecks, resultChecks,
+    failureReason)
+  if failureReason.len > 0: return nil
+  if resultShapeChecks.len > 0:
+    let combined = newStmtList()
+    for check in resultShapeChecks: combined.add(check)
+    for check in resultChecks: combined.add(check)
+    resultChecks = combined
   if resultChecks.len == 0:
     body.add(call)
   else:
