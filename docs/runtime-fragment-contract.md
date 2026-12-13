@@ -385,10 +385,15 @@ in an indexed-family index, remains fail-closed with a diagnostic naming
 the admitted shapes. Declaration-derived indexed-family descriptors
 (`runtimeIndexedFamily`) admit suc/add/mul over constructor Nat arguments
 and literals in result, recursive-child, Vec, and Mat indices (#867),
-evaluated with checked host arithmetic -- the Vec length-index language;
-other computed index forms, Bool-indexed families, and parameterized
+evaluated with checked host arithmetic -- the Vec length-index language.
+Bool-indexed families admit the literal constructors and a direct Bool
+constructor argument as result and recursive-child indices, stored as
+the canonical 0/1 carrier; literal-index constructors may carry
+payloads, and wrong or noncanonical indices reject at typed and direct
+boundaries. Other computed index forms and parameterized
 indexed families fail closed by name.
-`test_indexed_family_arithmetic_indices.nim` is the evidence.
+`test_indexed_family_arithmetic_indices.nim` and
+`test_indexed_family_bool_indices.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable

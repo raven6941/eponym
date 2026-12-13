@@ -283,8 +283,15 @@ indices (#867) -- the same index language as Vec lengths, evaluated with
 checked host arithmetic -- so the Vec-cons shape `F (suc n)` and
 representation-changing indices such as `F (mul(n, m))` admit, with wrong
 indices rejected at typed and direct boundaries and eliminators (including
-dependent Vec-valued motives) folding over them. Other computed index forms
-(for example `natMin`), Bool-indexed families, parameterized indexed
+dependent Vec-valued motives) folding over them. Bool-indexed families
+(`Flag : Bool -> Univ`, #867) admit the literal constructors and a direct
+Bool constructor argument as result and recursive-child indices, stored
+as the canonical 0/1 carrier in the node's index field; literal-index
+constructors may carry payloads, wrong indices reject at typed and
+direct boundaries, a noncanonical Bool-as-int value cannot become a node
+index, and the eliminator folds over them
+(`test_indexed_family_bool_indices.nim`). Other computed index forms
+(for example `natMin` or `not b`), parameterized indexed
 families, and mutual-family recursive edges are not part of this
 single-family mapping and fail closed by name.
 `runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and

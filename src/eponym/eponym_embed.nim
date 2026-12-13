@@ -73,6 +73,12 @@ type
     isRuntimeIndexedFamilyGroup*: bool
     runtimeIndexedFamilyMemberNames*: seq[string]
     runtimeIndexedFamilyHasIndex*: bool
+    ## Bool-indexed family (#867): the index is the canonical Bool
+    ## carrier stored in the node's int index field (false = 0,
+    ## true = 1); descriptor index expressions are literals or direct
+    ## Bool constructor arguments.
+    runtimeIndexedFamilyIndexIsBool*: bool
+    runtimeIndexedFamilyBoolArgumentPositions*: seq[seq[int]]
     runtimeIndexedFamilyFamilyTag*: int
     runtimeIndexedFamilyConstructorRefIds*: seq[int]
     runtimeIndexedFamilyConstructorNames*: seq[string]
@@ -1997,6 +2003,10 @@ type RuntimeIndexedFamilyConstructorShape* = object
   familyTag*: int
   argumentCount*: int
   natArgumentPositions*: seq[int]
+  ## Subset of `natArgumentPositions` whose binder is Bool: stored as
+  ## the canonical 0/1 int like Nat arguments, but converted at
+  ## Bool-typed sites (method fields, Value codec).
+  boolArgumentPositions*: seq[int]
   natArgumentBinderNames*: seq[string]
   indexArgumentPosition*: int
   resultIndex*: RuntimeNatIndexExpr
@@ -2021,6 +2031,7 @@ type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
   maxChildren*: int
   hasIndex*: bool
+  indexIsBool*: bool
 
 type RuntimeIndexedFamilyGroupShape* = object
   members*: seq[string]
@@ -2115,7 +2126,7 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
 
   for name in orderedMembers:
     let familyShape = runtimeIndexedFamilyShape(globals, name)
-    if not familyShape.hasIndex:
+    if not familyShape.hasIndex or familyShape.indexIsBool:
       raise newException(ValueError,
         "runtimeIndexedFamilyGroup supports Nat-indexed families only")
     for originalCtor in familyShape.constructors:
@@ -2181,29 +2192,42 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
 
 proc runtimeIndexedFamilyShape*(globals: Globals,
     familyName: string): RuntimeIndexedFamilyShape =
-  ## Describe a parameter-free unindexed or Nat-indexed family with
-  ## literal/variable/addition result indices, scalar/Vec/opaque payloads,
-  ## cross-family indexed payloads, and same-family recursive fields.
+  ## Describe a parameter-free unindexed, Nat-indexed, or Bool-indexed
+  ## family with literal/variable/arithmetic result indices,
+  ## scalar/Vec/opaque payloads, cross-family indexed payloads, and
+  ## same-family recursive fields. A Bool index (#867) is stored in
+  ## the node's int index field as the canonical carrier (false = 0,
+  ## true = 1); its descriptor index language is the literal
+  ## constructors and direct Bool constructor arguments.
   if familyName notin globals or "Nat" notin globals:
     raise newException(ValueError,
       "runtimeIndexedFamily requires family and Nat declarations")
   let family = globals[familyName]
   let natId = globals["Nat"].tm.refId
+  let boolId = if "Bool" in globals and not globals["Bool"].tm.isNil:
+      globals["Bool"].tm.refId else: -1
   if family.tm.isNil or family.tm.kind != tR or family.tm.refIsDefn or
       family.ty.isNil:
     raise newException(ValueError,
       "runtimeIndexedFamily supports parameter-free data families only")
-  let indexed = family.ty.kind == tPi and not family.ty.dom.isNil and
+  let indexedNat = family.ty.kind == tPi and not family.ty.dom.isNil and
     family.ty.dom.kind == tR and family.ty.dom.refId == natId and
     not family.ty.scope.bdy.isNil and family.ty.scope.bdy.kind == tType
+  let indexedBool = boolId >= 0 and family.ty.kind == tPi and
+    not family.ty.dom.isNil and family.ty.dom.kind == tR and
+    family.ty.dom.refId == boolId and
+    not family.ty.scope.bdy.isNil and family.ty.scope.bdy.kind == tType
+  let indexed = indexedNat or indexedBool
   let unindexed = family.ty.kind == tType
   if indexed and (family.ty.qty == q0 or family.ty.impl):
     raise newException(ValueError,
       "runtimeIndexedFamily does not support erased or implemented families")
   if not indexed and not unindexed:
     raise newException(ValueError,
-      "runtimeIndexedFamily supports unindexed or Nat -> Univ families")
+      "runtimeIndexedFamily supports unindexed, Nat -> Univ, or " &
+      "Bool -> Univ families")
   result.hasIndex = indexed
+  result.indexIsBool = indexedBool
 
   proc args(term: Term): seq[Term] =
     if term.isNil: return
@@ -2241,6 +2265,9 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       ctor.externalIndexedFamilyIndices.add(payloadArgs[0])
   proc isNat(term: Term): bool =
     not term.isNil and term.kind == tR and term.refId == natId
+  proc isBool(term: Term): bool =
+    boolId >= 0 and not term.isNil and term.kind == tR and
+      term.refId == boolId
   proc isZero(term: Term): bool =
     "zero" in globals and not globals["zero"].tm.isNil and
       term.kind == tR and term.refId == globals["zero"].tm.refId
@@ -2295,6 +2322,32 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           left: leftRef, right: rightRef)
     raise newException(ValueError,
       "runtimeIndexedFamily supports only literal, direct Nat argument, or suc/add/mul indices")
+  proc familyIndexExpr(term: Term, bindersInScope: int):
+      RuntimeNatIndexExpr =
+    ## The family index expression: Nat families use the arithmetic
+    ## language above; Bool families (#867) admit the literal
+    ## constructors and a direct Bool constructor argument, stored as
+    ## the canonical 0/1 int. Computed Bool indices (`not b`) fail
+    ## closed by name.
+    if not indexedBool:
+      return indexExpr(term, bindersInScope)
+    if term.isNil:
+      raise newException(ValueError,
+        "runtimeIndexedFamily has a missing Bool index")
+    if term.kind == tV:
+      let position = bindersInScope - 1 - int(term.idx)
+      if position < 0 or position >= bindersInScope:
+        raise newException(ValueError,
+          "runtimeIndexedFamily Bool index references a non-constructor argument")
+      return RuntimeNatIndexExpr(kind: rnieArgument,
+        argumentPosition: position)
+    if term.kind == tR:
+      for (ctorName, literal) in [("false", 0), ("true", 1)]:
+        if ctorName in globals and not globals[ctorName].tm.isNil and
+            term.refId == globals[ctorName].tm.refId:
+          return RuntimeNatIndexExpr(kind: rnieLiteral, literal: literal)
+    raise newException(ValueError,
+      "runtimeIndexedFamily Bool index supports only true, false, or a direct Bool argument")
 
   var ctors: seq[tuple[name: string, refId: int, entry: GEntry]] = @[]
   for name, entry in globals.pairs:
@@ -2330,8 +2383,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       refId: refId, argumentCount: binders.len, indexArgumentPosition: -1,
       fixedIndex: -1)
     for position, binder in binders:
-      if isNat(binder.dom):
+      if isNat(binder.dom) or (indexedBool and isBool(binder.dom)):
         ctor.natArgumentPositions.add(position)
+        if isBool(binder.dom):
+          ctor.boolArgumentPositions.add(position)
         ctor.natArgumentBinderNames.add(
           if binder.scope.adv.len > 0 and binder.scope.adv != "_":
             binder.scope.adv else: "runtimeIndexedArg" & $position)
@@ -2364,83 +2419,116 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       result.constructors.add(ctor)
       continue
     let resultIndex = resultArgs[0]
-    let resultDescriptor = indexExpr(resultIndex, binders.len)
+    let resultDescriptor = familyIndexExpr(resultIndex, binders.len)
     if resultDescriptor.kind == rnieLiteral:
-      if binders.len != 0:
+      # A Nat family fixed-index constructor stays nullary; a Bool
+      # family constructor at a literal index may carry payload and
+      # recursive fields (`flagOn (x : Nat) : Flag true`, #867) --
+      # the descriptor, guard, and codec already validate payloads
+      # per constructor, so only the nullary restriction lifts.
+      if binders.len != 0 and not indexedBool:
         raise newException(ValueError,
           "runtimeIndexedFamily constructor `" & name &
           "` with a fixed index must be nullary")
       ctor.fixedIndex = resultDescriptor.literal
-      ctor.resultIndex = resultDescriptor
-    else:
-      proc checkNatArguments(expr: RuntimeNatIndexExpr) =
-        case expr.kind
-        of rnieLiteral:
-          discard
-        of rnieArgument:
-          if expr.argumentPosition < 0 or
-              expr.argumentPosition >= binders.len or
-              not isNat(binders[expr.argumentPosition].dom):
-            raise newException(ValueError,
-              "runtimeIndexedFamily result index arguments must have type Nat")
-        of rnieSuc:
-          if expr.operand.isNil:
-            raise newException(ValueError,
-              "runtimeIndexedFamily has an incomplete suc index")
-          checkNatArguments(expr.operand[])
-        of rnieAdd, rnieMul:
-          if expr.left.isNil or expr.right.isNil:
-            raise newException(ValueError,
-              "runtimeIndexedFamily has an incomplete arithmetic index")
-          checkNatArguments(expr.left[])
-          checkNatArguments(expr.right[])
-      checkNatArguments(resultDescriptor)
-      ctor.resultIndex = resultDescriptor
-      if resultDescriptor.kind == rnieArgument:
-        ctor.indexArgumentPosition = resultDescriptor.argumentPosition
-      for position in 0 ..< binders.len:
-        if position == ctor.indexArgumentPosition: continue
-        let dom = binders[position].dom
-        let recursiveArgs = familyAppliedTo(dom, family.tm.refId)
-        if recursiveArgs.len > 0:
-          if recursiveArgs.len != 1:
-            raise newException(ValueError,
-              "runtimeIndexedFamily constructor `" & name &
-              "` recursive field must have one Nat index")
-          ctor.recursiveArgumentPositions.add(position)
-          ctor.recursiveArgumentIndices.add(indexExpr(recursiveArgs[0], position))
-          ctor.recursiveArgumentFamilies.add(0)
-          continue
-        if isPlainFamily(dom):
+    proc checkIndexArguments(expr: RuntimeNatIndexExpr) =
+      case expr.kind
+      of rnieLiteral:
+        discard
+      of rnieArgument:
+        if expr.argumentPosition < 0 or
+            expr.argumentPosition >= binders.len or
+            not (if indexedBool:
+              isBool(binders[expr.argumentPosition].dom)
+            else:
+              isNat(binders[expr.argumentPosition].dom)):
+          raise newException(ValueError,
+            "runtimeIndexedFamily result index arguments must have type " &
+            (if indexedBool: "Bool" else: "Nat"))
+      of rnieSuc:
+        if expr.operand.isNil:
+          raise newException(ValueError,
+            "runtimeIndexedFamily has an incomplete suc index")
+        checkIndexArguments(expr.operand[])
+      of rnieAdd, rnieMul:
+        if expr.left.isNil or expr.right.isNil:
+          raise newException(ValueError,
+            "runtimeIndexedFamily has an incomplete arithmetic index")
+        checkIndexArguments(expr.left[])
+        checkIndexArguments(expr.right[])
+    checkIndexArguments(resultDescriptor)
+    ctor.resultIndex = resultDescriptor
+    if resultDescriptor.kind == rnieArgument:
+      ctor.indexArgumentPosition = resultDescriptor.argumentPosition
+    for position in 0 ..< binders.len:
+      if position == ctor.indexArgumentPosition: continue
+      let dom = binders[position].dom
+      let recursiveArgs = familyAppliedTo(dom, family.tm.refId)
+      if recursiveArgs.len > 0:
+        if recursiveArgs.len != 1:
           raise newException(ValueError,
             "runtimeIndexedFamily constructor `" & name &
-            "` has an unindexed recursive field in an indexed family")
-        let vectorArgs = if "Vec" in globals and
-            not globals["Vec"].tm.isNil:
-          familyAppliedTo(dom, globals["Vec"].tm.refId) else: @[]
-        if vectorArgs.len > 0:
-          if vectorArgs.len != 2:
-            raise newException(ValueError,
-              "runtimeIndexedFamily constructor `" & name &
-              "` Vec payload must have a Nat index")
-          ctor.vectorPayloadArguments.add(position)
-          ctor.vectorPayloadIndices.add(indexExpr(vectorArgs[1], position))
-        let matrixArgs = if "Mat" in globals and not globals["Mat"].tm.isNil:
-          familyAppliedTo(dom, globals["Mat"].tm.refId) else: @[]
-        if matrixArgs.len > 0:
-          if matrixArgs.len != 2:
-            raise newException(ValueError,
-              "runtimeIndexedFamily Mat payload must have two Nat indices")
-          ctor.matrixPayloadArguments.add(position)
-          ctor.matrixPayloadIndices.add(@[indexExpr(matrixArgs[0], position),
-            indexExpr(matrixArgs[1], position)])
-        ctor.payloadArgumentPositions.add(position)
-        ctor.payloadTypes.add(dom)
-        # Record indexed-family payload metadata without treating a different
-        # family's value as a recursive child of this family.
-        recordExternalIndexedFamily(ctor, position, dom)
-      result.maxChildren = max(result.maxChildren,
-        ctor.recursiveArgumentPositions.len)
+            "` recursive field must have one " &
+            (if indexedBool: "Bool" else: "Nat") & " index")
+        ctor.recursiveArgumentPositions.add(position)
+        ctor.recursiveArgumentIndices.add(
+          familyIndexExpr(recursiveArgs[0], position))
+        ctor.recursiveArgumentFamilies.add(0)
+        continue
+      if isPlainFamily(dom):
+        raise newException(ValueError,
+          "runtimeIndexedFamily constructor `" & name &
+          "` has an unindexed recursive field in an indexed family")
+      let vectorArgs = if "Vec" in globals and
+          not globals["Vec"].tm.isNil:
+        familyAppliedTo(dom, globals["Vec"].tm.refId) else: @[]
+      if vectorArgs.len > 0:
+        if vectorArgs.len != 2:
+          raise newException(ValueError,
+            "runtimeIndexedFamily constructor `" & name &
+            "` Vec payload must have a Nat index")
+        ctor.vectorPayloadArguments.add(position)
+        ctor.vectorPayloadIndices.add(indexExpr(vectorArgs[1], position))
+      let matrixArgs = if "Mat" in globals and not globals["Mat"].tm.isNil:
+        familyAppliedTo(dom, globals["Mat"].tm.refId) else: @[]
+      if matrixArgs.len > 0:
+        if matrixArgs.len != 2:
+          raise newException(ValueError,
+            "runtimeIndexedFamily Mat payload must have two Nat indices")
+        ctor.matrixPayloadArguments.add(position)
+        ctor.matrixPayloadIndices.add(@[indexExpr(matrixArgs[0], position),
+          indexExpr(matrixArgs[1], position)])
+      ctor.payloadArgumentPositions.add(position)
+      ctor.payloadTypes.add(dom)
+      # Record indexed-family payload metadata without treating a different
+      # family's value as a recursive child of this family.
+      recordExternalIndexedFamily(ctor, position, dom)
+    if ctor.boolArgumentPositions.len > 0:
+      # A Bool binder the descriptor never references is an ordinary
+      # payload field; only index-referenced Bool binders are stored
+      # in the node's scalar-argument array.
+      var referenced: seq[int] = @[]
+      proc collectReferenced(expr: RuntimeNatIndexExpr) =
+        case expr.kind
+        of rnieArgument:
+          if expr.argumentPosition notin referenced:
+            referenced.add(expr.argumentPosition)
+        of rnieSuc:
+          if not expr.operand.isNil: collectReferenced(expr.operand[])
+        of rnieAdd, rnieMul:
+          if not expr.left.isNil: collectReferenced(expr.left[])
+          if not expr.right.isNil: collectReferenced(expr.right[])
+        of rnieLiteral:
+          discard
+      collectReferenced(resultDescriptor)
+      for childIndex in ctor.recursiveArgumentIndices:
+        collectReferenced(childIndex)
+      ctor.boolArgumentPositions =
+        ctor.boolArgumentPositions.filterIt(it in referenced)
+      ctor.natArgumentPositions = ctor.natArgumentPositions.filterIt(
+        it in referenced or isNat(binders[it].dom))
+    result.maxChildren = max(result.maxChildren,
+      ctor.recursiveArgumentPositions.len)
     result.constructors.add(ctor)
 
 type RuntimeCExprShape* = object
@@ -3713,6 +3801,12 @@ proc validateRuntimeBoolIntPayload*(value: int) =
   if value notin [0, 1]:
     raise newException(ValueError,
       "runtime Bool integer payload must be 0 or 1")
+
+proc runtimeBoolIndexValue*(value: int): int =
+  ## The Bool family index carrier (#867): canonical 0/1 only, so a
+  ## noncanonical Bool-as-int value cannot become a node index.
+  validateRuntimeBoolIntPayload(value)
+  value
 
 proc canonicalNatConstructorIds(globals: Globals):
     tuple[zeroId, sucId: int, valid: bool] =

@@ -466,11 +466,15 @@ distinct cases:
   the constructor identified in the diagnostic. Suc/add/mul over constructor
   Nat arguments and non-negative literals is supported in result,
   recursive-child, Vec, and Mat indices (#867, checked host arithmetic, the
-  Vec length-index language); other computed index forms, Bool-indexed and
-  parameterized indexed families, and mutual-family edges remain unsupported
-  and fail closed by name. Covered by
+  Vec length-index language). Bool-indexed families admit literal and
+  direct-Bool-argument result/recursive-child indices as the canonical
+  0/1 carrier, with payload-carrying literal-index constructors and
+  wrong/noncanonical index rejection at typed and direct boundaries;
+  other computed index forms, parameterized indexed families, and
+  mutual-family edges remain unsupported and fail closed by name. Covered by
   [`test_indexed_family_arithmetic_indices.nim`](../tests/test_indexed_family_arithmetic_indices.nim),
-  including a dependent Vec-valued motive. For mapped `Nat`/`Bool` payloads, the same generated boundary walk validates
+  including a dependent Vec-valued motive, and
+  [`test_indexed_family_bool_indices.nim`](../tests/test_indexed_family_bool_indices.nim). For mapped `Nat`/`Bool` payloads, the same generated boundary walk validates
   scalar values nested through supported `Vec`, `List`, and `Option` containers
   (#734); host-mutation coverage is in
   [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim)
