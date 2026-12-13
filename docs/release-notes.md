@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Parameterized indexed families admit through
+  `runtimeIndexedFamily` (#867). A family with one uniform Univ
+  parameter before its Nat/Bool index (`PFam : Univ -> Nat -> Univ`)
+  previously rejected at the declaration. The declared layout is
+  now a template: parameter payload fields substitute the
+  instantiation's host carrier at every use site, so `PFam[Nat, n]`
+  and `PFam[Bool, n]` are distinct node layouts, payload scalar
+  domains validate against the instantiation, and construction,
+  the eliminator, containers, dependent Sigma, callbacks, generic
+  definitions, and the Value codec compose, with wrong-index
+  values rejected at typed and direct boundaries. Multiple or
+  non-uniform parameters and parameterized unindexed families
+  still fail closed by name.
+
 - Containers of indexed families admit at runtime boundaries (#867).
   `Option`/`List`/`Vec` elements, Sigma components, record fields,
   nested containers, and callback argument/result positions carrying
@@ -21,8 +35,8 @@
   recursive-child index, wrong indices reject at typed and direct
   boundaries, a noncanonical Bool-as-int value cannot become a node
   index, and eliminators fold over the family under either Bool
-  mapping. Computed Bool indices (`not b`) and parameterized indexed
-  families still fail closed by name.
+  mapping. Computed Bool indices (`not b`) still fail closed by
+  name.
 
 - Indexed-family constructor indices admit suc/add/mul (#867). The
   declaration-derived descriptor previously admitted only literal,
@@ -34,7 +48,7 @@
   host arithmetic; wrong indices reject at typed and direct
   boundaries, and eliminators -- including dependent Vec-valued
   motives -- fold over suc/mul constructors. Other computed index
-  forms and parameterized indexed families still fail closed by name.
+  forms still fail closed by name.
 
 - Univ-binder generics emit Nim type parameters (#866). The generic
   route was restricted to List folds: pair swap, pair construction,

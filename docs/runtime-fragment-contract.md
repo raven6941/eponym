@@ -392,8 +392,12 @@ Bool-indexed families admit the literal constructors and a direct Bool
 constructor argument as result and recursive-child indices, stored as
 the canonical 0/1 carrier; literal-index constructors may carry
 payloads, and wrong or noncanonical indices reject at typed and direct
-boundaries. Other computed index forms and parameterized
-indexed families fail closed by name.
+boundaries. One uniform Univ parameter before the index admits
+(#867): the layout is a template substituted with the
+instantiation's carrier at use sites, and payload validation runs
+against the instantiation. Other computed index forms, multiple or
+non-uniform parameters, and parameterized unindexed families fail
+closed by name.
 Containers of an indexed family admit in element positions (#867):
 Option/List/Vec elements, Sigma components, record fields, nested
 containers, and callback argument/result positions validate every
@@ -402,8 +406,9 @@ the Value codec), including dependent Sigma/record indices taken
 from the earlier component/field; the direct entry also validates a
 bare indexed-family value's index, which it previously did not.
 `test_indexed_family_arithmetic_indices.nim`,
-`test_indexed_family_bool_indices.nim`, and
-`test_indexed_family_containers.nim` are the evidence.
+`test_indexed_family_bool_indices.nim`,
+`test_indexed_family_containers.nim`, and
+`test_indexed_family_parameterized.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable
