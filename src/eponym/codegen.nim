@@ -4405,7 +4405,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           resultTy.dom.isNil or resultTy.scope.bdy.isNil:
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup motive " & members[motiveIx] &
-          " must bind its Nat index and family value")
+          " must bind its index and family value")
       resultTy = resultTy.scope.bdy
     if dependsOnMotiveValues(resultTy):
       raise newException(CgUnsupported,
@@ -4430,7 +4430,10 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         int(term.natLitVal) == expr.literal
       elif expr.literal == 0 and term.kind == tR and
           term.refId in context.refs:
-        context.refs[term.refId].name == "zero"
+        context.refs[term.refId].name in ["zero", "false"]
+      elif expr.literal == 1 and term.kind == tR and
+          term.refId in context.refs:
+        context.refs[term.refId].name == "true"
       else:
         false
     of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf:
@@ -4565,8 +4568,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         let recursiveIndexArgPosition = recArgs.len - 2
         for argPos in 0 ..< recArgs.len - 1:
           if argPos == recursiveIndexArgPosition:
-            if recursiveIndex.kind == rnieLiteral or
-                not indexTermMatches(ctx, recArgs[argPos], recursiveIndex,
+            if not indexTermMatches(ctx, recArgs[argPos], recursiveIndex,
                   branch.ctorArity):
               raise newException(CgUnsupported,
                 "runtimeIndexedFamilyGroup induction hypothesis uses an unsupported child index")
@@ -4634,12 +4636,23 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     for position in 0 ..< mapping.runtimeIndexedFamilyArgumentCounts[ordinal]:
       let fieldSym = genSym(nskLet, "indexedFamilyGroupElimField")
       if position == mapping.runtimeIndexedFamilyIndexArgumentPositions[ordinal]:
+        let storedIndex = newCall(bindSym"runtimeIndexedFamilyIndex", nodeSym)
         branch.add(newLetStmt(fieldSym,
-          newCall(bindSym"runtimeIndexedFamilyIndex", nodeSym)))
+          if position in
+              mapping.runtimeIndexedFamilyBoolArgumentPositions[ordinal]:
+            ctx.indexToBoolCode(storedIndex)
+          else:
+            storedIndex))
       elif position in mapping.runtimeIndexedFamilyNatArgumentPositions[ordinal]:
+        let storedArgument = newCall(
+          bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
+          newLit(position))
         branch.add(newLetStmt(fieldSym,
-          newCall(bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
-            newLit(position))))
+          if position in
+              mapping.runtimeIndexedFamilyBoolArgumentPositions[ordinal]:
+            ctx.indexToBoolCode(storedArgument)
+          else:
+            storedArgument))
       else:
         let childOrdinal = recursivePositions.find(position)
         if childOrdinal >= 0:
@@ -4699,11 +4712,15 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   foldProc.add(foldBody)
   let valueCode = cgRepr(ctx, appArgs[^1], env)
   let indexCode = cgRepr(ctx, appArgs[motiveCount + constructorCount], env)
+  let expectedIndex = if mapping.runtimeIndexedFamilyIndexIsBool:
+      ctx.boolToIndexCode(indexCode)
+    else:
+      indexCode
   result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
     foldProc,
     newLetStmt(valueSym, valueCode),
     newCall(foldSym, valueSym,
-      newLit(mapping.runtimeIndexedFamilyFamilyTag), indexCode)))
+      newLit(mapping.runtimeIndexedFamilyFamilyTag), expectedIndex)))
 
 proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],

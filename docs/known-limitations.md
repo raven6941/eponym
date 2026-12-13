@@ -322,11 +322,13 @@ recursive edges are not part of this single-family mapping and fail
 closed by name.
 `runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and
 descriptor-checked codecs for bounded mutual groups of parameter-free
-Nat-indexed families. Members must come from one checked source, and recursive
+Nat- or Bool-indexed families (#867; members may mix index kinds, each
+index crossing as its canonical int carrier). Members must come from one
+checked source, and recursive
 fields must be direct first-order group-family applications. Wrappers and Value
 codecs check family tags, constructor layout, and child family/index after host
 mutation. Direct generated mutual folds support bounded parameter-free,
-Nat-indexed groups with index-independent common motive results and matching
+Nat-/Bool-indexed groups with index-independent common motive results and matching
 constructor methods; nested,
 higher-order, indirect, and constructor-index group occurrences fail closed.
 Direct typed wrappers validate plain-`int` `Nat` arguments and results;

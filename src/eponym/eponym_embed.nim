@@ -2110,6 +2110,10 @@ proc substIndexedFamilyParameterName*(node: NimNode, parameterName: string,
 
 type RuntimeIndexedFamilyGroupShape* = object
   members*: seq[string]
+  ## Per-member index kind (#867): a group may mix Nat- and
+  ## Bool-indexed families; each member's index crosses as the
+  ## canonical int carrier for its kind.
+  memberIndexIsBool*: seq[bool]
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
   maxChildren*: int
 
@@ -2118,8 +2122,9 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
 
 proc runtimeIndexedFamilyGroupShape*(globals: Globals,
     familyNames: openArray[string]): RuntimeIndexedFamilyGroupShape =
-  ## Derive one shared node descriptor for a bounded group of Nat-indexed
-  ## families. Direct fields of another member become typed recursive edges;
+  ## Derive one shared node descriptor for a bounded group of Nat- or
+  ## Bool-indexed families (#867; members may mix index kinds). Direct
+  ## fields of another member become typed recursive edges;
   ## all other payloads retain their ordinary family-specific codecs.
   if familyNames.len < 2:
     raise newException(ValueError,
@@ -2159,6 +2164,11 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
     if "zero" in globals and not globals["zero"].tm.isNil and
         term.kind == tR and term.refId == globals["zero"].tm.refId:
       return RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
+    if term.kind == tR:
+      for (ctorName, literal) in [("false", 0), ("true", 1)]:
+        if ctorName in globals and not globals[ctorName].tm.isNil and
+            term.refId == globals[ctorName].tm.refId:
+          return RuntimeNatIndexExpr(kind: rnieLiteral, literal: literal)
     if term.kind == tNatLit:
       return RuntimeNatIndexExpr(kind: rnieLiteral,
         literal: int(term.natLitVal))
@@ -2173,13 +2183,28 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
         name in globals and not globals[name].tm.isNil and
           not head.isNil and head.kind == tR and
           head.refId == globals[name].tm.refId
+      proc boxedGrouped(expr: RuntimeNatIndexExpr): ref RuntimeNatIndexExpr =
+        result = new RuntimeNatIndexExpr
+        result[] = expr
       if headIs("suc") and args.len == 1:
-        let operand = groupedIndexExpr(args[0], bindersInScope)
         return RuntimeNatIndexExpr(kind: rnieSuc,
-          operand: (block:
-            var value = new RuntimeNatIndexExpr
-            value[] = operand
-            value))
+          operand: boxedGrouped(groupedIndexExpr(args[0], bindersInScope)))
+      if headIs("not") and args.len == 1:
+        return RuntimeNatIndexExpr(kind: rnieNot,
+          operand: boxedGrouped(groupedIndexExpr(args[0], bindersInScope)))
+      if headIs("boolElim") and args.len == 4:
+        return RuntimeNatIndexExpr(kind: rnieIf,
+          condition: boxedGrouped(groupedIndexExpr(args[3], bindersInScope)),
+          thenIndex: boxedGrouped(groupedIndexExpr(args[1], bindersInScope)),
+          elseIndex: boxedGrouped(groupedIndexExpr(args[2], bindersInScope)))
+      if headIs("ifThenElse") and args.len in {3, 4}:
+        return RuntimeNatIndexExpr(kind: rnieIf,
+          condition: boxedGrouped(
+            groupedIndexExpr(args[^3], bindersInScope)),
+          thenIndex: boxedGrouped(
+            groupedIndexExpr(args[^2], bindersInScope)),
+          elseIndex: boxedGrouped(
+            groupedIndexExpr(args[^1], bindersInScope)))
       if (headIs("add") or headIs("mul") or headIs("natMin")) and
           args.len == 2:
         let left = groupedIndexExpr(args[0], bindersInScope)
@@ -2201,13 +2226,17 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
         return RuntimeNatIndexExpr(kind: rnieMin,
           left: leftRef, right: rightRef)
     raise newException(ValueError,
-      "runtimeIndexedFamilyGroup supports literal, direct Nat argument, or suc/add/mul/natMin child indices")
+      "runtimeIndexedFamilyGroup supports literal, direct argument, suc/add/mul/natMin, not, or conditional child indices")
 
   for name in orderedMembers:
     let familyShape = runtimeIndexedFamilyShape(globals, name)
-    if not familyShape.hasIndex or familyShape.indexIsBool:
+    if not familyShape.hasIndex:
       raise newException(ValueError,
-        "runtimeIndexedFamilyGroup supports Nat-indexed families only")
+        "runtimeIndexedFamilyGroup supports Nat- or Bool-indexed families only")
+    if familyShape.parameterCount > 0:
+      raise newException(ValueError,
+        "runtimeIndexedFamilyGroup does not yet support parameterized families")
+    result.memberIndexIsBool.add(familyShape.indexIsBool)
     for originalCtor in familyShape.constructors:
       var ctor = originalCtor
       ctor.familyTag = familyTags[name]
@@ -2244,6 +2273,77 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
       ctor.recursiveArgumentFamilies = sortedFamilies
 
       if groupedExternal.len > 0:
+        # A scalar binder referenced only by a cross-family child
+        # index was an ordinary payload in the single-family shape
+        # (the referenced filter drops unreferenced Bool binders);
+        # as a group recursive edge its value must be stored in the
+        # node's scalar-argument array so validation, the codec,
+        # and the fold can evaluate the child index (#867). Move
+        # newly retained binders out of the payload layout.
+        var edgeReferenced: seq[int] = @[]
+        proc collectEdgeReferenced(expr: RuntimeNatIndexExpr) =
+          case expr.kind
+          of rnieArgument:
+            if expr.argumentPosition notin edgeReferenced:
+              edgeReferenced.add(expr.argumentPosition)
+          of rnieSuc, rnieNot:
+            if not expr.operand.isNil:
+              collectEdgeReferenced(expr.operand[])
+          of rnieAdd, rnieMul, rnieMin:
+            if not expr.left.isNil: collectEdgeReferenced(expr.left[])
+            if not expr.right.isNil: collectEdgeReferenced(expr.right[])
+          of rnieIf:
+            if not expr.condition.isNil:
+              collectEdgeReferenced(expr.condition[])
+            if not expr.thenIndex.isNil:
+              collectEdgeReferenced(expr.thenIndex[])
+            if not expr.elseIndex.isNil:
+              collectEdgeReferenced(expr.elseIndex[])
+          of rnieLiteral:
+            discard
+        for edgeIndex in ctor.recursiveArgumentIndices:
+          collectEdgeReferenced(edgeIndex)
+        var ctorBinders: seq[Term] = @[]
+        if ctor.name in globals:
+          var ctorTy = globals[ctor.name].ty
+          while not ctorTy.isNil and ctorTy.kind == tPi:
+            ctorBinders.add(ctorTy)
+            ctorTy = ctorTy.scope.bdy
+        var movedFromPayload: seq[int] = @[]
+        for position in edgeReferenced:
+          if position in ctor.natArgumentPositions: continue
+          if position < 0 or position >= ctorBinders.len: continue
+          let dom = ctorBinders[position].dom
+          var domName = ""
+          if not dom.isNil and dom.kind == tR:
+            for candidateName, candidateEntry in globals.pairs:
+              if not candidateEntry.tm.isNil and
+                  candidateEntry.tm.kind == tR and
+                  candidateEntry.tm.refId == dom.refId:
+                domName = candidateName
+          if domName notin ["Nat", "Bool"]: continue
+          ctor.natArgumentPositions.add(position)
+          if domName == "Bool" and
+              position notin ctor.boolArgumentPositions:
+            ctor.boolArgumentPositions.add(position)
+          if ctor.natArgumentBinderNames[position].len == 0:
+            let binder = ctorBinders[position]
+            ctor.natArgumentBinderNames[position] =
+              if binder.scope.adv.len > 0 and binder.scope.adv != "_":
+                binder.scope.adv
+              else: "runtimeIndexedArg" & $position
+          movedFromPayload.add(position)
+        ctor.natArgumentPositions.sort()
+        ctor.boolArgumentPositions.sort()
+        if movedFromPayload.len > 0:
+          var keptPayloadPositions: seq[int] = @[]
+          var keptPayloadTypes: seq[Term] = @[]
+          for i, position in ctor.payloadArgumentPositions:
+            if position in movedFromPayload: continue
+            keptPayloadPositions.add(position)
+            keptPayloadTypes.add(ctor.payloadTypes[i])
+          ctor.payloadArgumentPositions = keptPayloadPositions
+          ctor.payloadTypes = keptPayloadTypes
         var keptPositions, keptExternalArguments: seq[int]
         var keptPayloadTypes: seq[Term]
         var keptExternalNames: seq[string]
@@ -2371,7 +2471,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     let payloadEntry = globals[payloadName]
     if not payloadEntry.ty.isNil and payloadEntry.ty.kind == tPi and
         not payloadEntry.ty.dom.isNil and payloadEntry.ty.dom.kind == tR and
-        payloadEntry.ty.dom.refId == natId:
+        (payloadEntry.ty.dom.refId == natId or
+          (boolId >= 0 and payloadEntry.ty.dom.refId == boolId)):
       ctor.externalIndexedFamilyArguments.add(position)
       ctor.externalIndexedFamilyNames.add(payloadName)
       ctor.externalIndexedFamilyIndices.add(payloadArgs[0])

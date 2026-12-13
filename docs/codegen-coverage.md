@@ -186,7 +186,9 @@ wrappers and nested scalar validation covered by
 generic indexed constructor layouts and cross-module type reuse are exercised
 by [`test_runtime_indexed_family_generic.nim`](../tests/test_runtime_indexed_family_generic.nim);
 mutual-family boundaries and folds, including host-mutated scalar payloads,
-are covered by [`test_runtime_mutual_family_group.nim`](../tests/test_runtime_mutual_family_group.nim),
+are covered by [`test_runtime_mutual_family_group.nim`](../tests/test_runtime_mutual_family_group.nim)
+and, for Bool-indexed and mixed Nat/Bool groups,
+[`test_indexed_family_mutual_bool_groups.nim`](../tests/test_indexed_family_mutual_bool_groups.nim),
 [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim),
 and the negative motive fixture
 [`test_runtime_mutual_family_group_rejects_bad_motive.sh`](../tests/test_runtime_mutual_family_group_rejects_bad_motive.sh).
@@ -513,14 +515,15 @@ distinct cases:
   supported; literal child-index IH applications are explicitly rejected.
 - **Mutually recursive indexed-family groups:**
   `runtimeIndexedFamilyGroup(F, G, ...)` derives one canonical structural
-  payload layout for parameter-free Nat-indexed families listed from the same
+  payload layout for parameter-free Nat- or Bool-indexed families (members
+  may mix index kinds, #867) listed from the same
   checked source. Each shared node stores its family tag and constructor tag;
   recursive children store descriptor-derived target-family tags and indices.
   Separate producer and consumer blocks derive the same Nim type. Generated
   constructors and typed wrapper/Value boundaries validate family identity,
   tag/layout agreement, child family, and child index, including after host
   mutation. Direct generated mutual folds support bounded parameter-free,
-  Nat-indexed groups with a common index-independent mapped result and matching
+  Nat-/Bool-indexed groups with a common index-independent mapped result and matching
   constructor methods. Nested, higher-order, indirect, or constructor-index group occurrences
   remain rejected. Direct `Nat` and `Bool` payload fields mapped to `int` are
   also checked at the external boundary after host mutation (`Nat >= 0`,
@@ -688,7 +691,7 @@ non-negative literals are supported in result, recursive-child, Vec, and Mat
 indices, as are `not b` Bool indices (#867;
 `tests/test_indexed_family_computed_indices.nim`). Direct mutually recursive group nodes and boundary codecs use
 `runtimeIndexedFamilyGroup(F, G, ...)`. Generated mutual folds support
-parameter-free Nat-indexed groups with index-independent motives that share
+parameter-free Nat-/Bool-indexed groups with index-independent motives that share
 one mapped result representation; constructor methods must match the checked
 eliminator rules. Dependent motives and differing result representations fail
 closed. Broader checker/backend parity and final #581 acceptance remain open.
