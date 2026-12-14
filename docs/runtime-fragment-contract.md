@@ -86,11 +86,12 @@ position (the array/seq crossing error does).
 Each descriptor also records queryable trust, capability, and conversion
 facts: a trust class (`checked`, `opaque-host`, `postulate-bound`, or
 `codec`), the admitted operations (`transport`, `inspect`, `validate`,
-`invoke`), and the boundary conversion (`identity`, `validating`, or
-`adapting`). Composite positions aggregate their children — trust and
-conversion take the strongest contained value, capabilities union — so
-`List[Bool]` under a Bool-as-int mapping is `checked`/`validating` and a
-callback over validating scalars is `adapting`/`invoke`. The boundary
+`validate-shape`, `invoke`), and the boundary conversion (`identity`,
+`validating`, or `adapting`). Composite positions aggregate their children:
+trust and conversion take the strongest contained value, and capabilities
+union. Thus `List[Bool]` under a Bool-as-int mapping is
+`checked`/`validating` and a callback over validating scalars is
+`adapting`/`invoke`. The boundary
 preview prints these plan facts per signature position. Codec-mapped
 positions enter the direct plan as their declared host carrier
 (transport only; checked code does not inspect the carrier, and family
@@ -102,6 +103,17 @@ validating scalar wraps for that scalar. The encoder/decoder pair
 remains the trusted correspondence at the Value boundary.
 `test_codec_plan_position.nim` pins data, callback, container, Vec,
 and Sigma positions.
+
+Shape validation is recorded separately from scalar/index validation. A
+runtime-length `Vec` contributes `validate-shape`; containers, Sigma values,
+records, and ordinary callbacks propagate that capability from their
+children. The recognized dependent-Vec callback instead owns its invocation
+adapter, so its child Vecs do not become direct-entry shape checks. Compiled
+boundary consumers query this recorded capability rather than repeatedly
+walking the recursive descriptor. Hand-built internal descriptors without a
+classified plan retain a bounded compatibility walk.
+`test_runtime_plan_identity.nim` pins propagation through a runtime Vec and
+dependent Sigma result.
 
 Generic binder classification is likewise recorded once per block: a
 `BinderClassification` per (definition, mapping/record environment,
