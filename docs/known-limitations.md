@@ -350,7 +350,26 @@ host carrier, and each node's result validates against that
 node's expected index, for Nat, Bool, and mixed Nat/Bool groups
 (`test_indexed_family_mutual_dependent_motives.nim`). A motive
 depending on the scrutinee value itself still fails closed by
-name (`test_indexed_family_dependent_motives.nim`). Generic and
+name, for single families and mutual groups alike
+(`test_indexed_family_dependent_motives.nim`,
+`test_runtime_mutual_family_group_rejects_value_motive.sh`): the
+result type is then a function of the node value, so no host
+carrier or per-node validation obligation can be derived from
+the index alone -- admitting it would require evaluating the
+motive type against each node and validating the result against
+that computed type, which is large elimination into the runtime
+representation, not a boundary check. This is a named exclusion,
+not an untested gap. A mutual group's cross-family child index
+may be conditional on a Bool constructor argument
+(`GCount (ifThenElse b (suc n) n)`), constructing, folding, and
+validating at typed, direct, and Value-codec boundaries
+(`test_indexed_family_conditional_group_carrier.nim`). The node
+carrier itself is spellable: declaring a family emits
+`<Family>RuntimeNode` (generic over the parameters for a
+parameterized family, so `PFamRuntimeNode[int]` is the
+`PFam[Nat, n]` node), so a host record field carrying a family
+node needs no `typeof` on a constructor result; redeclaring the
+family in a later block does not collide. Generic and
 other-typed defined-function indices, non-uniform
 parameters (a constructor changing or swapping a parameter
 mid-tree), duplicate parameter names, and

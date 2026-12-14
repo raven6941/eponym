@@ -63,7 +63,19 @@
   the shared boundary walk, and a callable result gets the
   invocation adapter so a forged wrong-length return rejects per
   call. Motives depending on the scrutinee value still fail
-  closed by name.
+  closed by name: no carrier or validation obligation derives
+  from the index alone when the result type is a function of
+  the node value.
+
+- Indexed-family node carriers are spellable (#867).
+  `runtimeIndexedFamily` and `runtimeIndexedFamilyGroup` emit a
+  `<Family>RuntimeNode` type alias for the node carrier --
+  generic over the parameters for a parameterized family -- so
+  a host record field carrying a family node no longer needs
+  `typeof` on a constructor result. A mutual group's
+  cross-family child index may also be conditional on a Bool
+  constructor argument; see
+  `tests/test_indexed_family_conditional_group_carrier.nim`.
 
 - Symbolic Vec wrapper lengths now use the source binder name recorded in the
   representation plan (#805), after confirming the typed wrapper declares

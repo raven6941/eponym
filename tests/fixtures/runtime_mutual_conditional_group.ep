@@ -1,0 +1,12 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+
+# Indexed-family closure (#867): mutual group whose cross-family
+# child index is conditional on a Bool constructor argument.
+mutual
+data(Gate, Bool -> Univ) where
+| gateOff : Gate false
+| gateCount (b : Bool) (n : Nat) (c : GCount (ifThenElse b (suc n) n)) : Gate b
+data(GCount, Nat -> Univ) where
+| gLeaf : GCount zero
+| gSuc (n : Nat) (c : GCount n) : GCount (suc n)

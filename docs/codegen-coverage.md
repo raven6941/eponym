@@ -194,6 +194,9 @@ and, for Bool-indexed and mixed Nat/Bool groups,
 [`test_indexed_family_mutual_bool_groups.nim`](../tests/test_indexed_family_mutual_bool_groups.nim),
 for mixed indexed/unindexed groups and external family payloads,
 [`test_indexed_family_unindexed_group_payload.nim`](../tests/test_indexed_family_unindexed_group_payload.nim),
+for a grouped conditional cross-family child index and the
+`<Family>RuntimeNode` carrier alias,
+[`test_indexed_family_conditional_group_carrier.nim`](../tests/test_indexed_family_conditional_group_carrier.nim),
 [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim),
 dependent mutual-group motives by
 [`test_indexed_family_mutual_dependent_motives.nim`](../tests/test_indexed_family_mutual_dependent_motives.nim),
@@ -512,6 +515,11 @@ distinct cases:
   instantiated included -- validates recursively at typed, direct,
   container, and codec boundaries; covered by
   [`test_indexed_family_unindexed_group_payload.nim`](../tests/test_indexed_family_unindexed_group_payload.nim).
+  A grouped cross-family child index may be conditional on a Bool
+  constructor argument, and the declaration emits a spellable
+  `<Family>RuntimeNode` carrier alias (generic over parameters)
+  for host record fields; covered by
+  [`test_indexed_family_conditional_group_carrier.nim`](../tests/test_indexed_family_conditional_group_carrier.nim).
   Containers of an indexed family admit in element positions (#867):
   Option/List/Vec elements, Sigma components, record fields, nested
   containers, and callback argument/result positions, with per-element

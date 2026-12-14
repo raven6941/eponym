@@ -468,7 +468,12 @@ binder defer as erased binders do at the direct entry.
 `test_indexed_family_postulate_forwarder.nim`,
 `test_indexed_family_defined_indices.nim`,
 `test_indexed_family_parameterized_unindexed.nim`, and
-`test_indexed_family_unindexed_group_payload.nim` are the evidence.
+`test_indexed_family_unindexed_group_payload.nim`, and
+`test_indexed_family_conditional_group_carrier.nim` are the evidence.
+The declaration also emits a `<Family>RuntimeNode` alias for the
+node carrier (generic over the parameters for a parameterized
+family), so host code can spell the carrier in record fields
+without `typeof` on a constructor result.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable
@@ -514,7 +519,9 @@ shape, not general dependent Pi support (#868).
   one host carrier -- is validated per fold node against the
   expected index (shape and indexed-family obligations; callable
   results through the invocation adapter); motives depending on
-  the scrutinee value remain rejected.
+  the scrutinee value remain rejected by name -- the result type
+  is then a function of the node value, so no carrier or
+  validation obligation derives from the index alone.
 - `unitTy`/`unitv` is a runtime value capability distinct from q0 erasure and
   compile-time-only proofs. Its carrier is Nim `tuple[]` (issue #864): a
   storable zero-information type that composes in containers, Sigma
