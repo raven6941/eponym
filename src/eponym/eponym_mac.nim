@@ -6732,7 +6732,7 @@ type
 proc adapterPlanConvertsBoolData(plan: BoundaryAdapterPlan): bool =
   ## The plan converted a Bool leaf `bool -> 0/1` in a data position
   ## (#805), so the value reaching the direct entry is canonical by
-  ## construction and the wrapper may call the body entry, which
+  ## construction and the wrapper may call its local body helper, which
   ## omits the redundant canonicality check. Callback-internal
   ## conversions do not count: they run per invocation, in the other
   ## direction or not at all, and the invocation adapter validates
@@ -7280,8 +7280,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                            initTable[string, string](),
                          compiledReprTypes: Table[string, seq[ReprType]] =
                            initTable[string, seq[ReprType]](),
-                         compiledReprBody: Table[string, string] =
-                           initTable[string, string](),
+                         compiledReprBody: Table[string, NimNode] =
+                           initTable[string, NimNode](),
                          requireCompiled = false,
                          forceValueBackend = false,
                          analyzedReprTypes: seq[ReprType] = @[],
@@ -7725,13 +7725,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     # entry that omits the redundant check. Any other shape -- no
     # conversion, or no body entry emitted (cross-block reuse,
     # imported definition) -- keeps the checked entry.
-    let bodyEntryName = compiledReprBody.getOrDefault(defName, "")
-    let entryName = if bodyEntryName.len > 0 and
+    let bodyEntryProc = compiledReprBody.getOrDefault(defName)
+    let useBodyEntry = not bodyEntryProc.isNil and
         (argAdapterPlans.anyIt(adapterPlanConvertsBoolData(it)) or
-         returnedArgPlans.anyIt(adapterPlanConvertsBoolData(it))):
-      bodyEntryName
+         returnedArgPlans.anyIt(adapterPlanConvertsBoolData(it)))
+    let entryName = if useBodyEntry:
+      bodyEntryProc[0]
     else:
-      compiledReprName
+      ident(compiledReprName)
     if useRepr and partialFunctionResult:
       var closureParams: seq[NimNode] = @[returnedResultType]
       var closureArgs: seq[NimNode] = @[]
@@ -7739,7 +7740,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         let argSym = genSym(nskParam, "partialResultArg" & $i)
         closureArgs.add(argSym)
         closureParams.add(newIdentDefs(argSym, argType, newEmptyNode()))
-      var partialCall = newCall(ident(entryName))
+      var partialCall = newCall(entryName)
       for i, argSym in argSyms:
         let slot = generic.genericNames.len + i
         if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
@@ -7753,10 +7754,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         partialCall.add(if adaptedArg.isNil: argSym else: adaptedArg)
       let adaptedResult = emitBoundaryAdapter(partialCall,
         resultAdapterPlan)
+      var closureBody = newStmtList()
+      if useBodyEntry:
+        closureBody.add(copyNimTree(bodyEntryProc))
+      closureBody.add(newTree(nnkReturnStmt,
+        if adaptedResult.isNil: partialCall else: adaptedResult))
       let closure = newProc(params = closureParams,
         pragmas = newTree(nnkPragma, ident"closure"),
-        body = newStmtList(newTree(nnkReturnStmt,
-          if adaptedResult.isNil: partialCall else: adaptedResult)))
+        body = closureBody)
       result.node = newNimNode(nnkProcDef)
       result.node.add(newTree(nnkPostfix, ident("*"), ident(defName)))
       result.node.add(newEmptyNode())
@@ -7766,7 +7771,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       result.node.add(newEmptyNode())
       result.node.add(newStmtList(closure))
       return result
-    var reprCall = newCall(ident(entryName))
+    var reprCall = newCall(entryName)
     var reprArgIndex = 0
     for i, argSym in argSyms:
       let slot = generic.genericNames.len + i
@@ -7780,6 +7785,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         inc reprArgIndex
     if useRepr:
       var reprStatements = newStmtList()
+      if useBodyEntry:
+        reprStatements.add(copyNimTree(bodyEntryProc))
       for i, argSym in argSyms:
         if argSym.isNil: continue
         if hasExplicitGenericTypeWitness(argEponymTypes[i], codecMappings) and

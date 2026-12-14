@@ -59,14 +59,20 @@ eponymBlock:
       n, xs), add(n, zero))
   requireCompiled()
 
-# The typed wrappers carry no length check of their own; the direct
-# entries carry exactly the checks for their positions. (getImpl on
-# the wrapper does not inline the direct proc it calls.)
+# The direct entries carry their checks. Bool-adapting typed wrappers
+# include a private nested body helper, whose own copy of the check is
+# the one the wrapper calls; do not count a nested proc as wrapper logic.
+proc lengthChecksOutsideNestedProcs(n: NimNode, root = true): int =
+  if not root and n.kind == nnkProcDef: return 0
+  if n.kind in {nnkStrLit, nnkRStrLit, nnkTripleStrLit} and
+      n.strVal.contains("repr Vec length mismatch"):
+    inc result
+  for child in n:
+    result += lengthChecksOutsideNestedProcs(child, false)
+
 macro lengthMismatchRaises(x: typed): untyped =
-  ## Count length-mismatch raises in a generated proc's body. The
-  ## typed wrapper's body calls the direct proc without inlining it,
-  ## so a raise counted here is one this proc itself emits.
-  newLit(getImpl(x).repr.count("repr Vec length mismatch"))
+  ## Count check literals emitted outside wrapper-local helper procedures.
+  newLit(lengthChecksOutsideNestedProcs(getImpl(x)))
 
 static:
   doAssert lengthMismatchRaises(countTrue) == 0,

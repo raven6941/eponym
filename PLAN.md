@@ -138,6 +138,10 @@ dependent callable shapes remain rejected. `List[Option[Pi(Nat, Nat)]]` is
 also covered through typed/direct wrappers and nested eliminators. This is
 regression evidence, not a new production admission rule.
 
+The Bool conversion fast path is kept inside the typed wrapper as a local
+helper. Ordinary importing Nim code can call only the fully checked direct
+representation entry; see `test_checked_body_visibility.sh`.
+
 The #802 repository review changes the #581 work order from successive
 example-shaped gaps to shared compositional contracts. R0 (#803) freezes the
 runtime fragment and executable evidence manifest; R1–R2 introduce one

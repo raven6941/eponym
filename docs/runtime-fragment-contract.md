@@ -335,14 +335,14 @@ domain; scalar-only parameters validate before Vec parameters.
 validation has the dual authority rule: a check the typed wrapper's
 conversion already discharged does not run again. Converting a Bool
 argument leaf `bool -> 0/1` is canonical by construction, so a
-definition with such a leaf also emits a body entry
-(`eponymCompiledRepr_<name>_body`) omitting the argument
-Bool-canonicality checks, and the wrapper calls it when its adapter
-plan performed the conversion; the checked entry keeps every check
-for direct callers. Nat (identity surface), Vec length, callback
-invocation, and result checks remain in both entries -- the result
-conversion `int -> bool` discharges nothing.
-`test_checked_entry_body_split.nim` is the evidence. Data-position
+definition with such a leaf also emits a wrapper-local body helper
+omitting the argument Bool-canonicality checks, and the wrapper calls
+it when its adapter plan performed the conversion; importing Nim code
+can call only the checked entry, which keeps every check. Nat (identity
+surface), Vec length, callback invocation, and result checks remain in
+both entries -- the result conversion `int -> bool` discharges nothing.
+See `test_checked_entry_body_split.nim` and
+`test_checked_body_visibility.sh`. Data-position
 container rebuild has one identity decision in the typed adapter
 plan: a container (`seq`, `Option`, `Sig`, literal/static-length
 array) rebuilds elementwise only when some contained plan converts;

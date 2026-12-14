@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Bool-validation fast paths now live inside their typed wrapper instead of
+  exporting an unchecked representation proc. The public direct entry remains
+  checked, and a separate-importer regression test covers both access and
+  rejection behavior (#581/#805).
+
 - Bool defined-function indexed-family indices admit (#867). A
   constructor at `BFlag (negB b)`, `BFlag (isZero n)`, or
   `NFam (toNat b)` previously rejected at the
