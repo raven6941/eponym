@@ -6,12 +6,12 @@
 ## (`<name>Dynamic`, `<name>RuntimeValueDynamic`) and the typed
 ## runtimeValue wrapper (`<name>RuntimeValue`) used to re-decide the
 ## same layout choices by walking the surface AST (`runtimeNimType`).
-## Their argument/result positions now spell from the plan nodes too,
-## in the seq discipline both wrappers have always used (the
-## Value-facing carrier, never the first-order array). The surface
-## walk remains the admission gate, and the generic-binder formals
-## keep the recorded binder classification's spellings -- the plan
-## has no position for a generic binder.
+## Their aligned argument/result positions now spell and admit from
+## the plan nodes too, in the seq discipline both wrappers have always
+## used (the Value-facing carrier, never the first-order array). The
+## surface walk remains for Value-only and q0 positions, and generic-
+## binder formals keep the recorded binder classification's spellings --
+## the plan has no position for a generic binder.
 ##
 ## This suite pins the generated dynamic signatures (unchanged from
 ## the surface-walk spellings, the anonymous-Pi binder name aside:
