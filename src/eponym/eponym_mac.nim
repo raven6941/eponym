@@ -2536,6 +2536,38 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         isGenericTypeWitnessable: genericTypeWitnessable,
         encoder: if isCodec: st[3] else: nil,
         decoder: if isCodec: st[4] else: nil)
+      if isIndexedFamily:
+        # Name the node carrier (#867): the structural layout type
+        # (family key, nested sum-of-products, child bound) is not
+        # spellable by hand, so a host record field carrying a
+        # family node previously needed `typeof` on a constructor
+        # result. Emit `<Family>RuntimeNode` as an alias for the
+        # carrier -- generic over the parameter placeholders for a
+        # parameterized family, so `PFamRuntimeNode[int]` spells
+        # the `PFam[Nat, n]` node -- guarded so redeclaring the
+        # family in a later block of the same module (or a user
+        # type of the same name) does not collide.
+        let aliasNames = if isIndexedFamilyGroup: indexedFamilyNames
+          else: @[name]
+        for aliasFamily in aliasNames:
+          let aliasName = ident(aliasFamily & "RuntimeNode")
+          var genericParams = newEmptyNode()
+          if indexedFamilyParameterCount > 0:
+            genericParams = newTree(nnkGenericParams)
+            for parameterIndex in 0 ..< indexedFamilyParameterCount:
+              genericParams.add(newIdentDefs(
+                ident(indexedFamilyParameterPlaceholder(parameterIndex)),
+                newEmptyNode(), newEmptyNode()))
+          let aliasDef = newTree(nnkTypeSection,
+            newTree(nnkTypeDef,
+              newTree(nnkPostfix, ident"*", aliasName),
+              genericParams,
+              copyNimTree(manual.nimType)))
+          emitted.add(newTree(nnkWhenStmt,
+            newTree(nnkElifBranch,
+              newTree(nnkPrefix, ident"not",
+                newCall(ident"declared", copyNimTree(aliasName))),
+              newStmtList(aliasDef))))
       if isIndexedFamilyGroup:
         for familyTag, familyName in indexedFamilyNames:
           var memberMapping = manual

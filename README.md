@@ -178,6 +178,10 @@ eponymBlock:
   single families and mutual groups alike; see
   `tests/test_indexed_family_dependent_motives.nim` and
   `tests/test_indexed_family_mutual_dependent_motives.nim`.
+  The node carrier is spellable as `<Family>RuntimeNode`
+  (generic over parameters), and a grouped cross-family child
+  index may be conditional on a Bool argument; see
+  `tests/test_indexed_family_conditional_group_carrier.nim`.
   Direct `Nat` wrappers validate non-negative `int` arguments and results;
   exported direct-representation procedures validate `Nat` and Bool-as-`int`
   values at their scalar boundaries. For `Nat` and `Bool` mapped to `int`,
