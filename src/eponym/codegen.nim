@@ -1888,9 +1888,13 @@ proc reprKindOf(ctx: CodegenCtx, refId: int): ReprKind =
     # node like an indexed one -- its layout template substitutes
     # per instantiation and the descriptor validator checks
     # payload domains -- while a parameter-free unindexed family
-    # keeps the opaque transport it has always had.
+    # keeps the opaque transport it has always had. An unindexed
+    # group member (#867) is a shared group node whose family tag
+    # and fixed index 0 the boundary must check, so it is a
+    # transparent node too.
     return if m.runtimeIndexedFamilyHasIndex or
-        m.runtimeIndexedFamilyParameterCount > 0: repIndexedNat
+        m.runtimeIndexedFamilyParameterCount > 0 or
+        m.isRuntimeIndexedFamilyGroup: repIndexedNat
       else: repOpaque
   if m.isRuntimeCExpr:
     return repOpaque
@@ -2732,6 +2736,86 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
           ident"ValueError", newLit(
             "runtime indexed-family Mat payload dimensions do not match its indices")))))))
+    # External family payloads (#867): a payload field whose type
+    # is another declared family -- indexed, unindexed, or
+    # parameterized either way, concretely instantiated included
+    # -- is a node the boundary must validate, not trust. Recurse
+    # through that family's own validator with the descriptor
+    # index evaluated from this node's stored scalar arguments.
+    # A payload family mapped by codec/opaque carrier keeps its
+    # own trust boundary.
+    for externalIx, fieldIndex in
+        mapping.runtimeIndexedFamilyExternalPayloadFieldIndices[
+          ctorIndex]:
+      let familyName =
+        mapping.runtimeIndexedFamilyExternalPayloadFamilies[
+          ctorIndex][externalIx]
+      var childMapping: HostRuntimeType
+      var childFound = false
+      for _, candidate in ctx.reps.pairs:
+        if candidate.eponymName == familyName and
+            candidate.isRuntimeIndexedFamily:
+          childMapping = candidate
+          childFound = true
+          break
+      if not childFound: continue
+      if fieldIndex < 0: return nil
+      let expectedChild = storedIndex(nodeSym,
+        mapping.runtimeIndexedFamilyExternalPayloadIndices[
+          ctorIndex][externalIx])
+      if expectedChild.isNil: return nil
+      let fieldType =
+        mapping.runtimeIndexedFamilyPayloadEponymTypes[
+          ctorIndex][fieldIndex]
+      let instantiatedFieldType = if parameterSurfaceTypes.len == 0:
+          fieldType
+        else:
+          substIndexedFamilyParameterNames(fieldType,
+            mapping.runtimeIndexedFamilyParameterNames,
+            parameterSurfaceTypes)
+      var childParameterSurfaceTypes: seq[NimNode] = @[]
+      if childMapping.runtimeIndexedFamilyParameterCount > 0:
+        if instantiatedFieldType.kind notin {nnkBracketExpr, nnkCall}:
+          return nil
+        for parameterIndex in 0 ..<
+            childMapping.runtimeIndexedFamilyParameterCount:
+          if parameterIndex + 1 >= instantiatedFieldType.len:
+            return nil
+          childParameterSurfaceTypes.add(
+            instantiatedFieldType[parameterIndex + 1])
+      # The child node's host type is this constructor's payload
+      # field type inside the (possibly instantiated) outer
+      # layout, so generic and concrete instantiations both
+      # thread exactly.
+      var childNodeType: NimNode
+      if nodeType.isNil:
+        childNodeType = mapping.runtimeIndexedFamilyPayloadTypes[
+          ctorIndex][fieldIndex]
+      else:
+        if nodeType.kind != nnkBracketExpr or nodeType.len < 3:
+          return nil
+        var layout = nodeType[2]
+        for _ in 0 ..< ctorIndex:
+          if layout.kind != nnkBracketExpr or layout.len < 3:
+            return nil
+          layout = layout[2]
+        if ctorIndex < mapping.runtimeIndexedFamilyConstructorNames.len - 1:
+          if layout.kind != nnkBracketExpr or layout.len < 3:
+            return nil
+          layout = layout[1]
+        if layout.kind != nnkTupleTy or fieldIndex >= layout.len:
+          return nil
+        let fieldDef = layout[fieldIndex]
+        if fieldDef.kind != nnkIdentDefs or fieldDef.len < 2:
+          return nil
+        childNodeType = copyNimTree(fieldDef[1])
+      let field = newDotExpr(copyNimTree(payload),
+        ident("field" & $fieldIndex))
+      let childValidator = ctx.indexedFamilyValidatorCall(
+        childMapping, field, expectedChild, childNodeType,
+        childParameterSurfaceTypes)
+      if childValidator.isNil: return nil
+      branch.add(childValidator)
     for childIndex in 0 ..< childCounts[ctorIndex]:
       let descriptorChildIndex = storedIndex(nodeSym,
         mapping.runtimeIndexedFamilyRecursiveArgumentIndices[
@@ -2903,6 +2987,15 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
         if planned:
           result.recordFields = fields
       return result
+    if k == repIndexedNat and t.refId in ctx.reps and
+        ctx.reps[t.refId].isRuntimeIndexedFamilyGroup and
+        not ctx.reps[t.refId].runtimeIndexedFamilyHasIndex and
+        ctx.reps[t.refId].runtimeIndexedFamilyParameterCount == 0:
+      # Bare unindexed group member (#867): the shared group node
+      # at fixed index 0.
+      return ReprType(kind: repIndexedNat,
+        index: Term(kind: tNatLit, natLitVal: 0),
+        hostType: copyNimTree(ctx.reps[t.refId].nimType))
     if k notin {repInt, repBool}:
       raise newException(CgUnsupported,
         "unapplied family outside the representation fragment")
@@ -4459,10 +4552,19 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   # telescope before the motives, mirroring the single-family
   # eliminator; the fold node type substitutes the instantiation.
   let parameterCount = mapping.runtimeIndexedFamilyParameterCount
+  # Members may mix indexed and unindexed shapes (#867): an
+  # unindexed member's eliminator and motive bind no index, and
+  # its node's expected index is the fixed 0.
+  var memberHasIndex: seq[bool] = @[]
+  for familyTag in 0 ..< motiveCount:
+    memberHasIndex.add(
+      familyTag >= mapping.runtimeIndexedFamilyMemberHasIndex.len or
+        mapping.runtimeIndexedFamilyMemberHasIndex[familyTag])
+  let enteredHasIndex = mapping.runtimeIndexedFamilyHasIndex
   if motiveCount < 2 or constructorCount == 0 or
-      mapping.runtimeIndexedFamilyHasIndex.not or
       r.nParams != parameterCount or
-      appArgs.len != parameterCount + motiveCount + constructorCount + 2 or
+      appArgs.len != parameterCount + motiveCount + constructorCount +
+        (if enteredHasIndex: 2 else: 1) or
       r.nargs != appArgs.len:
     raise newException(CgUnsupported,
       "runtimeIndexedFamilyGroup eliminator requires every group motive, " &
@@ -4508,13 +4610,15 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   for motiveIx, motive in appArgs[parameterCount ..< parameterCount + motiveCount]:
     var resultTy = motive
     var indexIsBool = false
-    for binder in 0 .. 1:
+    let motiveBinders = if memberHasIndex[motiveIx]: 2 else: 1
+    for binder in 0 ..< motiveBinders:
       if resultTy.isNil or resultTy.kind != tLam or resultTy.qty == q0 or
           resultTy.dom.isNil or resultTy.scope.bdy.isNil:
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup motive " & members[motiveIx] &
           " must bind its index and family value")
-      if binder == 0 and resultTy.dom.kind == tR and
+      if binder == 0 and memberHasIndex[motiveIx] and
+          resultTy.dom.kind == tR and
           resultTy.dom.refId in ctx.refs and
           ctx.refs[resultTy.dom.refId].name == "Bool":
         indexIsBool = true
@@ -4525,7 +4629,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         " dependent on the scrutinee value is not supported; " &
         "the motive may depend on the index")
     motiveResults.add(resultTy)
-    motiveDependent.add(dependsOnMotiveBinder(resultTy, 1))
+    motiveDependent.add(memberHasIndex[motiveIx] and
+      dependsOnMotiveBinder(resultTy, 1))
     motiveIndexIsBool.add(indexIsBool)
     let motiveRt = ctx.reprTypeOf(resultTy, typeVars = ctx.reprTypeVars)
     motiveRts.add(motiveRt)
@@ -4620,7 +4725,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         found = true
         break
     if not found or familyElims[familyTag].nParams != parameterCount or
-        familyElims[familyTag].nargs != appArgs.len:
+        familyElims[familyTag].nargs != parameterCount + motiveCount +
+          constructorCount + (if memberHasIndex[familyTag]: 2 else: 1):
       raise newException(CgUnsupported,
         "runtimeIndexedFamilyGroup is missing a matching family eliminator")
 
@@ -4641,7 +4747,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       seen[ordinal] = true
       let recursivePositions =
         mapping.runtimeIndexedFamilyRecursiveArgumentPositions[ordinal]
-      let expectedMethodSlot = branch.ctorArity + 1 +
+      let expectedMethodSlot = branch.ctorArity +
+        (if memberHasIndex[familyTag]: 1 else: 0) +
         (constructorCount - 1 - ordinal)
       var head = branch.contractum
       var branchArgs: seq[Term] = @[]
@@ -4682,18 +4789,21 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         if childElimName.len > 0:
           childElimName[0] = childElimName[0].toLowerAscii()
         childElimName.add("Elim")
+        let childHasIndex = memberHasIndex[childFamily]
         if recHead.isNil or recHead.kind != tR or
             recHead.refId notin ctx.refs or
             ctx.refs[recHead.refId].kind != cgkElim or
             ctx.refs[recHead.refId].name != childElimName or
-            recArgs.len != appArgs.len or recArgs[^1].isNil or
+            recArgs.len != parameterCount + motiveCount + constructorCount +
+              (if childHasIndex: 2 else: 1) or recArgs[^1].isNil or
             recArgs[^1].kind != tV or
             int(recArgs[^1].idx) != expectedFieldVar:
           raise newException(CgUnsupported,
             "runtimeIndexedFamilyGroup induction hypothesis must fold its child with the target-family eliminator")
         let recursiveIndex = mapping
           .runtimeIndexedFamilyRecursiveArgumentIndices[ordinal][childOrdinal]
-        let recursiveIndexArgPosition = recArgs.len - 2
+        let recursiveIndexArgPosition =
+          if childHasIndex: recArgs.len - 2 else: -1
         for argPos in 0 ..< recArgs.len - 1:
           if argPos == recursiveIndexArgPosition:
             if not indexTermMatches(ctx, recArgs[argPos], recursiveIndex,
@@ -4701,7 +4811,9 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               raise newException(CgUnsupported,
                 "runtimeIndexedFamilyGroup induction hypothesis uses an unsupported child index")
             continue
-          let expectedVar = branch.ctorArity + recArgs.len - 2 - argPos
+          let expectedVar = branch.ctorArity +
+            (if memberHasIndex[familyTag]: 1 else: 0) +
+            recArgs.len - 2 - (if childHasIndex: 1 else: 0) - argPos
           if recArgs[argPos].isNil or recArgs[argPos].kind != tV or
               int(recArgs[argPos].idx) != expectedVar:
             raise newException(CgUnsupported,
@@ -4917,11 +5029,15 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   foldProc.add(newEmptyNode())
   foldProc.add(foldBody)
   let valueCode = cgRepr(ctx, appArgs[^1], env)
-  let indexCode = cgRepr(ctx, appArgs[parameterCount + motiveCount + constructorCount], env)
-  let expectedIndex = if mapping.runtimeIndexedFamilyIndexIsBool:
-      ctx.boolToIndexCode(indexCode)
+  let expectedIndex = if not enteredHasIndex:
+      newLit(0)
     else:
-      indexCode
+      let indexCode = cgRepr(ctx,
+        appArgs[parameterCount + motiveCount + constructorCount], env)
+      if mapping.runtimeIndexedFamilyIndexIsBool:
+        ctx.boolToIndexCode(indexCode)
+      else:
+        indexCode
   result = newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
     foldProc,
     newLetStmt(valueSym, valueCode),

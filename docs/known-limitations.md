@@ -363,9 +363,11 @@ instantiation at typed, direct, container, dependent-Sigma,
 callback, and Value-codec boundaries, with construction and the
 eliminator composing (`test_indexed_family_parameterized_unindexed.nim`).
 `runtimeIndexedFamilyGroup(F, G, ...)` provides shared typed nodes and
-descriptor-checked codecs for bounded mutual groups of Nat- or
-Bool-indexed families (#867; members may mix index kinds, each
-index crossing as its canonical int carrier), optionally sharing
+descriptor-checked codecs for bounded mutual groups of families
+(#867; members may mix Nat-indexed, Bool-indexed, and unindexed
+shapes, each index crossing as its canonical int carrier and an
+unindexed member storing the fixed index 0 with no index binder in
+its eliminator or motive), optionally sharing
 one uniform Univ parameter telescope across members, with
 cross-family fields carrying the parameter variables unchanged.
 Members must come from one
@@ -373,12 +375,23 @@ checked source, and recursive
 fields must be direct first-order group-family applications. Wrappers and Value
 codecs check family tags, constructor layout, and child family/index after host
 mutation. Direct generated mutual folds support bounded
-Nat-/Bool-indexed groups (parameterized groups included) with common-carrier motive results -- index-dependent
+groups (parameterized and mixed indexed/unindexed groups included) with common-carrier motive results -- index-dependent
 per member, validated per node -- and matching
 constructor methods; nested,
 higher-order, indirect, and constructor-index group occurrences fail closed,
 as do mismatched parameter telescopes and non-uniform cross-family
-parameter arguments.
+parameter arguments. A constructor payload whose type is another
+declared family -- indexed, unindexed, or parameterized either
+way, concretely instantiated (`PTree Nat`) included -- is an
+ordinary payload field whose node both boundary validators and
+the Value codec recurse into, evaluating its index from the outer
+constructor's stored scalar binders, so a forged payload node
+rejects instead of crossing trusted
+(`test_indexed_family_unindexed_group_payload.nim`). A payload
+family mapped by codec or opaque carrier keeps its own trust
+boundary, and a standalone parameter-free unindexed family keeps
+its opaque direct-entry transport (its typed and codec boundaries
+validate).
 Direct typed wrappers validate plain-`int` `Nat` arguments and results;
 exported direct-representation procedures validate plain-`int` `Nat` and
 Bool values before and after checked computation. `Nat` must be non-negative

@@ -167,7 +167,12 @@ eponymBlock:
   callee's compiled representation proc;
   see `tests/test_indexed_family_defined_indices.nim`. Mutual
   groups may be Bool-indexed or mix Nat and Bool members;
-  see `tests/test_indexed_family_mutual_bool_groups.nim`.
+  see `tests/test_indexed_family_mutual_bool_groups.nim`. Members
+  may also mix indexed and unindexed shapes, and a parameterized
+  unindexed family may appear as another family's constructor
+  payload, concretely instantiated included, with the payload
+  node validated at every boundary; see
+  `tests/test_indexed_family_unindexed_group_payload.nim`.
   Dependent eliminator motives -- each member's motive result
   mentioning its index, validated per fold node -- admit for
   single families and mutual groups alike; see

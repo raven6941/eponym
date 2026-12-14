@@ -1,0 +1,13 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+# Indexed-family closure (#867): a mutual group mixing an indexed
+# member with an unindexed member. The unindexed member's node
+# stores the fixed index 0; its eliminator and motive bind no index.
+mutual
+data(MA, Nat -> Univ) where
+| maLeaf : MA zero
+| maNode (n : Nat) (x : Nat) (child : MB) : MA (suc n)
+data(MB, Univ) where
+| mbLeaf : MB
+| mbNode (n : Nat) (child : MA n) : MB

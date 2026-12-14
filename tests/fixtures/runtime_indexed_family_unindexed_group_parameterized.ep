@@ -1,0 +1,13 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+# Indexed-family closure (#867): a parameterized mutual group whose
+# members share one uniform Univ parameter telescope and mix an
+# indexed member with an unindexed member.
+mutual
+data(PA, [A: Univ], Nat -> Univ) where
+| paLeaf : PA A zero
+| paNode (n : Nat) (x : A) (child : PB A) : PA A (suc n)
+data(PB, [A: Univ], Univ) where
+| pbLeaf : PB A
+| pbNode (n : Nat) (child : PA A n) : PB A
