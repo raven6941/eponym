@@ -4397,13 +4397,36 @@ proc cgReprIndexedNatElim(ctx: var CodegenCtx, r: CgRef,
 proc cgReprIndexedNatRecursiveElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
+proc sameReprHostShape(a, b: ReprType): bool  # forward
+proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
+    eponymType: Term, value: NimNode, env: seq[NimNode],
+    preQtys: seq[Quantity], shapeObligations: bool,
+    shapeChecks, scalarChecks: NimNode,
+    failureReason: var string,
+    markers: SigmaMarkerEnv = initTable[int, int](),
+    dischargeBool = false, indexedChecksOnly = false)  # forward
+proc reprPlanNeedsInvocationAdapter*(rt: ReprType): bool  # forward
+proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
+    eponymType: Term, value: NimNode,
+    env: seq[NimNode], preQtys: seq[Quantity],
+    typeVars: seq[NimNode],
+    failureReason: var string,
+    markers: SigmaMarkerEnv =
+      initTable[int, int]()): NimNode  # forward
+proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
+                     expected: ReprType,
+                     forceClosure = false): NimNode  # forward
 proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode =
-  ## Directly fold a bounded mutual group. All family motives must have the
-  ## same index-independent Nim result representation; a single dispatcher
-  ## can then evaluate each family's method while recursive edges choose the
-  ## target family from the checked descriptor.
+  ## Directly fold a bounded mutual group. All family motives must
+  ## share one Nim result carrier; a single dispatcher can then
+  ## evaluate each family's method while recursive edges choose the
+  ## target family from the checked descriptor. A motive result may
+  ## mention its member's index (#867): each node's result is then
+  ## validated against that node's expected index through the shared
+  ## boundary walk, as for a single family. A motive depending on
+  ## the scrutinee value itself fails closed.
   let members = mapping.runtimeIndexedFamilyMemberNames
   let constructorCount = mapping.runtimeIndexedFamilyConstructorNames.len
   let motiveCount = members.len
@@ -4420,54 +4443,70 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       "runtimeIndexedFamilyGroup eliminator requires every group motive, " &
       "constructor method, index, and scrutinee")
 
-  proc dependsOnMotiveValues(t: Term, depth = 0): bool =
+  # The motive result's de Bruijn context is [value, index]: the
+  # value binder is at depth, the index binder one deeper (#867).
+  proc dependsOnMotiveBinder(t: Term, offset: int, depth = 0): bool =
     if t.isNil: return false
     case t.kind
     of tV:
-      int(t.idx) == depth or int(t.idx) == depth + 1
+      int(t.idx) == depth + offset
     of tApp:
-      dependsOnMotiveValues(t.fn, depth) or
-        dependsOnMotiveValues(t.arg, depth)
+      dependsOnMotiveBinder(t.fn, offset, depth) or
+        dependsOnMotiveBinder(t.arg, offset, depth)
     of tPi, tSi, tLam:
-      dependsOnMotiveValues(t.dom, depth) or
-        dependsOnMotiveValues(t.scope.bdy, depth + 1)
+      dependsOnMotiveBinder(t.dom, offset, depth) or
+        dependsOnMotiveBinder(t.scope.bdy, offset, depth + 1)
     of tLet:
-      dependsOnMotiveValues(t.letTy, depth) or
-        dependsOnMotiveValues(t.letVal, depth) or
-        dependsOnMotiveValues(t.letScope.bdy, depth + 1)
+      dependsOnMotiveBinder(t.letTy, offset, depth) or
+        dependsOnMotiveBinder(t.letVal, offset, depth) or
+        dependsOnMotiveBinder(t.letScope.bdy, offset, depth + 1)
     of tPair:
-      dependsOnMotiveValues(t.pFst, depth) or
-        dependsOnMotiveValues(t.pSnd, depth) or
-        dependsOnMotiveValues(t.pScope.bdy, depth + 1)
+      dependsOnMotiveBinder(t.pFst, offset, depth) or
+        dependsOnMotiveBinder(t.pSnd, offset, depth) or
+        dependsOnMotiveBinder(t.pScope.bdy, offset, depth + 1)
     of tFst, tSnd, tAbsurd:
-      dependsOnMotiveValues(t.sub, depth)
+      dependsOnMotiveBinder(t.sub, offset, depth)
     of tMeta:
       for arg in t.metaSpine:
-        if dependsOnMotiveValues(arg, depth): return true
+        if dependsOnMotiveBinder(arg, offset, depth): return true
       false
     of tPrim:
-      dependsOnMotiveValues(t.primTy, depth)
+      dependsOnMotiveBinder(t.primTy, offset, depth)
     else:
       false
 
   var resultRt: ReprType
+  var motiveResults: seq[Term] = @[]
+  var motiveRts: seq[ReprType] = @[]
+  var motiveDependent: seq[bool] = @[]
+  var motiveIndexIsBool: seq[bool] = @[]
   for motiveIx, motive in appArgs[parameterCount ..< parameterCount + motiveCount]:
     var resultTy = motive
+    var indexIsBool = false
     for binder in 0 .. 1:
       if resultTy.isNil or resultTy.kind != tLam or resultTy.qty == q0 or
           resultTy.dom.isNil or resultTy.scope.bdy.isNil:
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup motive " & members[motiveIx] &
           " must bind its index and family value")
+      if binder == 0 and resultTy.dom.kind == tR and
+          resultTy.dom.refId in ctx.refs and
+          ctx.refs[resultTy.dom.refId].name == "Bool":
+        indexIsBool = true
       resultTy = resultTy.scope.bdy
-    if dependsOnMotiveValues(resultTy):
+    if dependsOnMotiveBinder(resultTy, 0):
       raise newException(CgUnsupported,
-        "runtimeIndexedFamilyGroup motives dependent on the index or value " &
-        "are not in the direct fold subset")
+        "runtimeIndexedFamilyGroup motive " & members[motiveIx] &
+        " dependent on the scrutinee value is not supported; " &
+        "the motive may depend on the index")
+    motiveResults.add(resultTy)
+    motiveDependent.add(dependsOnMotiveBinder(resultTy, 1))
+    motiveIndexIsBool.add(indexIsBool)
     let motiveRt = ctx.reprTypeOf(resultTy, typeVars = ctx.reprTypeVars)
+    motiveRts.add(motiveRt)
     if motiveIx == 0:
       resultRt = motiveRt
-    elif not sameReprType(resultRt, motiveRt):
+    elif not sameReprHostShape(resultRt, motiveRt):
       raise newException(CgUnsupported,
         "runtimeIndexedFamilyGroup motives must share one Nim result representation")
 
@@ -4754,7 +4793,77 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     for arg in methodArgs.reversed:
       bodyEnv.add(arg)
     bodyEnv.add(env)
-    branch.add(cgRepr(ctx, methodBody, bodyEnv))
+    # The method body is in its member motive result's position
+    # (#867), mirroring the single-family fold: a callback motive's
+    # lambda compiles through the func-value path under the result
+    # descriptor, and data constructions select their shape from it.
+    let familyTag = mapping.runtimeIndexedFamilyConstructorFamilyTags[ordinal]
+    let memberRt = motiveRts[familyTag]
+    let savedExpected = ctx.expectedRepr
+    let savedHasExpected = ctx.hasExpectedRepr
+    ctx.expectedRepr = memberRt
+    ctx.hasExpectedRepr = true
+    let methodCode = if memberRt.kind == repFunc:
+        cgReprFuncValue(ctx, methodBody, bodyEnv, memberRt,
+          forceClosure = true)
+      else:
+        cgRepr(ctx, methodBody, bodyEnv)
+    ctx.expectedRepr = savedExpected
+    ctx.hasExpectedRepr = savedHasExpected
+    if motiveDependent[familyTag]:
+      # Validate this node's result against the expected index
+      # (#867): the motive result's de Bruijn context is
+      # [value, index], so the check environment binds the node and
+      # the expected index (as the canonical Bool carrier's host
+      # value for a Bool-indexed member). A callable result gets
+      # the invocation adapter; data positions run the shared
+      # boundary walk's shape and indexed-family obligations.
+      let foldedResult = genSym(nskLet, "indexedFamilyGroupFoldResult")
+      branch.add(newTree(nnkLetSection,
+        newIdentDefs(foldedResult, nimReprType(resultRt), methodCode)))
+      let motiveEnv = @[nodeSym,
+        if motiveIndexIsBool[familyTag]:
+          ctx.indexToBoolCode(expectedSym)
+        else:
+          expectedSym]
+      let motiveQtys = @[qOmega, qOmega]
+      var motiveFailure = ""
+      if reprPlanNeedsInvocationAdapter(memberRt):
+        let adapted = adaptVecCallbackValue(ctx, memberRt,
+          motiveResults[familyTag], foldedResult, motiveEnv, motiveQtys,
+          ctx.reprTypeVars, motiveFailure)
+        if adapted.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup dependent motive result cannot " &
+            "be validated: " & motiveFailure)
+        let discardedShape = newStmtList()
+        let dataChecks = newStmtList()
+        appendBoundaryChecks(ctx, memberRt, motiveResults[familyTag],
+          foldedResult, motiveEnv, motiveQtys, false, discardedShape,
+          dataChecks, motiveFailure, indexedChecksOnly = true)
+        if motiveFailure.len > 0:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup dependent motive result cannot " &
+            "be validated: " & motiveFailure)
+        for stmt in dataChecks: branch.add(stmt)
+        let adaptedSym = genSym(nskLet, "indexedFamilyGroupFoldAdapted")
+        branch.add(newLetStmt(adaptedSym, adapted))
+        branch.add(adaptedSym)
+      else:
+        let shapeChecks = newStmtList()
+        let indexedChecks = newStmtList()
+        appendBoundaryChecks(ctx, memberRt, motiveResults[familyTag],
+          foldedResult, motiveEnv, motiveQtys, true, shapeChecks,
+          indexedChecks, motiveFailure, indexedChecksOnly = true)
+        if motiveFailure.len > 0:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup dependent motive result cannot " &
+            "be validated: " & motiveFailure)
+        for stmt in shapeChecks: branch.add(stmt)
+        for stmt in indexedChecks: branch.add(stmt)
+        branch.add(foldedResult)
+    else:
+      branch.add(methodCode)
     dispatch.add(newTree(nnkOfBranch, newLit(ordinal), branch))
   dispatch.add(newTree(nnkElse, newStmtList(newTree(nnkRaiseStmt,
     newCall(bindSym"newException", ident"ValueError",
@@ -4797,21 +4906,6 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
 proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
-proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
-    eponymType: Term, value: NimNode, env: seq[NimNode],
-    preQtys: seq[Quantity], shapeObligations: bool,
-    shapeChecks, scalarChecks: NimNode,
-    failureReason: var string,
-    markers: SigmaMarkerEnv = initTable[int, int](),
-    dischargeBool = false, indexedChecksOnly = false)  # forward
-proc reprPlanNeedsInvocationAdapter*(rt: ReprType): bool  # forward
-proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
-    eponymType: Term, value: NimNode,
-    env: seq[NimNode], preQtys: seq[Quantity],
-    typeVars: seq[NimNode],
-    failureReason: var string,
-    markers: SigmaMarkerEnv =
-      initTable[int, int]()): NimNode  # forward
 proc cgReprCExprElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode  # forward
@@ -4819,9 +4913,6 @@ proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                        env: seq[NimNode]): NimNode  # forward
 proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                 env: seq[NimNode]): NimNode  # forward
-proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
-                     expected: ReprType,
-                     forceClosure = false): NimNode  # forward
 
 proc sameReprType(a, b: ReprType): bool =
   ## Structural equality of two representation types: same host Nim type.

@@ -334,10 +334,15 @@ folds with each node's result validated against the expected index
 walk; a callable result gets the invocation adapter, so a forged
 wrong-length return rejects per call), where previously only
 `Vec A index` and `VectorData[index]` admitted and every other
-dependent motive rejected at codegen. A motive depending on the
-scrutinee value itself, and dependent motives for mutual groups,
-still fail closed by name
-(`test_indexed_family_dependent_motives.nim`). Generic and
+dependent motive rejected at codegen. Dependent motives for
+mutual groups admit the same way (#867): each member's motive
+result may mention its own index -- Vec, Sigma, callback, or
+rebuilding the member family -- provided the members share one
+host carrier, and each node's result validates against that
+node's expected index, for Nat, Bool, and mixed Nat/Bool groups
+(`test_indexed_family_mutual_dependent_motives.nim`). A motive
+depending on the scrutinee value itself still fails closed by
+name (`test_indexed_family_dependent_motives.nim`). Generic and
 Bool-argument/result defined-function indices, non-uniform
 parameters (a constructor changing or swapping a parameter
 mid-tree), duplicate parameter names, and
@@ -360,7 +365,8 @@ checked source, and recursive
 fields must be direct first-order group-family applications. Wrappers and Value
 codecs check family tags, constructor layout, and child family/index after host
 mutation. Direct generated mutual folds support bounded
-Nat-/Bool-indexed groups (parameterized groups included) with index-independent common motive results and matching
+Nat-/Bool-indexed groups (parameterized groups included) with common-carrier motive results -- index-dependent
+per member, validated per node -- and matching
 constructor methods; nested,
 higher-order, indirect, and constructor-index group occurrences fail closed,
 as do mismatched parameter telescopes and non-uniform cross-family

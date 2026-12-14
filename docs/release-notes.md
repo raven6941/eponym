@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Dependent mutual-group motives admit (#867). A mutual eliminator
+  whose member motives mention each member's index -- `Vec Nat i`
+  for both families, a Sigma or callback whose Vec length follows
+  the index, rebuilding each member at its own index -- previously
+  rejected at codegen; only index-independent common results
+  folded. The generated fold now validates each node's result
+  against that node's expected index through the shared boundary
+  walk (callable results through the invocation adapter), for
+  Nat, Bool, and mixed Nat/Bool groups, provided the members
+  share one host carrier. Motives depending on the scrutinee
+  value still fail closed by name.
+
 - General dependent motives for indexed families admit (#867). A
   single-family eliminator whose motive result mentions the index --
   Sigma, Option/List/Vec containers, the family itself, a callback
@@ -11,8 +23,8 @@
   validates each node's result against the expected index through
   the shared boundary walk, and a callable result gets the
   invocation adapter so a forged wrong-length return rejects per
-  call. Motives depending on the scrutinee value and dependent
-  mutual-group motives still fail closed by name.
+  call. Motives depending on the scrutinee value still fail
+  closed by name.
 
 - Symbolic Vec wrapper lengths now use the source binder name recorded in the
   representation plan (#805), after confirming the typed wrapper declares
