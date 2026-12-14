@@ -181,6 +181,8 @@ diagnostics. Remaining R1 work includes migrating the other bounded
 compatibility paths and consolidating path-specific diagnostics. The
 scalar and recursive List identity regression is recorded in the
 manifest.
+The Gate 1 migration table (decision, source of truth, consumers,
+remaining duplicate paths) is [runtime-plan-migration.md](runtime-plan-migration.md).
 
 The generic direct-entry guard pass runs after staged/codegen declarations
 are registered and before typed/runtime wrappers are emitted. It gets the
