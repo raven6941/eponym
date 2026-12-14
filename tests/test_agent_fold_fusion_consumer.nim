@@ -11,9 +11,12 @@ import shed_state_dag
 import sha256
 
 const RepoRoot = parentDir(parentDir(currentSourcePath()))
-const FoldPolicyDigest = "b2a9dafb0ff1dffaebff5c52de3d201039e14ec2606c4243127f7176322e0601"
-const ReversalPolicyDigest = "9459a3fcc496905c7121a15c28cb7a1975f78b739461f8c943da00eee95adf69"
-const GeneralizedReversalPolicyDigest = "3be20d9bb4d01551a4670c3472d99762d252b54f03fecd9d185e08c585703cfe"
+const FoldPolicyDigest =
+  "a1e02e5cb6d5c3d42df1384c09093a63d20d5fc77adc5da79d34452ab713fb78"
+const ReversalPolicyDigest =
+  "d63b0fdc4ab708e1fe8aaef561e309bc1405107b3b2ea857e949e5a1fec3dead"
+const GeneralizedReversalPolicyDigest =
+  "ba5e31be7da0f02ed7befd25cc00876ded1bc4e6bfbc739364b100c6bb5a8931"
 
 var scratch = ""
 
