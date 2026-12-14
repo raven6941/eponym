@@ -9967,7 +9967,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                         locFile: string, locLine: int,
                         failureReason: var string,
                         reprName: string = "",
-                        dischargeBoolArgs = false): NimNode =
+                        dischargeBoolArgs = false,
+                        reprSymbol: NimNode = nil): NimNode =
   ## Compile one definition to
   ## `proc eponymCompiledRepr_<name>(p1: int, ..., pn: seq[int]): ...`.
   ## `reprName` overrides the emitted proc name (issue #522:
@@ -10355,7 +10356,12 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       formal.add(newIdentDefs(psym, paramTypes[i], newEmptyNode()))
   var procNode = newNimNode(nnkProcDef)
   let emitName = if reprName.len > 0: reprName else: cgReprName(d.name)
-  procNode.add(newTree(nnkPostfix, ident"*", ident(emitName)))
+  # A discharged body entry is an implementation detail of the typed
+  # wrapper in this module. Exporting it would let importing Nim code call
+  # the unchecked fast path directly and skip Bool boundary validation.
+  let emittedName = if reprSymbol.isNil: ident(emitName) else: reprSymbol
+  procNode.add(if dischargeBoolArgs: emittedName
+               else: newTree(nnkPostfix, ident"*", emittedName))
   procNode.add(newEmptyNode())
   # Issue #866: a Univ binder whose type appears nowhere in the
   # compiled signature (its only value argument was erased, or it is
@@ -10745,7 +10751,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                           initHashSet[string]()):
     tuple[procs: seq[NimNode], compiled: Table[string, string],
           compiledRepr: Table[string, string],
-          compiledReprBody: Table[string, string],
+          compiledReprBody: Table[string, NimNode],
           reprTypes: Table[string, seq[ReprType]],
           report: Table[string, CodegenReportEntry],
           exportInfo: Table[string, CrossBlockExportInfo]] =
@@ -11033,7 +11039,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   validateBakedRefIds(globals, bakedIds)
   result = (procs: @[], compiled: initTable[string, string](),
             compiledRepr: initTable[string, string](),
-            compiledReprBody: initTable[string, string](),
+            compiledReprBody: initTable[string, NimNode](),
             reprTypes: initTable[string, seq[ReprType]](),
             report: initTable[string, CodegenReportEntry](),
             exportInfo: initTable[string, CrossBlockExportInfo]())
@@ -11274,13 +11280,17 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
           bodyName = bodyName & "_" & $n
         takenReprNames.incl(bodyName)
         bodyEntryNames.incl(bodyName)
+        let bodySymbol = genSym(nskProc, bodyName)
         var bodyFailure = ""
         let bodyNode = compileDefProcRepr(d, ctx, locFile,
           userLines.getOrDefault(name, 1), bodyFailure, bodyName,
-          dischargeBoolArgs = true)
+          dischargeBoolArgs = true, reprSymbol = bodySymbol)
         if not bodyNode.isNil:
-          reprBodies.add(bodyNode)
-          result.compiledReprBody[name] = bodyName
+          # Keep the unchecked helper nested in its typed wrapper. A
+          # module-level exported proc would let ordinary Nim callers skip
+          # the Bool boundary check; a private generated proc cannot be
+          # referenced across the separate macro hygiene scopes here.
+          result.compiledReprBody[name] = bodyNode
   # Summarize the best emitted tier and why the next tier was unavailable.
   for d in defs:
     if d.name in reused:

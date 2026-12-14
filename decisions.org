@@ -4243,3 +4243,23 @@
   This is still a partial entry-plan slice, not the authoritative shared
   runtime plan required by #805; typed wrappers and recursive
   conversion/operation analyses remain separate.
+
+* 2026-12-13 — Keep Bool fast paths inside typed wrappers (#581, #805)
+
+  Context: under =runtimeType(Bool, int)=, a typed wrapper converts Nim
+  =bool= leaves to canonical =0/1= values. Rechecking those leaves in the
+  direct representation proc duplicates work already established by the
+  conversion. The fast path previously used a separately generated
+  =eponymCompiledRepr_<name>_body= proc, but that proc was exported even
+  though it omitted the direct Bool check; an importing Nim caller could
+  bypass the checked entry.
+  Options considered: remove the optimization; keep the exported helper;
+  or make the helper local to the typed wrapper while preserving the
+  exported checked entry.
+  Decision: keep the optimization, but emit the helper inside its typed
+  wrapper. The exported direct entry remains fully checked. Do not expose an
+  unchecked runtime path through an ordinary module import.
+  Consequences: the helper still omits only Bool argument canonicality checks
+  discharged by conversion; Nat, Vec length, callback, and result checks
+  remain. A separate producer/consumer test verifies checked direct rejection
+  and that the local helper cannot be named by an importing module.

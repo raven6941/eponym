@@ -554,11 +554,12 @@ definition's boundary shape and use of its length:
   `test_boundary_validation_precedence.nim`. Where the typed
   wrapper's conversion discharges a scalar check -- a Bool argument
   leaf converted `bool -> 0/1` under `runtimeType(Bool, int)` is
-  canonical by construction -- the wrapper calls a body entry
-  (`eponymCompiledRepr_<name>_body`) omitting that check; the checked
-  entry keeps it for direct callers, and Nat, Vec-length, callback
+  canonical by construction -- the typed wrapper contains a local body
+  helper omitting that check; importing Nim code can call only the checked
+  representation entry, which retains the check. Nat, Vec-length, callback
   invocation, and result checks remain in both. See
-  `test_checked_entry_body_split.nim`. Registration likewise
+  `test_checked_entry_body_split.nim` and `test_checked_body_visibility.sh`.
+  Registration likewise
   applies when an earlier block exported the helper and a later
   block mentions it only in a signature. See
   `test_signature_closure_registration.nim`.

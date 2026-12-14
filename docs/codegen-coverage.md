@@ -97,13 +97,13 @@ length instead of rejecting the definition;
 `tests/test_identity_container_rebuild.nim` is the evidence. The
 checked entry also splits where the typed conversion discharges a
 check: converting a Bool argument leaf `bool -> 0/1` under
-`runtimeType(Bool, int)` is canonical by construction, so such a
-definition also emits a body entry (`eponymCompiledRepr_<name>_body`)
-omitting the argument Bool-canonicality checks, and the wrapper
-calls it when its plan performed the conversion. The checked entry
-keeps every check for direct callers; Nat, Vec-length, callback
-invocation, and result checks remain in both entries.
-`tests/test_checked_entry_body_split.nim` is the evidence.
+`runtimeType(Bool, int)` is canonical by construction, so the typed
+wrapper includes a local helper omitting the argument Bool-canonicality
+checks when its plan performed the conversion. The checked direct entry
+keeps every check for importing callers; Nat, Vec-length, callback
+invocation, and result checks remain in both paths.
+`tests/test_checked_entry_body_split.nim` and
+`tests/test_checked_body_visibility.sh` are the evidence.
 
 ## Core term-kind inventory for direct representation codegen
 

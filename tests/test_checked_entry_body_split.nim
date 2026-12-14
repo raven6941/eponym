@@ -6,12 +6,12 @@
 ## direct entry re-validated canonicality of every converted leaf
 ## (`validateRuntimeBoolIntPayload` per element) -- a second check of
 ## an obligation the conversion already discharged. Definitions with
-## a Bool leaf in a data argument position now also emit a body
-## entry (`eponymCompiledRepr_<name>_body`) that omits exactly those
-## argument Bool-canonicality checks; the typed wrapper, whose
-## adapter plan performed the conversion, calls the body entry. The
-## checked entry is unchanged and still rejects noncanonical values
-## for direct callers. Everything else stays in both entries: Nat
+## a Bool leaf in a data argument position now also emit a private local
+## body helper (`eponymCompiledRepr_<name>_body`) that omits exactly those
+## argument Bool-canonicality checks; the typed wrapper, whose adapter
+## plan performed the conversion, calls that helper. The checked direct
+## entry is unchanged and still rejects noncanonical values for callers.
+## Everything else stays in both paths: Nat
 ## nonnegativity (identity surface, nothing discharged), Vec length
 ## checks (the direct entry is the one length authority), callback
 ## invocation adapters, and the result scalar check (the typed
@@ -49,9 +49,8 @@ eponymBlock:
   requireCompiled()
 
 macro validatorCalls(x: typed, name: static string): untyped =
-  ## Count validator calls in a generated proc's body. The typed
-  ## wrapper's body calls the direct/body proc without inlining it,
-  ## so a call counted here is one this proc itself emits.
+  ## Count validator calls in a generated proc implementation, including
+  ## its wrapper-local helper embedded in the repr tree.
   newLit(getImpl(x).repr.count(name))
 
 static:
@@ -62,27 +61,26 @@ static:
     "validateRuntimeBoolIntPayload") == 1
   doAssert validatorCalls(eponymCompiledRepr_idBoolVec,
     "validateRuntimeBoolIntPayload") == 2
-  # Body entries discharge the converted argument leaves only: the
-  # result check remains where the result carries Bool.
-  doAssert validatorCalls(eponymCompiledRepr_neg_body,
+  # The typed wrapper owns its module-private body helper. The helper
+  # discharges converted argument leaves only: the result check remains
+  # where the result carries Bool.
+  doAssert validatorCalls(neg,
     "validateRuntimeBoolIntPayload") == 1
-  doAssert validatorCalls(eponymCompiledRepr_countTrue_body,
+  doAssert validatorCalls(countTrue,
     "validateRuntimeBoolIntPayload") == 0
-  doAssert validatorCalls(eponymCompiledRepr_idBoolVec_body,
+  doAssert validatorCalls(idBoolVec,
     "validateRuntimeBoolIntPayload") == 1
   # Nat checks are identity-surface: nothing discharged, both
   # entries (argument `n` and the Nat result).
-  doAssert validatorCalls(eponymCompiledRepr_countTrue_body,
+  doAssert validatorCalls(countTrue,
     "validateRuntimeNatPayload") == 2
   doAssert validatorCalls(eponymCompiledRepr_countTrue,
     "validateRuntimeNatPayload") == 2
   # Vec length validation stays with the entry the wrapper calls.
-  doAssert validatorCalls(eponymCompiledRepr_countTrue_body,
+  doAssert validatorCalls(countTrue,
     "repr Vec length mismatch") == 1
-  # The typed wrappers call the body entry, not the checked entry.
-  doAssert validatorCalls(neg, "eponymCompiledRepr_neg_body") == 1
-  doAssert validatorCalls(countTrue, "eponymCompiledRepr_countTrue_body") == 1
-  doAssert validatorCalls(idBoolVec, "eponymCompiledRepr_idBoolVec_body") == 1
+  # The typed wrappers' generated trees include a local helper and use it;
+  # the importing-module test separately proves that helper is inaccessible.
   # No Bool data argument: no discharge, wrapper keeps the checked
   # entry (and no body entry is needed).
   doAssert validatorCalls(sumNatVec, "eponymCompiledRepr_sumNatVec") == 1
@@ -110,7 +108,7 @@ when isMainModule:
   expectRejected("direct element Bool", "Bool", proc() =
     discard eponymCompiledRepr_countTrue(2, @[1, 2]))
   # The typed path still rejects what conversion did not discharge:
-  # negative Nat and wrong Vec length, raised by the body entry.
+  # negative Nat and wrong Vec length, raised by the local body helper.
   expectRejected("typed negative Nat", "Nat", proc() =
     discard countTrue(-1, @[]))
   expectRejected("typed wrong length", "repr Vec length mismatch", proc() =

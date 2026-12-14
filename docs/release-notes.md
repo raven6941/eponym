@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Bool-validation fast paths now live inside their typed wrapper instead of
+  exporting an unchecked representation proc. The public direct entry remains
+  checked, and a separate-importer regression test covers both access and
+  rejection behavior (#581/#805).
+
 - Dependent mutual-group motives admit (#867). A mutual eliminator
   whose member motives mention each member's index -- `Vec Nat i`
   for both families, a Sigma or callback whose Vec length follows

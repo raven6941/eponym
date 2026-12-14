@@ -1,0 +1,3 @@
+import checked_body_visibility_producer
+
+discard eponymCompiledRepr_classifyFlag_body(2)
