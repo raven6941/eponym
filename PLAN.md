@@ -175,6 +175,12 @@ This removes one repeated decision path but is not the requested migration
 ledger or full authoritative plan. The checker-source pin in the three
 example trust policies and their clean-consumer callers was updated for the
 changed `codegen.nim` identity.
+Aligned compiled typed wrappers now use `ReprType` for both surface-carrier
+admission and spelling; the legacy surface walk remains for Value-only,
+q0, and Nim proc-type positions without a complete checked plan. A plan
+spelling failure rejects the wrapper instead of falling back to a different
+admission decision. This removes another duplicated decision path but does
+not complete #805 or #581.
 Do not remove current admission checks before the corresponding recursive
 validation and operation support exists. Unit values are a separate runtime
 capability, not an erased proof or an automatic `compileTimeOnly` case.

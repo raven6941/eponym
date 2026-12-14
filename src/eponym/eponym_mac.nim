@@ -7462,13 +7462,13 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   let piSlotsAlignedToSource = piValueSlots.aligned and
     piValueSlots.slots.len == generic.genericNames.len + sourceArgCount
   # Type-mapping unification (#805 roadmap (4)): when the direct
-  # representation plan aligns with the source telescope, the typed
-  # wrapper's surface spellings are derived from the plan nodes
-  # (`nimSurfaceType`) instead of re-deciding layout by walking the
-  # surface AST (`runtimeNimType`). The surface walk remains the
-  # admission gate while its broader runtime-type consumers are being
-  # reconciled with the plan. Where it admits, the plan spelling is
-  # authoritative, including symbolic length names recorded on array
+  # representation plan aligns with the source telescope, the plan is
+  # authoritative for both admission and surface spelling. Keep the
+  # surface walk only where there is no aligned checked plan (Value-only
+  # wrappers and q0 binders), or where a Nim proc type contributes calling
+  # convention/grouping facts that ReprType does not record. In particular,
+  # a successful surface walk must not admit a type that the plan cannot
+  # spell. Plan spellings include symbolic length names recorded on array
   # plan nodes -- data positions
   # and arrow/Pi callbacks alike (the plan records Pi binder names;
   # anonymous binders spell `runtimeCallbackArg<i>`). The walk also
@@ -7485,28 +7485,59 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if piValueSlots.slots[slot]: inc runtimeArgSlots
   let planAligned = directReprTypes.len > 0 and piSlotsAlignedToSource and
     runtimeArgSlots == directReprTypes.len - 1
+  proc missingStaticArrayBinder(rt: ReprType): string =
+    case rt.kind
+    of repArray:
+      if rt.arrayLen < 0 and rt.arrayLenSurfaceName.len > 0 and
+          rt.arrayLenSurfaceName notin pureLengthNames:
+        return rt.arrayLenSurfaceName
+      if not rt.elem.isNil: return missingStaticArrayBinder(rt.elem[])
+    of repSigma:
+      for field in rt.sigmaFields:
+        result = missingStaticArrayBinder(field)
+        if result.len > 0: return
+    of repSeq, repOption:
+      if not rt.elem.isNil: return missingStaticArrayBinder(rt.elem[])
+    of repFunc:
+      if not rt.funcDom.isNil:
+        result = missingStaticArrayBinder(rt.funcDom[])
+        if result.len > 0: return
+      if not rt.funcCod.isNil: return missingStaticArrayBinder(rt.funcCod[])
+    else: discard
+  proc planSpellingFailure(rt: ReprType): string =
+    let binder = missingStaticArrayBinder(rt)
+    if binder.len > 0:
+      return "Vec length binder '" & binder &
+        "' only appears in Vec length positions, so it compiled as a " &
+        "static parameter; declare it with square brackets or use it " &
+        "computationally so it stays a runtime value"
+    "authoritative runtime plan cannot spell this wrapper position"
   # The plan records the checked binder's source name, but that name is
   # usable in an `array[...]` wrapper signature only when the Nim wrapper
   # declares it as a static generic. Ordinary Nat value binders keep the
   # surface walk's seq spelling.
-  var reprResultType = runtimeNimTypeStaticArrays(params[0], codecMappings,
-    records, pureLengthNames)
-  if planAligned and not reprResultType.isNil and
-      not containsProcType(params[0]):
-    let planSpelling = nimSurfaceType(directReprTypes[^1],
+  let planResultSpelling = planAligned and not containsProcType(params[0])
+  var reprResultType: NimNode
+  if planResultSpelling:
+    reprResultType = nimSurfaceType(directReprTypes[^1],
       allowArray = true, staticArrayNames = pureLengthNames)
-    if not planSpelling.isNil: reprResultType = planSpelling
-  var valueResultType = runtimeNimType(params[0], codecMappings, records,
-    allowDependentSigma, allowArray = false)
-  if planAligned and not valueResultType.isNil and
-      not containsProcType(params[0]):
-    let planSpelling = nimSurfaceType(directReprTypes[^1],
+  else:
+    reprResultType = runtimeNimTypeStaticArrays(params[0], codecMappings,
+      records, pureLengthNames)
+  var valueResultType: NimNode
+  if planResultSpelling:
+    valueResultType = nimSurfaceType(directReprTypes[^1],
       allowArray = false, staticArrayNames = pureLengthNames)
-    if not planSpelling.isNil: valueResultType = planSpelling
+  else:
+    valueResultType = runtimeNimType(params[0], codecMappings, records,
+      allowDependentSigma, allowArray = false)
   if reprResultType.isNil or valueResultType.isNil:
     return (nil, "result type '" & repr(params[0]) & "': " &
-      runtimeTypeFailureReason(params[0], codecMappings, records,
-        allowDependentSigma))
+      (if planResultSpelling:
+        planSpellingFailure(directReprTypes[^1])
+       else:
+        runtimeTypeFailureReason(params[0], codecMappings, records,
+          allowDependentSigma)))
 
   var valueFormal = newNimNode(nnkFormalParams)
   valueFormal.add(copyNimTree(valueResultType))
@@ -7537,20 +7568,20 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           directReprTypes[planArgIndex]
         else: ReprType(kind: repFunc)
       if planAligned and not q0Slot: inc planArgIndex
-      var reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
-        records, pureLengthNames)
-      if planAligned and not q0Slot and not reprArgType.isNil and
-          not containsProcType(p[^2]):
-        let planSpelling = nimSurfaceType(planArg, allowArray = true,
+      let planArgSpelling = planAligned and not q0Slot and
+        not containsProcType(p[^2])
+      var reprArgType: NimNode
+      var valueArgType: NimNode
+      if planArgSpelling:
+        reprArgType = nimSurfaceType(planArg, allowArray = true,
           staticArrayNames = pureLengthNames)
-        if not planSpelling.isNil: reprArgType = planSpelling
-      var valueArgType = runtimeNimType(p[^2], codecMappings, records,
-        allowDependentSigma, allowArray = false)
-      if planAligned and not q0Slot and not valueArgType.isNil and
-          not containsProcType(p[^2]):
-        let planSpelling = nimSurfaceType(planArg, allowArray = false,
+        valueArgType = nimSurfaceType(planArg, allowArray = false,
           staticArrayNames = pureLengthNames)
-        if not planSpelling.isNil: valueArgType = planSpelling
+      else:
+        reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
+          records, pureLengthNames)
+        valueArgType = runtimeNimType(p[^2], codecMappings, records,
+          allowDependentSigma, allowArray = false)
       let erased = q0Slot and (reprArgType.isNil or valueArgType.isNil)
       if erased:
         # A q0 binder has no Nim value. Use the same unit witness as compiled
@@ -7564,8 +7595,11 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if reprArgType.isNil or valueArgType.isNil:
         return (nil, "parameter '" & $argName & "' of type '" &
           repr(p[^2]) & "': " &
-          runtimeTypeFailureReason(p[^2], codecMappings, records,
-            allowDependentSigma))
+          (if planArgSpelling:
+            planSpellingFailure(planArg)
+           else:
+            runtimeTypeFailureReason(p[^2], codecMappings, records,
+              allowDependentSigma)))
       let argSym = genSym(nskParam, $argName)
       let valueFormalType = if callbackCanDeferGenericInference(params, i,
           generic.typeNames): ident"auto"

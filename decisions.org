@@ -4290,3 +4290,22 @@
   caller pins in the clean-consumer tests were updated to those exact policy
   bytes; no policy digest is computed from an untrusted policy during
   verification.
+
+* 2026-12-14 — Use the checked runtime plan for aligned typed-wrapper admission (#805)
+  Context: typed wrappers already preferred =nimSurfaceType(ReprType)= when
+  it succeeded, but first required the independent =runtimeNimType= surface
+  walk to admit the same position. If the plan spelling failed, the old walk
+  could still admit a carrier and decide a different layout. This preserved
+  a second source of truth on the strict compiled path.
+  Decision: for aligned compiled signatures, derive both typed surface
+  carriers and admission from the direct =ReprType= plan. Reject a position
+  that the plan cannot spell; do not fall back to the legacy admission walk.
+  Keep =runtimeNimType= for Value-only wrappers, q0 binders without runtime
+  plan positions, and Nim-written proc types whose pragmas/grouping are
+  source facts not represented in =ReprType=.
+  Consequences: aligned typed wrappers now have one carrier decision for
+  spelling and admission, while other compatibility paths remain explicit
+  and bounded. Existing plan-spelling and dependent-Sigma/Unit/callback/
+  record-collection tests exercise the changed path. This is partial R1
+  migration, not completion of #805; update the remaining migration ledger
+  after further consumers move.

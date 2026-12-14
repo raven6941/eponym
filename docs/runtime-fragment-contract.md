@@ -137,12 +137,16 @@ type, callbacks as `{.closure.}` proc types over the flattened
 telescope with the Pi binder names the plan records and
 `runtimeCallbackArg<i>` for anonymous binders) instead of
 re-deciding layout by walking the surface AST.
-The surface walk remains the admission gate while other runtime-type
-consumers are being reconciled with the plan. It remains the spelling
-source for a Nim proc type, whose pragmas and parameter grouping are
-surface facts -- spelling `{.cdecl.}` from the plan would silently
-change the calling convention -- and for Value-only wrappers with no
-aligned plan. Typed first-order wrapper arrays use the source binder
+For aligned compiled typed wrappers, this plan spelling is also the
+admission decision: if the plan cannot spell the position, the wrapper is
+rejected even if the legacy surface walk could produce a carrier. The
+surface walk remains for Value-only wrappers with no aligned plan, q0
+binders with no position in the runtime plan, and Nim-written proc types
+whose pragmas and parameter grouping are surface facts -- spelling
+`{.cdecl.}` from the plan would silently change the calling convention.
+Other runtime-type consumers still have bounded surface-walk compatibility
+paths; this does not yet make every wrapper consumer plan-authoritative.
+Typed first-order wrapper arrays use the source binder
 name recorded on the plan node when the wrapper declares it static;
 ordinary runtime binders keep the surface-walk spelling. Dynamic and runtimeValue
 wrappers take the seq discipline throughout (the Value-facing
@@ -171,10 +175,10 @@ identity-layout data position delegates its checks.
 
 This is still not the completed authoritative runtime plan. The shared
 object does not yet combine public and internal carriers, evaluated
-index environments, and boundary obligations, and the direct and typed
-analyses do not yet consume one plan for carrier selection and
-diagnostics. Those remain explicit R1 acceptance work
-before downstream admission checks can be consolidated or relaxed. The
+index environments, and boundary obligations, and all runtime-type
+consumers do not yet consume one plan for carrier selection and
+diagnostics. Remaining R1 work includes migrating the other bounded
+compatibility paths and consolidating path-specific diagnostics. The
 scalar and recursive List identity regression is recorded in the
 manifest.
 
