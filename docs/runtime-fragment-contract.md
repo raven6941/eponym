@@ -183,10 +183,12 @@ index environments, and boundary obligations, and all runtime-type
 consumers do not yet consume one plan for carrier selection and
 diagnostics. Remaining R1 work includes migrating the other bounded
 compatibility paths and consolidating path-specific diagnostics. Direct
-typed-wrapper admission and array/sequence mismatch errors include a
+typed-wrapper admission, array/sequence mismatch, and
+signature-classification errors include a
 `[runtime path: ...]` suffix derived from the representation plan (or the
-compiler operation context for internal mismatches); other
-strict rejection paths may still use legacy text without that suffix. The
+compiler operation context for internal mismatches), carried as structured
+fields on the diagnostic rather than re-derived from prose; operation-lowering
+and Value-fallback reasons may still use legacy text without that suffix. The
 scalar and recursive List identity regression is recorded in the
 manifest.
 The Gate 1 migration table (decision, source of truth, consumers,

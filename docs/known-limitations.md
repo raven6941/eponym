@@ -455,7 +455,12 @@ contract and implementation sequence are in
 When strict codegen rejects a checked definition, the diagnostic now explains
 that checking succeeded but no supported Nim runtime representation exists for
 a callable proc, and points to `runtimeType`/`runtimeCodec`, `{.stagedType.}`,
-or `compileTimeOnly(name)` as the relevant next step.
+or `compileTimeOnly(name)` as the relevant next step. Boundary failures that
+know their signature position carry a stable `[runtime path: argN]` (or
+`result`) suffix from the representation plan, the same at the typed and
+direct boundaries; a reason that already names the governing rule and the
+working alternative (for example the array/seq conversion rule) is marked
+self-explaining and does not gain the generic advice.
 
 Eponym checks definitions at compile time. A checked definition is callable
 from Nim only when its generated wrapper can convert arguments and results to
