@@ -168,6 +168,11 @@ eponymBlock:
   see `tests/test_indexed_family_defined_indices.nim`. Mutual
   groups may be Bool-indexed or mix Nat and Bool members;
   see `tests/test_indexed_family_mutual_bool_groups.nim`.
+  Dependent eliminator motives -- each member's motive result
+  mentioning its index, validated per fold node -- admit for
+  single families and mutual groups alike; see
+  `tests/test_indexed_family_dependent_motives.nim` and
+  `tests/test_indexed_family_mutual_dependent_motives.nim`.
   Direct `Nat` wrappers validate non-negative `int` arguments and results;
   exported direct-representation procedures validate `Nat` and Bool-as-`int`
   values at their scalar boundaries. For `Nat` and `Bool` mapped to `int`,
