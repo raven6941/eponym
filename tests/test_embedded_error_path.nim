@@ -216,16 +216,8 @@ for (path, expected) in [
      "matches its compiled representation at argument 'x'"),
     ("tests/fixtures/embedded_err_require_compiled_list_dependent_callable.nim",
      "no supported Nim runtime representation exists for a callable Nim proc"),
-    ("tests/fixtures/embedded_err_require_compiled_vec_dependent_callable.nim",
-     "no supported Nim runtime representation exists for a callable Nim proc"),
-    ("tests/fixtures/embedded_err_require_compiled_option_dependent_callable.nim",
-     "function codomain mentions the bound value in a live index position"),
     ("tests/fixtures/embedded_err_compiletime_runtime_reference.nim",
      "compileTimeOnly definition 'identityPoly' is referenced by runtime definition 'useIdentity'"),
-    # Issue #688: only the exact same-index Vec callback is admitted; a
-    # computed result index remains unsupported by the direct repr backend.
-    ("tests/fixtures/embedded_err_compiled_dependent_callback_computed.nim",
-     "function codomain mentions the bound value in a live index position"),
     ("tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim",
      "only appears in Vec length positions, so it compiled as a static parameter"),
     ("tests/fixtures/embedded_err_require_compiled_option_vec_erased_index.nim",

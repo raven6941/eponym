@@ -493,8 +493,17 @@ The exact dependent Vec callback `Pi(n: Nat, Pi(xs: Vec[Nat, n], Vec[Nat, n]))`
 also composes through an `Option` payload. Its typed and direct invocation
 adapters reject a malformed result length even when checked code consumes the
 callback result as an input to another operation; see
-`test_dependent_callable_composition.nim`. This is one supported dependent
-shape, not general dependent Pi support (#868).
+`test_dependent_callable_composition.nim`. General dependent callable
+signatures (#868) admit under the same per-invocation validation: any
+codomain mentioning the bound value only in Vec length / indexed-family
+indices in the dependent-Sigma index language (Nat arithmetic, `not`,
+boolElim conditional over a runtime Nat/Bool binder, fst/snd Sigma
+leaves) crosses as an index-independent closure carrier, and the
+invocation adapter evaluates each dependent index against the actual
+argument on every call. Dependent later domains, dependent results,
+and Pi payloads in Vec/Option/Sigma compose; List-of-dependent-callback
+in one block is blocked by qualified imports (#898). See
+`test_dependent_callable_signatures.nim`.
 
 ## Current boundary and exclusions
 

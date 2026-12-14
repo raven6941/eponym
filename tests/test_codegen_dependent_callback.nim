@@ -27,7 +27,7 @@ try:
   discard applyIndexedCallback(wrongLength, 3, @[4, 5, 6])
 except ValueError as error:
   badOutputRejected = error.msg ==
-    "runtime callback Vec output length does not match n"
+    "repr Vec length mismatch: expected 3, got 0"
 doAssert badOutputRejected
 
 var badInputRejected = false
@@ -81,7 +81,7 @@ try:
     @[1.0, 2.0, 3.0])
 except ValueError as error:
   badFloatOutputRejected = error.msg ==
-    "runtime callback Vec output length does not match n"
+    "repr Vec length mismatch: expected 3, got 0"
 doAssert badFloatOutputRejected
 
 eponymBlock:
@@ -119,7 +119,7 @@ try:
   discard applyIntToFloatCallback(wrongMappedLength, 3, @[1, 2, 3])
 except ValueError as error:
   badMappedOutputRejected = error.msg ==
-    "runtime callback Vec output length does not match n"
+    "repr Vec length mismatch: expected 3, got 0"
 doAssert badMappedOutputRejected
 
 echo "test_codegen_dependent_callback: same- and mixed-scalar checks passed"

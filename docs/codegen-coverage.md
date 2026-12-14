@@ -175,6 +175,10 @@ also composes as an `Option` payload; typed and direct entries reject a
 wrong-length result even when the surrounding checked function consumes it,
 covered by
 [`test_dependent_callable_composition.nim`](../tests/test_dependent_callable_composition.nim);
+general dependent callable signatures (dependent later domains, dependent
+results, Pi payloads in Vec/Option/Sigma, dependent Sigma/record-field
+callables) admit under per-invocation index validation, covered by
+[`test_dependent_callable_signatures.nim`](../tests/test_dependent_callable_signatures.nim);
 bare and partially-applied constructor values (`suc` passed to `map`,
 `cons Nat x` awaiting its tail) eta-expand at expected function positions,
 covered by

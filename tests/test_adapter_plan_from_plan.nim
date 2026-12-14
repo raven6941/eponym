@@ -124,7 +124,7 @@ when isMainModule:
   expectRejected("callback negative Nat return", "Nat", proc() =
     discard applyNatCb(proc(x: int): int = -1, 0))
   expectRejected("dependent callback wrong length",
-    "runtime callback Vec output length", proc() =
+    "repr Vec length mismatch", proc() =
       discard piCb(proc(k: int, xs: seq[bool]): seq[bool] = @[true],
         2, @[true, false]))
   # Rejection at the direct boundary: noncanonical Bool element and
