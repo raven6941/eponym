@@ -1,19 +1,19 @@
 ## Typed-wrapper surface spellings derive from the representation plan
 ## (#805 roadmap (4): type-mapping unification, first piece).
 ##
-## Admission is decided by the direct plan (`reprTypeOf` over the
-## checked type), but the typed wrapper used to re-decide every layout
-## choice -- Bool `bool` vs direct `int`, literal-length `Vec` as
-## `array[n, T]` vs `seq[T]`, Sigma as a host tuple, container
-## carriers -- by walking the surface AST (`runtimeNimType`), a second
-## type mapping that could drift from the plan. When the plan aligns
-## with the source telescope, the wrapper formals/result are now
-## spelled from the plan nodes (`nimSurfaceType` in codegen.nim); the
+## For aligned signatures, the direct plan (`reprTypeOf` over the
+## checked type) decides both admission and spelling. Previously the
+## typed wrapper re-decided layout choices -- Bool `bool` vs direct
+## `int`, literal-length `Vec` as `array[n, T]` vs `seq[T]`, Sigma as
+## a host tuple, and container carriers -- by walking the surface AST
+## (`runtimeNimType`), a second type mapping that could drift from the
+## plan. When the plan aligns with the source telescope, the wrapper
+## formals/result are spelled from the plan nodes (`nimSurfaceType` in
+## codegen.nim); the
 ## symbolic-length arrays are rendered from the plan's telescope slot
 ## and the wrapper's source binder names. The surface walk remains for
-## Nim proc types, Value-only wrappers, and q0 binders; it also remains
-## the current admission gate while the broader runtime-type consumers
-## are being reconciled with the plan.
+## Nim proc types, Value-only wrappers, and q0 binders. Other runtime-type
+## consumers still have bounded surface-walk compatibility paths.
 ##
 ## Callback positions spell from the plan too: the plan records Pi
 ## binder names (`funcBinderName`), anonymous (arrow) binders spell
