@@ -6875,7 +6875,7 @@ type
       # descriptor's symbolic name is internal to the direct proc).
       # The length is static, so the elementwise rebuild creates no
       # length obligation and no seq coercion.
-    expectedLength: NimNode
+    lengthDenotation: NatIndexPlan
       # bakVector (#805): the length obligation this position carries,
       # recorded so plan construction proves the index denotes at the
       # typed boundary. The check itself is not emitted here -- the
@@ -6942,9 +6942,10 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
   ## type's grouping/pragmas, a symbolic-length array), the symbolic
   ## array length expression, and the output element spelling the
   ## rebuild must produce. The checked type's surface AST is
-  ## consulted only for the Vec length denotation proof (the
-  ## recorded `expectedLength`; the check itself is the direct
-  ## entry's, #879) and the dependent Sigma binder name that proof
+  ## consulted only to classify the Vec length denotation into the
+  ## plan's `lengthDenotation` (the check itself is the direct entry's,
+  ## #879)
+  ## and to resolve the dependent Sigma binder name that proof
   ## resolves against -- removing those needs the plan to classify
   ## its index term against a recorded binder environment.
   ##
@@ -7159,16 +7160,17 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
       reprType.elem[], toRepr, overrides)
     if child.isNil: return nil
     if not adapterPlanRebuilds(child): return result
-    # The length obligation is recorded so plan construction proves
+    # Record the length denotation as the shared index plan rather
+    # than a prematurely lowered Nim AST. Plan construction proves
     # the index denotes at the typed boundary; the check itself is
     # the direct entry's (#879). An identity-layout Vec needs no
     # proof here: it crosses unchanged and the direct entry checks
     # the length, exactly as before.
-    let expectedLength = runtimeNatIndexExpr(vector.length, overrides)
+    let expectedLength = runtimeNatIndexPlan(vector.length, overrides)
     if expectedLength.isNil: return nil
     result.kind = bakVector
     result.first = child
-    result.expectedLength = expectedLength
+    result.lengthDenotation = expectedLength
     result.outputElementType = if toRepr:
       nimReprType(reprType.elem[])
     else:

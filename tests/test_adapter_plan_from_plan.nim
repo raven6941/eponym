@@ -14,8 +14,8 @@
 ## position (a Nim proc type, a symbolic-length array), the symbolic
 ## array length expression, and the output element spelling. The
 ## checked type's surface AST is consulted only for the Vec length
-## denotation proof (the recorded `expectedLength`; the check itself
-## is the direct entry's, #879) and the dependent Sigma binder name
+## denotation proof (recorded as the shared `NatIndexPlan`; the check
+## itself is the direct entry's, #879) and the dependent Sigma binder name
 ## that proof resolves against.
 ##
 ## This suite pins the adapter behavior the plan derivation must
