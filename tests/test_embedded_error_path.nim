@@ -213,7 +213,8 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_require_compiled_unsupported.nim",
      "checked successfully, but checking is not code generation"),
     ("tests/fixtures/embedded_err_require_compiled_wrapper_boundary.nim",
-     "matches its compiled representation at argument 'x'"),
+     "matches its compiled representation at argument 'x' " &
+     "[runtime path: arg0]"),
     ("tests/fixtures/embedded_err_require_compiled_list_dependent_callable.nim",
      "no supported Nim runtime representation exists for a callable Nim proc"),
     ("tests/fixtures/embedded_err_compiletime_runtime_reference.nim",

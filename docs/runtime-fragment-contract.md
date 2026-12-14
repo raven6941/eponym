@@ -182,7 +182,11 @@ object does not yet combine public and internal carriers, evaluated
 index environments, and boundary obligations, and all runtime-type
 consumers do not yet consume one plan for carrier selection and
 diagnostics. Remaining R1 work includes migrating the other bounded
-compatibility paths and consolidating path-specific diagnostics. The
+compatibility paths and consolidating path-specific diagnostics. Direct
+typed-wrapper admission and array/sequence mismatch errors include a
+`[runtime path: ...]` suffix derived from the representation plan (or the
+compiler operation context for internal mismatches); other
+strict rejection paths may still use legacy text without that suffix. The
 scalar and recursive List identity regression is recorded in the
 manifest.
 The Gate 1 migration table (decision, source of truth, consumers,

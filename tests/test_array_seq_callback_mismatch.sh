@@ -1,7 +1,8 @@
 #!/bin/sh
 # Negative fixtures (#805): array/seq Vec representation crossings at
 # callback positions fail closed naming the no-O(n)-conversion rule and
-# the runtime-length alternative; no adapter copy is inserted.
+# the runtime-length alternative, with the shared plan-path suffix; no
+# adapter copy is inserted.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -20,6 +21,11 @@ check_rejected() {
   if ! grep -Fq "$expected" "$log"; then
     cat "$log" >&2
     echo "$fixture failed for an unexpected reason" >&2
+    exit 1
+  fi
+  if ! grep -Fq "[runtime path:" "$log"; then
+    cat "$log" >&2
+    echo "$fixture omitted the runtime plan path" >&2
     exit 1
   fi
   # The generic runtimeType/codec advice cannot fix a representation
