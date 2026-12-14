@@ -162,7 +162,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-fold-fusion.json \
   examples/trust-policies/fold-fusion-v1.json \
-  ddedc503c5f057945841432682e3f8b844d8c3fc2947e3b862fcac5c96cc38d4
+  a1e02e5cb6d5c3d42df1384c09093a63d20d5fc77adc5da79d34452ab713fb78
 ```
 
 ```sh
@@ -177,7 +177,7 @@ nim c -r --path:src --path:src/eponym --path:tools \
   tools/verify_refinement_artifact.nim . \
   examples/refinement-reversal-v1.2.json \
   examples/trust-policies/reversal-v1.2-generalize.json \
-  47b2df403fa78d868648c690be75eb6f32668c8ba012a6cfb08e6df3273bff00
+  ba5e31be7da0f02ed7befd25cc00876ded1bc4e6bfbc739364b100c6bb5a8931
 ```
 
 The JSON result includes artifact, policy, spec, and source hashes; the actual

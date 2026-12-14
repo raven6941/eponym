@@ -90,15 +90,17 @@ proc returnMystery (x: Int): Mystery = mysteryValue
     discard ctx.reprSigOfType(defType("consumeMystery"))
   except CgUnsupported as e:
     argFailure = e.msg
+    doAssert e.path == "arg0" and not e.selfExplaining
   doAssert argFailure ==
-    "non-atomic binder domain (arg0: type has no runtime representation mapping)"
+    "non-atomic binder domain (arg0: type has no runtime representation mapping) [runtime path: arg0]"
   var resultFailure = ""
   try:
     discard ctx.reprSigOfType(defType("returnMystery"))
   except CgUnsupported as e:
     resultFailure = e.msg
+    doAssert e.path == "result"
   doAssert resultFailure ==
-    "result (type has no runtime representation mapping)"
+    "result (type has no runtime representation mapping) [runtime path: result]"
   doAssert not sameReprSignature(natSig, boolSig)
 
   # Nominal identity + source path (#805 item 3): the descriptor names

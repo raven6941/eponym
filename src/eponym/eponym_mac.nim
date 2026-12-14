@@ -10439,12 +10439,13 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             ", hostProc, EponymArg, EponymResult) — before any definition using it " &
             "can be used at runtime.", body)
         # A reason that already names the governing rule and the working
-        # alternative (the array/seq conversion diagnostics) must not be
+        # alternative (the array/seq conversion diagnostics, marked
+        # selfExplaining in the structured diagnostic) must not be
         # followed by the generic runtimeType/codec/stagedType advice:
         # none of those mechanisms can change an existing Vec value's
         # representation, so the advice only misdirects.
         let guidance =
-          if "no O(n) array/sequence conversion" in codegen.reason: "."
+          if codegen.reasonSelfExplaining: "."
           else: ". Add a runtimeType mapping for an opaque postulated " &
             "type or a runtimeCodec boundary codec, use {.stagedType.} " &
             "for type-structure computation such as an indexed type " &

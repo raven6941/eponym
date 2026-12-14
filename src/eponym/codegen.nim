@@ -252,6 +252,14 @@ type
   CgUnsupported* = object of CatchableError
     ## Raised when a term is outside the compilable fragment. Caught at the
     ## definition boundary; the definition keeps its interpreter wrapper.
+    ## `path` is the runtime-plan source path of the failing signature
+    ## position when the raising site knows it (Gate 1 diagnostic
+    ## consolidation: one structured authority instead of each boundary
+    ## re-deriving position from prose). `selfExplaining` marks a reason
+    ## that already names the governing rule and the working alternative,
+    ## so presenters must not append generic runtimeType/codec advice.
+    path*: string
+    selfExplaining*: bool
 
   CodegenTier* = enum
     cgtInterpreter, cgtValue, cgtRepr
@@ -259,6 +267,11 @@ type
   CodegenReportEntry* = object
     tier*: CodegenTier
     reason*: string
+    reasonPath*: string
+      ## Runtime-plan path of the position `reason` blames, when known.
+    reasonSelfExplaining*: bool
+      ## `reason` already names the rule and alternative; no generic
+      ## advice may be appended by presenters.
     slowPaths*: seq[string]
     crossBlockFrom*: string
       ## Issue #408: non-empty when this definition reuses a proc emitted
@@ -501,6 +514,19 @@ proc runtimePathDiagnostic*(message, path: string): string =
   if path.len == 0: message
   else: message & " [runtime path: " & path & "]"
 
+proc cgUnsupported*(message: string, path = "",
+                    selfExplaining = false): ref CgUnsupported =
+  ## The one constructor for structured boundary diagnostics: message
+  ## text carries the stable `[runtime path: ...]` suffix when a plan
+  ## path is known, and the structured fields travel with the exception
+  ## so report/macro presenters never re-derive them from prose.
+  let suffix = "[runtime path: " & path & "]"
+  result = newException(CgUnsupported,
+    if path.len == 0 or suffix in message: message
+    else: runtimePathDiagnostic(message, path))
+  result.path = path
+  result.selfExplaining = selfExplaining
+
 proc rejectArraySeqVecMismatch(ctx: CodegenCtx, arg: Term,
                                env: seq[NimNode], dom: ReprType) =
   ## A literal/static-length Vec in a first-order position crosses as a
@@ -520,21 +546,23 @@ proc rejectArraySeqVecMismatch(ctx: CodegenCtx, arg: Term,
   if argRt.kind == repArray and dom.kind == repSeq and dom.isVector:
     let rule = arraySeqConversionRule
     let alternative = arraySeqRuntimeLengthAlternative
-    raise newException(CgUnsupported, runtimePathDiagnostic(
+    raise cgUnsupported(
       "Vec value crosses between array and seq-based callback " &
       "representations without a coercion: callbacks stay seq-based " &
       "while a literal/static-length first-order Vec crosses as a Nim " &
       "array, and " & rule & "; " & alternative,
-      if dom.sourcePath.len > 0: dom.sourcePath else: "callback.arg"))
+      if dom.sourcePath.len > 0: dom.sourcePath else: "callback.arg",
+      selfExplaining = true)
   if argRt.kind == repSeq and argRt.isVector and dom.kind == repArray:
     let rule = arraySeqConversionRule
-    raise newException(CgUnsupported, runtimePathDiagnostic(
+    raise cgUnsupported(
       "Vec value crosses between seq-based callback and array " &
       "representations without a coercion: a seq-based Vec cannot flow " &
       "into a literal/static-length array position, and " & rule &
       "; consume it with vecElim, or denote the length at runtime so " &
       "the position crosses as seq",
-      if dom.sourcePath.len > 0: dom.sourcePath else: "callback.arg"))
+      if dom.sourcePath.len > 0: dom.sourcePath else: "callback.arg",
+      selfExplaining = true)
 
 proc existingValueRepr(ctx: CodegenCtx, t: Term,
                        env: seq[NimNode]): tuple[found: bool, rt: ReprType] =
@@ -626,12 +654,13 @@ proc rejectExistingArraySeqMismatch(ctx: CodegenCtx, t: Term,
           (if expected.identityName.len > 0:
              ": " & expected.identityName else: "") & ")"
       else: ""
-    raise newException(CgUnsupported, runtimePathDiagnostic(
+    raise cgUnsupported(
       "existing Vec value crosses between array and seq " &
       "representations in " & position & " without a coercion: " &
       rule & "; " & alternative & planPos,
       if expected.sourcePath.len > 0: expected.sourcePath
-      else: "compiler." & position))
+      else: "compiler." & position,
+      selfExplaining = true)
 
 proc cgName*(defName: string): string =
   ## The emitted proc name for a compiled definition.
@@ -3951,9 +3980,11 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
         annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
-        raise newException(CgUnsupported,
+        raise cgUnsupported(
           "non-atomic binder domain (arg" & $result.len & ": " &
-          e.msg & ")")
+          e.msg & ")",
+          if e.path.len > 0: e.path else: "arg" & $result.len,
+          e.selfExplaining)
     binderNames.add(t.scope.adv)
     inc pos
     t = t.scope.bdy
@@ -3961,7 +3992,8 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   try:
     res = ctx.reprTypeOf(t, allowArray = true)
   except CgUnsupported as e:
-    raise newException(CgUnsupported, "result (" & e.msg & ")")
+    raise cgUnsupported("result (" & e.msg & ")",
+      if e.path.len > 0: e.path else: "result", e.selfExplaining)
   annotateArrayNames(res, pos, binderNames)
   annotateIndexPlans(ctx, res, pos, binderNames)
   annotateSourcePaths(res, "result")
@@ -4148,9 +4180,11 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
         annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
-        raise newException(CgUnsupported,
+        raise cgUnsupported(
           "non-atomic binder domain (arg" & $result.len & ": " &
-          e.msg & ")")
+          e.msg & ")",
+          if e.path.len > 0: e.path else: "arg" & $result.len,
+          e.selfExplaining)
     typeVars = @[if ctx.isUniverseDomain(cur.dom):
       genericTypeName(cur, pos) else: NimNode(nil)] & typeVars
     binderNames.add(cur.scope.adv)
@@ -4160,7 +4194,8 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   try:
     rt = ctx.reprTypeOf(cur, allowArray = true, typeVars = typeVars)
   except CgUnsupported as e:
-    raise newException(CgUnsupported, "result (" & e.msg & ")")
+    raise cgUnsupported("result (" & e.msg & ")",
+      if e.path.len > 0: e.path else: "result", e.selfExplaining)
   annotateArrayNames(rt, pos, binderNames)
   annotateIndexPlans(ctx, rt, pos, binderNames)
   annotateSourcePaths(rt, "result")
@@ -4419,7 +4454,9 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
   reportText
 
 proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
-                              reason: var string): bool
+                              reason: var string,
+                              reasonPath: var string,
+                              reasonSelfExplaining: var bool): bool
 
 proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
                              globals: Globals,
@@ -4512,13 +4549,16 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
       let refId = globals[d.name].tm.refId
       let refs = referencers.getOrDefault(refId, @[])
       var genericReason = ""
+      var genericPath = ""
+      var genericSelfExplaining = false
       var hasRuntimeCaller = false
       for (rName, fromType) in refs:
         if not fromType and rName != d.name and
             not typeUnrep.hasKey(rName):
           hasRuntimeCaller = true
           break
-      if hasRuntimeCaller and not ctx.canCompileGenericDefRepr(d, genericReason):
+      if hasRuntimeCaller and not ctx.canCompileGenericDefRepr(d, genericReason,
+          genericPath, genericSelfExplaining):
         compileTimeOnly[d.name] =
           "generic helper is specialized at compiled call sites"
         continue
@@ -10297,7 +10337,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                         failureReason: var string,
                         reprName: string = "",
                         dischargeBoolArgs = false,
-                        reprSymbol: NimNode = nil): NimNode =
+                        reprSymbol: NimNode = nil,
+                        failurePath: var string,
+                        failureSelfExplaining: var bool): NimNode =
   ## Compile one definition to
   ## `proc eponymCompiledRepr_<name>(p1: int, ..., pn: seq[int]): ...`.
   ## `reprName` overrides the emitted proc name (issue #522:
@@ -10325,6 +10367,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     try: ctx.compiledReprInfo(d)
     except CgUnsupported as e:
       failureReason = e.msg
+      failurePath = e.path
+      failureSelfExplaining = e.selfExplaining
       return nil
   let sig = reprInfo.sig
   let staticPositions = reprInfo.staticPositions
@@ -10370,6 +10414,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       except CgUnsupported as e:
         failureReason = "function-valued result outside the representation " &
           "fragment (" & e.msg & ")"
+        failurePath = if e.path.len > 0: e.path else: "result"
+        failureSelfExplaining = e.selfExplaining
         return nil
       if returnedFunc.kind != repFunc:
         failureReason = "checked lambda structure does not match its Pi type"
@@ -10671,6 +10717,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                    else: cgRepr(ctx, body, env)
     except CgUnsupported as e:
       failureReason = e.msg
+      failurePath = e.path
+      failureSelfExplaining = e.selfExplaining
       return nil
   finally:
     ctx.reprTypeVars = savedTypeVars
@@ -10805,7 +10853,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   procNode
 
 proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
-                              reason: var string): bool =
+                              reason: var string,
+                              reasonPath: var string,
+                              reasonSelfExplaining: var bool): bool =
   ## Probe the same representation emitter used by the runtime closure pass.
   ## Emit a standalone Nim generic whenever the direct representation
   ## backend can lower the checked body with the declared type parameters.
@@ -10816,6 +10866,8 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
   try: info = ctx.compiledReprInfo(d)
   except CgUnsupported as e:
     reason = e.msg
+    reasonPath = e.path
+    reasonSelfExplaining = e.selfExplaining
     return false
   if not info.genericTypePositions.anyIt(it): return false
   let refs = collectReferencedRefIds(d.tmTm)
@@ -10850,7 +10902,9 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
   # `array[n, T]` in both the generated proc and the typed wrapper. The
   # wrapper performs the same structural signature check as other direct
   # generic procs before calling the emitted implementation.
-  let probe = compileDefProcRepr(d, probeCtx, "", 0, reason)
+  let probe = compileDefProcRepr(d, probeCtx, "", 0, reason,
+    failurePath = reasonPath,
+    failureSelfExplaining = reasonSelfExplaining)
   not probe.isNil
 
 proc compilePostulateProcRepr(postulateName: string, ty: Term,
@@ -11495,6 +11549,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   # without a binding) keep the Phase 1 backend.
   var reprBodies: seq[NimNode] = @[]
   var reprFailures = initTable[string, string]()
+  var reprFailurePaths = initTable[string, string]()
+  var reprFailureSelfExplaining = initTable[string, bool]()
   for binding in postulateReprs:
     if binding.postulateName notin globals: continue
     let entry = globals[binding.postulateName]
@@ -11548,11 +11604,16 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     if refId < 0:
       continue
     var genericReason = ""
+    var genericPath = ""
+    var genericSelfExplaining = false
     if ctx.isInlineGenericDef(d) and
-        not ctx.canCompileGenericDefRepr(d, genericReason):
+        not ctx.canCompileGenericDefRepr(d, genericReason, genericPath,
+          genericSelfExplaining):
       reprFailures[name] = if genericReason.len > 0: genericReason
         else: "generic definition keeps its established " &
           "call-site/wrapper path"
+      reprFailurePaths[name] = genericPath
+      reprFailureSelfExplaining[name] = genericSelfExplaining
       continue
     var sig: seq[ReprType]
     var staticPositions: seq[bool]
@@ -11566,6 +11627,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       genericTypeNames = info.genericTypeNames
     except CgUnsupported as e:
       reprFailures[name] = e.msg
+      reprFailurePaths[name] = e.path
+      reprFailureSelfExplaining[name] = e.selfExplaining
       continue
     # Issue #522: an import-origin definition compiled locally here (no
     # registry reuse — reused defs are marked emitted and never reach this
@@ -11595,10 +11658,16 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                                genericParams else: newEmptyNode(),
                              staticPositions: staticPositions)
     var failureReason = ""
+    var failurePath = ""
+    var failureSelfExplaining = false
     let procNode = compileDefProcRepr(d, ctx, locFile,
-      userLines.getOrDefault(name, 1), failureReason, reprName)
+      userLines.getOrDefault(name, 1), failureReason, reprName,
+      failurePath = failurePath,
+      failureSelfExplaining = failureSelfExplaining)
     if procNode.isNil:
       reprFailures[name] = failureReason
+      reprFailurePaths[name] = failurePath
+      reprFailureSelfExplaining[name] = failureSelfExplaining
       ctx.reprProcs.del(refId)
     else:
       reprBodies.add(procNode)
@@ -11624,9 +11693,13 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
         bodyEntryNames.incl(bodyName)
         let bodySymbol = genSym(nskProc, bodyName)
         var bodyFailure = ""
+        var bodyFailurePath = ""
+        var bodyFailureSelfExplaining = false
         let bodyNode = compileDefProcRepr(d, ctx, locFile,
           userLines.getOrDefault(name, 1), bodyFailure, bodyName,
-          dischargeBoolArgs = true, reprSymbol = bodySymbol)
+          dischargeBoolArgs = true, reprSymbol = bodySymbol,
+          failurePath = bodyFailurePath,
+          failureSelfExplaining = bodyFailureSelfExplaining)
         if not bodyNode.isNil:
           # Keep the unchecked helper nested in its typed wrapper. A
           # module-level exported proc would let ordinary Nim callers skip
@@ -11669,6 +11742,9 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       entry.tier = cgtValue
       entry.reason = "Phase 2 unavailable: " &
         reprFailures.getOrDefault(d.name, "definition was not considered")
+      entry.reasonPath = reprFailurePaths.getOrDefault(d.name, "")
+      entry.reasonSelfExplaining =
+        reprFailureSelfExplaining.getOrDefault(d.name, false)
     if d.name in result.compiledRepr:
       entry.tier = cgtRepr
       entry.reason = "Phase 2 representation code emitted (" &

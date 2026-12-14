@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Boundary diagnostics consolidated (#805 Gate 1). Strict-rejection
+  reasons are structured: the runtime-plan path and a self-explaining
+  flag travel with the diagnostic through codegen into the report, so
+  signature-classification failures now report `[runtime path: argN]`
+  at the direct boundary matching the typed wrapper, and generic
+  runtimeType/codec advice suppression reads the flag instead of
+  substring-matching the reason text.
+
 - General dependent callable signatures admit (#868). Only the exact
   dependent Vec telescope `Pi(k, Pi(xs: Vec[A,k], Vec[B,k]))`
   previously crossed; dependent later domains with scalar results,
