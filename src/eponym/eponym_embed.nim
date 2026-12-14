@@ -50,10 +50,13 @@ type
     ## compiled representation proc -- the same host computation the
     ## signature-side index lowering uses for `Vec[Nat, dbl(n)]`
     ## (#861) -- so recursive index functions work and no second
-    ## arithmetic language is interpreted at the boundary. Only
-    ## Nat-argument/Nat-result defined functions classify; generic,
-    ## Bool-argument/result, postulate, and eliminator heads fail
-    ## closed by name at the declaration.
+    ## arithmetic language is interpreted at the boundary. The
+    ## callee's binders and result may each be Nat or Bool (`negB b`,
+    ## `isZero n`, `toNat b`); the descriptor records each kind so
+    ## argument subexpressions classify in their own language and a
+    ## Bool result is enforced canonical at evaluation. Generic,
+    ## postulate, and eliminator heads fail closed by name at the
+    ## declaration.
     case kind*: RuntimeNatIndexExprKind
     of rnieArgument:
       argumentPosition*: int
@@ -72,6 +75,11 @@ type
       calleeName*: string
       calleeRefId*: int
       callArgs*: seq[ref RuntimeNatIndexExpr]
+      ## Per-argument and result Nat/Bool kinds (#867): a Bool
+      ## argument subexpression classifies in the Bool language and
+      ## a Bool result must evaluate to the canonical 0/1 carrier.
+      callArgIsBool*: seq[bool]
+      callResultIsBool*: bool
 
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeTypeWitness`/`runtimeVector`/`runtimeList`/`runtimeOption`/
@@ -650,6 +658,47 @@ proc boolIndexNot*(b: int): int =
     raise newException(ValueError,
       "Bool index is not the canonical 0/1 carrier")
   1 - b
+
+proc boolIndexCanonical*(b: int): int =
+  ## Enforce the canonical 0/1 carrier on a Bool index value
+  ## (#867): a Bool-result defined-function index evaluates through
+  ## the callee's compiled proc, whose result is canonical by
+  ## construction for checked code -- this is the boundary
+  ## re-proof, mirroring `natIndexAdd(call, 0)` for Nat results.
+  if b notin {0, 1}:
+    raise newException(ValueError,
+      "Bool index is not the canonical 0/1 carrier")
+  b
+
+proc definedIndexCallArgCode*(nativeBool, argIsBool: bool,
+    argCode: NimNode): NimNode =
+  ## One defined-function index argument (#867): descriptor and
+  ## signature index expressions evaluate Bool subexpressions to
+  ## the canonical int carrier, while the callee's compiled repr
+  ## proc takes the block's Bool representation -- native `bool`
+  ## under a `runtimeType(Bool, bool)` mapping, canonical int
+  ## otherwise. Convert at the call, enforcing canonicality either
+  ## way so a noncanonical host value cannot enter the callee.
+  if not argIsBool:
+    return argCode
+  let checked = newCall(bindSym"boolIndexCanonical", argCode)
+  if nativeBool:
+    newTree(nnkInfix, ident"!=", checked, newLit(0))
+  else:
+    checked
+
+proc definedIndexCallResultCode*(nativeBool, resultIsBool: bool,
+    call: NimNode): NimNode =
+  ## A defined-function index call's result (#867) back to the int
+  ## index carrier: native Bool through `ord`, Bool-as-int through
+  ## the canonicality check, Nat through the nonnegativity check.
+  if resultIsBool:
+    if nativeBool:
+      newCall(ident"ord", call)
+    else:
+      newCall(bindSym"boolIndexCanonical", call)
+  else:
+    newCall(bindSym"natIndexAdd", call, newLit(0))
 
 proc natIndexCond*(condition, thenIndex, elseIndex: int): int =
   ## Checked conditional index evaluation (#867): the condition must
@@ -2139,19 +2188,24 @@ proc substIndexedFamilyParameterNames*(node: NimNode,
     result.add(substIndexedFamilyParameterNames(child, parameterNames,
       replacements))
 
-proc definedNatIndexFunction*(globals: Globals, head: Term):
-    tuple[name: string, refId: int, arity: int] =
-  ## Classify a descriptor index head as a defined Nat function
+proc definedIndexFunction*(globals: Globals, head: Term):
+    tuple[name: string, refId: int, arity: int,
+      argIsBool: seq[bool], resultIsBool: bool] =
+  ## Classify a descriptor index head as a defined function
   ## (#867): a checked definition (not a constructor, eliminator, or
-  ## postulate) whose binders and result are all Nat. Returns an
-  ## empty name when the head is not a defined function at all; a
-  ## defined function of an unsupported shape (generic Univ binder,
-  ## Bool or other argument/result, erased binder) raises by name
-  ## so the declaration diagnostic says which restriction bit.
-  result = (name: "", refId: -1, arity: 0)
+  ## postulate) whose binders and result are each Nat or Bool.
+  ## Returns an empty name when the head is not a defined function
+  ## at all; a defined function of an unsupported shape (generic
+  ## Univ binder, other argument/result type, erased binder) raises
+  ## by name so the declaration diagnostic says which restriction
+  ## bit.
+  result = (name: "", refId: -1, arity: 0, argIsBool: @[],
+    resultIsBool: false)
   if head.isNil or head.kind != tR or not head.refIsDefn: return
   if "Nat" notin globals or globals["Nat"].tm.isNil: return
   let natId = globals["Nat"].tm.refId
+  let boolId = if "Bool" in globals and not globals["Bool"].tm.isNil:
+      globals["Bool"].tm.refId else: -1
   var calleeName = ""
   var calleeEntry: GEntry
   for candidateName, candidateEntry in globals.pairs:
@@ -2162,34 +2216,48 @@ proc definedNatIndexFunction*(globals: Globals, head: Term):
       break
   if calleeName.len == 0 or calleeEntry.isDataConstructor or
       calleeEntry.isElim or calleeEntry.isPostulate:
-    return (name: "", refId: -1, arity: 0)
+    return (name: "", refId: -1, arity: 0, argIsBool: @[],
+      resultIsBool: false)
   if calleeName in ["add", "mul", "natMin", "not", "ifThenElse",
       "suc", "boolElim"]:
     # Index-language heads classify through their own descriptor
     # forms, never as calls: their bodies are outside the
     # representation fragment and must not enter the runtime closure.
-    return (name: "", refId: -1, arity: 0)
+    return (name: "", refId: -1, arity: 0, argIsBool: @[],
+      resultIsBool: false)
+  proc scalarKind(term: Term): int =
+    ## 0 = Nat, 1 = Bool, -1 = neither.
+    if term.isNil or term.kind != tR: return -1
+    if term.refId == natId: return 0
+    if boolId >= 0 and term.refId == boolId: return 1
+    -1
   var ty = calleeEntry.ty
-  var arity = 0
+  var argIsBool: seq[bool] = @[]
   while not ty.isNil and ty.kind == tPi:
-    if ty.dom.isNil or ty.dom.kind != tR or ty.dom.refId != natId:
+    let kind = scalarKind(ty.dom)
+    if kind < 0:
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
-        "` must take only Nat arguments and return Nat; generic " &
-        "and Bool-argument index functions are not yet supported")
+        "` must take only Nat/Bool arguments and return Nat or " &
+        "Bool; generic and other-typed index functions are not " &
+        "supported")
     if ty.qty == q0 or ty.impl:
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
-        "` has an erased or implemented binder; only plain Nat " &
-        "arguments are supported")
-    inc arity
+        "` has an erased or implemented binder; only plain " &
+        "Nat/Bool arguments are supported")
+    argIsBool.add(kind == 1)
     ty = ty.scope.bdy
-  if ty.isNil or ty.kind != tR or ty.refId != natId:
+  let resultKind = scalarKind(ty)
+  if resultKind < 0:
     raise newException(ValueError,
       "runtimeIndexedFamily defined-function index `" & calleeName &
-      "` must take only Nat arguments and return Nat; generic " &
-      "and Bool-result index functions are not yet supported")
-  result = (name: calleeName, refId: head.refId, arity: arity)
+      "` must take only Nat/Bool arguments and return Nat or " &
+      "Bool; generic and other-typed index functions are not " &
+      "supported")
+  result = (name: calleeName, refId: head.refId,
+    arity: argIsBool.len, argIsBool: argIsBool,
+    resultIsBool: resultKind == 1)
 
 type RuntimeIndexedFamilyGroupShape* = object
   members*: seq[string]
@@ -2315,7 +2383,7 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
             left: leftRef, right: rightRef)
         return RuntimeNatIndexExpr(kind: rnieMin,
           left: leftRef, right: rightRef)
-      let callee = definedNatIndexFunction(globals, head)
+      let callee = definedIndexFunction(globals, head)
       if callee.name.len > 0 and args.len == callee.arity:
         var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
         for arg in args:
@@ -2323,9 +2391,10 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
             groupedIndexExpr(arg, bindersInScope)))
         return RuntimeNatIndexExpr(kind: rnieCall,
           calleeName: callee.name, calleeRefId: callee.refId,
-          callArgs: callArgs)
+          callArgs: callArgs, callArgIsBool: callee.argIsBool,
+          callResultIsBool: callee.resultIsBool)
     raise newException(ValueError,
-      "runtimeIndexedFamilyGroup supports literal, direct argument, suc/add/mul/natMin, not, conditional, or defined Nat function child indices")
+      "runtimeIndexedFamilyGroup supports literal, direct argument, suc/add/mul/natMin, not, conditional, or defined Nat/Bool function child indices")
 
   for name in orderedMembers:
     let familyShape = runtimeIndexedFamilyShape(globals, name)
@@ -2654,12 +2723,15 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc boxed(expr: RuntimeNatIndexExpr): ref RuntimeNatIndexExpr =
     result = new RuntimeNatIndexExpr
     result[] = expr
+  proc indexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr
   proc boolIndexExpr(term: Term, bindersInScope: int):
       RuntimeNatIndexExpr =
     ## Bool descriptor subexpression (#867): literal constructors, a
-    ## direct Bool constructor argument, `not`, and `boolElim` /
-    ## `ifThenElse` conditionals over those, all stored/evaluated as
-    ## the canonical 0/1 carrier. Anything else fails closed by name.
+    ## direct Bool constructor argument, `not`, `boolElim` /
+    ## `ifThenElse` conditionals over those, and Bool-result defined
+    ## functions (arguments classified by their own Nat/Bool kind),
+    ## all stored/evaluated as the canonical 0/1 carrier. Anything
+    ## else fails closed by name.
     if term.isNil:
       raise newException(ValueError,
         "runtimeIndexedFamily has a missing Bool index")
@@ -2690,16 +2762,22 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
         thenIndex: boxed(boolIndexExpr(args[^2], bindersInScope)),
         elseIndex: boxed(boolIndexExpr(args[^1], bindersInScope)))
-    let callee = definedNatIndexFunction(globals, head)
-    if callee.name.len > 0:
-      raise newException(ValueError,
-        "runtimeIndexedFamily Bool index defined-function indices " &
-        "(`" & callee.name & "`) are not yet supported; only true, " &
-        "false, a direct Bool argument, not, or a boolElim " &
-        "conditional classify")
+    let callee = definedIndexFunction(globals, head)
+    if callee.name.len > 0 and callee.resultIsBool and
+        args.len == callee.arity:
+      var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
+      for i, arg in args:
+        callArgs.add(boxed(
+          if callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
+          else: indexExpr(arg, bindersInScope)))
+      return RuntimeNatIndexExpr(kind: rnieCall,
+        calleeName: callee.name, calleeRefId: callee.refId,
+        callArgs: callArgs, callArgIsBool: callee.argIsBool,
+        callResultIsBool: true)
     raise newException(ValueError,
       "runtimeIndexedFamily Bool index supports only true, false, " &
-      "a direct Bool argument, not, or a boolElim conditional")
+      "a direct Bool argument, not, a boolElim conditional, or a " &
+      "Bool-result defined function")
   proc indexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr =
     ## Nat descriptor index (#867): literals, direct Nat arguments,
     ## suc/add/mul/natMin arithmetic, and `boolElim`/`ifThenElse`
@@ -2746,18 +2824,22 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
         thenIndex: boxed(indexExpr(args[^2], bindersInScope)),
         elseIndex: boxed(indexExpr(args[^1], bindersInScope)))
-    let callee = definedNatIndexFunction(globals, head)
-    if callee.name.len > 0 and args.len == callee.arity:
+    let callee = definedIndexFunction(globals, head)
+    if callee.name.len > 0 and not callee.resultIsBool and
+        args.len == callee.arity:
       var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
-      for arg in args:
-        callArgs.add(boxed(indexExpr(arg, bindersInScope)))
+      for i, arg in args:
+        callArgs.add(boxed(
+          if callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
+          else: indexExpr(arg, bindersInScope)))
       return RuntimeNatIndexExpr(kind: rnieCall,
         calleeName: callee.name, calleeRefId: callee.refId,
-        callArgs: callArgs)
+        callArgs: callArgs, callArgIsBool: callee.argIsBool,
+        callResultIsBool: false)
     raise newException(ValueError,
       "runtimeIndexedFamily supports only literal, direct Nat " &
       "argument, suc/add/mul/natMin, boolElim conditional, or " &
-      "defined Nat function indices")
+      "defined Nat-result function indices")
   proc familyIndexExpr(term: Term, bindersInScope: int):
       RuntimeNatIndexExpr =
     ## The family index expression: Nat families use the arithmetic
@@ -2894,11 +2976,12 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         checkIndexArguments(expr.thenIndex[], expectBool, scope)
         checkIndexArguments(expr.elseIndex[], expectBool, scope)
       of rnieCall:
-        for arg in expr.callArgs:
+        for i, arg in expr.callArgs:
           if arg.isNil:
             raise newException(ValueError,
               "runtimeIndexedFamily has an incomplete defined-function index")
-          checkIndexArguments(arg[], false, scope)
+          checkIndexArguments(arg[],
+            i < expr.callArgIsBool.len and expr.callArgIsBool[i], scope)
     if unindexed:
       # Parameterized unindexed family (#867): descriptor positions
       # exclude the parameter binders exactly as for an indexed

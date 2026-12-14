@@ -64,6 +64,28 @@ var crossBlockExports {.compileTime.} = initTable[string, CrossBlockExport]()
 # earlier block without reuse) keeps the fail-closed diagnostic.
 var indexHelperReprProcs {.compileTime.} = initTable[string, string]()
 
+# Issue #867: Nat/Bool kinds of those helpers whose binders and
+# result are all Nat or Bool, so a Bool defined-function index
+# (`BFlag[negB(b)]`, `NFam[toNat(b)]`) lowers each argument in its
+# own language -- a Bool binder through `ord` to the canonical
+# carrier the repr proc takes, a Nat binder as checked arithmetic.
+var indexHelperKinds {.compileTime.} = initTable[string,
+  tuple[argIsBool: seq[bool], resultIsBool: bool]]()
+var indexHelperNativeBool {.compileTime.} = false
+
+proc hasNativeBoolMapping(mappings: seq[HostRuntimeType]): bool =
+  ## The block maps Bool to native Nim `bool` (repr procs take and
+  ## return `bool`); otherwise Bool's repr carrier is canonical int.
+  for mapping in mappings:
+    if mapping.eponymName == "Bool" and not mapping.isRuntimeVector and
+        not mapping.isRuntimeList and not mapping.isRuntimeOption and
+        not mapping.isRuntimeVariant and
+        not mapping.isRuntimeIndexedNat and not mapping.isRuntimeCodec and
+        mapping.nimType.kind in {nnkIdent, nnkSym} and
+        $mapping.nimType == "bool":
+      return true
+  false
+
 # Issue #522: postulate forwarder emission log. Maps a postulate name to
 # one entry per eponymBlock in this compilation that emitted a
 # representation-tier forwarder for it: the block sequence number, the
@@ -3305,6 +3327,9 @@ proc runtimeBoolIndexExpr(n: NimNode,
     return newTree(nnkInfix, copyNimTree(n[0]), left, right)
   nil
 
+proc runtimeNatIndexExpr(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode
+
 proc runtimeBoolFamilyIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
   ## Lower a Bool family index (#867) to its canonical int carrier:
@@ -3370,6 +3395,27 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
       return newCall(bindSym"natIndexCond", condition, thenIndex,
         elseIndex)
     else:
+      # Bool-result defined-function index (#867): call the
+      # helper's compiled representation proc, lowering each
+      # argument by its recorded Nat/Bool kind and enforcing the
+      # canonical carrier on the result. A nearer binder of the
+      # same name shadows the definition.
+      if $n[0] in indexHelperReprProcs and $n[0] in indexHelperKinds and
+          indexHelperKinds[$n[0]].resultIsBool and
+          argNodes.len == indexHelperKinds[$n[0]].argIsBool.len:
+        for i in countdown(overrides.high, 0):
+          if $n[0] == overrides[i].name: return nil
+        var call = newCall(ident(indexHelperReprProcs[$n[0]]))
+        for i, argNode in argNodes:
+          let lowered = if indexHelperKinds[$n[0]].argIsBool[i]:
+              runtimeBoolFamilyIndexExpr(argNode, overrides)
+            else:
+              runtimeNatIndexExpr(argNode, overrides)
+          if lowered.isNil: return nil
+          call.add(definedIndexCallArgCode(indexHelperNativeBool,
+            indexHelperKinds[$n[0]].argIsBool[i], lowered))
+        return definedIndexCallResultCode(indexHelperNativeBool,
+          true, call)
       return nil
   nil
 
@@ -3547,7 +3593,18 @@ proc runtimeNatIndexPlan(n: NimNode,
           if $n[0] == overrides[i].name: return nil
         var plan = NatIndexPlan(kind: nipCall,
           callee: indexHelperReprProcs[$n[0]])
-        for argNode in argNodes:
+        for i, argNode in argNodes:
+          # Bool-argument defined function (#867, `toNat(b)`): the
+          # argument lowers in the Bool language to the canonical
+          # carrier the repr proc takes.
+          if $n[0] in indexHelperKinds and
+              i < indexHelperKinds[$n[0]].argIsBool.len and
+              indexHelperKinds[$n[0]].argIsBool[i]:
+            let lowered = runtimeBoolFamilyIndexExpr(argNode, overrides)
+            if lowered.isNil: return nil
+            plan.args.add(leafNatIndexPlan(definedIndexCallArgCode(
+              indexHelperNativeBool, true, lowered)))
+            continue
           let arg = runtimeNatIndexPlan(argNode, overrides)
           if arg.isNil: return nil
           plan.args.add(arg)
@@ -3640,12 +3697,16 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           # block closure; absent it the guard cannot be threaded.
           if expr.calleeName notin indexHelperReprProcs: return nil
           var call = newCall(ident(indexHelperReprProcs[expr.calleeName]))
-          for arg in expr.callArgs:
+          for i, arg in expr.callArgs:
             if arg.isNil: return nil
             let argCode = storedIndex(node, arg[])
             if argCode.isNil: return nil
-            call.add(argCode)
-          newCall(bindSym"natIndexAdd", call, newLit(0))
+            call.add(definedIndexCallArgCode(
+              hasNativeBoolMapping(mappings),
+              i < expr.callArgIsBool.len and expr.callArgIsBool[i],
+              argCode))
+          definedIndexCallResultCode(hasNativeBoolMapping(mappings),
+            expr.callResultIsBool, call)
 
       let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
@@ -5081,12 +5142,16 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
       of rnieCall:
         if expr.calleeName notin indexHelperReprProcs: return nil
         var call = newCall(ident(indexHelperReprProcs[expr.calleeName]))
-        for arg in expr.callArgs:
+        for i, arg in expr.callArgs:
           if arg.isNil: return nil
           let argCode = decodedIndex(arg[])
           if argCode.isNil: return nil
-          call.add(argCode)
-        newCall(bindSym"natIndexAdd", call, newLit(0))
+          call.add(definedIndexCallArgCode(
+            hasNativeBoolMapping(mappings),
+            i < expr.callArgIsBool.len and expr.callArgIsBool[i],
+            argCode))
+        definedIndexCallResultCode(hasNativeBoolMapping(mappings),
+          expr.callResultIsBool, call)
     let nodeIndex = genSym(nskLet, "indexedFamilyDecodedIndex")
     if indexPosition >= 0:
       let indexSpineArg = newCall(bindSym"whnfSpineArg", valueSym,
@@ -9889,8 +9954,21 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   # later block never lowers through a proc it did not compile or
   # reuse; cross-block reused helpers are in compiledRepr too.
   indexHelperReprProcs = initTable[string, string]()
+  indexHelperKinds = initTable[string,
+    tuple[argIsBool: seq[bool], resultIsBool: bool]]()
+  indexHelperNativeBool = hasNativeBoolMapping(runtimeTypes)
   for helperName, reprProc in cgBlock.compiledRepr.pairs:
     indexHelperReprProcs[helperName] = reprProc
+    if helperName in checkedGlobals and
+        not checkedGlobals[helperName].tm.isNil:
+      try:
+        let callee = definedIndexFunction(checkedGlobals,
+          checkedGlobals[helperName].tm)
+        if callee.name == helperName:
+          indexHelperKinds[helperName] = (argIsBool: callee.argIsBool,
+            resultIsBool: callee.resultIsBool)
+      except ValueError:
+        discard
 
   # Issue #523: preview is a read-only diagnostic.  It is deliberately
   # emitted after the normal codegen decision, so it cannot affect emitted

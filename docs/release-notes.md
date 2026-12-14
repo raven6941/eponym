@@ -7,6 +7,22 @@
   checked, and a separate-importer regression test covers both access and
   rejection behavior (#581/#805).
 
+- Bool defined-function indexed-family indices admit (#867). A
+  constructor at `BFlag (negB b)`, `BFlag (isZero n)`, or
+  `NFam (toNat b)` previously rejected at the
+  `runtimeIndexedFamily` declaration; only Nat-argument/Nat-result
+  defined functions classified. The descriptor now records each
+  binder's and the result's Nat/Bool kind, arguments classify in
+  their own index language, and construction, typed and direct
+  boundary validation, eliminator child matching, mutual-group
+  cross-family children, and the Value codec evaluate through the
+  callee's compiled representation proc, converting Bool values
+  between the canonical 0/1 carrier and the block's Bool
+  representation and enforcing canonicality on Bool results.
+  Signature indices (`BFlag[negB(b)]`, `NFam[toNat(b)]`) lower
+  through the same proc. Generic and other-typed index functions
+  still fail closed by name at the declaration.
+
 - Dependent mutual-group motives admit (#867). A mutual eliminator
   whose member motives mention each member's index -- `Vec Nat i`
   for both families, a Sigma or callback whose Vec length follows

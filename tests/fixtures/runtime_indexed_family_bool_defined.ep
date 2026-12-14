@@ -1,0 +1,39 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+import "../../lib/option.ep"
+
+# Indexed-family closure (#867): Bool defined-function descriptor
+# indices. `negB` is Bool -> Bool, `isZero` is Nat -> Bool, and
+# `toNat` is Bool -> Nat; each evaluates through its compiled
+# representation proc over the canonical 0/1 carrier.
+proc negB (b : Bool) : Bool = not b
+
+proc isZero (n : Nat) : Bool =
+  natElim (lam(u: Nat) => Bool) true
+    (lam(p: Nat) => lam(ih: Bool) => false) n
+
+proc toNat (b : Bool) : Nat =
+  boolElim (lam(u: Bool) => Nat) (suc zero) zero b
+
+proc bothB (a : Bool) (b : Bool) : Bool = and a b
+
+# Bool-indexed family: result and recursive-child indices computed
+# by Bool- and Nat-argument defined functions.
+data(BFlag, Bool -> Univ) where
+| bfLeaf (b : Bool) : BFlag (negB b)
+| bfWrap (b : Bool) (child : BFlag (negB b)) : BFlag b
+| bfZero (n : Nat) : BFlag (isZero n)
+| bfBoth (a : Bool) (b : Bool) : BFlag (bothB a b)
+
+# Nat-indexed family: result index and Vec payload length computed
+# by a Bool-argument defined function.
+data(NFam, Nat -> Univ) where
+| nfLeaf (b : Bool) : NFam (toNat b)
+| nfVec (b : Bool) (xs : Vec Nat (toNat b)) : NFam (toNat b)
+
+# Cross-family child at a Bool defined-function index, for the
+# mutual group descriptor.
+data(GFlag, Bool -> Univ) where
+| gfLeaf (b : Bool) : GFlag b
+| gfWrap (b : Bool) (child : BFlag (negB b)) : GFlag b
