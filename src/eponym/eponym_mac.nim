@@ -7625,7 +7625,12 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
        else:
         runtimeTypeFailureReason(params[0], codecMappings, records,
           allowDependentSigma))
-    let path = if planAligned: directReprTypes[^1].sourcePath else: "result"
+    let path = if planResultSpelling:
+        let nested = nimSurfaceTypeFailurePath(directReprTypes[^1],
+          allowArray = true, staticArrayNames = pureLengthNames)
+        if nested.len > 0: nested else: directReprTypes[^1].sourcePath
+      elif planAligned: directReprTypes[^1].sourcePath
+      else: "result"
     return (nil, runtimePathDiagnostic(reason, path))
 
   var valueFormal = newNimNode(nnkFormalParams)
@@ -7692,8 +7697,11 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
            else:
             runtimeTypeFailureReason(p[^2], codecMappings, records,
               allowDependentSigma))
-        let path = if planAligned and not q0Slot:
-            planArg.sourcePath
+        let path = if planArgSpelling:
+            let nested = nimSurfaceTypeFailurePath(planArg, allowArray = true,
+              staticArrayNames = pureLengthNames)
+            if nested.len > 0: nested else: planArg.sourcePath
+          elif planAligned and not q0Slot: planArg.sourcePath
           else:
             "arg" & $(sourceArgIndex - 1)
         return (nil, runtimePathDiagnostic(reason, path))

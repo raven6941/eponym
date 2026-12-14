@@ -99,6 +99,19 @@ static:
   doAssert nimSurfaceType(symbolicArrayPlan, allowArray = false,
     staticArrayNames = @["n"]).repr ==
     "seq[bool]"
+  var nestedSymbolicArray = ReprType(kind: repSigma,
+    sourcePath: "arg0")
+  var nestedArray = ReprType(kind: repArray, arrayLen: -1,
+    arrayLenName: "eponymN0", arrayLenSurfaceName: "n",
+    sourcePath: "arg0.sigma1")
+  new(nestedArray.elem)
+  nestedArray.elem[] = ReprType(kind: repBool)
+  nestedSymbolicArray.sigmaFields = @[
+    ReprType(kind: repBool, sourcePath: "arg0.sigma0"), nestedArray]
+  doAssert nimSurfaceTypeFailurePath(nestedSymbolicArray) ==
+    "arg0.sigma1"
+  doAssert nimSurfaceTypeFailurePath(nestedSymbolicArray,
+    staticArrayNames = @["n"]) == ""
 
 # Signatures: scalar, unit, array/seq Vec, Option, Sigma, dependent
 # Sigma, and nested Vec spellings all come from the plan now and are

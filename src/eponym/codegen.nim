@@ -3600,6 +3600,53 @@ proc nimSurfaceType*(rt: ReprType, allowArray = true,
     pragmas.add(ident"closure")
     newTree(nnkProcTy, formal, pragmas)
 
+proc nimSurfaceTypeFailurePath*(rt: ReprType, allowArray = true,
+    staticArrayNames: seq[string] = @[]): string =
+  ## Diagnostic companion to `nimSurfaceType`: return the deepest plan
+  ## position that prevents a wrapper type from being spelled. This does
+  ## not make an admission decision; callers invoke it only after the type
+  ## spelling returned nil.
+  if not nimSurfaceType(rt, allowArray, staticArrayNames).isNil:
+    return ""
+  let here = if rt.sourcePath.len > 0: rt.sourcePath else: "wrapper"
+  case rt.kind
+  of repSeq, repOption:
+    if rt.elem.isNil: return here
+    let childPath = nimSurfaceTypeFailurePath(rt.elem[], allowArray = false,
+      staticArrayNames = staticArrayNames)
+    if childPath.len > 0: return childPath
+  of repArray:
+    if rt.elem.isNil: return here
+    let childPath = nimSurfaceTypeFailurePath(rt.elem[], allowArray = false,
+      staticArrayNames = staticArrayNames)
+    if childPath.len > 0: return childPath
+    if allowArray and rt.arrayLen < 0 and
+        (rt.arrayLenSurfaceName.len == 0 or
+         rt.arrayLenSurfaceName notin staticArrayNames):
+      return here
+  of repSigma:
+    for field in rt.sigmaFields:
+      let childPath = nimSurfaceTypeFailurePath(field,
+        allowArray = allowArray, staticArrayNames = staticArrayNames)
+      if childPath.len > 0: return childPath
+  of repFunc:
+    var domains: seq[ReprType] = @[]
+    var cur = rt
+    while cur.kind == repFunc:
+      if cur.funcDom.isNil or cur.funcCod.isNil: return here
+      domains.add(cur.funcDom[])
+      cur = cur.funcCod[]
+    let resultPath = nimSurfaceTypeFailurePath(cur, allowArray = false,
+      staticArrayNames = staticArrayNames)
+    if resultPath.len > 0: return resultPath
+    for domain in domains:
+      let domainPath = nimSurfaceTypeFailurePath(domain, allowArray = false,
+        staticArrayNames = staticArrayNames)
+      if domainPath.len > 0: return domainPath
+  else:
+    discard
+  here
+
 proc nimTypeName*(n: NimNode): string =
   ## Best-effort rendering of a type AST for the tier report. `$` on a raw
   ## macro node fails for composite kinds (e.g. `nnkBracketExpr` like
