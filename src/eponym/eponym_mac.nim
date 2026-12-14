@@ -7619,12 +7619,14 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     valueResultType = runtimeNimType(params[0], codecMappings, records,
       allowDependentSigma, allowArray = false)
   if reprResultType.isNil or valueResultType.isNil:
-    return (nil, "result type '" & repr(params[0]) & "': " &
+    let reason = "result type '" & repr(params[0]) & "': " &
       (if planResultSpelling:
         planSpellingFailure(directReprTypes[^1])
        else:
         runtimeTypeFailureReason(params[0], codecMappings, records,
-          allowDependentSigma)))
+          allowDependentSigma))
+    let path = if planAligned: directReprTypes[^1].sourcePath else: "result"
+    return (nil, runtimePathDiagnostic(reason, path))
 
   var valueFormal = newNimNode(nnkFormalParams)
   valueFormal.add(copyNimTree(valueResultType))
@@ -7635,6 +7637,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   var argEponymTypes: seq[NimNode] = @[]
   var argNimTypes: seq[NimNode] = @[]
   var reprArgNimTypes: seq[NimNode] = @[]
+  var argPlanPaths: seq[string] = @[]
   var sourceArgIndex = 0
   var planArgIndex = 0
   for i in 1 ..< params.len:
@@ -7657,6 +7660,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if planAligned and not q0Slot: inc planArgIndex
       let planArgSpelling = planAligned and not q0Slot and
         not containsProcType(p[^2])
+      argPlanPaths.add(if planAligned and not q0Slot:
+          planArg.sourcePath else: "arg" & $(sourceArgIndex - 1))
       var reprArgType: NimNode
       var valueArgType: NimNode
       if planArgSpelling:
@@ -7680,13 +7685,18 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         reprArgNimTypes.add(nil)
         continue
       if reprArgType.isNil or valueArgType.isNil:
-        return (nil, "parameter '" & $argName & "' of type '" &
+        let reason = "parameter '" & $argName & "' of type '" &
           repr(p[^2]) & "': " &
           (if planArgSpelling:
             planSpellingFailure(planArg)
            else:
             runtimeTypeFailureReason(p[^2], codecMappings, records,
-              allowDependentSigma)))
+              allowDependentSigma))
+        let path = if planAligned and not q0Slot:
+            planArg.sourcePath
+          else:
+            "arg" & $(sourceArgIndex - 1)
+        return (nil, runtimePathDiagnostic(reason, path))
       let argSym = genSym(nskParam, $argName)
       let valueFormalType = if callbackCanDeferGenericInference(params, i,
           generic.typeNames): ident"auto"
@@ -7737,8 +7747,10 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         argSym, true, codecMappings, records, globalsSym,
         allowDependentSigma, wrapperIndexOverrides))
       if values[^1].isNil:
-        return (nil, "no runtime value conversion for parameter '" &
-          argNames[i] & "' of type '" & repr(argEponymTypes[i]) & "'")
+        return (nil, runtimePathDiagnostic(
+          "no runtime value conversion for parameter '" & argNames[i] &
+          "' of type '" & repr(argEponymTypes[i]) & "'",
+          argPlanPaths[i]))
       wrapperIndexOverrides.add((argNames[i], argSym))
   let valuesSeq = newTree(nnkPrefix, ident("@"), values)
   var wrapperValueNames = generic.genericNames.mapIt($it)
@@ -7800,6 +7812,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   var useRepr = compiledReprName.len > 0 and
     (slotAlignmentMatches or partialFunctionResult)
   var unsupportedBoundaryPath = ""
+  var unsupportedBoundaryPlanPath = ""
   var argAdapterPlans = newSeq[BoundaryAdapterPlan](argNimTypes.len)
   var returnedArgPlans: seq[BoundaryAdapterPlan] = @[]
   var resultAdapterPlan: BoundaryAdapterPlan = nil
@@ -7815,6 +7828,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           useRepr = false
           unsupportedBoundaryPath = "returned function argument " &
             $returnedArgTypes.len
+          if returnedArgTypes.len < wantTypes.len - 1:
+            unsupportedBoundaryPlanPath =
+              wantTypes[returnedArgTypes.len].sourcePath
           break
         returnedArgTypes.add(nimArgType)
       returnedResultType = runtimeNimType(returnedPi.resultType,
@@ -7845,6 +7861,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
               analyzedArgPaths[wantArg] & "'"
           elif i < argNames.len:
             unsupportedBoundaryPath = "argument '" & argNames[i] & "'"
+          unsupportedBoundaryPlanPath = wantTypes[wantArg].sourcePath
           break
         argAdapterPlans[i] = adapterPlan
         inc wantArg
@@ -7859,6 +7876,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           if not directTypeMatches and adapterPlan.isNil:
             useRepr = false
             unsupportedBoundaryPath = "returned function argument " & $j
+            unsupportedBoundaryPlanPath = wantTypes[wantArg].sourcePath
             break
           returnedArgPlans.add(adapterPlan)
           inc wantArg
@@ -7876,6 +7894,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         if not directTypeMatches and resultAdapterPlan.isNil:
           useRepr = false
           unsupportedBoundaryPath = "result"
+          unsupportedBoundaryPlanPath = wantTypes[^1].sourcePath
   if requireCompiled and not useRepr:
     # Issue #515: a `[n: Nat]`-style static binder used as a runtime value is
     # the classic `[n]`/`(n)` confusion. The wrapper declares the binder
@@ -7973,11 +7992,13 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           staticName & "' as a static parameter with square brackets" &
           bracketHint & ", or use '" & staticName &
           "' computationally so it stays a runtime value", decl)
-    error("eponymBlock requireCompiled: definition '" & defName &
+    error(runtimePathDiagnostic(
+      "eponymBlock requireCompiled: definition '" & defName &
       "' was checked successfully, but no supported Nim runtime representation " &
       "matches its compiled representation" &
       (if unsupportedBoundaryPath.len > 0:
-        " at " & unsupportedBoundaryPath else: ""), decl)
+        " at " & unsupportedBoundaryPath else: ""),
+      unsupportedBoundaryPlanPath), decl)
   if useRepr:
     if piRuntimeSlots.len != generic.genericNames.len + argSyms.len:
       if not partialFunctionResult: useRepr = false

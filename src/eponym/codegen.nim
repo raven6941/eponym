@@ -494,6 +494,13 @@ const arraySeqRuntimeLengthAlternative =
   "with) makes the Vec cross as seq on both sides, and a cons-built " &
   "Vec at the call site already selects the seq shape"
 
+proc runtimePathDiagnostic*(message, path: string): string =
+  ## Add the stable recursive runtime-plan path to a boundary diagnostic.
+  ## Surface-facing prose may change, but this suffix remains queryable by
+  ## tests and callers that need to identify the failing signature position.
+  if path.len == 0: message
+  else: message & " [runtime path: " & path & "]"
+
 proc rejectArraySeqVecMismatch(ctx: CodegenCtx, arg: Term,
                                env: seq[NimNode], dom: ReprType) =
   ## A literal/static-length Vec in a first-order position crosses as a
@@ -513,19 +520,21 @@ proc rejectArraySeqVecMismatch(ctx: CodegenCtx, arg: Term,
   if argRt.kind == repArray and dom.kind == repSeq and dom.isVector:
     let rule = arraySeqConversionRule
     let alternative = arraySeqRuntimeLengthAlternative
-    raise newException(CgUnsupported,
+    raise newException(CgUnsupported, runtimePathDiagnostic(
       "Vec value crosses between array and seq-based callback " &
       "representations without a coercion: callbacks stay seq-based " &
       "while a literal/static-length first-order Vec crosses as a Nim " &
-      "array, and " & rule & "; " & alternative)
+      "array, and " & rule & "; " & alternative,
+      if dom.sourcePath.len > 0: dom.sourcePath else: "callback.arg"))
   if argRt.kind == repSeq and argRt.isVector and dom.kind == repArray:
     let rule = arraySeqConversionRule
-    raise newException(CgUnsupported,
+    raise newException(CgUnsupported, runtimePathDiagnostic(
       "Vec value crosses between seq-based callback and array " &
       "representations without a coercion: a seq-based Vec cannot flow " &
       "into a literal/static-length array position, and " & rule &
       "; consume it with vecElim, or denote the length at runtime so " &
-      "the position crosses as seq")
+      "the position crosses as seq",
+      if dom.sourcePath.len > 0: dom.sourcePath else: "callback.arg"))
 
 proc existingValueRepr(ctx: CodegenCtx, t: Term,
                        env: seq[NimNode]): tuple[found: bool, rt: ReprType] =
@@ -617,10 +626,12 @@ proc rejectExistingArraySeqMismatch(ctx: CodegenCtx, t: Term,
           (if expected.identityName.len > 0:
              ": " & expected.identityName else: "") & ")"
       else: ""
-    raise newException(CgUnsupported,
+    raise newException(CgUnsupported, runtimePathDiagnostic(
       "existing Vec value crosses between array and seq " &
       "representations in " & position & " without a coercion: " &
-      rule & "; " & alternative & planPos)
+      rule & "; " & alternative & planPos,
+      if expected.sourcePath.len > 0: expected.sourcePath
+      else: "compiler." & position))
 
 proc cgName*(defName: string): string =
   ## The emitted proc name for a compiled definition.
