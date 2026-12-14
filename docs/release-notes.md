@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- General dependent callable signatures admit (#868). Only the exact
+  dependent Vec telescope `Pi(k, Pi(xs: Vec[A,k], Vec[B,k]))`
+  previously crossed; dependent later domains with scalar results,
+  dependent results (`Pi(n, Vec[Nat, n])`), and Pi payloads in
+  Vec/Option/Sigma rejected. The codomain may now mention the bound
+  value in any Vec length / indexed-family index in the
+  dependent-Sigma index language, validated per invocation against
+  the actual argument by the invocation adapter. List-of-dependent-
+  callback in one block remains blocked by qualified imports (#898).
+
 - Unindexed mutual-group members and parameterized unindexed
   payloads admit (#867). `mutual data` previously required every
   member to be Nat- or Bool-indexed, so a group mixing an indexed

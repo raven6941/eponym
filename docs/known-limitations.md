@@ -802,10 +802,22 @@ shape, `Pi(n: Nat, Pi(xs: Vec[Nat, n], Vec[Nat, n]))`, is also supported as an
 `Option` payload: the invocation adapter checks the input and result lengths
 against `n` on every call. See
 [`test_dependent_callable_composition.nim`](../tests/test_dependent_callable_composition.nim).
-General dependent Pi shapes (including dependent results or later domains
-outside the tested Vec-length relation), and callables whose domains or
-results lack direct representations, remain unsupported as collection
-elements; see #868.
+General dependent callable signatures admit (#868): the codomain may
+mention the bound value in Vec length / indexed-family indices computed
+by Nat arithmetic, `not`, or a boolElim conditional over a runtime
+Nat/Bool binder (or fst/snd leaves of a Sigma binder) -- dependent
+later domains with scalar results (`Pi(n, Pi(xs: Vec[Nat, n], Nat))`),
+dependent results (`Pi(n, Vec[Nat, n])`, Sigma results), and Pi
+payloads in Vec/Option/Sigma, dependent Sigma/record-field callables,
+and definitions returning a dependent Pi (lambda form; the bare
+eta form still rejects naming the static binder). The invocation
+adapter validates every dependent index per call against the actual
+argument. List-of-dependent-callback in one block remains blocked by
+qualified imports (#898, the List/Vec `nil`/`cons` collision); plain
+Pi payloads in List admit. Callables whose domains or results lack
+direct representations, or whose index needs an eliminator/callback
+application over the bound value, remain unsupported. See
+[`test_dependent_callable_signatures.nim`](../tests/test_dependent_callable_signatures.nim).
 A bare or partially-applied constructor at a position with a known expected
 function representation eta-expands into a typed closure over the saturated
 constructor: `suc` can be passed to `map`, `cons Nat x` can await its tail,

@@ -3063,51 +3063,20 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
     if t.qty == q0:
       raise newException(CgUnsupported,
         "quantity-0 function domain has no host representation")
-    # Phase 2 can represent this dependent vector closure shape because each
-    # generated direct-repr procedure wraps it with a validating adapter.
-    # Keep the exception exact: the callback's index must flow directly from
-    # the Nat binder to matching Vec input/output lengths, and both element
-    # types must have direct scalar representations. They may differ, since
-    # the host callback type carries separate input and result sequences.
-    # Ordinary dependent function codomains remain fail-closed.
-    if t.qty != q0 and not t.dom.isNil and t.dom.kind == tR and
-        t.dom.refId in ctx.refs and ctx.refs[t.dom.refId].name == "Nat" and
-        not t.scope.bdy.isNil and t.scope.bdy.kind == tPi and
-        t.scope.bdy.qty != q0:
-      let inner = t.scope.bdy
-      proc spine(x: Term): tuple[head: Term, args: seq[Term]] =
-        result.head = x
-        while not result.head.isNil and result.head.kind == tApp:
-          result.args.add(result.head.arg)
-          result.head = result.head.fn
-        result.args.reverse()
-      let (inputHead, inputArgs) = spine(inner.dom)
-      let (outputHead, outputArgs) = spine(inner.scope.bdy)
-      let exactIndex = inputArgs.len == 2 and outputArgs.len == 2 and
-        not inputArgs[0].isNil and not inputArgs[1].isNil and
-        not outputArgs[0].isNil and not outputArgs[1].isNil and
-        inputArgs[1].kind == tV and inputArgs[1].idx == 0 and
-        outputArgs[1].kind == tV and outputArgs[1].idx == 1
-      if exactIndex and not inputHead.isNil and not outputHead.isNil and
-          inputHead.kind == tR and outputHead.kind == tR and
-          inputHead.refId == outputHead.refId and
-          inputHead.refId in ctx.reps and
-          ctx.reps[inputHead.refId].isRuntimeVector and
-          inputArgs[0].kind == tR and outputArgs[0].kind == tR and
-          inputArgs[0].refId in ctx.refs and
-          outputArgs[0].refId in ctx.refs:
-        let domRt = ctx.reprTypeOf(inner.dom, typeVars = typeVars)
-        let codRt = ctx.reprTypeOf(inner.scope.bdy, typeVars = typeVars)
-        if domRt.kind == repSeq and domRt.isVector and
-            codRt.kind == repSeq and codRt.isVector and
-            domRt.elem[].kind in {repInt, repBool, repOpaque} and
-            codRt.elem[].kind in {repInt, repBool, repOpaque}:
-          let natRt = ctx.reprTypeOf(t.dom, typeVars = typeVars)
-          return ReprType(kind: repFunc, checkedDependentVecCallback: true,
-            funcDom: boxRepr(natRt),
-            funcCod: boxRepr(ReprType(kind: repFunc,
-              funcBinderName: inner.scope.adv,
-              funcDom: boxRepr(domRt), funcCod: boxRepr(codRt))))
+    # Dependent callable signature (#868): the codomain may mention
+    # the bound value in Vec length / indexed-family indices the
+    # invocation adapter can evaluate from the argument's host value
+    # at each call -- the same index language dependent Sigma
+    # admission allows (Nat arithmetic, not, boolElim conditional
+    # over a runtime Nat/Bool binder, or fst/snd leaves of a Sigma
+    # binder). This generalizes the exact dependent Vec telescope
+    # `Pi(k, Pi(xs: Vec[A,k], Vec[B,k]))` to any result shape
+    # (`Pi(n, Pi(xs: Vec[A,n], Nat))`, `Pi(n, Vec[A,n])`, Sigma or
+    # container results): the host closure type is index-independent
+    # (seq carries no length) and `adaptVecCallbackValue` validates
+    # every dependent index per invocation against the actual
+    # argument. Other live mentions (eliminator over the bound
+    # value, stored callback computing the index) fail closed.
     let domRt = ctx.reprTypeOf(t.dom, typeVars = typeVars,
                                markerDepth = markerDepth)
     let markerId = sigmaMarkerRefId - markerDepth
@@ -3116,8 +3085,22 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
     let codRt = ctx.reprTypeOf(opened, typeVars = typeVars,
                                markerDepth = markerDepth + 1)
     if reprTypeLiveMentionsMarker(codRt, markerId):
-      raise newException(CgUnsupported,
-        "function codomain mentions the bound value in a live index position")
+      let domIsScalar = domRt.kind in {repInt, repBool} and
+        not t.dom.isNil and t.dom.kind == tR and
+        t.dom.refId in ctx.refs and
+        ctx.refs[t.dom.refId].name in ["Nat", "Bool"]
+      var indexTerms: seq[Term] = @[]
+      collectVecIndexTerms(codRt, indexTerms)
+      if not reprLiveMarkerOnlyVecIndices(codRt, markerId) or
+          not indexTerms.allIt(ctx.sigmaIndexMarkerOk(it, markerId,
+            domIsScalar, domRt.kind == repSigma)):
+        raise newException(CgUnsupported,
+          "function codomain mentions the bound value in a live index " &
+          "position; dependent callable admission covers Vec length " &
+          "and indexed-family indices computed by Nat arithmetic " &
+          "(suc/add/mul/natMin), not, or a boolElim conditional over " &
+          "a runtime Nat/Bool binder, or leaves projected " &
+          "(fst/snd) from a Sigma binder")
     return ReprType(kind: repFunc, funcDom: boxRepr(domRt),
                       funcCod: boxRepr(codRt))
   if t.kind == tApp:
@@ -10205,7 +10188,18 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         failureReason = "checked lambda structure does not match its Pi type"
         return nil
       let returned = flattenFuncType(returnedFunc)
-      if not sameReprType(returned.cod, sig[^1]):
+      # The signature result may spell a dependent Vec result as a
+      # symbolic array (allowArray at the definition boundary) while
+      # the returned Pi's codomain is seq-based; both are the same
+      # closure carrier once demoted (#868).
+      let codMatches = sameReprType(returned.cod, sig[^1]) or
+        (returned.cod.kind == repSeq and returned.cod.isVector and
+         sig[^1].kind == repArray and
+         sameReprType(returned.cod.elem[], sig[^1].elem[])) or
+        (returned.cod.kind == repArray and
+         sig[^1].kind == repSeq and sig[^1].isVector and
+         sameReprType(returned.cod.elem[], sig[^1].elem[]))
+      if not codMatches:
         failureReason = "function-valued result representation does not " &
           "match its checked result type"
         return nil

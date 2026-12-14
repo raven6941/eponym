@@ -241,8 +241,11 @@ proc applyVecCb (f: Pi(k: Nat, xs: Vec[Bool, k], Vec[Bool, k]))
   for definition in vecChecked.defs:
     if definition.name == "applyVecCb": callbackTy = definition.tyTm
   let callbackPlan = vecCtx.reprSigOfType(callbackTy)
-  doAssert callbackPlan[0].checkedDependentVecCallback and
-    rcapValidateShape notin callbackPlan[0].capabilities
+  # General dependent callable (#868): no exact-telescope flag; the
+  # plan carries the shape-validation obligation the invocation
+  # adapter discharges per call.
+  doAssert not callbackPlan[0].checkedDependentVecCallback and
+    rcapValidateShape in callbackPlan[0].capabilities
   # The summary rendering is what boundary preview prints.
   doAssert reprPlanSummary(natSig[0]) ==
     "arg0 Nat: trust=checked conversion=validating " &
