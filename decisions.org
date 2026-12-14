@@ -4263,3 +4263,30 @@
   discharged by conversion; Nat, Vec length, callback, and result checks
   remain. A separate producer/consumer test verifies checked direct rejection
   and that the local helper cannot be named by an importing module.
+
+* 2026-12-14 — Record shape obligations in the runtime plan (#805)
+
+  Context: consumers repeatedly traversed recursive =ReprType= values to
+  rediscover whether a live Vec length check was required. This duplicated a
+  boundary decision that the plan should carry. The recognized dependent-Vec
+  callback is a bounded exception: its invocation adapter owns those checks,
+  so enclosing data boundaries must not classify its Vecs as direct-entry
+  shape obligations.
+  Options considered: keep each consumer's recursive predicate; infer Vec
+  shape checks from the broader =validate= capability; or record a separate
+  =validate-shape= capability during plan classification.
+  Decision: record =validate-shape= separately and aggregate it through
+  containers, Sigma, records, and ordinary callbacks. Keep scalar/index
+  validation in =validate=. Direct boundary consumers query the classified
+  plan; only hand-built internal descriptors without a plan use a bounded
+  compatibility walk.
+  Consequences: this removes repeated recursive Vec-shape discovery without
+  changing supported runtime forms or validation order. The plan identity
+  test pins propagation through a runtime Vec and dependent Sigma. The wider
+  R1 gap remains: aligned typed-wrapper admission and diagnostics still need
+  to consume one authoritative plan. Because =codegen.nim= is part of the
+  consumer verifier's pinned checker identity, the three checked-in example
+  trust policies were updated to the reviewed source hash and the separate
+  caller pins in the clean-consumer tests were updated to those exact policy
+  bytes; no policy digest is computed from an untrusted policy during
+  verification.

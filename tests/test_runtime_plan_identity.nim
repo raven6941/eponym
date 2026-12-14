@@ -189,6 +189,12 @@ proc returnMystery (x: Int): Mystery = mysteryValue
 import "bool.ep"
 import "vec.ep"
 proc idVec (n: Nat) (xs: Vec[Bool, n]): Vec[Bool, n] = xs
+proc pairVec (n: Nat) (xs: Vec[Bool, n]): Sig(n: Nat, Vec[Bool, n]) =
+  (n, xs)
+proc wrapVec (n: Nat) (p: Sig(Nat, Vec[Bool, n])):
+    Sig(n: Nat, Sig(Nat, Vec[Bool, n])) = (n, p)
+proc applyVecCb (f: Pi(k: Nat, xs: Vec[Bool, k], Vec[Bool, k]))
+    (n: Nat) (xs: Vec[Bool, n]): Vec[Bool, n] = f(n, xs)
 """
   let vecChecked = elabCheckDirStateAll(vecSource, repoRoot / "lib")
   let vecCtx = buildCodegenCtx(vecChecked.globals, repoRoot / "lib",
@@ -205,6 +211,38 @@ proc idVec (n: Nat) (xs: Vec[Bool, n]): Vec[Bool, n] = xs
     vecSig[1].conversion == rconvValidating and
     rcapValidate in vecSig[1].capabilities and
     rcapInspect in vecSig[1].capabilities
+  # The direct plan records shape validation separately from scalar
+  # validation. A runtime-length Vec inside a dependent Sigma carries this
+  # obligation recursively, so consumers need not rewalk the descriptor.
+  var vecLines = initTable[string, int]()
+  for definition in vecChecked.defs: vecLines[definition.name] = 1
+  let vecMappings = @[
+    HostRuntimeType(eponymName: "Nat", nimType: ident"int"),
+    HostRuntimeType(eponymName: "Bool", nimType: ident"int"),
+    HostRuntimeType(eponymName: "Vec", isRuntimeVector: true)]
+  let vecCompiled = compileBlockProcs(vecChecked.defs, vecChecked.globals,
+    repoRoot / "lib", vecSource, currentSourcePath(), vecLines,
+    vecMappings, allDefs = vecChecked.allDefs)
+  let pairPlan = vecCompiled.reprTypes["pairVec"]
+  doAssert pairPlan.len == 3 and pairPlan[0].kind == repInt and
+    pairPlan[1].kind == repSeq and pairPlan[1].isVector and
+    rcapValidateShape in pairPlan[1].capabilities and
+    pairPlan[2].kind == repSigma,
+    reprSigSummary(pairPlan)
+  doAssert rcapValidateShape in pairPlan[2].capabilities and
+    rcapValidateShape in pairPlan[2].sigmaFields[1].capabilities
+  let wrappedPlan = vecCompiled.reprTypes["wrapVec"]
+  doAssert wrappedPlan.len == 3 and wrappedPlan[1].kind == repSigma and
+    wrappedPlan[1].sigmaFields[1].kind == repSeq and
+    wrappedPlan[1].sigmaFields[1].isVector and
+    rcapValidateShape in wrappedPlan[1].capabilities,
+    reprSigSummary(wrappedPlan)
+  var callbackTy: Term
+  for definition in vecChecked.defs:
+    if definition.name == "applyVecCb": callbackTy = definition.tyTm
+  let callbackPlan = vecCtx.reprSigOfType(callbackTy)
+  doAssert callbackPlan[0].checkedDependentVecCallback and
+    rcapValidateShape notin callbackPlan[0].capabilities
   # The summary rendering is what boundary preview prints.
   doAssert reprPlanSummary(natSig[0]) ==
     "arg0 Nat: trust=checked conversion=validating " &

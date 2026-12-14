@@ -166,6 +166,15 @@ reuse compares checked type identities plus recursive representation shape.
 This reduces ordering and naming assumptions but does not complete the shared
 runtime plan required by #805; typed wrappers and recursive
 conversion/operation analysis remain to be migrated.
+The plan now also records a separate `validate-shape` capability for runtime
+length-indexed Vecs and aggregates it through containers and Sigma values;
+direct boundary consumers use that classified fact instead of independently
+walking those recursive descriptors. The recognized dependent-Vec callback
+keeps its invocation-adapter check out of the enclosing data-boundary plan.
+This removes one repeated decision path but is not the requested migration
+ledger or full authoritative plan. The checker-source pin in the three
+example trust policies and their clean-consumer callers was updated for the
+changed `codegen.nim` identity.
 Do not remove current admission checks before the corresponding recursive
 validation and operation support exists. Unit values are a separate runtime
 capability, not an erased proof or an automatic `compileTimeOnly` case.

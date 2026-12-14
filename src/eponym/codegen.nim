@@ -113,7 +113,8 @@ type
     ## Operations the plan admits at one signature position (#805).
     rcapTransport  # value crosses / is stored as its host carrier
     rcapInspect    # checked code constructs/eliminates the structure
-    rcapValidate   # boundary runs a domain/length check on entry
+    rcapValidate   # boundary checks a scalar or indexed value on entry
+    rcapValidateShape # boundary must check a live Vec length
     rcapInvoke     # callable; invocation adapter may wrap each call
 
   ReprConversion* = enum
@@ -171,6 +172,7 @@ type
     trustClass*: ReprTrustClass  # aggregated over children (#805)
     capabilities*: set[ReprCapability]  # admitted operations (#805)
     conversion*: ReprConversion  # boundary conversion (#805)
+    planClassified: bool  # recursive capability obligations are recorded
 
   InternalIndexedVecCallbackSpec = object
     ## Narrow internal-only shape used by a Vec eliminator fold. This is
@@ -3160,6 +3162,7 @@ proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
       # The length index is checked against the seq on entry.
       conversion = max(conversion, rconvValidating)
       caps.incl(rcapValidate)
+      caps.incl(rcapValidateShape)
   of repSigma:
     caps.incl(rcapInspect)
     for f in rt.sigmaFields.mitems:
@@ -3187,6 +3190,11 @@ proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
       # not acquire it here, or `rcapValidate` would stop meaning
       # "a domain/length check runs" (#805 adapter unification).
       conversion = rconvAdapting
+    if rt.checkedDependentVecCallback:
+      # This recognized callback carries its own dependent-Vec invocation
+      # adapter. It must not make an enclosing data boundary treat the
+      # callback's Vecs as direct-entry shape checks.
+      caps.excl(rcapValidateShape)
   of repUnit:
     # Exactly one host value exists, so transport is identity with no
     # validation obligation; checked code constructs and consumes it.
@@ -3243,6 +3251,7 @@ proc classifyReprPlan(ctx: CodegenCtx, rt: var ReprType) =
   rt.trustClass = trust
   rt.capabilities = caps
   rt.conversion = conversion
+  rt.planClassified = true
 
 proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 typeVars: seq[NimNode] = @[],
@@ -3523,6 +3532,7 @@ proc reprPlanSummary*(rt: ReprType): string =
   if rcapTransport in rt.capabilities: caps.add("transport")
   if rcapInspect in rt.capabilities: caps.add("inspect")
   if rcapValidate in rt.capabilities: caps.add("validate")
+  if rcapValidateShape in rt.capabilities: caps.add("validate-shape")
   if rcapInvoke in rt.capabilities: caps.add("invoke")
   let identity = if rt.identityName.len > 0: rt.identityName
                  else: reprTypeName(rt)
@@ -3881,10 +3891,12 @@ proc demoteNonStaticArrays(ctx: CodegenCtx, rt: var ReprType, binderPos: int,
                       identityName: identityName, identityRef: identityRef,
                       sourcePath: sourcePath,
                       trustClass: rt.trustClass,
-                      capabilities: rt.capabilities + {rcapValidate},
+                      capabilities: rt.capabilities +
+                        {rcapValidate, rcapValidateShape},
                       # Demotion trades the type-level length for the
                       # runtime length check.
-                      conversion: max(rt.conversion, rconvValidating))
+                      conversion: max(rt.conversion, rconvValidating),
+                      planClassified: rt.planClassified)
   of repSigma:
     for f in rt.sigmaFields.mitems:
       demoteNonStaticArrays(ctx, f, binderPos, staticPositions)
@@ -3985,6 +3997,7 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
     if cur.qty != q0 and not result.genericTypePositions[binderPos]:
       demoteNonStaticArrays(ctx, full[fullIdx], binderPos,
         result.staticPositions)
+      ctx.classifyReprPlan(full[fullIdx])
       if binderPos >= result.staticPositions.len or
           not result.staticPositions[binderPos]:
         result.sig.add(full[fullIdx])
@@ -3992,6 +4005,7 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
     inc binderPos
     cur = cur.scope.bdy
   demoteNonStaticArrays(ctx, full[^1], binderPos, result.staticPositions)
+  ctx.classifyReprPlan(full[^1])
   result.sig.add(full[^1])
   # A pure binder whose only `Vec` occurrences sit in q0-erased
   # parameters leaves no array in the signature: keeping its static
@@ -9042,8 +9056,11 @@ proc collectTVarIndices(t: Term, acc: var Table[int, bool]) =
 
 proc reprTypeHasLiveVector(rt: ReprType): bool =
   ## Does the representation contain a length-checked `Vec` anywhere?
-  ## Composite boundaries must preserve the same shape obligation as a
-  ## top-level vector.
+  ## Composite boundaries preserve the obligation recorded during
+  ## recursive plan classification. Hand-built internal descriptors use
+  ## the compatibility walk below until they are wrapped in a root plan.
+  if rt.planClassified:
+    return rcapValidateShape in rt.capabilities
   case rt.kind
   of repSeq:
     rt.isVector or (not rt.elem.isNil and reprTypeHasLiveVector(rt.elem[]))
@@ -10579,10 +10596,12 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   while postTy != nil and postTy.kind == tPi:
     if postTy.qty != q0:
       demoteNonStaticArrays(ctx, fullSig[postSigIdx], postBinderPos, postStatic)
+      ctx.classifyReprPlan(fullSig[postSigIdx])
       inc postSigIdx
     inc postBinderPos
     postTy = postTy.scope.bdy
   demoteNonStaticArrays(ctx, fullSig[^1], postBinderPos, postStatic)
+  ctx.classifyReprPlan(fullSig[^1])
   let indexPositions = postulateIndexPositions(globals, ty,
     binding.argCount)
   let fullQtys = piQuantities(ty)
