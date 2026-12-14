@@ -164,8 +164,10 @@ and only then attaches generic scalar guards. Cross-block reused exports
 carry their originating plan across the compile-time export registry, and
 reuse compares checked type identities plus recursive representation shape.
 This reduces ordering and naming assumptions but does not complete the shared
-runtime plan required by #805; typed wrappers and recursive
-conversion/operation analysis remain to be migrated.
+runtime plan required by #805. Aligned typed, dynamic, and typed RuntimeValue
+wrappers now use the plan for carrier admission/spelling; recursive boundary
+conversion emission, Value-only admission, operation analysis, and diagnostics
+remain separate work.
 The plan now also records a separate `validate-shape` capability for runtime
 length-indexed Vecs and aggregates it through containers and Sigma values;
 direct boundary consumers use that classified fact instead of independently
