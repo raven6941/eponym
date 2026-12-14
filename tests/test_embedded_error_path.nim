@@ -330,7 +330,7 @@ if not checkFixture(
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_family_bad_arithmetic.nim",
-    "must take only Nat arguments and return Nat"):
+    "must take only Nat/Bool arguments and return Nat or Bool"):
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_family_nonuniform.nim",

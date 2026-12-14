@@ -707,11 +707,15 @@ descriptor-driven folds. Suc/add/mul/natMin and `boolElim` conditional
 indices over constructor Nat/Bool arguments and
 non-negative literals are supported in result, recursive-child, Vec, and Mat
 indices, as are `not b` Bool indices (#867;
-`tests/test_indexed_family_computed_indices.nim`). Defined Nat
+`tests/test_indexed_family_computed_indices.nim`). Defined
 function indices (`DFam (dbl n)`) admit in the same positions,
 evaluated through the callee's compiled representation proc seeded
 from the descriptor (#867;
-`tests/test_indexed_family_defined_indices.nim`). General dependent
+`tests/test_indexed_family_defined_indices.nim`), including
+Bool-argument/result callees (`BFlag (negB b)`, `NFam (toNat b)`)
+with canonical enforcement over the 0/1 carrier under either Bool
+mapping (`tests/test_indexed_family_bool_defined_indices.nim`,
+`tests/test_indexed_family_bool_defined_int_indices.nim`). General dependent
 motives admit for a single family: Sigma, container, family-valued,
 callback, and computed-index motive results fold with per-node
 validation against the expected index (#867;

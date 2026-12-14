@@ -2361,15 +2361,17 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
       # here; an uncompiled or generic callee fails closed by name
       # where the expected index is lowered.
       return ctx.refs[head.refId].kind == cgkDefn and
-        args.allIt(ctx.isRuntimeNatIndexTerm(it))
+        args.allIt(ctx.isRuntimeNatIndexTerm(it) or
+          ctx.isRuntimeBoolIndexTerm(it))
   else:
     return false
 
 proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
   ## Bool family index language (#867): the literal constructors, a
-  ## direct Bool binder, `not`, a `boolElim` conditional, or a
-  ## dependent Sigma/record marker (or a Bool leaf projected from
-  ## one), mirroring the descriptor derivation.
+  ## direct Bool binder, `not`, a `boolElim` conditional, a
+  ## Bool-result defined function (arguments in either index
+  ## language), or a dependent Sigma/record marker (or a Bool leaf
+  ## projected from one), mirroring the descriptor derivation.
   if term.isNil: return false
   case term.kind
   of tV:
@@ -2406,7 +2408,14 @@ proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
         ctx.isRuntimeBoolIndexTerm(args[^2]) and
         ctx.isRuntimeBoolIndexTerm(args[^1])
     else:
-      false
+      # Defined-function index (#867): `BFlag[negB(b)]` /
+      # `BFlag[isZero(n)]` evaluate through the callee's compiled
+      # representation proc at the boundary. Admission is
+      # shape-only here; an uncompiled or generic callee fails
+      # closed by name where the expected index is lowered.
+      ctx.refs[head.refId].kind == cgkDefn and
+        args.allIt(ctx.isRuntimeBoolIndexTerm(it) or
+          ctx.isRuntimeNatIndexTerm(it))
   else:
     false
 
@@ -2619,12 +2628,14 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       # cannot be threaded and the caller fails closed.
       if expr.calleeRefId notin ctx.reprProcs: return nil
       var call = newCall(ident(ctx.reprProcs[expr.calleeRefId].name))
-      for arg in expr.callArgs:
+      for i, arg in expr.callArgs:
         if arg.isNil: return nil
         let argCode = storedIndex(node, arg[])
         if argCode.isNil: return nil
-        call.add(argCode)
-      newCall(bindSym"natIndexAdd", call, newLit(0))
+        call.add(definedIndexCallArgCode(ctx.hasNativeBoolMapping,
+          i < expr.callArgIsBool.len and expr.callArgIsBool[i], argCode))
+      definedIndexCallResultCode(ctx.hasNativeBoolMapping,
+        expr.callResultIsBool, call)
   let validateName = genSym(nskProc, "validateIndexedFamilyDirect")
   let nodeSym = genSym(nskParam, "indexedFamilyDirectNode")
   let expectedSym = genSym(nskParam, "indexedFamilyDirectIndex")
@@ -3068,7 +3079,7 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
               ctx.isRuntimeNatIndexTerm(appArgs[parameterCount]))):
         raise newException(CgUnsupported,
           if m.runtimeIndexedFamilyIndexIsBool:
-            "runtimeIndexedFamily Bool index is outside the true/false/direct/not/conditional fragment"
+            "runtimeIndexedFamily Bool index is outside the true/false/direct/not/conditional/defined-function fragment"
           else:
             "runtimeIndexedFamily index is outside the direct/literal/suc/add/mul/natMin/conditional/defined-function fragment")
       var hostType = copyNimTree(m.nimType)
@@ -8186,12 +8197,16 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
             "runtimeIndexedFamily defined-function index `" &
             expr.calleeName & "` has no compiled representation proc")
         var call = newCall(ident(context.reprProcs[expr.calleeRefId].name))
-        for arg in expr.callArgs:
+        for i, arg in expr.callArgs:
           if arg.isNil:
             raise newException(CgUnsupported,
               "runtimeIndexedFamily defined-function descriptor is incomplete")
-          call.add(indexExprCode(context, arg[]))
-        newCall(bindSym"natIndexAdd", call, newLit(0))
+          call.add(definedIndexCallArgCode(
+            context.hasNativeBoolMapping,
+            i < expr.callArgIsBool.len and expr.callArgIsBool[i],
+            indexExprCode(context, arg[])))
+        definedIndexCallResultCode(context.hasNativeBoolMapping,
+          expr.callResultIsBool, call)
     var body = newStmtList()
     body.add(newLetStmt(indexSym,
       indexExprCode(ctx, m.runtimeIndexedFamilyResultIndices[ctorIndex])))
@@ -9336,7 +9351,18 @@ proc indexedFamilyExpectedIndex(ctx: var CodegenCtx, rt: ReprType,
           return newCall(bindSym"natIndexCond", condition, thenIndex,
             elseIndex)
         else:
-          return nil
+          # Bool-result defined-function index (#867): evaluate
+          # through the callee's compiled representation proc over
+          # the denoted binders, enforcing the canonical carrier.
+          if head.refId notin context.reprProcs: return nil
+          var call = newCall(ident(context.reprProcs[head.refId].name))
+          try:
+            for arg in args:
+              call.add(cgRepr(context, arg, env))
+          except CgUnsupported:
+            return nil
+          return definedIndexCallResultCode(
+            context.hasNativeBoolMapping, true, call)
       nil
     let evaluated = boolIndexCode(ctx, indexTerm)
     if not evaluated.isNil:
