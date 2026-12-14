@@ -432,7 +432,16 @@ validation against the instantiation, and a mutual group may
 share one uniform Univ parameter telescope across its members,
 cross-family fields carrying the parameter variables unchanged;
 mismatched telescopes and non-uniform cross-family parameter
-arguments fail closed by name.
+arguments fail closed by name. Group members may mix indexed and
+unindexed shapes: an unindexed member stores the fixed index 0,
+its eliminator and motive bind no index, and wrong-tag or
+nonzero-index nodes reject at typed, direct, and codec
+boundaries. A constructor payload of another declared family --
+indexed, unindexed, or parameterized either way, concretely
+instantiated included -- validates recursively at the same
+boundaries, its index evaluated from the outer constructor's
+stored scalar binders; a codec/opaque-mapped payload family
+keeps its own trust boundary.
 Containers of an indexed family admit in element positions (#867):
 Option/List/Vec elements, Sigma components, record fields, nested
 containers, and callback argument/result positions validate every
@@ -453,8 +462,9 @@ binder defer as erased binders do at the direct entry.
 `test_indexed_family_computed_indices.nim`,
 `test_indexed_family_mutual_bool_groups.nim`,
 `test_indexed_family_postulate_forwarder.nim`,
-`test_indexed_family_defined_indices.nim`, and
-`test_indexed_family_parameterized_unindexed.nim` are the evidence.
+`test_indexed_family_defined_indices.nim`,
+`test_indexed_family_parameterized_unindexed.nim`, and
+`test_indexed_family_unindexed_group_payload.nim` are the evidence.
 
 Collection element admission now recurses through already representable
 List, Option, Vec, Sigma (including the dependent form above), and callable

@@ -103,6 +103,10 @@ type
     isRuntimeIndexedFamily*: bool
     isRuntimeIndexedFamilyGroup*: bool
     runtimeIndexedFamilyMemberNames*: seq[string]
+    ## Per-member index presence for a group (#867); empty for a
+    ## standalone family, where `runtimeIndexedFamilyHasIndex`
+    ## speaks for the one family.
+    runtimeIndexedFamilyMemberHasIndex*: seq[bool]
     runtimeIndexedFamilyHasIndex*: bool
     ## Bool-indexed family (#867): the index is the canonical Bool
     ## carrier stored in the node's int index field (false = 0,
@@ -141,6 +145,15 @@ type
     runtimeIndexedFamilyVectorPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
     runtimeIndexedFamilyMatrixPayloadArguments*: seq[seq[int]]
     runtimeIndexedFamilyMatrixPayloadIndices*: seq[seq[seq[RuntimeNatIndexExpr]]]
+    ## Payload fields whose type is another declared family
+    ## (#867): the payload field index, the payload family name,
+    ## and its descriptor index expression (fixed 0 when the
+    ## payload family is unindexed), so both boundary validators
+    ## recurse into the payload node instead of trusting it.
+    runtimeIndexedFamilyExternalPayloadFieldIndices*: seq[seq[int]]
+    runtimeIndexedFamilyExternalPayloadFamilies*: seq[seq[string]]
+    runtimeIndexedFamilyExternalPayloadIndices*:
+      seq[seq[RuntimeNatIndexExpr]]
     runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
@@ -2125,12 +2138,20 @@ type RuntimeIndexedFamilyConstructorShape* = object
   matrixPayloadArguments*: seq[int]
   matrixPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
   payloadTypes*: seq[Term]
-  ## Payloads whose checked type is another declared indexed family. They
-  ## remain payload fields (rather than same-family recursive children), but
-  ## recording their family and index lets consumers validate the boundary.
+  ## Payloads whose checked type is another declared family --
+  ## indexed, unindexed, or parameterized either way (#867). They
+  ## remain payload fields (rather than same-family recursive
+  ## children), but recording their family, index expression, and
+  ## parameter arguments lets consumers validate the boundary and
+  ## lets group derivation turn a member payload into a recursive
+  ## edge. The index expression is the fixed literal 0 for an
+  ## unindexed payload family.
   externalIndexedFamilyArguments*: seq[int]
   externalIndexedFamilyNames*: seq[string]
   externalIndexedFamilyIndices*: seq[Term]
+  externalIndexedFamilyIndexExprs*: seq[RuntimeNatIndexExpr]
+  externalIndexedFamilyIndexIsBool*: seq[bool]
+  externalIndexedFamilyParameterArgs*: seq[seq[Term]]
 
 type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
@@ -2265,6 +2286,10 @@ type RuntimeIndexedFamilyGroupShape* = object
   ## Bool-indexed families; each member's index crosses as the
   ## canonical int carrier for its kind.
   memberIndexIsBool*: seq[bool]
+  ## Per-member index presence (#867): a group may mix indexed
+  ## and unindexed members; an unindexed member's node stores the
+  ## fixed index 0, exactly as a standalone unindexed family.
+  memberHasIndex*: seq[bool]
   ## Shared uniform Univ parameters (#867): every member declares
   ## the same parameter telescope, and cross-family fields carry
   ## those parameter variables unchanged, so one layout template
@@ -2280,10 +2305,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
 
 proc runtimeIndexedFamilyGroupShape*(globals: Globals,
     familyNames: openArray[string]): RuntimeIndexedFamilyGroupShape =
-  ## Derive one shared node descriptor for a bounded group of Nat- or
-  ## Bool-indexed families (#867; members may mix index kinds). Direct
-  ## fields of another member become typed recursive edges;
-  ## all other payloads retain their ordinary family-specific codecs.
+  ## Derive one shared node descriptor for a bounded group of
+  ## families (#867; members may mix Nat-indexed, Bool-indexed, and
+  ## unindexed shapes). Direct fields of another member become
+  ## typed recursive edges; all other payloads retain their
+  ## ordinary family-specific codecs.
   if familyNames.len < 2:
     raise newException(ValueError,
       "runtimeIndexedFamilyGroup requires at least two families")
@@ -2308,99 +2334,13 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
     familyTags[name] = tag
   result.members = orderedMembers
 
-  proc groupedIndexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr =
-    if term.isNil:
-      raise newException(ValueError,
-        "runtimeIndexedFamilyGroup has a missing child index")
-    if term.kind == tV:
-      let position = bindersInScope - 1 - int(term.idx)
-      if position < 0 or position >= bindersInScope:
-        raise newException(ValueError,
-          "runtimeIndexedFamilyGroup child index references a non-constructor argument")
-      return RuntimeNatIndexExpr(kind: rnieArgument,
-        argumentPosition: position)
-    if "zero" in globals and not globals["zero"].tm.isNil and
-        term.kind == tR and term.refId == globals["zero"].tm.refId:
-      return RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
-    if term.kind == tR:
-      for (ctorName, literal) in [("false", 0), ("true", 1)]:
-        if ctorName in globals and not globals[ctorName].tm.isNil and
-            term.refId == globals[ctorName].tm.refId:
-          return RuntimeNatIndexExpr(kind: rnieLiteral, literal: literal)
-    if term.kind == tNatLit:
-      return RuntimeNatIndexExpr(kind: rnieLiteral,
-        literal: int(term.natLitVal))
-    block:
-      var head = term
-      var args: seq[Term] = @[]
-      while not head.isNil and head.kind == tApp:
-        args.add(head.arg)
-        head = head.fn
-      args.reverse()
-      proc headIs(name: string): bool =
-        name in globals and not globals[name].tm.isNil and
-          not head.isNil and head.kind == tR and
-          head.refId == globals[name].tm.refId
-      proc boxedGrouped(expr: RuntimeNatIndexExpr): ref RuntimeNatIndexExpr =
-        result = new RuntimeNatIndexExpr
-        result[] = expr
-      if headIs("suc") and args.len == 1:
-        return RuntimeNatIndexExpr(kind: rnieSuc,
-          operand: boxedGrouped(groupedIndexExpr(args[0], bindersInScope)))
-      if headIs("not") and args.len == 1:
-        return RuntimeNatIndexExpr(kind: rnieNot,
-          operand: boxedGrouped(groupedIndexExpr(args[0], bindersInScope)))
-      if headIs("boolElim") and args.len == 4:
-        return RuntimeNatIndexExpr(kind: rnieIf,
-          condition: boxedGrouped(groupedIndexExpr(args[3], bindersInScope)),
-          thenIndex: boxedGrouped(groupedIndexExpr(args[1], bindersInScope)),
-          elseIndex: boxedGrouped(groupedIndexExpr(args[2], bindersInScope)))
-      if headIs("ifThenElse") and args.len in {3, 4}:
-        return RuntimeNatIndexExpr(kind: rnieIf,
-          condition: boxedGrouped(
-            groupedIndexExpr(args[^3], bindersInScope)),
-          thenIndex: boxedGrouped(
-            groupedIndexExpr(args[^2], bindersInScope)),
-          elseIndex: boxedGrouped(
-            groupedIndexExpr(args[^1], bindersInScope)))
-      if (headIs("add") or headIs("mul") or headIs("natMin")) and
-          args.len == 2:
-        let left = groupedIndexExpr(args[0], bindersInScope)
-        let right = groupedIndexExpr(args[1], bindersInScope)
-        let leftRef = block:
-          var value = new RuntimeNatIndexExpr
-          value[] = left
-          value
-        let rightRef = block:
-          var value = new RuntimeNatIndexExpr
-          value[] = right
-          value
-        if headIs("add"):
-          return RuntimeNatIndexExpr(kind: rnieAdd,
-            left: leftRef, right: rightRef)
-        if headIs("mul"):
-          return RuntimeNatIndexExpr(kind: rnieMul,
-            left: leftRef, right: rightRef)
-        return RuntimeNatIndexExpr(kind: rnieMin,
-          left: leftRef, right: rightRef)
-      let callee = definedIndexFunction(globals, head)
-      if callee.name.len > 0 and args.len == callee.arity:
-        var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
-        for arg in args:
-          callArgs.add(boxedGrouped(
-            groupedIndexExpr(arg, bindersInScope)))
-        return RuntimeNatIndexExpr(kind: rnieCall,
-          calleeName: callee.name, calleeRefId: callee.refId,
-          callArgs: callArgs, callArgIsBool: callee.argIsBool,
-          callResultIsBool: callee.resultIsBool)
-    raise newException(ValueError,
-      "runtimeIndexedFamilyGroup supports literal, direct argument, suc/add/mul/natMin, not, conditional, or defined Nat/Bool function child indices")
-
   for name in orderedMembers:
     let familyShape = runtimeIndexedFamilyShape(globals, name)
-    if not familyShape.hasIndex:
-      raise newException(ValueError,
-        "runtimeIndexedFamilyGroup supports Nat- or Bool-indexed families only")
+    # A group may mix indexed and unindexed members (#867); an
+    # unindexed member's node stores the fixed index 0 and its
+    # constructors' result descriptor is that literal, so the
+    # shared descriptor machinery needs no special case beyond
+    # recording which members carry an index.
     if result.memberIndexIsBool.len == 0:
       result.parameterCount = familyShape.parameterCount
       result.parameterNames = familyShape.parameterNames
@@ -2416,6 +2356,7 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
         $familyShape.parameterCount & " parameter(s) where the " &
         "group declares " & $result.parameterCount)
     result.memberIndexIsBool.add(familyShape.indexIsBool)
+    result.memberHasIndex.add(familyShape.hasIndex)
     for originalCtor in familyShape.constructors:
       var ctor = originalCtor
       ctor.familyTag = familyTags[name]
@@ -2429,10 +2370,28 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
       for i, externalName in ctor.externalIndexedFamilyNames:
         if externalName notin familyTags: continue
         let position = ctor.externalIndexedFamilyArguments[i]
+        # A group edge shares the group's one layout template, so
+        # a member payload must carry the shared uniform parameter
+        # variables; a concrete instantiation (`GB Nat n` inside a
+        # parameterized group) is an ordinary payload field of a
+        # standalone family but cannot be a group edge (#867).
+        let parameterArgs = ctor.externalIndexedFamilyParameterArgs[i]
+        var uniform = parameterArgs.len == result.parameterCount
+        if uniform:
+          for parameterIndex, arg in parameterArgs:
+            if arg.isNil or arg.kind != tV or
+                int(arg.idx) != result.parameterCount + position - 1 -
+                  parameterIndex:
+              uniform = false
+              break
+        if not uniform:
+          raise newException(ValueError,
+            "runtimeIndexedFamilyGroup constructor `" & ctor.name &
+            "` field of parameterized family `" & externalName &
+            "` must carry the shared uniform Univ parameters")
         groupedExternal.add(position)
         edgePositions.add(position)
-        edgeIndices.add(groupedIndexExpr(
-          ctor.externalIndexedFamilyIndices[i], position))
+        edgeIndices.add(ctor.externalIndexedFamilyIndexExprs[i])
         edgeFamilies.add(familyTags[externalName])
 
       # Keep recursive edges in constructor argument order so generated
@@ -2533,6 +2492,9 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
         var keptPayloadTypes: seq[Term]
         var keptExternalNames: seq[string]
         var keptExternalIndices: seq[Term]
+        var keptExternalIndexExprs: seq[RuntimeNatIndexExpr]
+        var keptExternalIndexIsBool: seq[bool]
+        var keptExternalParameterArgs: seq[seq[Term]]
         for i, position in ctor.payloadArgumentPositions:
           if position in groupedExternal: continue
           keptPositions.add(position)
@@ -2542,11 +2504,21 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
           keptExternalArguments.add(position)
           keptExternalNames.add(ctor.externalIndexedFamilyNames[i])
           keptExternalIndices.add(ctor.externalIndexedFamilyIndices[i])
+          keptExternalIndexExprs.add(
+            ctor.externalIndexedFamilyIndexExprs[i])
+          keptExternalIndexIsBool.add(
+            ctor.externalIndexedFamilyIndexIsBool[i])
+          keptExternalParameterArgs.add(
+            ctor.externalIndexedFamilyParameterArgs[i])
         ctor.payloadArgumentPositions = keptPositions
         ctor.payloadTypes = keptPayloadTypes
         ctor.externalIndexedFamilyArguments = keptExternalArguments
         ctor.externalIndexedFamilyNames = keptExternalNames
         ctor.externalIndexedFamilyIndices = keptExternalIndices
+        ctor.externalIndexedFamilyIndexExprs = keptExternalIndexExprs
+        ctor.externalIndexedFamilyIndexIsBool = keptExternalIndexIsBool
+        ctor.externalIndexedFamilyParameterArgs =
+          keptExternalParameterArgs
 
       result.maxChildren = max(result.maxChildren,
         ctor.recursiveArgumentPositions.len)
@@ -2641,16 +2613,24 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       if not candidateEntry.tm.isNil and candidateEntry.tm.kind == tR and
           candidateEntry.tm.refId == refId:
         return candidateName
+  proc indexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr
+  proc boolIndexExpr(term: Term, bindersInScope: int):
+      RuntimeNatIndexExpr
   proc recordExternalIndexedFamily(ctor: var RuntimeIndexedFamilyConstructorShape,
       position: int, dom: Term) =
-    ## Record a payload field whose type is another indexed family
-    ## (possibly parameterized, #867), so group derivation can turn
-    ## it into a recursive edge and boundary validation can check
-    ## its index. A parameterized payload family must be
-    ## instantiated at this family's own uniform parameter
-    ## variables: the shared layout template substitution is what
-    ## gives the child node its carrier, so a concrete or swapped
-    ## instantiation fails closed by name.
+    ## Record a payload field whose type is another declared family
+    ## -- indexed, unindexed, or parameterized either way (#867) --
+    ## so group derivation can turn a member payload into a
+    ## recursive edge and both boundary validators can recurse
+    ## into the payload node. A parameterized payload family may
+    ## be instantiated at this family's uniform parameter
+    ## variables or concretely (`PTree Nat`): the layout
+    ## derivation substitutes the child template per instantiation,
+    ## so a concrete payload is an ordinary payload field. Only a
+    ## group edge still demands the uniform variables, because the
+    ## shared group node template is substituted once for the
+    ## whole group; group derivation checks that from the recorded
+    ## parameter arguments.
     var payloadHead = dom
     var payloadArgs: seq[Term] = @[]
     while not payloadHead.isNil and payloadHead.kind == tApp:
@@ -2658,48 +2638,81 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       payloadHead = payloadHead.fn
     payloadArgs.reverse()
     if payloadHead.isNil or payloadHead.kind != tR or
-        payloadHead.refId == family.tm.refId or payloadArgs.len == 0:
+        payloadHead.refId == family.tm.refId:
       return
     # A Vec payload matches the parameterized indexed shape but is
-    # owned by the vector-payload recording, not this one.
-    if "Vec" in globals and not globals["Vec"].tm.isNil and
-        payloadHead.refId == globals["Vec"].tm.refId:
+    # owned by the vector-payload recording, not this one. Nat and
+    # Bool are scalar payloads (their binders may move into the
+    # node's scalar-argument array), and List/Option payloads are
+    # owned by the container scalar validation; none is a node
+    # payload even though each has constructors.
+    if payloadHead.refId == natId or
+        (boolId >= 0 and payloadHead.refId == boolId):
       return
+    for containerName in ["Vec", "List", "Option"]:
+      if containerName in globals and
+          not globals[containerName].tm.isNil and
+          payloadHead.refId == globals[containerName].tm.refId:
+        return
     let payloadName = globalNameForRef(payloadHead.refId)
     if payloadName.len == 0: return
     let payloadEntry = globals[payloadName]
+    if payloadEntry.tm.isNil or payloadEntry.tm.refIsDefn:
+      return
     var payloadTy = payloadEntry.ty
     var payloadParameterCount = 0
     while not payloadTy.isNil and payloadTy.kind == tPi and
         not payloadTy.dom.isNil and payloadTy.dom.kind == tType:
       inc payloadParameterCount
       payloadTy = payloadTy.scope.bdy
-    if payloadTy.isNil or payloadTy.kind != tPi or
-        payloadTy.dom.isNil or payloadTy.dom.kind != tR or
-        not (payloadTy.dom.refId == natId or
-          (boolId >= 0 and payloadTy.dom.refId == boolId)) or
-        payloadTy.scope.bdy.isNil or
-        payloadTy.scope.bdy.kind != tType:
+    let payloadUnindexed = not payloadTy.isNil and
+      payloadTy.kind == tType
+    let payloadIndexedNat = not payloadTy.isNil and
+      payloadTy.kind == tPi and not payloadTy.dom.isNil and
+      payloadTy.dom.kind == tR and payloadTy.dom.refId == natId and
+      not payloadTy.scope.bdy.isNil and
+      payloadTy.scope.bdy.kind == tType
+    let payloadIndexedBool = boolId >= 0 and not payloadTy.isNil and
+      payloadTy.kind == tPi and not payloadTy.dom.isNil and
+      payloadTy.dom.kind == tR and payloadTy.dom.refId == boolId and
+      not payloadTy.scope.bdy.isNil and
+      payloadTy.scope.bdy.kind == tType
+    if not payloadUnindexed and not payloadIndexedNat and
+        not payloadIndexedBool:
       return
-    if payloadArgs.len != payloadParameterCount + 1:
+    if payloadArgs.len != payloadParameterCount +
+        (if payloadUnindexed: 0 else: 1):
       return
-    if payloadParameterCount > 0:
-      var uniform = payloadParameterCount == offset
-      if uniform:
-        for parameterIndex in 0 ..< payloadParameterCount:
-          let arg = payloadArgs[parameterIndex]
-          if arg.isNil or arg.kind != tV or
-              int(arg.idx) != offset + position - 1 - parameterIndex:
-            uniform = false
-            break
-      if not uniform:
-        raise newException(ValueError,
-          "runtimeIndexedFamily constructor `" & ctor.name &
-          "` field of parameterized family `" & payloadName &
-          "` must carry the uniform Univ parameters")
+    # Only a family with constructors is a node payload; a plain
+    # mapped type (Nat, Bool, an opaque runtimeType) keeps its
+    # ordinary payload handling.
+    var hasConstructors = false
+    for _, candidate in globals.pairs:
+      if candidate.isDataConstructor and not candidate.ty.isNil:
+        var ret = candidate.ty
+        while not ret.isNil and ret.kind == tPi:
+          ret = ret.scope.bdy
+        if not ret.isNil and
+            opaqueTypeHeadId(ret) == payloadHead.refId:
+          hasConstructors = true
+          break
+    if not hasConstructors:
+      return
     ctor.externalIndexedFamilyArguments.add(position)
     ctor.externalIndexedFamilyNames.add(payloadName)
-    ctor.externalIndexedFamilyIndices.add(payloadArgs[^1])
+    ctor.externalIndexedFamilyParameterArgs.add(
+      payloadArgs[0 ..< payloadParameterCount])
+    if payloadUnindexed:
+      ctor.externalIndexedFamilyIndices.add(nil)
+      ctor.externalIndexedFamilyIndexExprs.add(RuntimeNatIndexExpr(
+        kind: rnieLiteral, literal: 0))
+      ctor.externalIndexedFamilyIndexIsBool.add(false)
+    else:
+      ctor.externalIndexedFamilyIndices.add(payloadArgs[^1])
+      ctor.externalIndexedFamilyIndexExprs.add(
+        if payloadIndexedBool: boolIndexExpr(payloadArgs[^1], position)
+        else: indexExpr(payloadArgs[^1], position))
+      ctor.externalIndexedFamilyIndexIsBool.add(payloadIndexedBool)
   proc isNat(term: Term): bool =
     not term.isNil and term.kind == tR and term.refId == natId
   proc isBool(term: Term): bool =
@@ -2723,7 +2736,6 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc boxed(expr: RuntimeNatIndexExpr): ref RuntimeNatIndexExpr =
     result = new RuntimeNatIndexExpr
     result[] = expr
-  proc indexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr
   proc boolIndexExpr(term: Term, bindersInScope: int):
       RuntimeNatIndexExpr =
     ## Bool descriptor subexpression (#867): literal constructors, a
@@ -2982,6 +2994,37 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
               "runtimeIndexedFamily has an incomplete defined-function index")
           checkIndexArguments(arg[],
             i < expr.callArgIsBool.len and expr.callArgIsBool[i], scope)
+    proc collectIndexReferenced(expr: RuntimeNatIndexExpr,
+        referenced: var seq[int]) =
+      ## Constructor argument positions a descriptor index
+      ## expression reads; a scalar binder it references must be
+      ## stored in the node's scalar-argument array so boundary
+      ## validation can evaluate the expression (#867).
+      case expr.kind
+      of rnieArgument:
+        if expr.argumentPosition notin referenced:
+          referenced.add(expr.argumentPosition)
+      of rnieSuc, rnieNot:
+        if not expr.operand.isNil:
+          collectIndexReferenced(expr.operand[], referenced)
+      of rnieAdd, rnieMul, rnieMin:
+        if not expr.left.isNil:
+          collectIndexReferenced(expr.left[], referenced)
+        if not expr.right.isNil:
+          collectIndexReferenced(expr.right[], referenced)
+      of rnieIf:
+        if not expr.condition.isNil:
+          collectIndexReferenced(expr.condition[], referenced)
+        if not expr.thenIndex.isNil:
+          collectIndexReferenced(expr.thenIndex[], referenced)
+        if not expr.elseIndex.isNil:
+          collectIndexReferenced(expr.elseIndex[], referenced)
+      of rnieCall:
+        for arg in expr.callArgs:
+          if not arg.isNil:
+            collectIndexReferenced(arg[], referenced)
+      of rnieLiteral:
+        discard
     if unindexed:
       # Parameterized unindexed family (#867): descriptor positions
       # exclude the parameter binders exactly as for an indexed
@@ -3048,6 +3091,47 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       for i, dims in ctor.matrixPayloadIndices:
         for dim in dims:
           checkIndexArguments(dim, false, ctor.matrixPayloadArguments[i])
+      for i, externalIndex in ctor.externalIndexedFamilyIndexExprs:
+        checkIndexArguments(externalIndex,
+          ctor.externalIndexedFamilyIndexIsBool[i],
+          ctor.externalIndexedFamilyArguments[i])
+      # A Bool binder a descriptor expression references (an
+      # external payload index, a Vec/Mat conditional) is stored
+      # in the scalar-argument array like an indexed family's,
+      # not as an ordinary payload field, so validation can
+      # evaluate the expression (#867).
+      var referenced: seq[int] = @[]
+      for vectorIndex in ctor.vectorPayloadIndices:
+        collectIndexReferenced(vectorIndex, referenced)
+      for dims in ctor.matrixPayloadIndices:
+        for dim in dims: collectIndexReferenced(dim, referenced)
+      for externalIndex in ctor.externalIndexedFamilyIndexExprs:
+        collectIndexReferenced(externalIndex, referenced)
+      var movedFromPayload: seq[int] = @[]
+      for position in referenced:
+        if position in ctor.natArgumentPositions: continue
+        if position < 0 or position + offset >= binders.len: continue
+        if not isBool(binders[position + offset].dom): continue
+        ctor.natArgumentPositions.add(position)
+        ctor.boolArgumentPositions.add(position)
+        if ctor.natArgumentBinderNames[position].len == 0:
+          let binder = binders[position + offset]
+          ctor.natArgumentBinderNames[position] =
+            if binder.scope.adv.len > 0 and binder.scope.adv != "_":
+              binder.scope.adv
+            else: "runtimeIndexedArg" & $position
+        movedFromPayload.add(position)
+      ctor.natArgumentPositions.sort()
+      ctor.boolArgumentPositions.sort()
+      if movedFromPayload.len > 0:
+        var keptPositions: seq[int] = @[]
+        var keptTypes: seq[Term] = @[]
+        for i, position in ctor.payloadArgumentPositions:
+          if position in movedFromPayload: continue
+          keptPositions.add(position)
+          keptTypes.add(ctor.payloadTypes[i])
+        ctor.payloadArgumentPositions = keptPositions
+        ctor.payloadTypes = keptTypes
       result.maxChildren = max(result.maxChildren,
         ctor.recursiveArgumentPositions.len)
       result.constructors.add(ctor)
@@ -3138,40 +3222,26 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     for i, dims in ctor.matrixPayloadIndices:
       for dim in dims:
         checkIndexArguments(dim, false, ctor.matrixPayloadArguments[i])
+    for i, externalIndex in ctor.externalIndexedFamilyIndexExprs:
+      checkIndexArguments(externalIndex,
+        ctor.externalIndexedFamilyIndexIsBool[i],
+        ctor.externalIndexedFamilyArguments[i])
     if ctor.boolArgumentPositions.len > 0:
       # A Bool binder the descriptor never references is an ordinary
       # payload field; only index-referenced Bool binders are stored
-      # in the node's scalar-argument array.
+      # in the node's scalar-argument array. An external payload
+      # index counts as a reference (#867): validation evaluates
+      # it from the stored scalar arguments.
       var referenced: seq[int] = @[]
-      proc collectReferenced(expr: RuntimeNatIndexExpr) =
-        case expr.kind
-        of rnieArgument:
-          if expr.argumentPosition notin referenced:
-            referenced.add(expr.argumentPosition)
-        of rnieSuc, rnieNot:
-          if not expr.operand.isNil: collectReferenced(expr.operand[])
-        of rnieAdd, rnieMul, rnieMin:
-          if not expr.left.isNil: collectReferenced(expr.left[])
-          if not expr.right.isNil: collectReferenced(expr.right[])
-        of rnieIf:
-          if not expr.condition.isNil:
-            collectReferenced(expr.condition[])
-          if not expr.thenIndex.isNil:
-            collectReferenced(expr.thenIndex[])
-          if not expr.elseIndex.isNil:
-            collectReferenced(expr.elseIndex[])
-        of rnieCall:
-          for arg in expr.callArgs:
-            if not arg.isNil: collectReferenced(arg[])
-        of rnieLiteral:
-          discard
-      collectReferenced(resultDescriptor)
+      collectIndexReferenced(resultDescriptor, referenced)
       for childIndex in ctor.recursiveArgumentIndices:
-        collectReferenced(childIndex)
+        collectIndexReferenced(childIndex, referenced)
       for vectorIndex in ctor.vectorPayloadIndices:
-        collectReferenced(vectorIndex)
+        collectIndexReferenced(vectorIndex, referenced)
       for dims in ctor.matrixPayloadIndices:
-        for dim in dims: collectReferenced(dim)
+        for dim in dims: collectIndexReferenced(dim, referenced)
+      for externalIndex in ctor.externalIndexedFamilyIndexExprs:
+        collectIndexReferenced(externalIndex, referenced)
       ctor.boolArgumentPositions =
         ctor.boolArgumentPositions.filterIt(it in referenced)
       ctor.natArgumentPositions = ctor.natArgumentPositions.filterIt(

@@ -192,6 +192,8 @@ mutual-family boundaries and folds, including host-mutated scalar payloads,
 are covered by [`test_runtime_mutual_family_group.nim`](../tests/test_runtime_mutual_family_group.nim)
 and, for Bool-indexed and mixed Nat/Bool groups,
 [`test_indexed_family_mutual_bool_groups.nim`](../tests/test_indexed_family_mutual_bool_groups.nim),
+for mixed indexed/unindexed groups and external family payloads,
+[`test_indexed_family_unindexed_group_payload.nim`](../tests/test_indexed_family_unindexed_group_payload.nim),
 [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim),
 dependent mutual-group motives by
 [`test_indexed_family_mutual_dependent_motives.nim`](../tests/test_indexed_family_mutual_dependent_motives.nim),
@@ -505,6 +507,11 @@ distinct cases:
   against the instantiation, and mutual-group members may share
   one uniform Univ parameter telescope; covered by
   [`test_indexed_family_parameterized_unindexed.nim`](../tests/test_indexed_family_parameterized_unindexed.nim).
+  Group members may mix indexed and unindexed shapes, and an
+  external family payload -- parameterized unindexed concretely
+  instantiated included -- validates recursively at typed, direct,
+  container, and codec boundaries; covered by
+  [`test_indexed_family_unindexed_group_payload.nim`](../tests/test_indexed_family_unindexed_group_payload.nim).
   Containers of an indexed family admit in element positions (#867):
   Option/List/Vec elements, Sigma components, record fields, nested
   containers, and callback argument/result positions, with per-element
@@ -532,15 +539,16 @@ distinct cases:
   supported; literal child-index IH applications are explicitly rejected.
 - **Mutually recursive indexed-family groups:**
   `runtimeIndexedFamilyGroup(F, G, ...)` derives one canonical structural
-  payload layout for parameter-free Nat- or Bool-indexed families (members
-  may mix index kinds, #867) listed from the same
+  payload layout for families whose members may mix Nat-indexed,
+  Bool-indexed, and unindexed shapes and share one uniform Univ
+  parameter telescope (#867), listed from the same
   checked source. Each shared node stores its family tag and constructor tag;
   recursive children store descriptor-derived target-family tags and indices.
   Separate producer and consumer blocks derive the same Nim type. Generated
   constructors and typed wrapper/Value boundaries validate family identity,
   tag/layout agreement, child family, and child index, including after host
-  mutation. Direct generated mutual folds support bounded parameter-free,
-  Nat-/Bool-indexed groups with a common mapped result carrier
+  mutation. Direct generated mutual folds support bounded
+  groups with a common mapped result carrier
   (index-dependent per member, validated per node) and matching
   constructor methods. Nested, higher-order, indirect, or constructor-index group occurrences
   remain rejected. Direct `Nat` and `Bool` payload fields mapped to `int` are
@@ -721,8 +729,8 @@ callback, and computed-index motive results fold with per-node
 validation against the expected index (#867;
 `tests/test_indexed_family_dependent_motives.nim`). Direct mutually recursive group nodes and boundary codecs use
 `runtimeIndexedFamilyGroup(F, G, ...)`. Generated mutual folds support
-Nat-/Bool-indexed groups (mixed index kinds and parameterized
-groups included) whose motives share one mapped result
+groups (mixed index kinds, mixed indexed/unindexed members, and
+parameterized groups included) whose motives share one mapped result
 representation; each member's motive may mention its own index,
 validated per node against the expected index (#867;
 `tests/test_indexed_family_mutual_dependent_motives.nim`).

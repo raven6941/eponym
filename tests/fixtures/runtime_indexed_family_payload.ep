@@ -1,0 +1,41 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+# Indexed-family closure (#867): a parameterized unindexed family
+# as a constructor payload of another family -- concretely
+# instantiated (`PTree Nat`, `PTree Bool`) and at the outer
+# family's uniform parameter (`PTree A`) -- plus external indexed
+# payloads whose index is a constructor binder (`Flag b`,
+# `VFam n`). The payload node is validated at every boundary, not
+# trusted.
+data(PTree, [A: Univ], Univ) where
+| pLeaf : PTree A
+| pNode (x : A) (child : PTree A) : PTree A
+
+data(Outer, Nat -> Univ) where
+| oLeaf : Outer zero
+| oWrap (n : Nat) (t : PTree Nat) (child : Outer n) : Outer (suc n)
+
+data(OuterU, Univ) where
+| ouLeaf : OuterU
+| ouWrap (t : PTree Bool) (child : OuterU) : OuterU
+
+data(OuterP, [A: Univ], Nat -> Univ) where
+| opLeaf : OuterP A zero
+| opWrap (n : Nat) (t : PTree A) (child : OuterP A n) : OuterP A (suc n)
+
+data(Flag, Bool -> Univ) where
+| flagOff : Flag false
+| flagOn (x : Nat) : Flag true
+
+data(HolderI, Nat -> Univ) where
+| hiLeaf : HolderI zero
+| hiWrap (n : Nat) (b : Bool) (v : Flag b) (child : HolderI n) : HolderI (suc n)
+
+data(VFam, Nat -> Univ) where
+| vLeaf : VFam zero
+| vNode (n : Nat) (x : Nat) (child : VFam n) : VFam (suc n)
+
+data(CFam, Univ) where
+| cLeaf : CFam
+| cWrap (n : Nat) (v : VFam n) (child : CFam) : CFam

@@ -2973,6 +2973,16 @@ proc mentionsFam(pre: PreTerm, famName: string): bool =
 
 proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc): string
+proc mutualIndexArity(d: SurfDecl): int
+proc mutualMotiveOrder(decls: seq[SurfDecl]): seq[int] =
+  ## Eliminator motive binders follow sorted member-name order,
+  ## matching the runtime group descriptor's member order (#867),
+  ## so a group declared out of alphabetical order still folds
+  ## through the shared descriptor. Methods stay in declaration
+  ## constructor order, matching the descriptor's constructor
+  ## ordinals.
+  result = toSeq(0 ..< decls.len)
+  result.sort(proc(a, b: int): int = cmp(decls[a].dname, decls[b].dname))
 
 proc substPreN(t: PreTerm, subs: seq[(string, PreTerm)],
                fresh: var int): PreTerm
@@ -3229,10 +3239,12 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
         ctorApp = mkApp(ctorApp, mkVar(param.name, loc), loc)
       for field in ctor.tele:
         ctorApp = mkApp(ctorApp, mkVar(field.name, loc), loc)
-      let retIndex = extractIndices(ctor.retTy, d.dname, d.params.len,
-        ctor.cloc)[0]
-      let mRet = mkApp(mkApp(mkVar(motiveNames[familyIx], loc),
-        retIndex, loc), ctorApp, loc)
+      var mRet = mkVar(motiveNames[familyIx], loc)
+      if mutualIndexArity(d) == 1:
+        let retIndex = extractIndices(ctor.retTy, d.dname, d.params.len,
+          ctor.cloc)[0]
+        mRet = mkApp(mRet, retIndex, loc)
+      mRet = mkApp(mRet, ctorApp, loc)
       var mTy = mRet
       var taken = mutualGeneratedNameBase(decls, globalNames)
       for name in motiveNames & methodNames: taken.incl(name)
@@ -3249,9 +3261,11 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
             if member.dname == target: targetIx = i
           if targetIx < 0:
             raise elabErr(ctor.cloc, "unknown mutual family '" & target & "'")
-          let childIndex = flattenAppSpine(field.ty)[^1]
-          var ihTy = mkApp(mkApp(mkVar(motiveNames[targetIx], loc),
-            childIndex, loc), mkVar(field.name, loc), loc)
+          var ihTy = mkVar(motiveNames[targetIx], loc)
+          if mutualIndexArity(decls[targetIx]) == 1:
+            let childIndex = flattenAppSpine(field.ty)[^1]
+            ihTy = mkApp(ihTy, childIndex, loc)
+          ihTy = mkApp(ihTy, mkVar(field.name, loc), loc)
           let ihName = freshMutualName("__eponym_mutual_ih_" &
             $familyIx & "_" & $methodIx & "_" & $ihCount, taken)
           inc ihCount
@@ -3266,26 +3280,35 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
     $resultFamily, usedNames)
   let valueName = freshMutualName("__eponym_mutual_value_" &
     $resultFamily, usedNames)
-  var body = mkApp(mkApp(mkVar(motiveNames[resultFamily], loc),
-    mkVar(indexName, loc), loc), mkVar(valueName, loc), loc)
+  let familyHasIndex = mutualIndexArity(family) == 1
+  var body = mkVar(motiveNames[resultFamily], loc)
+  if familyHasIndex:
+    body = mkApp(body, mkVar(indexName, loc), loc)
+  body = mkApp(body, mkVar(valueName, loc), loc)
   var scrutineeTy = famAppPre(family.dname, family.params,
-    @[mkVar(indexName, loc)], loc)
+    if familyHasIndex: @[mkVar(indexName, loc)] else: @[], loc)
   var elimTy = mkPi(valueName, scrutineeTy, body, loc)
-  let (familyIndexTele, _) = flattenPiPre(family.indexTy)
-  elimTy = mkPi(indexName, familyIndexTele[0].ty, elimTy, loc)
+  if familyHasIndex:
+    let (familyIndexTele, _) = flattenPiPre(family.indexTy)
+    elimTy = mkPi(indexName, familyIndexTele[0].ty, elimTy, loc)
   for i in countdown(methodNames.high, 0):
     elimTy = mkPi(methodNames[i], methodTys[i], elimTy, loc)
   var motiveUsed = mutualGeneratedNameBase(decls, globalNames)
   for name in motiveNames & methodNames: motiveUsed.incl(name)
-  for i in countdown(motiveNames.high, 0):
+  let motiveOrder = mutualMotiveOrder(decls)
+  for orderIx in countdown(motiveOrder.high, 0):
+    let i = motiveOrder[orderIx]
     let motiveName = motiveNames[i]
     let motiveIndex = freshMutualName(
       "__eponym_mutual_motive_index_" & $i, motiveUsed)
+    let memberHasIndex = mutualIndexArity(decls[i]) == 1
     var motiveBody = mkArrow(
       famAppPre(decls[i].dname, decls[i].params,
-        @[mkVar(motiveIndex, loc)], loc), mkUniv(loc), loc)
-    let (motiveIndexTele, _) = flattenPiPre(decls[i].indexTy)
-    motiveBody = mkPi(motiveIndex, motiveIndexTele[0].ty, motiveBody, loc)
+        if memberHasIndex: @[mkVar(motiveIndex, loc)] else: @[], loc),
+      mkUniv(loc), loc)
+    if memberHasIndex:
+      let (motiveIndexTele, _) = flattenPiPre(decls[i].indexTy)
+      motiveBody = mkPi(motiveIndex, motiveIndexTele[0].ty, motiveBody, loc)
     elimTy = mkPi(motiveName, motiveBody, elimTy, loc)
   for i in countdown(decls[0].params.high, 0):
     elimTy = mkPi(decls[0].params[i].name, decls[0].params[i].ty, elimTy,
@@ -3306,17 +3329,19 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
 
   let family = decls[familyIndex]
   let elimName = elimNameFor(family.dname)
+  let motiveOrder = mutualMotiveOrder(decls)
   for ctor in family.ctors:
     var lhs = mkVar(elimName, loc)
     for param in decls[0].params:
       lhs = mkApp(lhs, mkVar(param.name, loc), loc)
-    for name in motiveNames: lhs = mkApp(lhs, mkVar(name, loc), loc)
+    for i in motiveOrder: lhs = mkApp(lhs, mkVar(motiveNames[i], loc), loc)
     for name in methodNames: lhs = mkApp(lhs, mkVar(name, loc), loc)
     var usedNames = mutualGeneratedNameBase(decls, globalNames)
     for name in motiveNames & methodNames: usedNames.incl(name)
     for field in ctor.tele: usedNames.incl(field.name)
     let indexName = freshMutualName("__eponym_mutual_red_index", usedNames)
-    lhs = mkApp(lhs, mkVar(indexName, loc), loc)
+    if mutualIndexArity(family) == 1:
+      lhs = mkApp(lhs, mkVar(indexName, loc), loc)
     var sc = mkVar(ctor.name, loc)
     for param in family.params:
       sc = mkApp(sc, mkVar(param.name, loc), loc)
@@ -3333,12 +3358,17 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
         var recursiveCall = targetElim
         for param in decls[0].params:
           recursiveCall = mkApp(recursiveCall, mkVar(param.name, loc), loc)
-        for name in motiveNames:
-          recursiveCall = mkApp(recursiveCall, mkVar(name, loc), loc)
+        for i in motiveOrder:
+          recursiveCall = mkApp(recursiveCall, mkVar(motiveNames[i], loc),
+            loc)
         for name in methodNames:
           recursiveCall = mkApp(recursiveCall, mkVar(name, loc), loc)
-        let childIndex = flattenAppSpine(field.ty)[^1]
-        recursiveCall = mkApp(recursiveCall, childIndex, loc)
+        var targetDecl: SurfDecl
+        for member in decls:
+          if member.dname == target: targetDecl = member
+        if mutualIndexArity(targetDecl) == 1:
+          let childIndex = flattenAppSpine(field.ty)[^1]
+          recursiveCall = mkApp(recursiveCall, childIndex, loc)
         recursiveCall = mkApp(recursiveCall, mkVar(field.name, loc), loc)
         rhs = mkApp(rhs, recursiveCall, loc)
     result.add(SurfDecl(kind: dkRed, lhs: lhs, rhs: rhs, rloc: ctor.cloc))
@@ -3564,13 +3594,19 @@ proc occursInFamilyGroup(t: PreTerm, names: HashSet[string]): bool =
     if mentionsFam(t, name): return true
   false
 
+proc mutualIndexArity(d: SurfDecl): int =
+  ## 1 for a Nat/Bool-indexed member, 0 for an unindexed member
+  ## (#867: a group may mix the two).
+  flattenPiPre(d.indexTy)[0].len
+
 proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc): string =
   ## The first #724 slice accepts only a direct first-order occurrence of a
   ## group family. Nested and higher-order recursive fields are rejected.
   ## A parameterized group (#867) shares one Univ parameter telescope
   ## across members, and a recursive field must carry those parameter
-  ## variables unchanged before its index.
+  ## variables unchanged before its index. An unindexed member's
+  ## field carries only the parameters.
   var names = initHashSet[string]()
   for d in decls: names.incl(d.dname)
   if not occursInFamilyGroup(fieldTy, names): return ""
@@ -3583,7 +3619,7 @@ proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
   var target: SurfDecl
   for d in decls:
     if d.dname == spine[0].name: target = d
-  if spine.len != 2 + target.params.len:
+  if spine.len != 1 + target.params.len + mutualIndexArity(target):
     raise elabErr(loc, "mutual data constructor '" & ctorName &
       "' field '" & fieldName &
       "' has a nested, higher-order, or unsupported family occurrence")
@@ -3592,7 +3628,8 @@ proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
       raise elabErr(loc, "mutual data constructor '" & ctorName &
         "' field '" & fieldName &
         "' must carry the shared uniform Univ parameters")
-  if occursInFamilyGroup(spine[^1], names):
+  if mutualIndexArity(target) == 1 and
+      occursInFamilyGroup(spine[^1], names):
     raise elabErr(loc, "mutual data constructor '" & ctorName &
       "' field '" & fieldName & "' uses a group family in its index")
   spine[0].name
@@ -3600,8 +3637,9 @@ proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
 proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
     globals: var Globals, supply: var Supply, ms: var MetaStore,
     dataInfos: var Table[string, SurfDecl]) =
-  ## Issue #724/#725: predeclare a bounded group of Nat- or
-  ## Bool-indexed family heads (#867), optionally sharing one
+  ## Issue #724/#725: predeclare a bounded group of family heads
+  ## (#867; members may mix Nat-indexed, Bool-indexed, and
+  ## unindexed shapes), optionally sharing one
   ## uniform Univ parameter telescope, validate direct
   ## first-order cross-family
   ## occurrences, create family-specific eliminators with shared motives and
@@ -3630,12 +3668,14 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
           "mutual data families must share one uniform Univ " &
           "parameter telescope")
     let (indexTele, resultTy) = flattenPiPre(d.indexTy)
-    if indexTele.len != 1 or indexTele[0].ty.kind != pkVar or
-        indexTele[0].ty.name notin ["Nat", "Bool"] or
+    if indexTele.len > 1 or
+        (indexTele.len == 1 and (indexTele[0].ty.kind != pkVar or
+          indexTele[0].ty.name notin ["Nat", "Bool"])) or
         resultTy.kind notin {pkUniv, pkUnivN} or
         (resultTy.kind == pkUnivN and resultTy.intVal != 0):
       raise elabErr(d.daloc,
-        "mutual data currently supports only Nat- or Bool-indexed families")
+        "mutual data currently supports only unindexed, Nat-indexed, " &
+        "or Bool-indexed families")
     for ctor in d.ctors:
       let retIndices = extractIndices(ctor.retTy, d.dname, d.params.len,
         ctor.cloc)

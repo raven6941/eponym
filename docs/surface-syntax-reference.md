@@ -411,9 +411,10 @@ argument. The check is conservative for nested-inductive-through-indices
 
 #### Mutually recursive indexed families (initial slice, issue #724)
 
-`mutual` also accepts a block of two or more parameter-free, Nat- or
-Bool-indexed (members may mix index kinds, #867)
-`data` declarations whose constructors contain direct first-order fields from
+`mutual` also accepts a block of two or more `data` declarations
+whose members may mix Nat-indexed, Bool-indexed, and unindexed
+shapes and share one uniform Univ parameter telescope (#867),
+and whose constructors contain direct first-order fields from
 another family in the group:
 
 ```nim
@@ -434,9 +435,11 @@ single-family data.
 
 This first slice rejects family occurrences in constructor indices, nested
 payloads, and Pi domains. Runtime wrappers and codecs require an explicit
-`runtimeIndexedFamilyGroup(Expr, Pattern)` mapping. Direct folds support common,
-index-independent motive result representations and matching constructor
-methods; dependent motives and mismatched result representations fail closed.
+`runtimeIndexedFamilyGroup(Expr, Pattern)` mapping. Direct folds support a
+common motive result representation -- index-dependent per member,
+validated per node; an unindexed member's motive binds no index --
+and matching constructor methods; scrutinee-value motives and
+mismatched result representations fail closed.
 
 ### `elim` / `red` — manual eliminators and computation rules
 

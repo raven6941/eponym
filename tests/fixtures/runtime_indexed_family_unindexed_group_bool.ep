@@ -1,0 +1,12 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+# Indexed-family closure (#867): a mutual group mixing a
+# Bool-indexed member with an unindexed member.
+mutual
+data(BA, Bool -> Univ) where
+| baOff : BA false
+| baNode (b : Bool) (child : BB) : BA b
+data(BB, Univ) where
+| bbLeaf : BB
+| bbNode (b : Bool) (child : BA b) : BB

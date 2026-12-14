@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Unindexed mutual-group members and parameterized unindexed
+  payloads admit (#867). `mutual data` previously required every
+  member to be Nat- or Bool-indexed, so a group mixing an indexed
+  member with an unindexed one could not be declared; the
+  unindexed member now stores the fixed index 0, its eliminator
+  and motive bind no index, and construction, both mutual folds,
+  containers, callbacks, and the Value codec compose, with
+  wrong-tag and nonzero-index nodes rejecting at typed, direct,
+  and codec boundaries. A concrete parameterized-unindexed
+  payload (`PTree Nat` inside another family) previously leaked
+  the layout template's parameter placeholder into generated
+  code; the payload layout now substitutes per instantiation.
+  External family payloads generally -- indexed, unindexed, or
+  parameterized either way -- are validated recursively by both
+  boundary validators and the codec, the payload index evaluated
+  from the outer constructor's stored scalar binders, closing a
+  hole where a forged payload node crossed trusted.
+
 - Bool-validation fast paths now live inside their typed wrapper instead of
   exporting an unchecked representation proc. The public direct entry remains
   checked, and a separate-importer regression test covers both access and

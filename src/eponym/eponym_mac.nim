@@ -1731,6 +1731,13 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
                     allowDependentSigma = false,
                     allowArray = false): NimNode
 
+proc runtimeFamilyParameterHostType(n: NimNode,
+    mappings: seq[HostRuntimeType],
+    records: seq[HostRecord]): NimNode
+  ## Forward: defined with `runtimeNimType` below; the indexed-family
+  ## layout derivation substitutes concrete payload instantiations
+  ## through it (#867).
+
 proc hostRecords(body: NimNode,
                  trustedDependent: HashSet[string]): seq[HostRecord] =
   for st in body:
@@ -1980,10 +1987,15 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyVectorPayloadIndices: seq[seq[RuntimeNatIndexExpr]] = @[]
       var indexedFamilyMatrixPayloadArguments: seq[seq[int]] = @[]
       var indexedFamilyMatrixPayloadIndices: seq[seq[seq[RuntimeNatIndexExpr]]] = @[]
+      var indexedFamilyExternalPayloadFieldIndices: seq[seq[int]] = @[]
+      var indexedFamilyExternalPayloadFamilies: seq[seq[string]] = @[]
+      var indexedFamilyExternalPayloadIndices:
+        seq[seq[RuntimeNatIndexExpr]] = @[]
       var indexedFamilyMaxChildren = 0
       var indexedFamilyHasIndex = false
       var indexedFamilyIndexIsBool = false
       var indexedFamilyMemberIndexIsBool: seq[bool] = @[]
+      var indexedFamilyMemberHasIndex: seq[bool] = @[]
       var indexedFamilyParameterCount = 0
       var indexedFamilyParameterNames: seq[string] = @[]
       var indexedFamilyBoolArgumentPositions: seq[seq[int]] = @[]
@@ -2152,16 +2164,18 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             let shape = runtimeIndexedFamilyGroupShape(checkedGlobals,
               indexedFamilyNames)
             shapeConstructors = shape.constructors
-            indexedFamilyHasIndex = true
             indexedFamilyParameterCount = shape.parameterCount
             indexedFamilyParameterNames = shape.parameterNames
             indexedFamilyMaxChildren = shape.maxChildren
             indexedFamilyFamilyTag = shape.members.find(name)
             indexedFamilyNames = shape.members
             indexedFamilyMemberIndexIsBool = shape.memberIndexIsBool
+            indexedFamilyMemberHasIndex = shape.memberHasIndex
             if indexedFamilyFamilyTag >= 0:
               indexedFamilyIndexIsBool =
                 shape.memberIndexIsBool[indexedFamilyFamilyTag]
+              indexedFamilyHasIndex =
+                shape.memberHasIndex[indexedFamilyFamilyTag]
           else:
             let shape = runtimeIndexedFamilyShape(checkedGlobals, name)
             shapeConstructors = shape.constructors
@@ -2210,6 +2224,16 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             indexedFamilyMatrixPayloadArguments.add(
               ctor.matrixPayloadArguments)
             indexedFamilyMatrixPayloadIndices.add(ctor.matrixPayloadIndices)
+            var externalFieldIndices: seq[int] = @[]
+            for externalPosition in ctor.externalIndexedFamilyArguments:
+              externalFieldIndices.add(
+                ctor.payloadArgumentPositions.find(externalPosition))
+            indexedFamilyExternalPayloadFieldIndices.add(
+              externalFieldIndices)
+            indexedFamilyExternalPayloadFamilies.add(
+              ctor.externalIndexedFamilyNames)
+            indexedFamilyExternalPayloadIndices.add(
+              ctor.externalIndexedFamilyIndexExprs)
             var product = newNimNode(nnkTupleTy)
             var payloadHostTypes: seq[NimNode] = @[]
             var payloadEponymTypes: seq[NimNode] = @[]
@@ -2295,7 +2319,52 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     not reps[head.refId].isRuntimeIndexedNat and
                     not reps[head.refId].isRuntimeIndexedNatRecursive and
                     not reps[head.refId].isRuntimeVector:
-                  hostFieldType = copyNimTree(reps[head.refId].nimType)
+                  let headMapping = reps[head.refId]
+                  if headMapping.isRuntimeIndexedFamily and
+                      headMapping.runtimeIndexedFamilyParameterCount > 0:
+                    # Parameterized family payload (#867): the child
+                    # layout is a template, so substitute each
+                    # parameter with this field's instantiation --
+                    # this family's own parameter placeholder for a
+                    # uniform parameter variable, the concrete
+                    # carrier for a concrete instantiation
+                    # (`PTree Nat`, `PTree Bool`). Copying the
+                    # template verbatim leaked the placeholder ident
+                    # into generated code for concrete payloads.
+                    var replacements: seq[NimNode] = @[]
+                    for parameterIx in 0 ..<
+                        headMapping.runtimeIndexedFamilyParameterCount:
+                      if parameterIx >= appArgs.len:
+                        error("runtimeIndexedFamily constructor `" &
+                          ctor.name & "` payload of parameterized " &
+                          "family `" & headMapping.eponymName &
+                          "` is missing a parameter argument", st)
+                      let parameterArg = appArgs[parameterIx]
+                      let ownParameter = parameterIndexOf(parameterArg)
+                      if ownParameter >= 0:
+                        replacements.add(ident(
+                          indexedFamilyParameterPlaceholder(ownParameter)))
+                      else:
+                        let argAst = if fieldEponymType.kind in
+                            {nnkCall, nnkCommand, nnkObjConstr,
+                             nnkBracketExpr} and
+                            fieldEponymType.len > parameterIx + 1:
+                            fieldEponymType[parameterIx + 1]
+                          else: nil
+                        let hostType = if argAst.isNil: nil
+                          else: runtimeFamilyParameterHostType(argAst,
+                            result, @[])
+                        if hostType.isNil:
+                          error("runtimeIndexedFamily constructor `" &
+                            ctor.name & "` payload of parameterized " &
+                            "family `" & headMapping.eponymName &
+                            "` has no mapped host representation for " &
+                            "its parameter instantiation", st)
+                        replacements.add(hostType)
+                    hostFieldType = substIndexedFamilyParameters(
+                      headMapping.nimType, replacements)
+                  else:
+                    hostFieldType = copyNimTree(headMapping.nimType)
                 else:
                   error("runtimeIndexedFamily constructor `" & ctor.name &
                     "` has unsupported payload field shape", st)
@@ -2401,6 +2470,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         isRuntimeIndexedFamily: isIndexedFamily,
         isRuntimeIndexedFamilyGroup: isIndexedFamilyGroup,
         runtimeIndexedFamilyMemberNames: indexedFamilyNames,
+        runtimeIndexedFamilyMemberHasIndex: indexedFamilyMemberHasIndex,
         runtimeIndexedFamilyHasIndex: indexedFamilyHasIndex,
         runtimeIndexedFamilyIndexIsBool: indexedFamilyIndexIsBool,
         runtimeIndexedFamilyParameterCount: indexedFamilyParameterCount,
@@ -2442,6 +2512,12 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyMatrixPayloadArguments,
         runtimeIndexedFamilyMatrixPayloadIndices:
           indexedFamilyMatrixPayloadIndices,
+        runtimeIndexedFamilyExternalPayloadFieldIndices:
+          indexedFamilyExternalPayloadFieldIndices,
+        runtimeIndexedFamilyExternalPayloadFamilies:
+          indexedFamilyExternalPayloadFamilies,
+        runtimeIndexedFamilyExternalPayloadIndices:
+          indexedFamilyExternalPayloadIndices,
         runtimeIndexedFamilyMaxChildren: indexedFamilyMaxChildren,
         runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
@@ -2468,6 +2544,9 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           if familyTag < indexedFamilyMemberIndexIsBool.len:
             memberMapping.runtimeIndexedFamilyIndexIsBool =
               indexedFamilyMemberIndexIsBool[familyTag]
+          if familyTag < indexedFamilyMemberHasIndex.len:
+            memberMapping.runtimeIndexedFamilyHasIndex =
+              indexedFamilyMemberHasIndex[familyTag]
           if familyName in checkedGlobals:
             let entry = checkedGlobals[familyName]
             if not entry.tm.isNil and entry.tm.kind == tR:
@@ -3049,11 +3128,6 @@ proc runtimeIndexedFamilyParameterAsts(n: NimNode,
     return @[]
   for index in 0 ..< mapping.runtimeIndexedFamilyParameterCount:
     result.add(n[1 + index])
-
-proc runtimeFamilyParameterHostType(n: NimNode,
-    mappings: seq[HostRuntimeType],
-    records: seq[HostRecord]): NimNode
-  ## Forward: defined with `runtimeNimType` below.
 
 proc indexedFamilyNodeType(mapping: HostRuntimeType, eponymType: NimNode,
     mappings: seq[HostRuntimeType],
@@ -3806,6 +3880,61 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
               newTree(nnkRaiseStmt, newCall(bindSym"newException",
                 ident"ValueError", newLit(
                   "runtime indexed-family Mat payload dimensions do not match its indices")))))))
+        if validateChildren:
+          # External family payloads (#867): a payload field whose
+          # type is another declared family -- indexed, unindexed,
+          # or parameterized either way, concretely instantiated
+          # included -- is a node the boundary must validate, not
+          # trust. Recurse through that family's own guard with
+          # this constructor's stored scalar binders as the index
+          # overrides. A payload family mapped by codec/opaque
+          # carrier keeps its own trust boundary.
+          for externalIx, fieldIndex in
+              mapping.runtimeIndexedFamilyExternalPayloadFieldIndices[
+                ctorIndex]:
+            let familyName =
+              mapping.runtimeIndexedFamilyExternalPayloadFamilies[
+                ctorIndex][externalIx]
+            var childIsIndexedFamily = false
+            for candidate in mappings:
+              if candidate.eponymName == familyName and
+                  candidate.isRuntimeIndexedFamily:
+                childIsIndexedFamily = true
+                break
+            if not childIsIndexedFamily: continue
+            if fieldIndex < 0: return nil
+            let fieldType =
+              mapping.runtimeIndexedFamilyPayloadEponymTypes[
+                ctorIndex][fieldIndex]
+            let instantiatedFieldType =
+              if mapping.runtimeIndexedFamilyParameterCount > 0:
+                substIndexedFamilyParameterNames(fieldType,
+                  mapping.runtimeIndexedFamilyParameterNames,
+                  runtimeIndexedFamilyParameterAsts(eponymType, mapping))
+              else: fieldType
+            var fieldOverrides = overrides
+            for position, binderName in
+                mapping.runtimeIndexedFamilyNatArgumentBinderNames[
+                  ctorIndex]:
+              if binderName.len == 0: continue
+              if position ==
+                  mapping.runtimeIndexedFamilyIndexArgumentPositions[
+                    ctorIndex]:
+                fieldOverrides.add((binderName, newCall(
+                  bindSym"runtimeIndexedFamilyIndex", nodeSym)))
+              elif position in
+                  mapping.runtimeIndexedFamilyNatArgumentPositions[
+                    ctorIndex]:
+                fieldOverrides.add((binderName, newCall(
+                  bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
+                  newLit(position))))
+            let field = newDotExpr(copyNimTree(payload),
+              ident("field" & $fieldIndex))
+            let childGuard = runtimeIndexedNatGuardExpr(
+              instantiatedFieldType, field, mappings, records,
+              fieldOverrides)
+            if childGuard.isNil: return nil
+            branch.add(childGuard)
         if validateChildren:
           for childIndex in 0 ..< childCounts[ctorIndex]:
             let descriptorChildIndex = storedIndex(nodeSym,
@@ -4815,6 +4944,14 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           candidate.isRuntimeIndexedFamily:
         return candidate.runtimeIndexedFamilyIndexIsBool
     mapping.runtimeIndexedFamilyIndexIsBool
+  proc memberHasIndex(memberName: string): bool =
+    ## Likewise an unindexed member (#867) applies no index
+    ## argument in its represented type.
+    for candidate in mappings:
+      if candidate.eponymName == memberName and
+          candidate.isRuntimeIndexedFamily:
+        return candidate.runtimeIndexedFamilyHasIndex
+    mapping.runtimeIndexedFamilyHasIndex
 
   if toValue:
     let encodeName = genSym(nskProc, "encodeIndexedFamilyValue")
@@ -4846,7 +4983,9 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         var localType = newCall(ident(familyMember))
         for parameterAst in parameterAsts:
           localType.add(copyNimTree(parameterAst))
-        localType.add(expectedSym)
+        if familyTag >= mapping.runtimeIndexedFamilyMemberHasIndex.len or
+            mapping.runtimeIndexedFamilyMemberHasIndex[familyTag]:
+          localType.add(expectedSym)
         let nodeGuard = runtimeIndexedNatGuardExpr(localType, nodeSym,
           mappings, records, @[("runtimeIndexedFamilyIndex", expectedSym)],
           validateChildren = false)
@@ -4982,7 +5121,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         return nil
       branch.add(newCall(bindSym"validateRuntimeValueAgainstType", encoded,
         indexedFamilyAppliedType(globalsSym, constructorFamilyName, nodeIndex,
-          mapping.runtimeIndexedFamilyHasIndex,
+          memberHasIndex(constructorFamilyName.strVal),
           memberIndexIsBool(constructorFamilyName.strVal),
           appliedParameterValues),
         globalsSym))
@@ -5029,7 +5168,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     for familyTag, familyMember in mapping.runtimeIndexedFamilyMemberNames:
       let expectedType = indexedFamilyAppliedType(globalsSym,
         newLit(familyMember), expectedSym,
-        mapping.runtimeIndexedFamilyHasIndex,
+        memberHasIndex(familyMember),
         memberIndexIsBool(familyMember), groupParameterValues)
       validateFamily.add(newTree(nnkOfBranch, newLit(familyTag),
         newStmtList(newCall(bindSym"validateRuntimeValueAgainstType",
@@ -5263,11 +5402,13 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
     let constructorFamilyName = if mapping.isRuntimeIndexedFamilyGroup:
         mapping.runtimeIndexedFamilyMemberNames[constructorFamilyTag]
       else: mapping.eponymName
-    let nodeTypeAst = if mapping.runtimeIndexedFamilyHasIndex:
+    let nodeTypeAst = if memberHasIndex(constructorFamilyName) or
+          parameterAsts.len > 0:
         var nodeCall = newCall(ident(constructorFamilyName))
         for parameterAst in parameterAsts:
           nodeCall.add(copyNimTree(parameterAst))
-        nodeCall.add(nodeIndex)
+        if memberHasIndex(constructorFamilyName):
+          nodeCall.add(nodeIndex)
         nodeCall
       else: ident(constructorFamilyName)
     let nodeGuard = runtimeIndexedNatGuardExpr(nodeTypeAst, decodedNode,
