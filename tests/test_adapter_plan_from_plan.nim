@@ -13,10 +13,11 @@
 ## facts: carrier-shape validation where the walk spelled the
 ## position (a Nim proc type, a symbolic-length array), the symbolic
 ## array length expression, and the output element spelling. The
-## checked type's surface AST is consulted only for the Vec length
-## denotation proof (recorded as the shared `NatIndexPlan`; the check
-## itself is the direct entry's, #879) and the dependent Sigma binder name
-## that proof resolves against.
+## Vec length denotation is the plan's recorded `indexPlan`,
+## classified from the checked index term against the recorded
+## binder environment (the check itself is the direct entry's,
+## #879); only conditional/defined-function indices fall back to
+## classifying the surface Vec syntax.
 ##
 ## This suite pins the adapter behavior the plan derivation must
 ## preserve: identity collapse (no rebuild loop, no identity closure
@@ -64,6 +65,21 @@ eponymBlock:
       ys: Vec[Bool, n]): Vec[Bool, n] = f(n, ys)
   proc procTyCb(f: proc(value: Nat): Nat {.closure.}, x: Nat): Nat = f(x)
   proc resultBoolCb(x: Nat): Bool -> Bool = lam(b: Bool) => b
+  # Arithmetic denotations recorded in the plan: outer-binder `add`,
+  # dependent Sigma `suc` over the recorded binder, callback `suc`
+  # over its own binder -- all with converting Bool elements, so the
+  # adapter plan must prove each index denotes.
+  proc idAddVec(n: Nat, m: Nat, xs: Vec[Bool, add(n, m)]):
+      Vec[Bool, add(n, m)] =
+    vecElim[Bool](lam(i: Nat) => lam(v: Vec[Bool, i]) => Vec[Bool, i],
+      vecnil[Bool](),
+      lam(i: Nat) => lam(x: Bool) => lam(tail: Vec[Bool, i]) =>
+        lam(ih: Vec[Bool, i]) => cons[Bool, i](x, ih),
+      add(n, m), xs)
+  proc idDepSigSuc(p: Sig(n: Nat, Vec[Bool, suc(n)])):
+      Sig(n: Nat, Vec[Bool, suc(n)]) = p
+  proc applySucCb(f: Pi(k: Nat, xs: Vec[Bool, k], Vec[Bool, suc(k)]),
+      n: Nat, xs: Vec[Bool, n]): Vec[Bool, suc(n)] = f(n, xs)
   requireCompiled()
 
 macro bodyCount(x: typed, name: static string): untyped =
@@ -113,6 +129,12 @@ when isMainModule:
     2, @[true, false]) == @[true, false]
   doAssert procTyCb(proc(value: int): int = value + 1, 41) == 42
   doAssert resultBoolCb(0)(true) == true
+  doAssert idAddVec(1, 2, @[true, false, true]) == @[true, false, true]
+  doAssert idDepSigSuc((2, @[true, false, true])) ==
+    (2, @[true, false, true])
+  doAssert applySucCb(
+    proc(k: int, xs: seq[bool]): seq[bool] = @[true] & xs,
+    2, @[true, false]) == @[true, true, false]
 
   # Rejection at the typed boundary: wrong dependent length, wrong
   # Vec length, and a callback returning a negative Nat.
@@ -123,6 +145,17 @@ when isMainModule:
     proc() = discard idBoolVec(3, @[true]))
   expectRejected("callback negative Nat return", "Nat", proc() =
     discard applyNatCb(proc(x: int): int = -1, 0))
+  expectRejected("typed add-index Vec length",
+    "repr Vec length mismatch", proc() =
+      discard idAddVec(1, 2, @[true]))
+  expectRejected("typed dependent Sigma suc length",
+    "repr Vec length mismatch", proc() =
+      discard idDepSigSuc((2, @[true])))
+  expectRejected("suc callback wrong length",
+    "repr Vec length mismatch", proc() =
+      discard applySucCb(
+        proc(k: int, xs: seq[bool]): seq[bool] = xs,
+        2, @[true, false]))
   expectRejected("dependent callback wrong length",
     "repr Vec length mismatch", proc() =
       discard piCb(proc(k: int, xs: seq[bool]): seq[bool] = @[true],

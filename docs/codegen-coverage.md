@@ -711,9 +711,10 @@ by the direct entry and recorded by the typed adapter plan. The
 typed adapter plan's recursive decisions (identity collapse, Bool
 conversion, container rebuild, callback wrapping) derive from the
 plan nodes; the surface spelling contributes only carrier-shape
-validation, symbolic length expression, and output element spellings, and
-the checked type's surface AST only the Vec length
-denotation proof and dependent Sigma binder name
+validation, symbolic length expression, and output element spellings; the
+Vec length denotation is the plan's recorded `indexPlan` against the
+recorded binder environment, with surface classification only as the
+conditional/defined-function fallback
 (`tests/test_adapter_plan_from_plan.nim`).
 These checks enforce only the runtime shape;
 Nim callback semantics and purity remain trusted. Definitions explicitly

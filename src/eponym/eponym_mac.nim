@@ -6928,6 +6928,44 @@ proc adapterPlanRebuilds(plan: BoundaryAdapterPlan): bool =
   ## elementwise into an identical carrier.
   not plan.isNil and plan.kind != bakIdentity
 
+proc resolveIndexPlanTemplate(plan: NatIndexPlan,
+    overrides: seq[tuple[name: string, value: NimNode]]): NatIndexPlan =
+  ## Resolve a recorded index-plan template's leaves against the
+  ## adapter's binder overrides (#805 Gate 1): Sigma/Pi marker
+  ## placeholders and shadowed binder names become the placeholder
+  ## the descent registered; an unshadowed binder leaf denotes the
+  ## wrapper's own formal under its recorded name.
+  if plan.isNil: return nil
+  case plan.kind
+  of nipLeaf:
+    if plan.hostExpr.kind in {nnkIdent, nnkSym}:
+      for i in countdown(overrides.high, 0):
+        if $plan.hostExpr == overrides[i].name:
+          return leafNatIndexPlan(copyNimTree(overrides[i].value))
+    return leafNatIndexPlan(copyNimTree(plan.hostExpr))
+  of nipLiteral:
+    return litNatIndexPlan(plan.literal)
+  of nipSucc:
+    let operand = resolveIndexPlanTemplate(plan.operand, overrides)
+    if operand.isNil: return nil
+    return NatIndexPlan(kind: nipSucc, operand: operand)
+  of nipAdd, nipMul, nipMin:
+    let left = resolveIndexPlanTemplate(plan.left, overrides)
+    let right = resolveIndexPlanTemplate(plan.right, overrides)
+    if left.isNil or right.isNil: return nil
+    if plan.kind == nipAdd:
+      return NatIndexPlan(kind: nipAdd, left: left, right: right)
+    if plan.kind == nipMul:
+      return NatIndexPlan(kind: nipMul, left: left, right: right)
+    return NatIndexPlan(kind: nipMin, left: left, right: right)
+  of nipProject:
+    let base = resolveIndexPlanTemplate(plan.base, overrides)
+    if base.isNil: return nil
+    return NatIndexPlan(kind: nipProject, base: base,
+      component: plan.component)
+  else:
+    return nil
+
 proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     reprType: ReprType, toRepr: bool,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): BoundaryAdapterPlan =
@@ -6941,13 +6979,16 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
   ## validation where the walk spelled the position (a Nim proc
   ## type's grouping/pragmas, a symbolic-length array), the symbolic
   ## array length expression, and the output element spelling the
-  ## rebuild must produce. The checked type's surface AST is
-  ## consulted only to classify the Vec length denotation into the
-  ## plan's `lengthDenotation` (the check itself is the direct entry's,
-  ## #879)
-  ## and to resolve the dependent Sigma binder name that proof
-  ## resolves against -- removing those needs the plan to classify
-  ## its index term against a recorded binder environment.
+  ## rebuild must produce. The Vec length denotation is the plan's
+  ## recorded `indexPlan`, classified from the checked index term
+  ## against the recorded binder environment at signature-plan
+  ## construction and resolved here against the descent's overrides
+  ## (Sigma/Pi marker placeholders, recorded binder names); the
+  ## check itself is the direct entry's (#879). Only an index
+  ## outside the template language (conditional, defined function)
+  ## or an unannotated internal plan falls back to classifying the
+  ## surface Vec syntax, the bounded path the migration table
+  ## enumerates.
   ##
   ## A position whose surface shape the plan recursion cannot thread
   ## (a named-field Sigma tuple, a record-shaped Sigma, a telescope
@@ -6999,9 +7040,16 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     # Sigma binder; bind it to a placeholder the emitter lets to the
     # first component's host value.
     var secondOverrides = overrides
-    if sigma.binder.len > 0 and mentionsName(sigma.second, sigma.binder):
-      result.sigmaBinderSym = genSym(nskLet, "boundarySigmaIndex")
-      secondOverrides.add((sigma.binder, result.sigmaBinderSym))
+    # The dependent binder name and marker are the plan's recorded
+    # facts (#805 Gate 1), not the surface Sigma's: register the
+    # placeholder under both so recorded index templates resolve.
+    result.sigmaBinderSym = genSym(nskLet, "boundarySigmaIndex")
+    if reprType.sigmaBinderName.len > 0:
+      secondOverrides.add((reprType.sigmaBinderName,
+        result.sigmaBinderSym))
+    if reprType.sigmaMarker != 0:
+      secondOverrides.add((sigmaMarkerPlanName(reprType.sigmaMarker),
+        result.sigmaBinderSym))
     let second = boundaryAdapterPlan(sigma.second, surfaceType[1],
       reprType.sigmaFields[1], toRepr, secondOverrides)
     if first.isNil or second.isNil: return nil
@@ -7050,12 +7098,14 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     # spellings for emission and its arity as carrier validation.
     var reprDoms: seq[ReprType] = @[]
     var binderNames: seq[string] = @[]
+    var binderMarkers: seq[int] = @[]
     var reprCod = reprType
     while reprCod.kind == repFunc:
       if reprCod.funcDom.isNil or reprCod.funcCod.isNil:
         return nil
       reprDoms.add(reprCod.funcDom[])
       binderNames.add(reprCod.funcBinderName)
+      binderMarkers.add(reprCod.sigmaMarker)
       reprCod = reprCod.funcCod[]
     let eponymPi = runtimeEponymPiParts(eponymType)
     let surfaceProc = runtimeProcParts(surfaceType)
@@ -7076,6 +7126,9 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
       argBinderSyms.add(binderSym)
       if binderNames[i] notin ["", "_"]:
         binderOverrides.add((binderNames[i], binderSym))
+      if binderMarkers[i] != 0:
+        binderOverrides.add((sigmaMarkerPlanName(binderMarkers[i]),
+          binderSym))
     let resultPlan = boundaryAdapterPlan(eponymPi.resultType,
       surfaceProc.resultType, reprCod, toRepr, binderOverrides)
     if resultPlan.isNil:
@@ -7166,7 +7219,10 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     # the direct entry's (#879). An identity-layout Vec needs no
     # proof here: it crosses unchanged and the direct entry checks
     # the length, exactly as before.
-    let expectedLength = runtimeNatIndexPlan(vector.length, overrides)
+    let expectedLength = if not reprType.indexPlan.isNil:
+        resolveIndexPlanTemplate(reprType.indexPlan, overrides)
+      else:
+        runtimeNatIndexPlan(vector.length, overrides)
     if expectedLength.isNil: return nil
     result.kind = bakVector
     result.first = child
