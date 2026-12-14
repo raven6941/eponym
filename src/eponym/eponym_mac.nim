@@ -6829,16 +6829,13 @@ proc alignedPlanSlots(checkedGlobals: Globals, defName: string,
 
 proc planSurfaceSpelling(plan: ReprType, surfaceType, walkType: NimNode):
     NimNode =
-  ## One wrapper position's spelling: the plan node's surface spelling
-  ## (seq discipline -- the dynamic and runtimeValue wrappers take the
-  ## Value-facing carrier, never the first-order array) where the plan
-  ## determines it, else the surface walk's. The walk remains the
-  ## admission gate: callers only substitute where it already admitted
-  ## the position, and a Nim proc type keeps the walk (its pragmas and
-  ## grouping are surface facts the plan does not record).
-  if walkType.isNil or containsProcType(surfaceType): return walkType
-  let spelling = nimSurfaceType(plan, allowArray = false)
-  if spelling.isNil: walkType else: spelling
+  ## One aligned runtimeValue/dynamic wrapper position's surface spelling.
+  ## The plan is authoritative for admission and spelling; an unsupported
+  ## plan node must not fall back to a carrier admitted by the legacy walk.
+  ## A Nim-written proc type remains a bounded exception because its
+  ## pragmas and parameter grouping are source facts the plan does not record.
+  if containsProcType(surfaceType): return walkType
+  nimSurfaceType(plan, allowArray = false)
 
 proc boolToIntRepr(value: NimNode): NimNode =
   newTree(nnkIfExpr,
@@ -8259,13 +8256,12 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
     generic.genericNames, params, analyzedReprTypes)
   var resultType = if returnRuntimeValue:
     nil
+  elif planSlots.len > 0 and not containsProcType(params[0]):
+    nimSurfaceType(analyzedReprTypes[^1], allowArray = false)
   else:
     runtimeNimType(params[0], generic.codecMappings, records,
       allowDependentSigma)
   if not returnRuntimeValue and resultType.isNil: return nil
-  if planSlots.len > 0 and not returnRuntimeValue:
-    resultType = planSurfaceSpelling(analyzedReprTypes[^1], params[0],
-      resultType)
   var formal = newNimNode(nnkFormalParams)
   formal.add(if returnRuntimeValue:
     bindSym"RuntimeValueResult" else: resultType)
@@ -8309,20 +8305,26 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
   for i in 1 ..< params.len:
     let p = params[i]
     if p.kind != nnkIdentDefs: return nil
-    let walkArgType = runtimeNimType(p[^2], generic.codecMappings, records,
-                                 allowDependentSigma)
-    if walkArgType.isNil: return nil
     for j in 0 ..< p.len - 2:
       let argName = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
       # A runtime slot consumes the next plan position; a q0 slot has
       # none and keeps the surface walk.
       let slot = generic.genericNames.len + sourceArgIndex
       inc sourceArgIndex
-      var argType = walkArgType
+      var argType: NimNode
       if planSlots.len > 0 and slot < planSlots.len and planSlots[slot]:
+        let walkType = if containsProcType(p[^2]):
+          runtimeNimType(p[^2], generic.codecMappings, records,
+            allowDependentSigma)
+        else:
+          nil
         argType = planSurfaceSpelling(analyzedReprTypes[planArgIndex],
-          p[^2], walkArgType)
+          p[^2], walkType)
         inc planArgIndex
+      else:
+        argType = runtimeNimType(p[^2], generic.codecMappings, records,
+          allowDependentSigma)
+      if argType.isNil: return nil
       let argSym = genSym(nskParam, $argName)
       formal.add(newIdentDefs(argSym, argType, newEmptyNode()))
       argSyms.add(argSym)
@@ -8510,12 +8512,18 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
       let q0Slot = piSlotsAlignedToSource and slot < piValueSlots.slots.len and
         not piValueSlots.slots[slot]
       inc sourceArgIndex
-      var nimType = runtimeNimType(p[^2], codecMappings, records,
-        allowDependentSigma)
+      var nimType: NimNode
       if planSlots.len > 0 and slot < planSlots.len and planSlots[slot]:
+        let walkType = if containsProcType(p[^2]):
+          runtimeNimType(p[^2], codecMappings, records, allowDependentSigma)
+        else:
+          nil
         nimType = planSurfaceSpelling(analyzedReprTypes[planArgIndex],
-          p[^2], nimType)
+          p[^2], walkType)
         inc planArgIndex
+      else:
+        nimType = runtimeNimType(p[^2], codecMappings, records,
+          allowDependentSigma)
       let erased = q0Slot and nimType.isNil
       if erased:
         argSyms.add(nil)

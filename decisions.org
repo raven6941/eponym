@@ -4309,3 +4309,22 @@
   record-collection tests exercise the changed path. This is partial R1
   migration, not completion of #805; update the remaining migration ledger
   after further consumers move.
+
+* 2026-12-14 — Make aligned dynamic wrapper admission plan-authoritative (#805)
+  Context: dynamic generic and typed RuntimeValue wrappers already used the
+  checked representation plan to spell aligned arguments and results, but
+  first required =runtimeNimType= to admit those positions. If the plan could
+  not spell a position, =planSurfaceSpelling= fell back to the surface walk,
+  leaving two authorities for the same compiled signature.
+  Decision: use the aligned =ReprType= plan for both admission and spelling
+  of dynamic and typed RuntimeValue wrapper positions. Reject a plan position
+  the surface plan cannot spell. Keep the bounded walk for unaligned/
+  Value-only paths, erased q0 positions, and Nim-written proc types whose
+  pragmas and grouping the plan does not record. Preserve existing Value
+  conversion/codecs as a separate requirement; this does not claim to unify
+  conversion emission or Value-only wrapper support.
+  Consequences: the plan now determines carrier admission consistently across
+  aligned typed, dynamic, and typed RuntimeValue wrappers. Existing dynamic
+  signature, round-trip, callback, and rejection pins exercise the paths.
+  This remains a partial R1 migration; recursive conversion decisions,
+  Value-only admission, operation analysis, and diagnostics remain open.
