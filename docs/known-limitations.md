@@ -317,7 +317,7 @@ construction, the eliminator, containers, dependent Sigma,
 callbacks, generic definitions, and the Value codec compose, with
 wrong-index values rejected at typed and direct boundaries
 (`test_indexed_family_parameterized.nim`,
-`test_indexed_family_multi_parameterized.nim`). A defined Nat function
+`test_indexed_family_multi_parameterized.nim`). A defined function
 index (`DFam (dbl n)`, #867) admits in result, recursive-child, Vec,
 and Mat positions: the descriptor records the call and every
 evaluation site -- construction, typed guard, direct validator,
@@ -325,7 +325,15 @@ eliminator child matching, and the Value codec -- calls the callee's
 compiled representation proc, seeded into the block closure from the
 descriptor itself, so recursive and nested defined functions work
 and wrong indices reject at both boundaries
-(`test_indexed_family_defined_indices.nim`). General dependent motives admit for a single
+(`test_indexed_family_defined_indices.nim`). The callee's binders
+and result may each be Nat or Bool (`BFlag (negB b)`,
+`BFlag (isZero n)`, `NFam (toNat b)`): the descriptor records each
+kind, arguments classify in their own index language, and a Bool
+result is enforced canonical over the 0/1 carrier under either Bool
+mapping, with signature indices (`BFlag[negB(b)]`, `NFam[toNat(b)]`)
+lowering through the same compiled proc
+(`test_indexed_family_bool_defined_indices.nim`,
+`test_indexed_family_bool_defined_int_indices.nim`). General dependent motives admit for a single
 family (#867): a motive result mentioning the index -- Sigma,
 Option/List/Vec containers, the family itself, a callback returning
 an index-dependent Vec, or a computed Vec index (`Vec A (suc i)`) --
@@ -343,7 +351,7 @@ node's expected index, for Nat, Bool, and mixed Nat/Bool groups
 (`test_indexed_family_mutual_dependent_motives.nim`). A motive
 depending on the scrutinee value itself still fails closed by
 name (`test_indexed_family_dependent_motives.nim`). Generic and
-Bool-argument/result defined-function indices, non-uniform
+other-typed defined-function indices, non-uniform
 parameters (a constructor changing or swapping a parameter
 mid-tree), duplicate parameter names, and
 mutual-family recursive edges are not part of this single-family

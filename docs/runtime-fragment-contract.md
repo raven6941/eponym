@@ -389,7 +389,7 @@ same dependence of a record field on an earlier field. Declaration-derived index
 conditional indices over constructor Nat/Bool arguments
 and literals in result, recursive-child, Vec, and Mat indices (#867),
 evaluated with checked host arithmetic -- the Vec length-index language.
-A defined Nat function index (`DFam (dbl n)`) admits in the same
+A defined function index (`DFam (dbl n)`) admits in the same
 positions: the descriptor records the call, the callee (and its
 transitive definition closure) is seeded into the block's compiled
 set from the descriptor, and construction, typed and direct
@@ -397,7 +397,11 @@ validation, eliminator child matching, and the Value codec evaluate
 it through the callee's compiled representation proc -- the same
 host computation a signature-side `Vec[Nat, dbl(n)]` index uses, so
 recursive and nested defined functions compose and no second
-arithmetic language is interpreted at the boundary.
+arithmetic language is interpreted at the boundary. Binders and
+result may each be Nat or Bool (`negB b`, `isZero n`, `toNat b`);
+the descriptor records each kind, Bool arguments convert between
+the canonical int carrier and the block's Bool representation at
+the call, and a Bool result is enforced canonical.
 Bool-indexed families admit the literal constructors, a direct Bool
 constructor argument, `not b`, and conditional result and
 recursive-child indices, stored as
@@ -407,7 +411,7 @@ boundaries. Uniform Univ parameters before the index admit
 (#867): the layout is a template with one placeholder per
 parameter, substituted with each instantiation argument's carrier
 at use sites, and payload validation runs against each payload's
-own parameter instantiation. Generic and Bool-argument/result
+own parameter instantiation. Generic and other-typed
 defined-function indices, non-uniform parameters, and duplicate
 parameter names fail closed
 by name. A parameterized unindexed family (`PTree : Univ -> Univ`)
