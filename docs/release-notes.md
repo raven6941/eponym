@@ -249,8 +249,9 @@
   for carrier-shape validation where the walk spelled the position
   (a Nim proc type, a symbolic-length array), the symbolic array
   length expression, and the output element spelling, and the
-  checked type's surface AST only for the Vec length denotation
-  proof and the dependent Sigma binder name. A callable with no
+  Vec length denotation is the plan's recorded `indexPlan`,
+  classified from the checked index term against the recorded
+  binder environment. A callable with no
   component conversion now crosses the typed wrapper unwrapped even
   when it carries a validation obligation -- the direct entry's
   invocation adapter is the one authority for that obligation, the

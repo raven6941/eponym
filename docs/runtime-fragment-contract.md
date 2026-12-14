@@ -166,9 +166,11 @@ names instead of re-decided by walking the checked type's surface
 AST and the generated spelling in parallel. The surface spelling is
 consulted only for carrier-shape validation where the walk spelled
 the position, the symbolic array length expression, and output element
-spelling; the checked type's surface AST only for the Vec length
-denotation proof and dependent Sigma binder name that
-proof resolves against. A callable with no component conversion
+spelling. The Vec length denotation is the plan's recorded
+`indexPlan`, classified from the checked index term against the
+recorded binder environment (Sigma/Pi binder names and markers
+recorded on the plan); only conditional/defined-function indices
+fall back to classifying the surface Vec syntax. A callable with no component conversion
 crosses the typed wrapper unwrapped even when it carries a
 validation obligation: the direct entry's invocation adapter is the
 one authority for that obligation, delegated to exactly as an

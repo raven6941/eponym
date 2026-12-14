@@ -61,6 +61,55 @@ import eponym_embed  # callValueFuncDir, initRuntimeBindings (bindSym targets)
 import usage_check  # countVarUses for the #413 chain-lift linearity check
 
 type
+  NatIndexPlanKind* = enum
+    nipLiteral  # a literal length
+    nipLeaf     # a denoted binder / record field, already resolved to
+                # its host expression by the classifying analysis
+    nipSucc, nipAdd, nipMul, nipMin  # checked host arithmetic
+    nipProject  # `fst`/`snd` of a denoted Sigma value
+    nipIf       # conditional over a denoted Bool (typed surface only;
+                # the direct analysis compiles the eliminator term)
+    nipCall     # a defined helper's compiled representation proc
+                # (typed surface only, same reason)
+    nipHost     # a host expression the direct analysis compiled from
+                # the checked index term itself (conditional, defined
+                # function, or any other compilable shape)
+
+  NatIndexPlan* = ref object
+    ## The one Vec length-index language both boundary analyses admit
+    ## (#805 consolidation). The direct analysis classifies the checked
+    ## index `Term`; the typed analysis classifies the surface AST;
+    ## both produce this plan and `lowerNatIndexPlan` is the only
+    ## lowering to checked host arithmetic. Before this, each analysis
+    ## carried its own index language and they drifted: a signature-only
+    ## `mul(n, m)` index was admitted typed and rejected direct (#858),
+    ## a `boolElim` conditional the reverse, and a parenthesized index
+    ## `Vec[Nat, (n)]` elaborated and direct-compiled while the typed
+    ## wrapper rejected it as undenoted. A shape added to the language
+    ## now lands in one classifier per input syntax plus this lowering,
+    ## and a disagreement between the boundaries is a classifier bug,
+    ## not a second language.
+    case kind*: NatIndexPlanKind
+    of nipLiteral:
+      literal*: int
+    of nipLeaf, nipHost:
+      hostExpr*: NimNode
+    of nipSucc:
+      operand*: NatIndexPlan
+    of nipAdd, nipMul, nipMin:
+      left*, right*: NatIndexPlan
+    of nipProject:
+      base*: NatIndexPlan
+      component*: int
+    of nipIf:
+      condition*: NimNode
+      thenPlan*, elsePlan*: NatIndexPlan
+    of nipCall:
+      callee*: string
+      args*: seq[NatIndexPlan]
+
+
+type
   ReprKind* = enum
     repUnit # `unitTy` mapped to Nim `tuple[]` (issue #864): a real,
       # storable zero-information carrier — unlike `void`, it composes
@@ -155,8 +204,20 @@ type
     elem*: ref ReprType  # for repSeq/repArray/repOption: the element representation
     hostType*: NimNode  # for repOpaque: the declared Nim type AST
     sigmaFields*: seq[ReprType]  # for repSigma: the component reprs
-    sigmaMarker*: int  # for repSigma: marker refId naming the first
-      # component inside the second component's checked type/index terms
+    sigmaMarker*: int  # for repSigma/repFunc: marker refId naming the
+      # bound value inside the second component's / codomain's checked
+      # type/index terms
+    sigmaBinderName*: string  # for repSigma: the Sig binder name as
+      # written, recorded so the adapter resolves dependent index
+      # denotations against the plan, not the surface AST (#805)
+    indexPlan*: NatIndexPlan  # for repSeq+isVector (and symbolic
+      # repArray): the length index classified from the checked term
+      # against the recorded binder environment at signature-plan
+      # construction (#805 Gate 1); leaves are binder-name or
+      # Sigma/Pi-marker placeholder idents the adapter resolves
+      # against its overrides. Nil when the index is outside the
+      # template language (conditional, defined function), where the
+      # surface classifier remains the bounded fallback
     recordFields*: seq[ReprRecordField]  # for repOpaque over a mapped
       # record (#865): the structural field plan. Empty for a genuinely
       # opaque mapping; non-empty means the boundary validates fields
@@ -3102,7 +3163,7 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
           "a runtime Nat/Bool binder, or leaves projected " &
           "(fst/snd) from a Sigma binder")
     return ReprType(kind: repFunc, funcDom: boxRepr(domRt),
-                      funcCod: boxRepr(codRt))
+                      funcCod: boxRepr(codRt), sigmaMarker: markerId)
   if t.kind == tApp:
     var argTerms: seq[Term] = @[]
     var head = t
@@ -3351,7 +3412,9 @@ proc reprTypeOf(ctx: CodegenCtx, t: Term, allowArray = false,
       if head.refId in ctx.refs: result.identityName = ctx.refs[head.refId].name
       elif head.refId in ctx.reps:
         result.identityName = ctx.reps[head.refId].eponymName
-  of tSi: result.identityName = "Sig"
+  of tSi:
+    result.identityName = "Sig"
+    if result.kind == repSigma: result.sigmaBinderName = t.scope.adv
   of tPi:
     result.identityName = "Pi"
     # Record the binder name as written for the surface spelling;
@@ -3783,6 +3846,9 @@ proc nimTypeMatchesRepr*(n: NimNode, rt: ReprType): bool =
 proc annotateArrayNames(rt: var ReprType, binderPos: int,
                         binderNames: seq[string])
 
+proc annotateIndexPlans(ctx: CodegenCtx, rt: var ReprType,
+                        binderPos: int, binderNames: seq[string])
+
 proc annotateSourcePaths*(rt: var ReprType, path: string) =
   ## Root a descriptor in its signature plan: record the position path
   ## on this node and every child, so diagnostics and plan consumers can
@@ -3823,6 +3889,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
       try:
         var rt = ctx.reprTypeOf(t.dom, allowArray = true)
         annotateArrayNames(rt, pos, binderNames)
+        annotateIndexPlans(ctx, rt, pos, binderNames)
         annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
@@ -3838,6 +3905,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   except CgUnsupported as e:
     raise newException(CgUnsupported, "result (" & e.msg & ")")
   annotateArrayNames(res, pos, binderNames)
+  annotateIndexPlans(ctx, res, pos, binderNames)
   annotateSourcePaths(res, "result")
   result.add(res)
 
@@ -3962,7 +4030,8 @@ proc demoteNonStaticArrays(ctx: CodegenCtx, rt: var ReprType, binderPos: int,
         let identityRef = rt.identityRef
         let sourcePath = rt.sourcePath
         rt = ReprType(kind: repSeq, isVector: true,
-                      index: rt.arrayLenTerm, elem: rt.elem,
+                      index: rt.arrayLenTerm, indexPlan: rt.indexPlan,
+                      elem: rt.elem,
                       checkedType: checkedType,
                       identityName: identityName, identityRef: identityRef,
                       sourcePath: sourcePath,
@@ -4017,6 +4086,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
         var rt = ctx.reprTypeOf(cur.dom, allowArray = true,
                                 typeVars = typeVars)
         annotateArrayNames(rt, pos, binderNames)
+        annotateIndexPlans(ctx, rt, pos, binderNames)
         annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
@@ -4034,6 +4104,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   except CgUnsupported as e:
     raise newException(CgUnsupported, "result (" & e.msg & ")")
   annotateArrayNames(rt, pos, binderNames)
+  annotateIndexPlans(ctx, rt, pos, binderNames)
   annotateSourcePaths(rt, "result")
   result.add(rt)
 
@@ -9209,54 +9280,6 @@ proc reprPlanNeedsInvocationAdapter*(rt: ReprType): bool =
     rt.recordFields.anyIt(reprPlanNeedsInvocationAdapter(it.rt))
   else: false
 
-type
-  NatIndexPlanKind* = enum
-    nipLiteral  # a literal length
-    nipLeaf     # a denoted binder / record field, already resolved to
-                # its host expression by the classifying analysis
-    nipSucc, nipAdd, nipMul, nipMin  # checked host arithmetic
-    nipProject  # `fst`/`snd` of a denoted Sigma value
-    nipIf       # conditional over a denoted Bool (typed surface only;
-                # the direct analysis compiles the eliminator term)
-    nipCall     # a defined helper's compiled representation proc
-                # (typed surface only, same reason)
-    nipHost     # a host expression the direct analysis compiled from
-                # the checked index term itself (conditional, defined
-                # function, or any other compilable shape)
-
-  NatIndexPlan* = ref object
-    ## The one Vec length-index language both boundary analyses admit
-    ## (#805 consolidation). The direct analysis classifies the checked
-    ## index `Term`; the typed analysis classifies the surface AST;
-    ## both produce this plan and `lowerNatIndexPlan` is the only
-    ## lowering to checked host arithmetic. Before this, each analysis
-    ## carried its own index language and they drifted: a signature-only
-    ## `mul(n, m)` index was admitted typed and rejected direct (#858),
-    ## a `boolElim` conditional the reverse, and a parenthesized index
-    ## `Vec[Nat, (n)]` elaborated and direct-compiled while the typed
-    ## wrapper rejected it as undenoted. A shape added to the language
-    ## now lands in one classifier per input syntax plus this lowering,
-    ## and a disagreement between the boundaries is a classifier bug,
-    ## not a second language.
-    case kind*: NatIndexPlanKind
-    of nipLiteral:
-      literal*: int
-    of nipLeaf, nipHost:
-      hostExpr*: NimNode
-    of nipSucc:
-      operand*: NatIndexPlan
-    of nipAdd, nipMul, nipMin:
-      left*, right*: NatIndexPlan
-    of nipProject:
-      base*: NatIndexPlan
-      component*: int
-    of nipIf:
-      condition*: NimNode
-      thenPlan*, elsePlan*: NatIndexPlan
-    of nipCall:
-      callee*: string
-      args*: seq[NatIndexPlan]
-
 proc litNatIndexPlan*(value: int): NatIndexPlan =
   NatIndexPlan(kind: nipLiteral, literal: value)
 
@@ -9353,6 +9376,112 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
   else:
     discard
   NatIndexPlan(kind: nipHost, hostExpr: cgRepr(ctx, indexTerm, env))
+
+proc sigmaMarkerPlanName*(refId: int): string =
+  ## Placeholder leaf name for a Sigma/Pi bound value in a recorded
+  ## index-plan template (#805 Gate 1). The adapter registers its
+  ## placeholder under this name when it descends into the dependent
+  ## component/codomain, so template resolution needs no surface AST.
+  "eponymSigmaMarker" & $(-refId)
+
+proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
+    binderPos: int, binderNames: seq[string]): NatIndexPlan =
+  ## Classify a checked Vec length index term into a denotation
+  ## template against the recorded binder environment (#805 Gate 1):
+  ## the arithmetic index language (literals, denoted binders,
+  ## `suc`/`add`/`mul`/`natMin`, `fst`/`snd` projections, Sigma/Pi
+  ## markers) with leaves as binder-name/marker placeholder idents.
+  ## Nil outside that language (conditional, defined function): the
+  ## typed surface classifier remains the bounded fallback there,
+  ## exactly the shapes it already admitted.
+  if indexTerm.isNil: return nil
+  case indexTerm.kind
+  of tV:
+    let binder = binderPos - 1 - indexTerm.idx
+    if binder < 0 or binder >= binderNames.len: return nil
+    let name = binderNames[binder].strip()
+    if name in ["", "_"]: return nil
+    return leafNatIndexPlan(ident(name))
+  of tNatLit:
+    return litNatIndexPlan(indexTerm.natLitVal)
+  of tR:
+    if indexTerm.refId <= sigmaMarkerRefId:
+      return leafNatIndexPlan(ident(sigmaMarkerPlanName(indexTerm.refId)))
+    if indexTerm.refId in ctx.refs and
+        ctx.refs[indexTerm.refId].name == "zero":
+      return litNatIndexPlan(0)
+    return nil
+  of tFst, tSnd:
+    let base = classifyIndexTemplate(ctx, indexTerm.sub, binderPos,
+      binderNames)
+    if base.isNil: return nil
+    return NatIndexPlan(kind: nipProject, base: base,
+      component: if indexTerm.kind == tFst: 0 else: 1)
+  of tApp:
+    var head = indexTerm
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if not head.isNil and head.kind == tR and head.refId in ctx.refs:
+      let name = ctx.refs[head.refId].name
+      if name == "suc" and args.len == 1:
+        let operand = classifyIndexTemplate(ctx, args[0], binderPos,
+          binderNames)
+        if operand.isNil: return nil
+        return NatIndexPlan(kind: nipSucc, operand: operand)
+      if name in ["add", "mul", "natMin"] and args.len == 2:
+        let left = classifyIndexTemplate(ctx, args[0], binderPos,
+          binderNames)
+        let right = classifyIndexTemplate(ctx, args[1], binderPos,
+          binderNames)
+        if left.isNil or right.isNil: return nil
+        if name == "add":
+          return NatIndexPlan(kind: nipAdd, left: left, right: right)
+        if name == "mul":
+          return NatIndexPlan(kind: nipMul, left: left, right: right)
+        return NatIndexPlan(kind: nipMin, left: left, right: right)
+    return nil
+  else:
+    return nil
+
+proc annotateIndexPlans(ctx: CodegenCtx, rt: var ReprType,
+                        binderPos: int, binderNames: seq[string]) =
+  ## Record each Vec node's length denotation in the plan (#805
+  ## Gate 1), classified from the checked index term against the
+  ## signature's recorded binder environment, so the typed adapter
+  ## proves denotation from the plan instead of re-classifying the
+  ## surface Vec syntax. Nested Sigma/Pi/record dependence rides the
+  ## marker leaves; the binder environment is the signature's.
+  case rt.kind
+  of repSeq:
+    if rt.isVector and not rt.index.isNil:
+      rt.indexPlan = classifyIndexTemplate(ctx, rt.index, binderPos,
+        binderNames)
+    if not rt.elem.isNil:
+      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames)
+  of repArray:
+    if rt.arrayLen < 0 and not rt.arrayLenTerm.isNil:
+      rt.indexPlan = classifyIndexTemplate(ctx, rt.arrayLenTerm,
+        binderPos, binderNames)
+    if not rt.elem.isNil:
+      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames)
+  of repOption:
+    if not rt.elem.isNil:
+      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames)
+  of repSigma:
+    for f in rt.sigmaFields.mitems:
+      annotateIndexPlans(ctx, f, binderPos, binderNames)
+  of repFunc:
+    if not rt.funcDom.isNil:
+      annotateIndexPlans(ctx, rt.funcDom[], binderPos, binderNames)
+    if not rt.funcCod.isNil:
+      annotateIndexPlans(ctx, rt.funcCod[], binderPos, binderNames)
+  of repOpaque:
+    for f in rt.recordFields.mitems:
+      annotateIndexPlans(ctx, f.rt, binderPos, binderNames)
+  else: discard
 
 proc cgVecIndexExpr(ctx: var CodegenCtx, indexTerm: Term,
                     env: seq[NimNode]): NimNode =
