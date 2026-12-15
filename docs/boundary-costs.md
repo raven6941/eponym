@@ -76,20 +76,30 @@ meaningless and the slope is the number to read.
   on scope exit. Allocation counting needs an instrumented
   allocator and is not claimed here.
 
-## Body cost is not boundary cost: vecElim folds are quadratic
+## `vecElim` folds avoid unused tail copies
 
-The sum folds (`vecElim` over `Vec[Int/Nat/Bool, n]`) run
-26 ns/element at n = 10, 83 at n = 100, 274 at n = 400, 670 at
-n = 1000 -- per-element cost linear in n, total O(n^2), against
-~0.6 ns/element for a plain loop. The Nat validation scan
-(~2.7 ns/element, above) is noise inside this. The eliminator
-lowering copies the tail seq per step. Destination-passing
-shapes (the #331 DPS work, `bench/bench_runtime_dps_vec.nim`)
-exist for cons-rebuild folds; a plain accumulator fold over a
-runtime Vec should not be quadratic, and fixing the tail copy
-(or routing accumulator folds to an index loop) is worth more
-than any boundary micro-optimization measured here. Recorded,
-not fixed in this slice.
+Before the #950 fix, generated `vecElim` code copied `xs[k+1..^1]`
+at every step even when the cons-case body did not use its tail
+binder. That made simple sum/length folds quadratic. On the same
+Nim 2.4.0 release benchmark driver, one run on this shared-CPU
+VM measured:
+
+| Input length | Int sum before | Int sum after | Nat sum before | Nat sum after |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 183 ns | 25 ns | 246 ns | 94 ns |
+| 100 | 4.80 us | 110 ns | 5.43 us | 834 ns |
+| 400 | 75.7 us | 389 ns | 82.2 us | 3.09 us |
+
+The plain Nim sums were 6, 49, and 156 ns (Int) at those sizes.
+The optimized generated fold is now linear when the body leaves its
+tail binder unused; the Nat case also validates its input in one
+linear scan. This comparison is one run per revision, so use it as
+shape and scale evidence rather than a stable performance claim.
+
+When a body actually inspects the tail vector, the current seq-based
+representation still materializes suffixes and can remain quadratic.
+A zero-copy tail view would require a broader runtime representation
+change and remains a separate opportunity.
 
 ## Compile time and code size
 
@@ -111,9 +121,9 @@ material describes representation and checking only.
 
 - Allocation counts (not just net retention) via an instrumented
   allocator.
-- The two redundant-work candidates above (record double scan,
-  Vec-callback adapter slope) and the vecElim tail copy: measure
-  again after any fix, same driver.
+- The two redundant-work candidates above (record double scan and
+  Vec-callback adapter slope): measure again after any fix, same
+  driver. Tail-inspecting `vecElim` bodies still copy suffixes.
 - A stable-machine baseline before any of these numbers become
   a gate; structural emitted-code tests remain the enforced
   layer.
