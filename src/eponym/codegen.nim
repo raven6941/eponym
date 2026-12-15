@@ -5329,7 +5329,8 @@ proc sameReprHostShape(a, b: ReprType): bool =
       sameReprHostShape(a.funcCod[], b.funcCod[])
 
 proc motiveCodomain(motive: Term): Term  # forward
-proc motiveTypeVars(ctx: CodegenCtx, motive: Term): seq[NimNode]  # forward
+proc motiveTypeVars(ctx: CodegenCtx, motive: Term,
+                    env: seq[NimNode] = @[]): seq[NimNode]  # forward
 
 proc selectableExpectedRepr(expected, motiveRt: ReprType,
                             allowArraySelection = false): bool =
@@ -6118,7 +6119,7 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       # the enclosing definition's cached type-variable telescope. Pad those
       # local term binders so a type variable such as A is resolved at its
       # actual de Bruijn index.
-      let helperTypeVars = ctx.reprTypeVarsAtEnv(env)
+      let helperTypeVars = ctx.reprTypeVarsAtEnv(curEnv)
       try: binderRt = ctx.reprTypeOf(head.dom, typeVars = helperTypeVars)
       except CgUnsupported:
         raise newException(CgUnsupported, "non-atomic binder domain")
@@ -6187,7 +6188,8 @@ proc checkElimCases(r: CgRef, elimName: string, arities: openArray[int],
         "' has unexpected case arity " & $cs.ctorArity)
     remaining.del(i)
 
-proc checkSeqElemArg(ctx: CodegenCtx, appArgs: seq[Term], elimName: string): ReprType =
+proc checkSeqElemArg(ctx: CodegenCtx, appArgs: seq[Term], elimName: string,
+                     env: seq[NimNode]): ReprType =
   ## The eliminator's family parameter is a supported scalar, collection,
   ## non-dependent Sigma pair, or nondependent callable representation.
   if appArgs.len == 0:
@@ -6195,7 +6197,7 @@ proc checkSeqElemArg(ctx: CodegenCtx, appArgs: seq[Term], elimName: string): Rep
       "' has no element type")
   try:
     result = ctx.collectionElemRepr(appArgs[0],
-      "eliminator '" & elimName & "'", ctx.reprTypeVars)
+      "eliminator '" & elimName & "'", ctx.reprTypeVarsAtEnv(env))
   except CgUnsupported as e:
     raise newException(CgUnsupported, e.msg)
 
@@ -6207,7 +6209,8 @@ proc motiveCodomain(motive: Term): Term =
   while not result.isNil and result.kind == tLam:
     result = result.scope.bdy
 
-proc motiveTypeVars(ctx: CodegenCtx, motive: Term): seq[NimNode] =
+proc motiveTypeVars(ctx: CodegenCtx, motive: Term,
+                    env: seq[NimNode]): seq[NimNode] =
   ## `motiveCodomain` peels lambda nodes but the returned codomain still
   ## indexes through those binders. Preserve their slots when classifying
   ## type variables in a motive such as `lam(xs: List[A]) => List[B]`.
@@ -6216,10 +6219,10 @@ proc motiveTypeVars(ctx: CodegenCtx, motive: Term): seq[NimNode] =
   while not cur.isNil and cur.kind == tLam:
     inc binders
     cur = cur.scope.bdy
-  newSeq[NimNode](binders) & ctx.reprTypeVars
+  newSeq[NimNode](binders) & ctx.reprTypeVarsAtEnv(env)
 
 proc checkMotiveKind(ctx: CodegenCtx, r: CgRef, appArgs: seq[Term],
-                     motiveIdx: int) =
+                     motiveIdx: int, env: seq[NimNode]) =
   ## The eliminator's result must denote a representation in the fragment:
   ## establish it structurally from the motive's codomain, mirroring
   ## reprSigOfType's result-type check on definitions.
@@ -6228,7 +6231,7 @@ proc checkMotiveKind(ctx: CodegenCtx, r: CgRef, appArgs: seq[Term],
     raise newException(CgUnsupported, "eliminator '" & r.name &
       "' has no motive codomain")
   discard ctx.reprTypeOf(cod, typeVars = ctx.motiveTypeVars(
-    appArgs[motiveIdx]))
+    appArgs[motiveIdx], env))
 
 proc termUsesInnerBinder(t: Term, nInner: int, depth: int = 0): bool =
   ## Scope-aware variable check for the #331 destination-passing fold:
@@ -6614,11 +6617,11 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   ## only read, so both transforms are sound for any `ih` quantity (not
   ## gated on linearity).
   checkElimCases(r, "listElim", [0, 2], nParams = 1)
-  let elemRt = ctx.checkSeqElemArg(appArgs, "listElim")
+  let elemRt = ctx.checkSeqElemArg(appArgs, "listElim", env)
   let elemType = nimReprType(elemRt)
-  ctx.checkMotiveKind(r, appArgs, 1)
+  ctx.checkMotiveKind(r, appArgs, 1, env)
   let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[1]),
-    typeVars = ctx.motiveTypeVars(appArgs[1]))
+    typeVars = ctx.motiveTypeVars(appArgs[1], env))
   let consLam = appArgs[3]
   if consLam.kind != tLam or consLam.scope.bdy.kind != tLam or
       consLam.scope.bdy.scope.bdy.kind != tLam:
@@ -6627,7 +6630,8 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let tlLam = consLam.scope.bdy
   let ihLam = tlLam.scope.bdy
   if consLam.dom.isNil or not sameReprType(
-      ctx.reprTypeOf(consLam.dom, typeVars = ctx.reprTypeVars), elemRt):
+      ctx.reprTypeOf(consLam.dom,
+        typeVars = ctx.reprTypeVarsAtEnv(env)), elemRt):
     raise newException(CgUnsupported,
       "listElim element domain outside the scalar representation fragment")
   let branchRt = ctx.elimBranchRepr(resultRt, "listElim",
@@ -6777,18 +6781,18 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   ## destination is fresh and the initial accumulator is only read, so both
   ## transforms are sound for any `ih` quantity (not gated on linearity).
   checkElimCases(r, "vecElim", [0, 3], nParams = 1)
-  let elemRt = ctx.checkSeqElemArg(appArgs, "vecElim")
+  let elemRt = ctx.checkSeqElemArg(appArgs, "vecElim", env)
   let elemType = nimReprType(elemRt)
   var callbackSpec: InternalIndexedVecCallbackSpec
   let hasIndexedVecCallback = indexedVecCallbackSpec(ctx,
     motiveCodomain(appArgs[1]), callbackSpec)
   if not hasIndexedVecCallback:
-    ctx.checkMotiveKind(r, appArgs, 1)
+    ctx.checkMotiveKind(r, appArgs, 1, env)
   let resultRt = if hasIndexedVecCallback:
     callbackSpec.reprType
   else:
     ctx.reprTypeOf(motiveCodomain(appArgs[1]),
-      typeVars = ctx.motiveTypeVars(appArgs[1]))
+      typeVars = ctx.motiveTypeVars(appArgs[1], env))
   let consLam = appArgs[3]
   if consLam.kind != tLam or consLam.scope.bdy.kind != tLam or
       consLam.scope.bdy.scope.bdy.kind != tLam or
@@ -6801,7 +6805,8 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   for (lam, what) in [(consLam, "index"), (xLam, "element")]:
     if lam.dom.isNil or
         (what == "element" and not sameReprType(
-          ctx.reprTypeOf(lam.dom, typeVars = ctx.reprTypeVars), elemRt)) or
+          ctx.reprTypeOf(lam.dom,
+            typeVars = ctx.reprTypeVarsAtEnv(env)), elemRt)) or
         (what == "index" and (lam.dom.kind != tR or
           ctx.reprKindOf(lam.dom.refId) != repInt)):
       raise newException(CgUnsupported,
@@ -6930,19 +6935,19 @@ proc cgReprOptionElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   ## none-branch diverges the eliminator on both sides); the motive is
   ## skipped, as for `boolElim`.
   checkElimCases(r, "optionElim", [0, 1], nParams = 1)
-  let elemRt = ctx.checkSeqElemArg(appArgs, "optionElim")
-  ctx.checkMotiveKind(r, appArgs, 1)
+  let elemRt = ctx.checkSeqElemArg(appArgs, "optionElim", env)
+  ctx.checkMotiveKind(r, appArgs, 1, env)
   let someLam = appArgs[3]
   if someLam.kind != tLam:
     raise newException(CgUnsupported,
       "optionElim some case is not a syntactic lambda")
   if someLam.dom.isNil or
       not sameReprType(ctx.reprTypeOf(someLam.dom,
-        typeVars = ctx.reprTypeVars), elemRt):
+        typeVars = ctx.reprTypeVarsAtEnv(env)), elemRt):
     raise newException(CgUnsupported,
       "optionElim value domain outside the supported representation fragment")
   let resultRt = ctx.reprTypeOf(motiveCodomain(appArgs[1]),
-    typeVars = ctx.motiveTypeVars(appArgs[1]))
+    typeVars = ctx.motiveTypeVars(appArgs[1], env))
   let branchRt = ctx.elimBranchRepr(resultRt, "optionElim", true)
   let noneCode = cgReprElimBranch(ctx, appArgs[2], env, branchRt,
     "optionElim")
@@ -8368,12 +8373,12 @@ proc cgReprElimClosure(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   # noneC parameter is the result value, not the element.
   let resRt =
     try: ctx.reprTypeOf(motiveCodomain(appArgs[motiveIdx]),
-                        typeVars = ctx.motiveTypeVars(appArgs[motiveIdx]))
+      typeVars = ctx.motiveTypeVars(appArgs[motiveIdx], env))
     except CgUnsupported as e:
       raise newException(CgUnsupported, "eliminator '" & r.name &
         "' closure result outside the representation fragment: " & e.msg)
   if r.name in ["optionElim", "listElim", "vecElim"]:
-    let elemType = nimReprType(ctx.checkSeqElemArg(appArgs, r.name))
+    let elemType = nimReprType(ctx.checkSeqElemArg(appArgs, r.name, env))
     if r.name == "optionElim":
       paramTypes[2] = nimReprType(resRt)
       paramTypes[4] = newTree(nnkBracketExpr, ident"Option", elemType)
