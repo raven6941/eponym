@@ -458,7 +458,10 @@ a callable proc, and points to `runtimeType`/`runtimeCodec`, `{.stagedType.}`,
 or `compileTimeOnly(name)` as the relevant next step. Boundary failures that
 know their signature position carry a stable `[runtime path: argN]` (or
 `result`) suffix from the representation plan, the same at the typed and
-direct boundaries; a reason that already names the governing rule and the
+direct boundaries; operation-lowering failures inside a body carry
+`[runtime path: body]`, and Value-tier fallback reasons use the same
+structured path/self-explaining fields in the codegen report. A reason
+that already names the governing rule and the
 working alternative (for example the array/seq conversion rule) is marked
 self-explaining and does not gain the generic advice.
 

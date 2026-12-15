@@ -30,7 +30,10 @@
   signature-classification failures now report `[runtime path: argN]`
   at the direct boundary matching the typed wrapper, and generic
   runtimeType/codec advice suppression reads the flag instead of
-  substring-matching the reason text.
+  substring-matching the reason text. Operation-lowering failures
+  inside bodies, boundary-check planning failures, and Value-tier /
+  postulate-forwarder fallback reasons now carry the same structured
+  path (`[runtime path: body]` for body operations) into the report.
 
 - General dependent callable signatures admit (#868). Only the exact
   dependent Vec telescope `Pi(k, Pi(xs: Vec[A,k], Vec[B,k]))`

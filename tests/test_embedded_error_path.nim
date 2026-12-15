@@ -181,7 +181,8 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_bool_without_prelude.nim",
      "Bool constructor 'true' is not declared; import bool.ep"),
     ("tests/fixtures/embedded_err_generic_body_only_type_param.nim",
-     "generic type parameter 'B' appears only in the body of 'ghide'"),
+     "keeps call-site specialization for checked callers " &
+     "[runtime path: body]"),
     ("tests/fixtures/embedded_err_generic_runtime_index.nim",
      "eponymBlock requireCompiled does not emit runtimeValue wrappers"),
     ("tests/fixtures/embedded_err_generic_callback_inference.nim",
@@ -222,7 +223,7 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_require_compiled_erased_vec_index.nim",
      "only appears in Vec length positions, so it compiled as a static parameter"),
     ("tests/fixtures/embedded_err_require_compiled_option_vec_erased_index.nim",
-     "Vec length index mentions an erased binder"),
+     "use a literal or static length [runtime path: arg0]"),
     # Pure-length binder: static array first-order Vec cannot flow into
     # the seq-based callback; diagnostic names runtime denotation.
     ("tests/fixtures/embedded_err_require_compiled_callback_erased_index.nim",

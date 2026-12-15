@@ -256,4 +256,47 @@ proc applyVecCb (f: Pi(k: Nat, xs: Vec[Bool, k], Vec[Bool, k]))
     "arg0 Box: trust=postulate-bound conversion=identity " &
     "capabilities=transport"
 
+  # Structured fallback reasons (#805 row 8): operation-lowering and
+  # boundary-check planning failures carry the plan path in the report
+  # entry, not only in prose. The erased length binder leaves the
+  # Option payload as arg0, whose boundary check cannot be planned.
+  let erasedSource = """
+import "nat.ep"
+import "option.ep"
+import "vec.ep"
+proc keepOptionalVector (n: Nat) (value: Option[Vec[Nat, n]]):
+    Option[Vec[Nat, n]] = value
+"""
+  let erasedChecked = elabCheckDirStateAll(erasedSource, repoRoot / "lib")
+  var erasedLines = initTable[string, int]()
+  for definition in erasedChecked.defs:
+    erasedLines[definition.name] = 1
+  let erasedCompiled = compileBlockProcs(erasedChecked.defs,
+    erasedChecked.globals, repoRoot / "lib", erasedSource,
+    currentSourcePath(), erasedLines, @[
+      HostRuntimeType(eponymName: "Nat", nimType: ident"int"),
+      HostRuntimeType(eponymName: "Option", isRuntimeOption: true),
+      HostRuntimeType(eponymName: "Vec", isRuntimeVector: true)],
+    allDefs = erasedChecked.allDefs)
+  let erasedEntry = erasedCompiled.report["keepOptionalVector"]
+  doAssert erasedEntry.tier == cgtValue, erasedEntry.reason
+  doAssert erasedEntry.reasonPath == "arg0", erasedEntry.reason
+  doAssert erasedEntry.reason ==
+    "Phase 2 unavailable: Vec length index mentions an erased binder; " &
+    "denote the length at runtime (compute with the binder in the " &
+    "body) or use a literal or static length [runtime path: arg0]",
+    erasedEntry.reason
+  # Value-tier fallback reasons are structured the same way: a body
+  # operation failure blames the body position.
+  var valueCtx = vecCtx
+  var valueReason = ""
+  var valuePath = ""
+  var valueSelfExplaining = true
+  let noBody = ElabDef(name: "noBody")
+  doAssert compileDefProcWithReason(noBody, valueCtx, "", 1,
+    valueReason, valuePath, valueSelfExplaining).isNil
+  doAssert valuePath == "body" and not valueSelfExplaining
+  doAssert valueReason ==
+    "definition has no checked body [runtime path: body]", valueReason
+
 echo "test_runtime_plan_identity: checked identities distinguish shared Nim layouts"
