@@ -357,7 +357,9 @@ reversal-v1.2-generalize, whose claim is general in the element type
 and accumulator: the document instantiates the accepted implementation
 at `List Nat` and `List (List Nat)`, the reversal-v1 pin does not
 authorize the generalized bundle, and the same head-dropping mutant is
-rejected. Bundle acceptance now covers every strict-verifier profile;
+rejected. The fresh consumer also supplies a negative Nat nested in
+`List (List Nat)` and confirms the generated direct boundary rejects it.
+Bundle acceptance now covers every strict-verifier profile;
 broader runtime coverage beyond these profiles remains in #811's scope.
 
 ## Decisions
