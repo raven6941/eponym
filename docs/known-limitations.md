@@ -584,7 +584,9 @@ definition's boundary shape and use of its length:
   signature closure: a representable helper mentioned only in a
   definition's type (imported, never called in the body) is compiled
   and registered like a body callee, so boundary validation can
-  compute a helper-defined length at the direct entry -- the one
+  compute a helper-defined length at the direct entry -- including a
+  generic helper (`Vec[Bool, twice[Nat](n)]`), whose bracket type
+  arguments are not runtime arguments of its compiled proc -- the one
   Vec-length validation authority; the typed wrapper's elementwise
   conversion does not re-check the length, and wrong lengths reject
   there via the direct entry's raise. A converting element inside a

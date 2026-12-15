@@ -485,7 +485,12 @@
   direct boundary rejected the shape as outside the representation
   fragment and the typed wrapper rejected the index as undenoted,
   although the same definitions compiled when the body happened to
-  call the helper.
+  call the helper. A generic helper in a signature index
+  (`Vec[Bool, twice[Nat](n)]`) now also crosses the typed wrapper:
+  the plan records only its runtime arguments, and the adapter
+  calls its compiled proc with retained generic parameters
+  inferred from them; previously the typed wrapper rejected the
+  index while the direct entry compiled it.
 
 - Typed-wrapper failures now carry their reason. When strict compilation
   cannot emit a typed runtime wrapper, the diagnostic names the rejected
