@@ -16,11 +16,12 @@ rule; it does not imply unrestricted recursive closure.
 The independent generated closure baseline in
 [`test_runtime_closure_generator.py`](../tools/test_runtime_closure_generator.py)
 samples Nat/Bool leaves composed with List, Option, and nondependent Sigma to
-depth three. It checks strict typed and direct identity calls, generated
-`List[Nat]` length and `List[Option[Nat]]` append/map definitions, callback
+depth three. It checks strict typed and direct identity calls, plus a generic
+`List[A]` identity at five representative nested and product shapes. Generated
+operations cover `List[Nat]` length and `List[Option[Nat]]` append/map, callback
 capture and result validation, malformed scalar payloads, and revalidation
-after host mutation. This remains an early R6 slice; Vec, generic, and import
-cross-products remain future closure-suite work.
+after host mutation. This remains an early R6 slice; Vec, import contexts, and
+systematic shape-by-operation cross-products remain future closure-suite work.
 
 ## Current pipeline
 
