@@ -3767,10 +3767,13 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
       else: runtimeNatIndexExpr(indexAst, overrides)
     if expected.isNil: return nil
     if mapping.isRuntimeIndexedFamily:
-      proc intSeq(values: seq[int]): NimNode =
-        var items = newNimNode(nnkBracket)
-        for item in values: items.add(newLit(item))
-        newTree(nnkPrefix, ident"@", items)
+      proc intArray(values: seq[int]): NimNode =
+        ## Descriptor tables as array literals, not seqs: the
+        ## shallow validator takes openArray, and a seq literal
+        ## would heap-allocate the table on every node of every
+        ## validation walk (Gate 4: ~280 ns/node, mostly this).
+        result = newNimNode(nnkBracket)
+        for item in values: result.add(newLit(item))
       proc payloadBranch(node: NimNode, ctorIndex,
           constructorCount: int): NimNode =
         result = newCall(bindSym"runtimeIndexedFamilyPayload", node)
@@ -3830,18 +3833,18 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
             expr.callResultIsBool, call)
 
-      let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
+      let fixedIndices = intArray(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
       for positions in mapping.runtimeIndexedFamilyRecursiveArgumentPositions:
         childCounts.add(positions.len)
-      let childCountsAst = intSeq(childCounts)
+      let childCountsAst = intArray(childCounts)
       var childFamilyTags: seq[int] = @[]
       for families in mapping.runtimeIndexedFamilyRecursiveArgumentFamilies:
         for childIndex in 0 ..< mapping.runtimeIndexedFamilyMaxChildren:
           childFamilyTags.add(if childIndex < families.len:
             families[childIndex] else: -1)
-      let childFamilyTagsAst = intSeq(childFamilyTags)
-      let familyTagsAst = intSeq(
+      let childFamilyTagsAst = intArray(childFamilyTags)
+      let familyTagsAst = intArray(
         mapping.runtimeIndexedFamilyConstructorFamilyTags)
       let validateName = genSym(nskProc, "validateIndexedFamilyBoundary")
       let nodeSym = genSym(nskParam, "indexedFamilyBoundaryNode")
@@ -8173,18 +8176,50 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       if not partialFunctionResult: useRepr = false
     # Checked-entry/body split (#805): the private body entry
     # discharges every boundary check for checked-body callers. This
-    # wrapper may select it only when its adapter plan converted a
-    # Bool data leaf `bool -> 0/1` and that conversion discharged
+    # wrapper may select it only when the wrapper itself discharged
     # every obligation in the signature
-    # (`reprSigWrapperCanSelectBodyEntry`); any other shape keeps
-    # the checked entry, the one authority for the remaining
+    # (`reprSigWrapperCanSelectBodyEntry`): its adapter plan
+    # converted a Bool data leaf `bool -> 0/1`, or its
+    # indexed-family guard walk validated every indexed position
+    # (argument and result) -- the same descriptor walk the direct
+    # entry runs, so selecting the checked entry would pay it
+    # twice per boundary crossing. Any other shape keeps the
+    # checked entry, the one authority for the remaining
     # obligations. The body entry is referenced by its genSym
     # symbol, threaded through the cross-block registry when reused.
     let bodyEntrySymbol = compiledReprBodySymbol.getOrDefault(defName)
     let convertsBool = argAdapterPlans.anyIt(
         adapterPlanConvertsBoolData(it)) or
       returnedArgPlans.anyIt(adapterPlanConvertsBoolData(it))
-    let useBodySymbol = not bodyEntrySymbol.isNil and convertsBool and
+    var indexedGuardDischarged = false
+    if not partialFunctionResult and planAligned and
+        directReprTypes.anyIt(reprPositionHasIndexedLeaf(it)):
+      # Verify the guard was actually emitted for each indexed
+      # position: the plan predicate alone does not prove the
+      # surface guard threaded (a defined-function index helper
+      # absent from the registry leaves it nil, and then the
+      # direct entry remains the authority).
+      indexedGuardDischarged = true
+      var guardArgIndex = 0
+      for i, argSym in argSyms:
+        let slot = generic.genericNames.len + i
+        if slot >= piRuntimeSlots.len or not piRuntimeSlots[slot]:
+          continue
+        if guardArgIndex < directReprTypes.len - 1 and
+            reprPositionHasIndexedLeaf(directReprTypes[guardArgIndex]):
+          if argSym.isNil or runtimeIndexedFamilyGuardExpr(
+              argEponymTypes[i], argSym, codecMappings, records,
+              wrapperIndexOverrides).isNil:
+            indexedGuardDischarged = false
+        inc guardArgIndex
+      if indexedGuardDischarged and directReprTypes.len > 0 and
+          reprPositionHasIndexedLeaf(directReprTypes[^1]):
+        if runtimeIndexedFamilyGuardExpr(params[0],
+            genSym(nskLet, "indexedGuardResultProbe"), codecMappings,
+            records, wrapperIndexOverrides).isNil:
+          indexedGuardDischarged = false
+    let useBodySymbol = not bodyEntrySymbol.isNil and
+      (convertsBool or indexedGuardDischarged) and
       reprSigWrapperCanSelectBodyEntry(directReprTypes)
     let entryName = if useBodySymbol:
       bodyEntrySymbol

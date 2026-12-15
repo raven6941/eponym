@@ -602,12 +602,13 @@ definition's boundary shape and use of its length:
   a position's Vec length checks before its scalar domain checks, so
   a value violating both reports the length mismatch; see
   `test_boundary_validation_precedence.nim`. Where the typed
-  wrapper's conversion discharges a scalar check -- a Bool argument
-  leaf converted `bool -> 0/1` under `runtimeType(Bool, int)` is
-  canonical by construction -- the typed wrapper may call the
-  definition's private body entry, which omits every boundary
-  check, when that conversion discharged every obligation in the
-  signature. Checked-body call sites always select the body entry:
+  wrapper itself discharges the checks -- a Bool argument leaf
+  converted `bool -> 0/1` under `runtimeType(Bool, int)` is
+  canonical by construction, and the indexed-family guard walk
+  validates every indexed argument and result position -- the
+  typed wrapper may call the definition's private body entry,
+  which omits every boundary check, when that discharged every
+  obligation in the signature. Checked-body call sites always select the body entry:
   values inside checked code are canonical, so internal calls do
   not re-validate (a record projection call previously re-scanned
   the whole record). The body entry is a private genSym proc
@@ -615,6 +616,7 @@ definition's boundary shape and use of its length:
   can call only the checked representation entry, which retains
   every check. See `test_checked_entry_body_split.nim`,
   `test_record_validation_authority.nim`,
+  `test_indexed_family_validation_authority.nim`,
   `test_crossblock_body_entry.nim`, and
   `test_checked_body_visibility.sh`.
   Registration likewise

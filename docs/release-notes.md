@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Indexed-family validation cost cut ~4x (#805 Gate 4). The
+  ~280 ns/node slope was allocation plus duplication, not
+  descriptor interpretation: every node of every validation walk
+  heap-allocated the descriptor tables as seq literals, a typed
+  call paid four walks (typed guard and direct entry, argument
+  and result), and the generic node accessors did not inline.
+  Descriptor tables now emit as array literals, accessors and
+  shallow validators are `{.inline.}`, and the typed wrapper
+  selects the private body entry when its guard discharged every
+  indexed obligation. Re-measured ~68 ns/node (~38x the
+  hand-written check at depth 100, was ~150x); wrong-index
+  rejection at both boundaries is unchanged. Pinned in
+  `test_indexed_family_validation_authority.nim`; cost model
+  updated in `docs/boundary-costs.md`.
+
 - Dependent-record validation has one authority (#805 Gate 4).
   Gate 4 measured record validation at ~2x the identical Sigma
   scan: `r.length` calls the record projection definition, whose
@@ -11,7 +26,8 @@
   check (values inside checked code are canonical; emission is
   demand-driven -- referenced, wrapper-selectable, or
   import-origin definitions); the typed
-  wrapper selects it only when its Bool conversion discharged
+  wrapper selects it only when its Bool conversion (or, since
+  the indexed-family slice above, its guard walk) discharged
   every obligation. The checked entry remains the one authority
   for host callers, typed and direct, and the body entry remains
   unnameable from Nim source. Record validation now measures the
@@ -28,7 +44,8 @@
   Headlines: identity layout 1.12x at size, scalar validation
   ~2.7 ns/element, Bool-as-int typed rebuild ~2.4 ns/element
   per direction, callback adapters +34..61 ns/call, indexed
-  family validation ~280 ns/node, generics at plain-Nim cost
+  family validation ~280 ns/node (since cut to ~68, see above),
+  generics at plain-Nim cost
   with linear instantiation duplication. Redundant-work
   candidates (dependent-record validation at ~2x the Sigma scan
   -- since fixed, see above -- and the Vec-callback adapter
