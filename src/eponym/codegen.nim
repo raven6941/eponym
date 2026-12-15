@@ -3767,6 +3767,29 @@ proc nimSurfaceTypeFailurePath*(rt: ReprType, allowArray = true,
     discard
   here
 
+proc recordFieldHostTypes*(ctx: CodegenCtx, ty: Term):
+    seq[tuple[name: string, hostType: NimNode]] =
+  ## The host carrier of each field of a structurally mapped record,
+  ## derived from the field's plan node (#805 Gate 1 row 3): a Bool
+  ## field under the Bool-as-int mapping carries `int` (the declared
+  ## host object/tuple field), a dependent `Vec[Bool, length]` field
+  ## carries `seq[int]`, and an indexed-family field carries the
+  ## family node layout the `<Family>RuntimeNode` alias names --
+  ## where the surface walk spelled the typed-wrapper surface
+  ## (`bool`, `seq[bool]`) instead, a second type mapping that
+  ## generated ill-typed Value-codec conversions for such records.
+  ## Empty when the type has no structural record plan (unmapped,
+  ## opaque, or a field outside the representation fragment); the
+  ## caller keeps its bounded surface-walk fallback there.
+  var rt: ReprType
+  try:
+    rt = ctx.reprTypeOf(ty, allowArray = false)
+  except CgUnsupported:
+    return @[]
+  if rt.recordFields.len == 0: return @[]
+  for f in rt.recordFields:
+    result.add((name: f.name, hostType: nimReprType(f.rt)))
+
 proc nimTypeName*(n: NimNode): string =
   ## Best-effort rendering of a type AST for the tier report. `$` on a raw
   ## macro node fails for composite kinds (e.g. `nnkBracketExpr` like
