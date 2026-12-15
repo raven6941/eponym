@@ -62,6 +62,22 @@ These are contracts to make compositional, not a statement that every current
 backend path already satisfies the laws. `runtime-capabilities.json` records
 the implemented fragment and its evidence separately from gaps.
 
+### Generated closure evidence (R6 first slice)
+
+`tools/test_runtime_closure_generator.py` uses a frozen independent grammar of
+Nat and Bool leaves, List, Option, and nondependent Sigma. With seed
+`58120261214`, it selects a deterministic set of expressions up to depth two,
+generates one strict identity procedure per expression, and calls both the
+typed wrapper and public direct entry. `requireCompiled()` rejects evaluator
+fallback for the generated roots. The generated checks include negative Nat,
+noncanonical direct Bool, and mutation of List inputs after an earlier
+successful call.
+
+This is transport and boundary evidence for the selected grammar, not the full
+R6 closure suite. It does not yet cross constructors with eliminators,
+callbacks, runtime/static Vecs, generic or imported helper chains, separate
+producer/consumer modules, or records and indexed families.
+
 The generated record plan is shared with the runtime representation backend:
 field order and checked child types come from `runtimeDerive`, and collection
 admission reuses the recursive child rules. See

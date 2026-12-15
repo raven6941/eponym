@@ -311,6 +311,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase1.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_phase2.nim"
 # Keep the core-term coverage inventory synced with TermKind (issue #699)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_coverage_inventory.nim"
+# Independent bounded transport closure matrix from the runtime contract (#581 R6).
+run_step python3 "tools/test_runtime_closure_generator.py"
 # Runtime plan retains checked Eponym identity beside shared Nim layouts (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_runtime_plan_identity.nim"
 # Codec-mapped positions enter the direct plan as trusted carriers (#805).
