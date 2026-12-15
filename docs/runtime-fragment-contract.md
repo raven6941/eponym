@@ -71,16 +71,21 @@ three, generates one strict identity procedure per expression, and calls both
 the typed wrapper and public direct entry. It also instantiates a generic
 `List[A]` identity at five representative nested and product shapes. Generated
 operations include a `List[Nat]` length definition using the library
-eliminator, nested `List[Option[Nat]]` append and callback-driven map, captured
-callbacks, and validation of callback results. `requireCompiled()` rejects
-evaluator fallback for the generated roots. The checks include negative Nat,
+eliminator, typed and direct `append` across all eight selected List child
+shapes, plus generic `List[A]` append at five representative nested and
+product instantiations. The nested `List[Option[Nat]]` callback-driven map,
+captured callbacks, and callback-result validation remain covered.
+`requireCompiled()` rejects evaluator fallback for the generated roots. The checks include negative Nat,
 noncanonical direct Bool, and mutation of List inputs after an earlier
 successful call.
 
-This is limited transport, eliminator, and boundary evidence for the selected
-grammar, not the full R6 closure suite. It does not yet cross constructors with
-callbacks, runtime/static Vecs, generic or imported helper chains, separate
-producer/consumer modules, or records and indexed families.
+This is limited transport, operation, and boundary evidence for the selected
+grammar, not the full R6 closure suite. List append now crosses the selected
+List child shapes, but other operations are still represented by a few fixed
+specimens rather than a full shape-by-operation matrix. It does not yet cross
+constructors with callbacks, runtime/static Vecs, broad generic or imported
+helper chains, separate producer/consumer modules, or records and indexed
+families.
 
 The generated record plan is shared with the runtime representation backend:
 field order and checked child types come from `runtimeDerive`, and collection

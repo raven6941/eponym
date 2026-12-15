@@ -18,10 +18,13 @@ The independent generated closure baseline in
 samples Nat/Bool leaves composed with List, Option, and nondependent Sigma to
 depth three. It checks strict typed and direct identity calls, plus a generic
 `List[A]` identity at five representative nested and product shapes. Generated
-operations cover `List[Nat]` length and `List[Option[Nat]]` append/map, callback
-capture and result validation, malformed scalar payloads, and revalidation
-after host mutation. This remains an early R6 slice; Vec, import contexts, and
-systematic shape-by-operation cross-products remain future closure-suite work.
+operations cover `List[Nat]` length, typed and direct `List.append` across the
+eight selected List child shapes, generic append at five representative
+`List[A]` instantiations, and `List[Option[Nat]]` map with callback capture and
+result validation. It also checks malformed scalar payloads and revalidation
+after host mutation. This remains an early R6 slice: append has selected
+shape-by-operation coverage, while other operations, Vec, broad import
+contexts, and full systematic cross-products remain future closure-suite work.
 
 ## Current pipeline
 
