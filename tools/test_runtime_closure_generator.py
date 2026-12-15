@@ -126,6 +126,8 @@ def nim_source(cases: list[Ty]) -> str:
         "import std/[options, strutils]",
         "import eponym_mac",
         "",
+        "type OptionalNatToNat = proc(x: Option[int]): int {.closure.}",
+        "",
         "eponymBlock:",
         '  import "../../lib/nat.ep"',
         '  import "../../lib/bool.ep"',
@@ -143,6 +145,9 @@ def nim_source(cases: list[Ty]) -> str:
     lines += [
         "  proc generatedNestedAppend(xs: List[Option[Nat]], ys: List[Option[Nat]]): List[Option[Nat]] =",
         "    append (Option Nat) xs ys",
+        "  proc generatedNestedMap(xs: List[Option[Nat]],",
+        "      f: Pi(x: Option[Nat], Nat)): List[Nat] =",
+        "    map (Option Nat) Nat f xs",
     ]
     lines += ["  requireCompiled()", "", "when isMainModule:"]
     for i, ty in enumerate(cases):
@@ -191,6 +196,25 @@ def nim_source(cases: list[Ty]) -> str:
         "  try: discard eponymCompiledRepr_generatedNestedAppend(mutated_append_input, @[])",
         "  except ValueError as err: append_rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
         "  doAssert append_rejected, \"List[Option[Nat]] append revalidates nested Nat after mutation\"",
+        "  let nested_values = @[some(1), none(int), some(3)]",
+        "  let nestedProject: OptionalNatToNat = proc(value: Option[int]): int =",
+        "    if value.isSome: value.get else: 0",
+        "  doAssert generatedNestedMap(nested_values, nestedProject) == @[1, 0, 3]",
+        "  doAssert eponymCompiledRepr_generatedNestedMap(nested_values, nestedProject) == @[1, 0, 3]",
+        "  let capturedOffset = 4",
+        "  let capturedProject: OptionalNatToNat = proc(value: Option[int]): int =",
+        "    if value.isSome: value.get + capturedOffset else: capturedOffset",
+        "  doAssert generatedNestedMap(nested_values, capturedProject) == @[5, 4, 7]",
+        "  doAssert eponymCompiledRepr_generatedNestedMap(nested_values, capturedProject) == @[5, 4, 7]",
+        "  let invalidProject: OptionalNatToNat = proc(value: Option[int]): int = -1",
+        "  var typed_callback_result_rejected = false",
+        "  try: discard generatedNestedMap(nested_values, invalidProject)",
+        "  except ValueError as err: typed_callback_result_rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+        "  doAssert typed_callback_result_rejected, \"typed nested callback results are validated\"",
+        "  var direct_callback_result_rejected = false",
+        "  try: discard eponymCompiledRepr_generatedNestedMap(nested_values, invalidProject)",
+        "  except ValueError as err: direct_callback_result_rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+        "  doAssert direct_callback_result_rejected, \"direct nested callback results are validated\"",
         "  var mutated_length_input = @[1]",
         "  discard eponymCompiledRepr_generatedListLength(mutated_length_input)",
         "  mutated_length_input[0] = -1",
@@ -220,7 +244,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations=List[Nat].length+List[Option[Nat]].append"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations=List[Nat].length+List[Option[Nat]].append+List[Option[Nat]].map(callback)"',
     ]
     return "\n".join(lines) + "\n"
 
