@@ -192,8 +192,10 @@ the position (a symbolic array's surface length must agree with the
 plan's recorded binder name) and output element spelling. The Vec length denotation is the plan's recorded
 `indexPlan`, classified from the checked index term against the
 recorded binder environment (Sigma/Pi binder names and markers
-recorded on the plan); only conditional/defined-function indices
-fall back to classifying the surface Vec syntax. A callable with no component conversion
+recorded on the plan; conditional indices record their Bool
+condition template and defined-function indices their callee
+definition); only indices outside the template language fall back
+to classifying the surface Vec syntax. A callable with no component conversion
 crosses the typed wrapper unwrapped even when it carries a
 validation obligation: the direct entry's invocation adapter is the
 one authority for that obligation, delegated to exactly as an
