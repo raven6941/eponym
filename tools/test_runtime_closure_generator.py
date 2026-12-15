@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Generate a small contract-derived closure matrix and compile/run it.
+
+This is deliberately independent of the production representation analyzer:
+the expected supported constructors are the finite grammar below, copied
+from docs/runtime-fragment-contract.md.  The seed and selected type paths are
+printed so failures can be reproduced and the case set reduced.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SEED = 581_20261214
+MAX_DEPTH = 2
+DEPTH_TWO_BUDGET = 8
+
+
+@dataclass(frozen=True, order=True)
+class Ty:
+    form: str
+    args: tuple[Ty, ...] = ()
+
+    @property
+    def depth(self) -> int:
+        return 0 if not self.args else 1 + max(arg.depth for arg in self.args)
+
+    def eponym(self) -> str:
+        if self.form in {"Nat", "Bool"}:
+            return self.form
+        if self.form in {"List", "Option"}:
+            return f"{self.form}[{self.args[0].eponym()}]"
+        return f"Sig({self.args[0].eponym()}, {self.args[1].eponym()})"
+
+    def has(self, leaf: str) -> bool:
+        return self.form == leaf or any(arg.has(leaf) for arg in self.args)
+
+    def valid(self, direct: bool) -> str:
+        if self.form == "Nat":
+            return "2"
+        if self.form == "Bool":
+            return "1" if direct else "true"
+        if self.form == "List":
+            return f"@[{self.args[0].valid(direct)}]"
+        if self.form == "Option":
+            return f"some({self.args[0].valid(direct)})"
+        return f"({self.args[0].valid(direct)}, {self.args[1].valid(direct)})"
+
+    def invalid(self, leaf: str, direct: bool) -> str:
+        if self.form == leaf:
+            if leaf == "Nat":
+                return "-1"
+            if leaf == "Bool" and direct:
+                return "2"
+        if self.form in {"List", "Option"} and self.args[0].has(leaf):
+            child = self.args[0].invalid(leaf, direct)
+            return f"@[{child}]" if self.form == "List" else f"some({child})"
+        if self.form == "Sigma":
+            left, right = self.args
+            if left.has(leaf):
+                return f"({left.invalid(leaf, direct)}, {right.valid(direct)})"
+            if right.has(leaf):
+                return f"({left.valid(direct)}, {right.invalid(leaf, direct)})"
+        raise ValueError(f"no invalid {leaf} payload in {self.eponym()}")
+
+
+def grammar(max_depth: int) -> list[Ty]:
+    """Finite test grammar: Nat, Bool, List, Option, nondependent Sigma."""
+    by_depth: list[list[Ty]] = [[Ty("Nat"), Ty("Bool")]]
+    for depth in range(1, max_depth + 1):
+        previous = [ty for level in by_depth[:depth] for ty in level]
+        current: set[Ty] = set()
+        current.update(Ty(form, (ty,)) for form in ("List", "Option")
+                       for ty in previous if ty.depth + 1 == depth)
+        current.update(Ty("Sigma", (left, right))
+                       for left in previous for right in previous
+                       if max(left.depth, right.depth) + 1 == depth)
+        by_depth.append(sorted(current))
+    return [ty for level in by_depth for ty in level]
+
+
+def selected_types() -> list[Ty]:
+    all_types = grammar(MAX_DEPTH)
+    shallow = [ty for ty in all_types if ty.depth < MAX_DEPTH]
+    deep = [ty for ty in all_types if ty.depth == MAX_DEPTH]
+    mandatory_paths = {
+        "List[Option[Nat]]", "Option[List[Bool]]",
+        "List[Sig(Nat, Bool)]", "Option[Sig(Nat, Bool)]",
+        "Sig(List[Nat], Option[Bool])", "Sig(Option[Bool], List[Nat])",
+    }
+    mandatory = [ty for ty in deep if ty.eponym() in mandatory_paths]
+    remaining = [ty for ty in deep if ty.eponym() not in mandatory_paths]
+    # Stable Fisher-Yates driven by a tiny explicit LCG. Python's random
+    # module is intentionally avoided so the same seed selects the same
+    # cases across supported Python versions.
+    state = SEED & 0xFFFFFFFF
+    for i in range(len(remaining) - 1, 0, -1):
+        state = (1664525 * state + 1013904223) & 0xFFFFFFFF
+        j = state % (i + 1)
+        remaining[i], remaining[j] = remaining[j], remaining[i]
+    sampled = remaining[:DEPTH_TWO_BUDGET]
+    return shallow + mandatory + sorted(sampled)
+
+
+def nim_source(cases: list[Ty]) -> str:
+    lines = [
+        "import std/[options, strutils]",
+        "import eponym_mac",
+        "",
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/bool.ep"',
+        '  import "../../lib/list.ep"',
+        '  import "../../lib/option.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeType(Bool, int)",
+        "  runtimeList(List)",
+        "  runtimeOption(Option)",
+    ]
+    for i, ty in enumerate(cases):
+        surface = ty.eponym()
+        lines += [f"  proc identity_{i}(value: {surface}): {surface} = value"]
+    lines += ["  requireCompiled()", "", "when isMainModule:"]
+    for i, ty in enumerate(cases):
+        lines += [
+            f"  # seed={SEED} type={ty.eponym()} boundary=typed/direct operation=identity",
+            f"  let typed_{i} = {ty.valid(direct=False)}",
+            f"  let direct_{i} = {ty.valid(direct=True)}",
+            f"  doAssert identity_{i}(typed_{i}) == typed_{i}",
+            f"  doAssert eponymCompiledRepr_identity_{i}(direct_{i}) == direct_{i}",
+        ]
+        if ty.has("Nat"):
+            lines += [
+                "  block:",
+                "    var rejected = false",
+                f"    try: discard identity_{i}({ty.invalid('Nat', False)})",
+                "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+                f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} boundary=typed invalid=Nat\"",
+                "  block:",
+                "    var rejected = false",
+                f"    try: discard eponymCompiledRepr_identity_{i}({ty.invalid('Nat', True)})",
+                "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+                f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} boundary=direct invalid=Nat\"",
+            ]
+        if ty.has("Bool"):
+            lines += [
+                "  block:",
+                "    var rejected = false",
+                f"    try: discard eponymCompiledRepr_identity_{i}({ty.invalid('Bool', True)})",
+                "    except ValueError as err: rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
+                f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} boundary=direct invalid=Bool\"",
+            ]
+    # Explicitly mutate host sequences after a successful call. This pins
+    # revalidation on every public call rather than relying on old checks.
+    nat_list = next(i for i, ty in enumerate(cases)
+                    if ty.eponym() == "List[Nat]")
+    bool_list = next(i for i, ty in enumerate(cases)
+                     if ty.eponym() == "List[Bool]")
+    lines += [
+        "  var typed_mutated_nat = @[2]",
+        f"  discard identity_{nat_list}(typed_mutated_nat)",
+        "  typed_mutated_nat[0] = -1",
+        "  var nat_rejected = false",
+        f"  try: discard identity_{nat_list}(typed_mutated_nat)",
+        "  except ValueError as err: nat_rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+        "  doAssert nat_rejected, \"typed List[Nat] is revalidated after mutation\"",
+        "  var direct_mutated_bool = @[1]",
+        f"  discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
+        "  direct_mutated_bool[0] = 2",
+        "  var bool_rejected = false",
+        f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
+        "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
+        "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
+        f'  echo "runtime closure transport generator passed: seed={SEED}, cases={len(cases)}"',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    cases = selected_types()
+    nim = shutil.which("nim")
+    if not nim:
+        raise SystemExit("nim is required on PATH")
+    print(f"runtime closure seed={SEED}; depth<={MAX_DEPTH}; cases:",
+          ", ".join(ty.eponym() for ty in cases))
+    with tempfile.TemporaryDirectory(prefix=".runtime-closure-", dir=ROOT / "tests") as temp:
+        work = Path(temp)
+        source = work / "generated_transport.nim"
+        source.write_text(nim_source(cases))
+        command = [
+            nim, "c", "-r", "--hints:off", "--path:src", "--path:src/eponym",
+            f"--nimcache:{work / 'nimcache'}", str(source),
+        ]
+        result = subprocess.run(command, cwd=ROOT, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.stdout:
+            print(result.stdout, end="")
+        if result.returncode:
+            print(f"generated fixture: {source}")
+            return result.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
