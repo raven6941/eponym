@@ -66,15 +66,16 @@ the implemented fragment and its evidence separately from gaps.
 
 `tools/test_runtime_closure_generator.py` uses a frozen independent grammar of
 Nat and Bool leaves, List, Option, and nondependent Sigma. With seed
-`58120261214`, it selects a deterministic set of expressions up to depth two,
-generates one strict identity procedure per expression, and calls both the
-typed wrapper and public direct entry. `requireCompiled()` rejects evaluator
-fallback for the generated roots. The generated checks include negative Nat,
-noncanonical direct Bool, and mutation of List inputs after an earlier
-successful call.
+`58120261214`, it selects a deterministic set of expressions up to depth
+three, generates one strict identity procedure per expression, and calls both
+the typed wrapper and public direct entry. It also generates a `List[Nat]`
+length definition using the library eliminator. `requireCompiled()` rejects
+evaluator fallback for the generated roots. The generated checks include
+negative Nat, noncanonical direct Bool, and mutation of List inputs after an
+earlier successful call.
 
-This is transport and boundary evidence for the selected grammar, not the full
-R6 closure suite. It does not yet cross constructors with eliminators,
+This is limited transport, eliminator, and boundary evidence for the selected
+grammar, not the full R6 closure suite. It does not yet cross constructors with
 callbacks, runtime/static Vecs, generic or imported helper chains, separate
 producer/consumer modules, or records and indexed families.
 
