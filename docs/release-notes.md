@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Boundary cost measurements (Gate 4 of #581). New dev-only
+  driver `tools/bench_boundary_costs.nim` and runner
+  `tools/bench-boundary.sh` (not a CI gate) measure the checked
+  boundary against same-session plain-Nim baselines; results and
+  the cost model are recorded in `docs/boundary-costs.md`.
+  Headlines: identity layout 1.12x at size, scalar validation
+  ~2.7 ns/element, Bool-as-int typed rebuild ~2.4 ns/element
+  per direction, callback adapters +34..61 ns/call, indexed
+  family validation ~280 ns/node, generics at plain-Nim cost
+  with linear instantiation duplication. Two redundant-work
+  candidates (dependent-record validation at ~2x the Sigma
+  scan, Vec-callback adapter slope) and a quadratic vecElim
+  tail copy in accumulator folds are recorded, not fixed.
+
 - Record-field host types from the field plan node (#805 Gate 1).
   A mapped record field's host carrier is now recorded once from
   its plan node -- Bool-as-int fields carry `int`, dependent
