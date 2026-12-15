@@ -13,13 +13,13 @@ evidence, and gaps separately. The manifest test verifies that cited fixtures
 exist and run in the local CI matrix. A concrete fixture is evidence for its
 rule; it does not imply unrestricted recursive closure.
 
-The independent generated transport baseline in
+The independent generated closure baseline in
 [`test_runtime_closure_generator.py`](../tools/test_runtime_closure_generator.py)
 samples Nat/Bool leaves composed with List, Option, and nondependent Sigma to
-depth two. It checks strict typed and direct identity calls, malformed scalar
-payloads, and revalidation after host mutation. This is the first R6 slice;
-operation, callback, Vec, generic, and import cross-products remain future
-closure-suite work.
+depth three. It checks strict typed and direct identity calls, a generated
+`List[Nat]` length definition, malformed scalar payloads, and revalidation
+after host mutation. This remains an early R6 slice; callback, Vec, generic,
+and import cross-products remain future closure-suite work.
 
 ## Current pipeline
 

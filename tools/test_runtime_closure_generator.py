@@ -18,8 +18,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = 581_20261214
-MAX_DEPTH = 2
-DEPTH_TWO_BUDGET = 8
+MAX_DEPTH = 3
+SAMPLED_CASES_PER_DEEP_LEVEL = 8
 
 
 @dataclass(frozen=True, order=True)
@@ -87,25 +87,38 @@ def grammar(max_depth: int) -> list[Ty]:
 
 def selected_types() -> list[Ty]:
     all_types = grammar(MAX_DEPTH)
-    shallow = [ty for ty in all_types if ty.depth < MAX_DEPTH]
-    deep = [ty for ty in all_types if ty.depth == MAX_DEPTH]
-    mandatory_paths = {
-        "List[Option[Nat]]", "Option[List[Bool]]",
-        "List[Sig(Nat, Bool)]", "Option[Sig(Nat, Bool)]",
-        "Sig(List[Nat], Option[Bool])", "Sig(Option[Bool], List[Nat])",
+    shallow = [ty for ty in all_types if ty.depth < 2]
+    mandatory_by_depth = {
+        2: {
+            "List[Option[Nat]]", "Option[List[Bool]]",
+            "List[Sig(Nat, Bool)]", "Option[Sig(Nat, Bool)]",
+            "Sig(List[Nat], Option[Bool])", "Sig(Option[Bool], List[Nat])",
+        },
+        3: {
+            "List[Option[List[Nat]]]",
+            "Option[List[Sig(Bool, Nat)]]",
+            "List[Sig(List[Nat], Option[Bool])]",
+            "Sig(List[Option[Nat]], Option[List[Bool]])",
+        },
     }
-    mandatory = [ty for ty in deep if ty.eponym() in mandatory_paths]
-    remaining = [ty for ty in deep if ty.eponym() not in mandatory_paths]
-    # Stable Fisher-Yates driven by a tiny explicit LCG. Python's random
-    # module is intentionally avoided so the same seed selects the same
-    # cases across supported Python versions.
-    state = SEED & 0xFFFFFFFF
-    for i in range(len(remaining) - 1, 0, -1):
-        state = (1664525 * state + 1013904223) & 0xFFFFFFFF
-        j = state % (i + 1)
-        remaining[i], remaining[j] = remaining[j], remaining[i]
-    sampled = remaining[:DEPTH_TWO_BUDGET]
-    return shallow + mandatory + sorted(sampled)
+    selected = list(shallow)
+    for depth in range(2, MAX_DEPTH + 1):
+        candidates = [ty for ty in all_types if ty.depth == depth]
+        paths = mandatory_by_depth[depth]
+        mandatory = [ty for ty in candidates if ty.eponym() in paths]
+        if {ty.eponym() for ty in mandatory} != paths:
+            raise AssertionError(f"missing required depth-{depth} grammar path")
+        remaining = [ty for ty in candidates if ty.eponym() not in paths]
+        # Stable Fisher-Yates driven by a tiny explicit LCG. Python's random
+        # module is intentionally avoided so selection is version-independent.
+        state = (SEED + depth * 0x9E3779B9) & 0xFFFFFFFF
+        for i in range(len(remaining) - 1, 0, -1):
+            state = (1664525 * state + 1013904223) & 0xFFFFFFFF
+            j = state % (i + 1)
+            remaining[i], remaining[j] = remaining[j], remaining[i]
+        sampled = remaining[:SAMPLED_CASES_PER_DEEP_LEVEL]
+        selected.extend(mandatory + sorted(sampled))
+    return selected
 
 
 def nim_source(cases: list[Ty]) -> str:
@@ -126,6 +139,7 @@ def nim_source(cases: list[Ty]) -> str:
     for i, ty in enumerate(cases):
         surface = ty.eponym()
         lines += [f"  proc identity_{i}(value: {surface}): {surface} = value"]
+    lines += ["  proc generatedListLength(values: List Nat): Nat = length Nat values"]
     lines += ["  requireCompiled()", "", "when isMainModule:"]
     for i, ty in enumerate(cases):
         lines += [
@@ -156,6 +170,19 @@ def nim_source(cases: list[Ty]) -> str:
                 "    except ValueError as err: rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
                 f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} boundary=direct invalid=Bool\"",
             ]
+    lines += [
+        "  doAssert generatedListLength(@[]) == 0",
+        "  doAssert generatedListLength(@[1, 2, 3]) == 3",
+        "  doAssert eponymCompiledRepr_generatedListLength(@[]) == 0",
+        "  doAssert eponymCompiledRepr_generatedListLength(@[4, 5]) == 2",
+        "  var mutated_length_input = @[1]",
+        "  discard eponymCompiledRepr_generatedListLength(mutated_length_input)",
+        "  mutated_length_input[0] = -1",
+        "  var length_rejected = false",
+        "  try: discard eponymCompiledRepr_generatedListLength(mutated_length_input)",
+        "  except ValueError as err: length_rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+        "  doAssert length_rejected, \"List[Nat] length revalidates after host mutation\"",
+    ]
     # Explicitly mutate host sequences after a successful call. This pins
     # revalidation on every public call rather than relying on old checks.
     nat_list = next(i for i, ty in enumerate(cases)
@@ -177,7 +204,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure transport generator passed: seed={SEED}, cases={len(cases)}"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operation=List[Nat].length"',
     ]
     return "\n".join(lines) + "\n"
 
