@@ -2209,7 +2209,8 @@ proc substIndexedFamilyParameterNames*(node: NimNode,
     result.add(substIndexedFamilyParameterNames(child, parameterNames,
       replacements))
 
-proc definedIndexFunction*(globals: Globals, head: Term):
+proc definedIndexFunction*(globals: Globals, head: Term,
+    allowGeneric = false):
     tuple[name: string, refId: int, arity: int,
       argIsBool: seq[bool], resultIsBool: bool] =
   ## Classify a descriptor index head as a defined function
@@ -2255,7 +2256,25 @@ proc definedIndexFunction*(globals: Globals, head: Term):
   var ty = calleeEntry.ty
   var argIsBool: seq[bool] = @[]
   while not ty.isNil and ty.kind == tPi:
+    if allowGeneric and not ty.dom.isNil and
+        (ty.dom.kind == tType or
+         (ty.dom.kind == tR and "Univ" in globals and
+          not globals["Univ"].tm.isNil and
+          ty.dom.refId == globals["Univ"].tm.refId)):
+      # Signature-index registry mode (#805 Gate 1): a generic
+      # helper's Univ binders are not runtime arguments; the kinds
+      # recorded are its value binders only. Descriptor indices keep
+      # the strict mode and reject generic callees by name.
+      ty = ty.scope.bdy
+      continue
     let kind = scalarKind(ty.dom)
+    if kind < 0 and allowGeneric:
+      # A non-scalar value argument (a container of the generic
+      # parameter) crosses as its representation; only Bool scalar
+      # arguments need carrier conversion recorded.
+      argIsBool.add(false)
+      ty = ty.scope.bdy
+      continue
     if kind < 0:
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
@@ -2263,6 +2282,9 @@ proc definedIndexFunction*(globals: Globals, head: Term):
         "Bool; generic and other-typed index functions are not " &
         "supported")
     if ty.qty == q0 or ty.impl:
+      if allowGeneric and ty.qty == q0 and not ty.impl:
+        ty = ty.scope.bdy
+        continue
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
         "` has an erased or implemented binder; only plain " &

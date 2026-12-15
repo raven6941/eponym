@@ -3462,7 +3462,9 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
     if operand.isNil: return nil
     return newCall(bindSym"boolIndexNot", operand)
   if n.kind in {nnkCall, nnkCommand} and n.len >= 2 and
-      n[0].kind in {nnkIdent, nnkSym}:
+      (n[0].kind in {nnkIdent, nnkSym} or
+       (n[0].kind == nnkBracketExpr and n[0].len >= 2 and
+        n[0][0].kind in {nnkIdent, nnkSym})):
     var argNodes: seq[NimNode] = @[]
     if n.kind == nnkCall:
       for i in 1 ..< n.len: argNodes.add(n[i])
@@ -3476,7 +3478,8 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
           argNodes.add(a)
       for i in 1 ..< n.len:
         appendArg(n[i])
-    case $n[0]
+    let headName = if n[0].kind == nnkBracketExpr: $n[0][0] else: $n[0]
+    case headName
     of "not":
       if argNodes.len != 1: return nil
       let operand = runtimeBoolFamilyIndexExpr(argNodes[0], overrides)
@@ -3506,20 +3509,20 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
       # argument by its recorded Nat/Bool kind and enforcing the
       # canonical carrier on the result. A nearer binder of the
       # same name shadows the definition.
-      if $n[0] in indexHelperReprProcs and $n[0] in indexHelperKinds and
-          indexHelperKinds[$n[0]].resultIsBool and
-          argNodes.len == indexHelperKinds[$n[0]].argIsBool.len:
+      if headName in indexHelperReprProcs and headName in indexHelperKinds and
+          indexHelperKinds[headName].resultIsBool and
+          argNodes.len == indexHelperKinds[headName].argIsBool.len:
         for i in countdown(overrides.high, 0):
-          if $n[0] == overrides[i].name: return nil
-        var call = newCall(ident(indexHelperReprProcs[$n[0]]))
+          if headName == overrides[i].name: return nil
+        var call = newCall(ident(indexHelperReprProcs[headName]))
         for i, argNode in argNodes:
-          let lowered = if indexHelperKinds[$n[0]].argIsBool[i]:
+          let lowered = if indexHelperKinds[headName].argIsBool[i]:
               runtimeBoolFamilyIndexExpr(argNode, overrides)
             else:
               runtimeNatIndexExpr(argNode, overrides)
           if lowered.isNil: return nil
           call.add(definedIndexCallArgCode(indexHelperNativeBool,
-            indexHelperKinds[$n[0]].argIsBool[i], lowered))
+            indexHelperKinds[headName].argIsBool[i], lowered))
         return definedIndexCallResultCode(indexHelperNativeBool,
           true, call)
       return nil
@@ -3624,7 +3627,9 @@ proc runtimeNatIndexPlan(n: NimNode,
         thenPlan: branches[i].value, elsePlan: result)
     return
   if n.kind in {nnkCall, nnkCommand} and n.len >= 2 and
-      n[0].kind in {nnkIdent, nnkSym}:
+      (n[0].kind in {nnkIdent, nnkSym} or
+       (n[0].kind == nnkBracketExpr and n[0].len >= 2 and
+        n[0][0].kind in {nnkIdent, nnkSym})):
     # One application spine for both spellings: `add(n, m)` is
     # nnkCall, `(add n m)` is nnkCommand with the arguments nested in
     # child Command nodes, flattened exactly as `nimCommandToEponym`
@@ -3644,7 +3649,8 @@ proc runtimeNatIndexPlan(n: NimNode,
           argNodes.add(a)
       for i in 1 ..< n.len:
         appendArg(n[i])
-    case $n[0]
+    let headName = if n[0].kind == nnkBracketExpr: $n[0][0] else: $n[0]
+    case headName
     of "boolElim":
       # Conditional length over a denoted Bool binder (#805):
       # `boolElim(motive, then, else, cond)` classifies as the same
@@ -3694,18 +3700,20 @@ proc runtimeNatIndexPlan(n: NimNode,
       # registered for this block classify; anything else stays
       # fail-closed. A nearer binder of the same name shadows the
       # definition, so it never classifies through the table.
-      if $n[0] in indexHelperReprProcs:
+      if headName in indexHelperReprProcs:
         for i in countdown(overrides.high, 0):
-          if $n[0] == overrides[i].name: return nil
+          if headName == overrides[i].name: return nil
         var plan = NatIndexPlan(kind: nipCall,
-          callee: indexHelperReprProcs[$n[0]])
+          callee: indexHelperReprProcs[headName])
         for i, argNode in argNodes:
           # Bool-argument defined function (#867, `toNat(b)`): the
           # argument lowers in the Bool language to the canonical
-          # carrier the repr proc takes.
-          if $n[0] in indexHelperKinds and
-              i < indexHelperKinds[$n[0]].argIsBool.len and
-              indexHelperKinds[$n[0]].argIsBool[i]:
+          # carrier the repr proc takes. A generic helper's bracket
+          # type arguments are not value arguments; its compiled
+          # proc's retained parameters are inferred from them.
+          if headName in indexHelperKinds and
+              i < indexHelperKinds[headName].argIsBool.len and
+              indexHelperKinds[headName].argIsBool[i]:
             let lowered = runtimeBoolFamilyIndexExpr(argNode, overrides)
             if lowered.isNil: return nil
             plan.args.add(leafNatIndexPlan(definedIndexCallArgCode(
@@ -10353,7 +10361,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         not checkedGlobals[helperName].tm.isNil:
       try:
         let callee = definedIndexFunction(checkedGlobals,
-          checkedGlobals[helperName].tm)
+          checkedGlobals[helperName].tm, allowGeneric = true)
         if callee.name == helperName:
           indexHelperKinds[helperName] = (argIsBool: callee.argIsBool,
             resultIsBool: callee.resultIsBool)

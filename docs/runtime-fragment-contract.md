@@ -348,7 +348,9 @@ follows the signature closure: a representable helper mentioned only
 in a definition's type is compiled and registered like a body callee
 (transitively, and across blocks through the export registry), so a
 helper-defined length index validates at both boundaries even when
-no body calls the helper; `test_signature_closure_registration.nim`
+no body calls the helper, including a generic helper whose bracket
+type arguments are not runtime arguments of its compiled proc;
+`test_signature_closure_registration.nim`
 is the evidence. The same
 invocation adapter now also wraps any callback whose signature mentions
 a plain-int scalar domain (Nat nonnegativity, Bool-as-int canonicality —

@@ -9562,6 +9562,34 @@ proc indexTemplateBinderLeaf(binderPos: int, binderNames: seq[string],
   if name in ["", "_"]: return nil
   ident(name)
 
+proc calleeIndexArgKeep(ctx: CodegenCtx, refId: int,
+    argCount: int): seq[bool] =
+  ## Which application arguments of an index-helper call are runtime
+  ## arguments of its compiled representation proc (#805 Gate 1):
+  ## `Univ` type arguments and erased (q0) arguments are not -- a
+  ## generic helper in a signature index (`Vec[Bool, twice[Nat](n)]`)
+  ## records only its value arguments in the plan template, and the
+  ## adapter calls the compiled proc, whose retained generic
+  ## parameters Nim infers from those value arguments (a retained
+  ## parameter is mentioned in a runtime formal, #866; a phantom one
+  ## was dropped from the proc). Unknown callee shapes keep every
+  ## argument, exactly as before.
+  result = @[]
+  for _ in 0 ..< argCount: result.add(true)
+  if refId in ctx.inlineGenericDefs:
+    var ty = ctx.inlineGenericDefs[refId].tyTm
+    var i = 0
+    while not ty.isNil and ty.kind == tPi and i < argCount:
+      if ctx.isUniverseDomain(ty.dom) or ty.qty == q0:
+        result[i] = false
+      inc i
+      ty = ty.scope.bdy
+  elif refId in ctx.refs and ctx.refs[refId].kind == cgkDefn:
+    let quantities = ctx.refs[refId].piQuantities
+    for i in 0 ..< min(argCount, quantities.len):
+      if quantities[i] == q0:
+        result[i] = false
+
 proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
     binderPos: int, binderNames: seq[string]): NimNode =
   ## Classify a checked Bool index subterm into a condition template
@@ -9702,7 +9730,9 @@ proc classifyBoolCanonicalTemplate(ctx: CodegenCtx, term: Term,
                     "boolElim", "ifThenElse"]:
       var plan = NatIndexPlan(kind: nipCall, callee: name,
         calleeIsDefName: true, resultIsBool: true)
-      for arg in args:
+      let keep = ctx.calleeIndexArgKeep(head.refId, args.len)
+      for i, arg in args:
+        if not keep[i]: continue
         var argPlan = classifyIndexTemplate(ctx, arg, binderPos,
           binderNames)
         if argPlan.isNil:
@@ -9805,7 +9835,9 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
         # bounded surface fallback.
         var plan = NatIndexPlan(kind: nipCall, callee: name,
           calleeIsDefName: true)
-        for arg in args:
+        let keep = ctx.calleeIndexArgKeep(head.refId, args.len)
+        for i, arg in args:
+          if not keep[i]: continue
           var argPlan = classifyIndexTemplate(ctx, arg, binderPos,
             binderNames)
           if argPlan.isNil:
