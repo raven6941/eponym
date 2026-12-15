@@ -34,6 +34,17 @@ parse them back into terms. Positions, status, generated source, and user
 draft text remain sidecar/editor metadata. The draft is still opaque scratch
 text and does not enter Eponym elaboration.
 
+The sidecar also records `runtimeEntries`: compiler-produced links from a
+checked source definition and source file to the direct-representation Nim
+entry emitted for it. This inventory helps a consumer identify which Nim
+symbol the current compilation associated with a checked definition. It is
+descriptive metadata, not an acceptance certificate: a consumer must compile
+the pinned source tree itself and compare the regenerated entry with the
+expected definition. A copied or stale sidecar cannot establish that the
+listed Nim implementation came from the checked source. The bundle consumer
+does not yet use this inventory as its acceptance check; its existing source
+and export checks remain in force.
+
 If a later feature needs semantic terms across the compiler/LSP process
 boundary, it needs a versioned structural codec for the term algebra, binder
 contexts, metavariable IDs/spines, and global references. Such a codec must
