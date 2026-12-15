@@ -392,6 +392,8 @@ run_step nim c -r $NC --hints:off $P "tests/test_boundary_validation_precedence.
 run_step nim c -r $NC --hints:off $P "tests/test_checked_entry_body_split.nim"
 # Unchecked body entries stay private to their generated module (#581/#805).
 run_step sh "tests/test_checked_body_visibility.sh"
+# Import-origin body entries thread through the cross-block registry (#805).
+run_step nim c -r $NC --hints:off $P "tests/test_crossblock_body_entry.nim"
 # Container rebuild has one identity decision; arrays adapt (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_identity_container_rebuild.nim"
 # Typed-wrapper surface spellings derive from the plan (#805).

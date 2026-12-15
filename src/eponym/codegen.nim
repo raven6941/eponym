@@ -60,6 +60,34 @@ import erasure       # eraseQ0Arguments
 import eponym_embed  # callValueFuncDir, initRuntimeBindings (bindSym targets)
 import usage_check  # countVarUses for the #413 chain-lift linearity check
 
+proc copyTreePreservingSymbols*(node: NimNode): NimNode =
+  ## Deep copy that shares `nnkSym` leaves. `copyNimTree` demotes a
+  ## genSym symbol to a plain ident of its base name, which no longer
+  ## resolves to the generated proc -- fatal for the private body
+  ## entry (#805), whose symbol is threaded through the cross-block
+  ## registry and referenced from copied direct entries. Sharing the
+  ## symbol leaf is safe: it is a reference, not a container.
+  if node.isNil: return nil
+  if node.kind == nnkSym: return node
+  result = newNimNode(node.kind)
+  result.copyLineInfo(node)
+  for child in node:
+    result.add(copyTreePreservingSymbols(child))
+  case node.kind
+  of nnkIdent, nnkSym:
+    result = node
+  of nnkIntLit, nnkInt8Lit, nnkInt16Lit, nnkInt32Lit, nnkInt64Lit,
+      nnkUIntLit, nnkUInt8Lit, nnkUInt16Lit, nnkUInt32Lit, nnkUInt64Lit:
+    result.intVal = node.intVal
+  of nnkFloatLit, nnkFloat32Lit, nnkFloat64Lit, nnkFloat128Lit:
+    result.floatVal = node.floatVal
+  of nnkStrLit, nnkRStrLit, nnkTripleStrLit:
+    result.strVal = node.strVal
+  of nnkCharLit:
+    result.intVal = node.intVal
+  else:
+    discard
+
 type
   NatIndexPlanKind* = enum
     nipLiteral  # a literal length
@@ -290,6 +318,14 @@ type
     reprProc*: string   ## "" when the def was not repr-compiled
     sigSummary*: string ## human-readable repr signature
     reprTypes*: seq[ReprType] ## exact checked identities and recursive layout
+    reprBodySymbol*: NimNode
+      ## Issue #805: genSym symbol of the private body entry (Bool
+      ## canonicality discharged) for an import-origin definition, or
+      ## nil. Threaded through the registry so a later block's checked
+      ## bodies and converting wrappers call it instead of revalidating
+      ## Bool leaves checked code already holds canonically. A genSym
+      ## symbol is unnameable by ordinary Nim code in any module, so
+      ## threading it does not publish an unchecked API (#917).
 
   CrossBlockExportInfo* = object
     ## Issue #408: what one compileBlockProcs invocation publishes about
@@ -300,6 +336,7 @@ type
     reprProc*: string
     sigSummary*: string
     reprTypes*: seq[ReprType]
+    reprBodySymbol*: NimNode ## private body-entry symbol, or nil (#805)
     postulatesUsed*: seq[string]
       ## Names of postulates in the definition's transitive runtime
       ## closure, for the repr-tier bound-postulate exclusion rule.
@@ -412,6 +449,17 @@ type
       ## Issue #401: also holds postulate forwarders (see
       ## `compilePostulateProcRepr`), so in-body calls to bound postulates
       ## become direct calls.
+    reprBodySymbols*: Table[int, NimNode]
+      ## Issue #805: def refId -> genSym symbol of its private body
+      ## entry (argument Bool-canonicality discharged), for
+      ## import-origin definitions compiled in this block or reused
+      ## through the cross-block registry. Checked-body call sites
+      ## select it: every Bool-as-int value inside checked code is
+      ## canonical (boundary entries, postulate forwarders, and
+      ## callback invocation adapters validate on entry; constructors
+      ## produce 0/1), so the callee's re-check is redundant. Local
+      ## definitions keep their body helper nested in the typed
+      ## wrapper (#917) and are absent here.
     reprPostulateQtys*: Table[int, seq[Quantity]]
     reprPostulateIndexPositions*: Table[int, seq[bool]]
       ## Issue #401: postulate refId -> Pi-binder quantities for postulate
@@ -799,6 +847,7 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
     reprProcs: initTable[int, tuple[name: string, arity: int, sig: seq[ReprType],
                                     genericParams: NimNode,
                                     staticPositions: seq[bool]]](),
+    reprBodySymbols: initTable[int, NimNode](),
     reprPostulateQtys: initTable[int, seq[Quantity]](),
     reprPostulateIndexPositions: initTable[int, seq[bool]](),
     postulateAdapters: initTable[int, seq[PostulateAdapter]](),
@@ -5913,7 +5962,17 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       if argIdx != appArgs.len:
         raise newException(CgUnsupported,
           "compiled repr call to '" & rh.name & "' has mismatched arity")
-      var call = newCall(ident(ctx.reprProcs[head.refId].name))
+      # Issue #805: a checked-body call to an import-origin definition
+      # with a registered body entry selects it -- the Bool leaves in
+      # `args` are canonical by the checked-code invariant (see
+      # `reprBodySymbols`), whether this caller is a checked entry, a
+      # body entry, or a wrapper-nested helper, and whether the callee
+      # was compiled in this block or reused cross-block.
+      let bodySymbol = ctx.reprBodySymbols.getOrDefault(head.refId)
+      var call = if bodySymbol.isNil:
+          newCall(ident(ctx.reprProcs[head.refId].name))
+        else:
+          newCall(bodySymbol)
       for arg in args: call.add(arg)
       return call
     if rh.kind == cgkDefn and head.refId in ctx.inlineGenericDefs:
@@ -11148,6 +11207,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     tuple[procs: seq[NimNode], compiled: Table[string, string],
           compiledRepr: Table[string, string],
           compiledReprBody: Table[string, NimNode],
+          compiledReprBodySymbol: Table[string, NimNode],
           reprTypes: Table[string, seq[ReprType]],
           report: Table[string, CodegenReportEntry],
           exportInfo: Table[string, CrossBlockExportInfo]] =
@@ -11237,6 +11297,11 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                                     staticPositions: info.staticPositions)
             reusedSig[r.name] = sig
             reprReused = true
+            if not e.reprBodySymbol.isNil:
+              # Issue #805: thread the private body entry through reuse
+              # so this block's checked bodies discharge the redundant
+              # Bool re-check exactly as the compiling block's did.
+              ctx.reprBodySymbols[refId] = e.reprBodySymbol
           else:
             let mismatch = if reprSigSummary(sig) == e.sigSummary:
               "checked type identity mismatch"
@@ -11436,6 +11501,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   result = (procs: @[], compiled: initTable[string, string](),
             compiledRepr: initTable[string, string](),
             compiledReprBody: initTable[string, NimNode](),
+            compiledReprBodySymbol: initTable[string, NimNode](),
             reprTypes: initTable[string, seq[ReprType]](),
             report: initTable[string, CodegenReportEntry](),
             exportInfo: initTable[string, CrossBlockExportInfo]())
@@ -11657,6 +11723,55 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                              genericParams: if genericParams.len > 0:
                                genericParams else: newEmptyNode(),
                              staticPositions: staticPositions)
+    # Checked-entry/body split (#805): when an argument carries a
+    # Bool-as-int data leaf, also emit a body entry omitting the
+    # argument Bool-canonicality checks already discharged -- by the
+    # typed wrapper's `bool -> 0/1` conversion for a local definition,
+    # and by the checked-code canonicality invariant for checked-body
+    # call sites to an import-origin definition. The checked entry is
+    # unchanged for direct callers. A body emission failure is not
+    # fatal: callers fall back to the checked entry, paying the
+    # redundant check.
+    #
+    # An import-origin definition has no typed wrapper in this block
+    # to nest the helper in, so its body entry is a private
+    # module-level proc under a genSym symbol: unnameable by ordinary
+    # Nim code in this or any importing module (#917), while generated
+    # code references the symbol directly. The symbol is registered
+    # before either entry compiles, so self-calls and later checked
+    # bodies select it, and it is threaded through the cross-block
+    # export registry for reuse by later blocks. A local definition
+    # keeps its helper nested in its typed wrapper, exactly as #917
+    # decided; only the wrapper, whose conversion discharged the
+    # check, selects it.
+    let importOrigin = d.loc.source.len > 0 and
+      not d.loc.source.startsWith("<eponymBlock>")
+    var bodyNode: NimNode = nil
+    var bodySymbol: NimNode = nil
+    if sig.len > 1 and sig[0 ..< sig.len - 1].anyIt(
+        reprArgHasBoolDataLeaf(it)):
+      var bodyName = reprName & "_body"
+      if bodyName in takenReprNames:
+        var n = 2
+        while bodyName & "_" & $n in takenReprNames: inc n
+        bodyName = bodyName & "_" & $n
+      takenReprNames.incl(bodyName)
+      bodyEntryNames.incl(bodyName)
+      bodySymbol = genSym(nskProc, bodyName)
+      if importOrigin:
+        ctx.reprBodySymbols[refId] = bodySymbol
+      var bodyFailure = ""
+      var bodyFailurePath = ""
+      var bodyFailureSelfExplaining = false
+      bodyNode = compileDefProcRepr(d, ctx, locFile,
+        userLines.getOrDefault(name, 1), bodyFailure, bodyName,
+        dischargeBoolArgs = true, reprSymbol = bodySymbol,
+        failurePath = bodyFailurePath,
+        failureSelfExplaining = bodyFailureSelfExplaining)
+      if bodyNode.isNil:
+        bodySymbol = nil
+        if importOrigin:
+          ctx.reprBodySymbols.del(refId)
     var failureReason = ""
     var failurePath = ""
     var failureSelfExplaining = false
@@ -11669,43 +11784,23 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprFailurePaths[name] = failurePath
       reprFailureSelfExplaining[name] = failureSelfExplaining
       ctx.reprProcs.del(refId)
+      if importOrigin:
+        ctx.reprBodySymbols.del(refId)
     else:
+      if importOrigin and not bodyNode.isNil:
+        # Forward declaration first: the body entry's self-calls and
+        # the checked entry both reference the symbol before its
+        # definition in emission order. Private, like the definition.
+        var bodyFwd = copyTreePreservingSymbols(bodyNode)
+        bodyFwd[6] = newEmptyNode()
+        reprBodies.add(bodyFwd)
+        reprBodies.add(bodyNode)
+        result.compiledReprBodySymbol[name] = bodySymbol
+      elif not bodyNode.isNil:
+        result.compiledReprBody[name] = bodyNode
       reprBodies.add(procNode)
       result.compiledRepr[name] = reprName
       result.reprTypes[name] = sig
-      # Checked-entry/body split (#805): when an argument carries a
-      # Bool-as-int data leaf, also emit a body entry omitting the
-      # argument Bool-canonicality checks the typed wrapper's
-      # conversion already discharged. The checked entry above is
-      # unchanged for direct callers and checked-body call sites;
-      # the wrapper selects the body entry only when its adapter
-      # plan actually performed the conversion. A body emission
-      # failure is not fatal: the wrapper falls back to the checked
-      # entry, paying the redundant check.
-      if sig.len > 1 and sig[0 ..< sig.len - 1].anyIt(
-          reprArgHasBoolDataLeaf(it)):
-        var bodyName = reprName & "_body"
-        if bodyName in takenReprNames:
-          var n = 2
-          while bodyName & "_" & $n in takenReprNames: inc n
-          bodyName = bodyName & "_" & $n
-        takenReprNames.incl(bodyName)
-        bodyEntryNames.incl(bodyName)
-        let bodySymbol = genSym(nskProc, bodyName)
-        var bodyFailure = ""
-        var bodyFailurePath = ""
-        var bodyFailureSelfExplaining = false
-        let bodyNode = compileDefProcRepr(d, ctx, locFile,
-          userLines.getOrDefault(name, 1), bodyFailure, bodyName,
-          dischargeBoolArgs = true, reprSymbol = bodySymbol,
-          failurePath = bodyFailurePath,
-          failureSelfExplaining = bodyFailureSelfExplaining)
-        if not bodyNode.isNil:
-          # Keep the unchecked helper nested in its typed wrapper. A
-          # module-level exported proc would let ordinary Nim callers skip
-          # the Bool boundary check; a private generated proc cannot be
-          # referenced across the separate macro hygiene scopes here.
-          result.compiledReprBody[name] = bodyNode
   # Summarize the best emitted tier and why the next tier was unavailable.
   for d in defs:
     if d.name in reused:
@@ -11733,6 +11828,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       if reprReused:
         result.compiledRepr[d.name] = e.reprProc
         result.reprTypes[d.name] = reusedSig[d.name]
+        if not e.reprBodySymbol.isNil:
+          result.compiledReprBodySymbol[d.name] = e.reprBodySymbol
       continue
     var entry = CodegenReportEntry(tier: cgtInterpreter,
       reason: "Phase 1 unavailable: " &
@@ -11826,6 +11923,9 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprTypes: if reprProc != "" and d.name in result.reprTypes:
                    result.reprTypes[d.name]
                  else: @[],
+      reprBodySymbol: if reprProc != "":
+                        result.compiledReprBodySymbol.getOrDefault(d.name)
+                      else: nil,
       postulatesUsed: postulatesUsed)
   # Emit eliminator procs for every used eliminator. The fixpoint handles
   # templates that reference further eliminators; detectBadElims already

@@ -1,0 +1,12 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/vec.ep"
+proc countTrue (n : Nat) (xs : Vec[Bool, n]) : Nat =
+  vecElim[Bool] (lam(i: Nat) => lam(v: Vec[Bool, i]) => Nat) zero
+    (lam(i: Nat) => lam(x: Bool) => lam(tail: Vec[Bool, i]) =>
+      lam(ih: Nat) =>
+        add (boolElim (lam(b: Bool) => Nat) (suc zero) zero x) ih)
+    n xs
+proc classify (b : Bool) : Nat =
+  boolElim (lam(x: Bool) => Nat) zero (suc zero) b
+proc classifyTwice (b : Bool) : Nat = add (classify b) (classify b)

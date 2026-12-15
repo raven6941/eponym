@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Cross-block body-entry threading (#805 Gate 1). An import-origin
+  definition with a Bool-as-int argument leaf now emits its discharged
+  body entry as a private genSym proc, threaded through the cross-block
+  export registry; checked bodies in the compiling block and in later
+  reusing blocks (including a consumer module) call it instead of
+  revalidating Bool leaves checked code already holds canonically. The
+  checked direct entry keeps every check, and the body entry remains
+  unnameable from Nim source. `test_crossblock_body_entry.nim` and the
+  cross-module fixtures in `test_checked_body_visibility.sh` pin it.
+
+
 - Boundary diagnostics consolidated (#805 Gate 1). Strict-rejection
   reasons are structured: the runtime-plan path and a self-explaining
   flag travel with the diagnostic through codegen into the report, so

@@ -363,13 +363,20 @@ domain; scalar-only parameters validate before Vec parameters.
 validation has the dual authority rule: a check the typed wrapper's
 conversion already discharged does not run again. Converting a Bool
 argument leaf `bool -> 0/1` is canonical by construction, so a
-definition with such a leaf also emits a wrapper-local body helper
+definition with such a leaf also emits a body helper
 omitting the argument Bool-canonicality checks, and the wrapper calls
-it when its adapter plan performed the conversion; importing Nim code
+it when its adapter plan performed the conversion. A local definition's
+helper is wrapper-local; an import-origin definition's is a private
+genSym proc whose symbol threads through the cross-block export
+registry (withheld with a withheld repr tier), so checked bodies in
+compiling and reusing blocks select it -- Bool values inside checked
+code are canonical, as entries, forwarders, and invocation adapters
+validate on entry. Importing Nim code
 can call only the checked entry, which keeps every check. Nat (identity
 surface), Vec length, callback invocation, and result checks remain in
 both entries -- the result conversion `int -> bool` discharges nothing.
-See `test_checked_entry_body_split.nim` and
+See `test_checked_entry_body_split.nim`,
+`test_crossblock_body_entry.nim`, and
 `test_checked_body_visibility.sh`. Data-position
 container rebuild has one identity decision in the typed adapter
 plan: a container (`seq`, `Option`, `Sig`, literal/static-length
