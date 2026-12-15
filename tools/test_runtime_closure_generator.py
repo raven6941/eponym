@@ -299,9 +299,52 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations=List[Nat].length+List[Option[Nat]].append+List[Option[Nat]].map(callback)+generic-List[A]-identity"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations=List[Nat].length+List[Option[Nat]].append+List[Option[Nat]].map(callback)+generic-List[A]-identity+imported-generic-map(callback)"',
     ]
     return "\n".join(lines) + "\n"
+
+
+def imported_producer_source() -> str:
+    """A producer module exporting a generic callback helper."""
+    return "\n".join([
+        "import eponym_mac",
+        "",
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/bool.ep"',
+        '  import "../../lib/list.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeType(Bool, int)",
+        "  runtimeList(List)",
+        "  proc importedGenericListMap[A: Univ, B: Univ](f: Pi(x: A, B),",
+        "      xs: List[A]): List[B] =",
+        "    listElim[A, lam(ys: List[A]) => List[B]](",
+        "      vecnil[B](),",
+        "      lam(x: A) => lam(tail: List[A]) => lam(ih: List[B]) =>",
+        "        cons[B](f x, ih),",
+        "      xs)",
+        "  requireCompiled()",
+        "",
+        "export importedGenericListMap,",
+        "  eponymCompiledRepr_importedGenericListMap",
+        "",
+    ])
+
+
+def imported_consumer_source() -> str:
+    """Exercise typed and direct generic callback exports from another module."""
+    return "\n".join([
+        "import imported_producer",
+        "",
+        'let pairs = @[(1, "one"), (2, "two")]',
+        "let labels = proc(x: (int, string)): string = x[1]",
+        "doAssert importedGenericListMap[(int, string), string](labels, pairs) ==",
+        '  @["one", "two"]',
+        "doAssert eponymCompiledRepr_importedGenericListMap[(int, string), string](",
+        "  labels, pairs) == @[\"one\", \"two\"]",
+        'echo "imported generic callback boundaries passed"',
+        "",
+    ])
 
 
 def main() -> int:
@@ -326,6 +369,23 @@ def main() -> int:
         if result.returncode:
             print(f"generated fixture: {source}")
             return result.returncode
+
+        producer = work / "imported_producer.nim"
+        consumer = work / "imported_consumer.nim"
+        producer.write_text(imported_producer_source())
+        consumer.write_text(imported_consumer_source())
+        imported_command = [
+            nim, "c", "-r", "--hints:off", "--path:src", "--path:src/eponym",
+            f"--nimcache:{work / 'imported-nimcache'}", str(consumer),
+        ]
+        imported_result = subprocess.run(
+            imported_command, cwd=ROOT, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if imported_result.stdout:
+            print(imported_result.stdout, end="")
+        if imported_result.returncode:
+            print(f"generated imported fixture: {producer}, {consumer}")
+            return imported_result.returncode
     return 0
 
 
