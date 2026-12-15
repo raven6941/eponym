@@ -1189,13 +1189,20 @@ let genDocSource = "import eponym_mac\n\n" &
   "  doAssert revNat(@[1, 2, 3]) == @[3, 2, 1]\n" &
   "  doAssert revNested(@[@[1], @[2, 3]]) == @[@[2, 3], @[1]]\n" &
   "  doAssert revNested(@[]) == @[]\n" &
+  "  var invalidNestedNatRejected = false\n" &
+  "  try:\n" &
+  "    discard revNested(@[@[-1]])\n" &
+  "  except ValueError:\n" &
+  "    invalidNestedNatRejected = true\n" &
+  "  doAssert invalidNestedNatRejected\n" &
   "  echo \"ok: accepted generalized reversal runs through " &
-    "strict direct codegen\"\n"
+    "strict direct codegen and rejects invalid nested Nat\"\n"
 writeFile(genDocPath, genDocSource)
 let genCompiled = compileFixture(genDocPath, genProducerDir, run = true,
   workingDir = genProducerDir)
 check(genCompiled.ok and genCompiled.output.contains(
-    "ok: accepted generalized reversal runs through strict direct codegen"),
+    "ok: accepted generalized reversal runs through strict direct codegen " &
+      "and rejects invalid nested Nat"),
   "producer generalized reversal document compiles and runs through " &
     "strict direct codegen: " & genCompiled.output)
 let genUri = "file://" & genDocPath
@@ -1249,7 +1256,8 @@ let genRuntime = compileFixture(
   genConsumerDir / "agent_reversal_generalized.nim",
   genConsumerDir, run = true, workingDir = genConsumerDir)
 check(genRuntime.ok and genRuntime.output.contains(
-    "ok: accepted generalized reversal runs through strict direct codegen"),
+    "ok: accepted generalized reversal runs through strict direct codegen " &
+      "and rejects invalid nested Nat"),
   "fresh consumer compiles and runs the accepted generalized reversal " &
     "through strict direct Nim codegen: " & genRuntime.output)
 # Same behavior mutant as the reversal-v1 cycle, on this bundle's
