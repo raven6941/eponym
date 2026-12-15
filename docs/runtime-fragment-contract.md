@@ -69,7 +69,8 @@ Nat and Bool leaves, List, Option, and nondependent Sigma. With seed
 `58120261214`, it selects a deterministic set of expressions up to depth
 three, generates one strict identity procedure per expression, and calls both
 the typed wrapper and public direct entry. It also generates a `List[Nat]`
-length definition using the library eliminator. `requireCompiled()` rejects
+length definition using the library eliminator and a nested
+`List[Option[Nat]]` append definition. `requireCompiled()` rejects
 evaluator fallback for the generated roots. The generated checks include
 negative Nat, noncanonical direct Bool, and mutation of List inputs after an
 earlier successful call.

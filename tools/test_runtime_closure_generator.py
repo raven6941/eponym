@@ -140,6 +140,10 @@ def nim_source(cases: list[Ty]) -> str:
         surface = ty.eponym()
         lines += [f"  proc identity_{i}(value: {surface}): {surface} = value"]
     lines += ["  proc generatedListLength(values: List Nat): Nat = length Nat values"]
+    lines += [
+        "  proc generatedNestedAppend(xs: List[Option[Nat]], ys: List[Option[Nat]]): List[Option[Nat]] =",
+        "    append (Option Nat) xs ys",
+    ]
     lines += ["  requireCompiled()", "", "when isMainModule:"]
     for i, ty in enumerate(cases):
         lines += [
@@ -175,6 +179,18 @@ def nim_source(cases: list[Ty]) -> str:
         "  doAssert generatedListLength(@[1, 2, 3]) == 3",
         "  doAssert eponymCompiledRepr_generatedListLength(@[]) == 0",
         "  doAssert eponymCompiledRepr_generatedListLength(@[4, 5]) == 2",
+        "  let append_left = @[some(1), none(int)]",
+        "  let append_right = @[some(2)]",
+        "  let append_expected = @[some(1), none(int), some(2)]",
+        "  doAssert generatedNestedAppend(append_left, append_right) == append_expected",
+        "  doAssert eponymCompiledRepr_generatedNestedAppend(append_left, append_right) == append_expected",
+        "  var mutated_append_input = @[some(1)]",
+        "  discard generatedNestedAppend(mutated_append_input, @[])",
+        "  mutated_append_input[0] = some(-1)",
+        "  var append_rejected = false",
+        "  try: discard eponymCompiledRepr_generatedNestedAppend(mutated_append_input, @[])",
+        "  except ValueError as err: append_rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+        "  doAssert append_rejected, \"List[Option[Nat]] append revalidates nested Nat after mutation\"",
         "  var mutated_length_input = @[1]",
         "  discard eponymCompiledRepr_generatedListLength(mutated_length_input)",
         "  mutated_length_input[0] = -1",
@@ -204,7 +220,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operation=List[Nat].length"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations=List[Nat].length+List[Option[Nat]].append"',
     ]
     return "\n".join(lines) + "\n"
 
