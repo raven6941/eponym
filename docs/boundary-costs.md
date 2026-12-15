@@ -67,12 +67,25 @@ meaningless and the slope is the number to read.
   binaries -- roughly 4 symbols and ~5.6 KB per type pair, the
   same shape as hand-written Nim generics. No specialization
   blowup beyond the instantiation count itself.
-- **Indexed-family validation is the expensive boundary:**
-  ~280 ns/node slope for `passAny` over a `Flag[true]` wrap
-  chain (0.21 us at depth 1, 28.5 us at depth 100), ~150x a
-  hand-written recursive index check. The descriptor validator
-  walks metadata per node; this is the first place to look if
-  indexed families enter a hot path.
+- **Indexed-family validation is the expensive boundary, now
+  ~68 ns/node** for `passAny` over a `Flag[true]` wrap chain
+  (36 ns at depth 1, 6.7 us at depth 100; ~38x a hand-written
+  recursive index check at depth 100). It originally measured
+  ~280 ns/node (~150x). The mechanism was not descriptor
+  interpretation -- the generated validators are already
+  specialized per family. Every node of every walk heap-allocated
+  the descriptor tables as seq literals (`@[0, 1, -1]`,
+  `@[0, 0, 1]`), a typed call paid four walks (typed guard and
+  direct entry, argument and result), and the generic node
+  accessors did not inline. Descriptor tables now emit as array
+  literals, the accessors and shallow validators are
+  `{.inline.}`, and the typed wrapper selects the private body
+  entry when its guard discharged every indexed obligation, so a
+  typed crossing pays two walks (guard argument and result), the
+  same as a direct crossing. The remaining ~34 ns/node/walk is
+  the descriptor dispatch itself: family-identity string
+  compares, layout-tag walk, and payload access per node.
+  Pinned in `test_indexed_family_validation_authority.nim`.
 - **Net allocation retention is zero** in identity, Bool-rebuild,
   and fold cases over 100k calls (occupied-memory delta 0 B).
   That measures retention, not allocation count: the Bool

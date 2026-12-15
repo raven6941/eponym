@@ -2779,10 +2779,13 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
   ## wrapper's top-level guard (or an eliminator fold) caught it.
   ## Returns nil when the descriptor cannot be threaded (the caller
   ## fails closed).
-  proc intSeq(values: seq[int]): NimNode =
-    var items = newNimNode(nnkBracket)
-    for item in values: items.add(newLit(item))
-    newTree(nnkPrefix, ident"@", items)
+  proc intArray(values: seq[int]): NimNode =
+    ## Descriptor tables as array literals, not seqs: the
+    ## shallow validator takes openArray, and a seq literal
+    ## would heap-allocate the table on every node of every
+    ## validation walk (Gate 4: ~280 ns/node, mostly this).
+    result = newNimNode(nnkBracket)
+    for item in values: result.add(newLit(item))
   proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr): NimNode =
     case expr.kind
     of rnieLiteral:
@@ -2837,18 +2840,18 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
   let nodeSym = genSym(nskParam, "indexedFamilyDirectNode")
   let expectedSym = genSym(nskParam, "indexedFamilyDirectIndex")
   let expectedFamilySym = genSym(nskParam, "indexedFamilyDirectFamily")
-  let fixedIndices = intSeq(mapping.runtimeIndexedFamilyFixedIndices)
+  let fixedIndices = intArray(mapping.runtimeIndexedFamilyFixedIndices)
   var childCounts: seq[int] = @[]
   for positions in mapping.runtimeIndexedFamilyRecursiveArgumentPositions:
     childCounts.add(positions.len)
-  let childCountsAst = intSeq(childCounts)
+  let childCountsAst = intArray(childCounts)
   var childFamilyTags: seq[int] = @[]
   for families in mapping.runtimeIndexedFamilyRecursiveArgumentFamilies:
     for childIndex in 0 ..< mapping.runtimeIndexedFamilyMaxChildren:
       childFamilyTags.add(if childIndex < families.len:
         families[childIndex] else: -1)
-  let childFamilyTagsAst = intSeq(childFamilyTags)
-  let familyTagsAst = intSeq(
+  let childFamilyTagsAst = intArray(childFamilyTags)
+  let familyTagsAst = intArray(
     mapping.runtimeIndexedFamilyConstructorFamilyTags)
   var body = if mapping.isRuntimeIndexedFamilyGroup:
     newStmtList(newCall(
@@ -5139,12 +5142,10 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   let nodeSym = genSym(nskParam, "indexedFamilyGroupElimNode")
   let familySym = genSym(nskParam, "indexedFamilyGroupElimFamily")
   let expectedSym = genSym(nskParam, "indexedFamilyGroupElimExpectedIndex")
-  let fixedIndices = newTree(nnkPrefix, ident"@",
-    newTree(nnkBracket, mapping.runtimeIndexedFamilyFixedIndices.mapIt(
-      newLit(it))))
-  let constructorFamilyTags = newTree(nnkPrefix, ident"@",
-    newTree(nnkBracket, mapping.runtimeIndexedFamilyConstructorFamilyTags.mapIt(
-      newLit(it))))
+  let fixedIndices = newTree(nnkBracket, mapping.runtimeIndexedFamilyFixedIndices.mapIt(
+      newLit(it)))
+  let constructorFamilyTags = newTree(nnkBracket, mapping.runtimeIndexedFamilyConstructorFamilyTags.mapIt(
+      newLit(it)))
   var childCountsValues: seq[int] = @[]
   var childFamilyValues: seq[int] = @[]
   for positions in mapping.runtimeIndexedFamilyRecursiveArgumentPositions:
@@ -5153,10 +5154,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     for childIndex in 0 ..< mapping.runtimeIndexedFamilyMaxChildren:
       childFamilyValues.add(if childIndex < families.len:
         families[childIndex] else: -1)
-  let childCounts = newTree(nnkPrefix, ident"@",
-    newTree(nnkBracket, childCountsValues.mapIt(newLit(it))))
-  let childFamilies = newTree(nnkPrefix, ident"@",
-    newTree(nnkBracket, childFamilyValues.mapIt(newLit(it))))
+  let childCounts = newTree(nnkBracket, childCountsValues.mapIt(newLit(it)))
+  let childFamilies = newTree(nnkBracket, childFamilyValues.mapIt(newLit(it)))
   var foldBody = newStmtList(newCall(
     bindSym"validateRuntimeIndexedFamilyGroupValueShallow", nodeSym,
     familySym, expectedSym, constructorFamilyTags, fixedIndices, childCounts,
@@ -7805,14 +7804,12 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
   let foldSym = genSym(nskProc, "indexedFamilyElimFold")
   let nodeSym = genSym(nskParam, "indexedFamilyElimNode")
   let expectedSym = genSym(nskParam, "indexedFamilyElimExpectedIndex")
-  let fixedIndices = newTree(nnkPrefix, ident"@",
-    newTree(nnkBracket, mapping.runtimeIndexedFamilyFixedIndices.mapIt(
-      newLit(it))))
+  let fixedIndices = newTree(nnkBracket, mapping.runtimeIndexedFamilyFixedIndices.mapIt(
+      newLit(it)))
   var childCountsValues: seq[int] = @[]
   for positions in mapping.runtimeIndexedFamilyRecursiveArgumentPositions:
     childCountsValues.add(positions.len)
-  let childCounts = newTree(nnkPrefix, ident"@",
-    newTree(nnkBracket, childCountsValues.mapIt(newLit(it))))
+  let childCounts = newTree(nnkBracket, childCountsValues.mapIt(newLit(it)))
   var foldBody = newStmtList(newCall(
     bindSym"validateRuntimeIndexedFamilyValueShallow", nodeSym,
     expectedSym, fixedIndices, childCounts))
@@ -11669,25 +11666,80 @@ proc reprPositionHasValidationObligation(rt: ReprType): bool =
 proc reprSigHasValidationObligation(sig: seq[ReprType]): bool =
   sig.anyIt(reprPositionHasValidationObligation(it))
 
-proc reprArgObligationsBoolOnly(rt: ReprType): bool =
-  ## Every validation obligation in this argument position is a
-  ## Bool-as-int data leaf the typed wrapper converts `bool -> 0/1`,
-  ## so the wrapper's conversion discharges the whole position and
-  ## it may select the checked-body entry. Any other obligation
-  ## (Nat domain, live Vec length, indexed family, callback) keeps
-  ## the wrapper on the checked entry, the one authority for it.
+proc reprPositionHasIndexedLeaf*(rt: ReprType): bool =
+  ## An indexed-family leaf sits in this position, so the typed
+  ## wrapper's guard walk is the obligation's authority there.
   if rt.recordFields.len > 0:
-    return rt.recordFields.allIt(reprArgObligationsBoolOnly(it.rt))
+    return rt.recordFields.anyIt(reprPositionHasIndexedLeaf(it.rt))
   case rt.kind
+  of repIndexedNat:
+    true
+  of repSigma:
+    rt.sigmaFields.anyIt(reprPositionHasIndexedLeaf(it))
+  of repSeq, repArray, repOption:
+    not rt.elem.isNil and reprPositionHasIndexedLeaf(rt.elem[])
+  of repFunc:
+    (not rt.funcDom.isNil and reprPositionHasIndexedLeaf(rt.funcDom[])) or
+      (not rt.funcCod.isNil and reprPositionHasIndexedLeaf(rt.funcCod[]))
+  else:
+    false
+
+proc reprArgObligationsWrapperDischarged(rt: ReprType): bool =
+  ## Every validation obligation in this argument position is
+  ## discharged by the typed wrapper itself: a Bool-as-int data
+  ## leaf it converts `bool -> 0/1`, or an indexed-family leaf its
+  ## guard walk validates (descriptor result/child indices, payload
+  ## scalar domains, Vec/Mat payload lengths -- the same walk the
+  ## direct entry runs, with the binder index the direct entry
+  ## cannot see). The wrapper may then select the checked-body
+  ## entry instead of paying both walks (Gate 4: four walks per
+  ## `passAny` call measured ~130 ns/node after descriptor-table
+  ## allocation was removed). Any other obligation (Nat domain,
+  ## live Vec length, callback) keeps the wrapper on the checked
+  ## entry, the one authority for it. A mapped record keeps the
+  ## Bool-only rule: the guard walk does not recurse into record
+  ## fields, so it cannot discharge a family field there.
+  if rt.recordFields.len > 0:
+    return rt.recordFields.allIt(
+      not reprPositionHasIndexedLeaf(it.rt) and
+        reprArgObligationsWrapperDischarged(it.rt))
+  case rt.kind
+  of repIndexedNat:
+    true
   of repInt:
     rt.identityName in ["Bool", "Int"]
   of repSigma:
-    rt.sigmaFields.allIt(reprArgObligationsBoolOnly(it))
+    rt.sigmaFields.allIt(reprArgObligationsWrapperDischarged(it))
   of repSeq:
     not rt.isVector and not rt.elem.isNil and
-      reprArgObligationsBoolOnly(rt.elem[])
+      reprArgObligationsWrapperDischarged(rt.elem[])
   of repArray, repOption:
-    not rt.elem.isNil and reprArgObligationsBoolOnly(rt.elem[])
+    not rt.elem.isNil and reprArgObligationsWrapperDischarged(rt.elem[])
+  of repFunc:
+    false
+  else:
+    not reprPositionHasValidationObligation(rt)
+
+proc reprResultObligationsWrapperDischarged(rt: ReprType): bool =
+  ## Result counterpart: the wrapper's indexed-family guard on the
+  ## result discharges the direct entry's result walk. A Bool-as-int
+  ## result leaf does not discharge (conversion runs `int -> bool`
+  ## and canonicality is the checked entry's to enforce), so it
+  ## keeps the checked entry, as before.
+  if rt.recordFields.len > 0:
+    return not reprPositionHasValidationObligation(rt)
+  case rt.kind
+  of repIndexedNat:
+    true
+  of repInt:
+    rt.identityName == "Int"
+  of repSigma:
+    rt.sigmaFields.allIt(reprResultObligationsWrapperDischarged(it))
+  of repSeq:
+    not rt.isVector and not rt.elem.isNil and
+      reprResultObligationsWrapperDischarged(rt.elem[])
+  of repArray, repOption:
+    not rt.elem.isNil and reprResultObligationsWrapperDischarged(rt.elem[])
   of repFunc:
     false
   else:
@@ -11695,12 +11747,15 @@ proc reprArgObligationsBoolOnly(rt: ReprType): bool =
 
 proc reprSigWrapperCanSelectBodyEntry*(sig: seq[ReprType]): bool =
   ## Typed-wrapper selection of the checked-body entry (#805): sound
-  ## only when the wrapper's Bool conversion discharged every
-  ## argument obligation and the result carries none the checked
-  ## entry would have discharged.
+  ## only when the wrapper discharged every argument obligation
+  ## (Bool conversion or indexed-family guard) and every result
+  ## obligation (indexed-family guard, or none). The wrapper side
+  ## additionally verifies the guard was actually emitted for each
+  ## indexed position before selecting.
   sig.len > 0 and
-    sig[0 ..< sig.len - 1].allIt(reprArgObligationsBoolOnly(it)) and
-    not reprPositionHasValidationObligation(sig[^1])
+    sig[0 ..< sig.len - 1].allIt(
+      reprArgObligationsWrapperDischarged(it)) and
+    reprResultObligationsWrapperDischarged(sig[^1])
 
 proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                         baseDir, src, locFile: string,

@@ -113,13 +113,15 @@ select it (referenced from a checked body or signature,
 wrapper-selectable, or import-origin; demand-driven, since
 emission recompiles the body). Checked-body call sites
 select it, since values inside checked code are canonical; the
-typed wrapper selects it only when its Bool conversion
-(`bool -> 0/1` under `runtimeType(Bool, int)`, canonical by
-construction) discharged every argument obligation and the result
-carries none. The checked direct entry keeps every check for
+typed wrapper selects it only when the wrapper itself discharged
+every obligation: its Bool conversion (`bool -> 0/1` under
+`runtimeType(Bool, int)`, canonical by construction), or its
+indexed-family guard walk on every indexed argument and result
+position. The checked direct entry keeps every check for
 importing callers.
 `tests/test_checked_entry_body_split.nim`,
 `tests/test_record_validation_authority.nim`,
+`tests/test_indexed_family_validation_authority.nim`,
 `tests/test_crossblock_body_entry.nim`, and
 `tests/test_checked_body_visibility.sh` are the evidence.
 

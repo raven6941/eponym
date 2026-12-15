@@ -423,15 +423,20 @@ are canonical, as entries, forwarders, and invocation adapters
 validate on entry and constructors produce canonical values -- so
 internal calls never re-scan; a record projection call previously
 re-validated the whole record (Gate 4 measured 2x the Sigma scan).
-The typed wrapper selects the body entry only when its Bool
-conversion (`bool -> 0/1`, canonical by construction) discharged
-every argument obligation and the result carries none; otherwise
-it keeps the checked entry. The body entry is a private genSym
+The typed wrapper selects the body entry only when the wrapper
+itself discharged every obligation: its Bool conversion
+(`bool -> 0/1`, canonical by construction), or its indexed-family
+guard walk on every indexed argument and result position -- the
+same descriptor walk the direct entry runs, with the binder index
+the direct entry cannot see, so the direct walks would duplicate
+it (Gate 4 measured four walks per typed call). Otherwise it
+keeps the checked entry. The body entry is a private genSym
 proc whose symbol threads through the cross-block export registry
 (withheld with a withheld repr tier). Importing Nim code can call
 only the checked entry, which keeps every check.
 See `test_checked_entry_body_split.nim`,
 `test_record_validation_authority.nim`,
+`test_indexed_family_validation_authority.nim`,
 `test_crossblock_body_entry.nim`, and `test_checked_body_visibility.sh`. Data-position
 container rebuild has one identity decision in the typed adapter
 plan: a container (`seq`, `Option`, `Sig`, literal/static-length

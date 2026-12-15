@@ -395,6 +395,9 @@ run_step nim c -r $NC --hints:off $P "tests/test_checked_entry_body_split.nim"
 # Dependent-record validation has one authority; internal calls
 # select the private body entry instead of re-scanning (#805 Gate 4).
 run_step nim c -r $NC --hints:off $P "tests/test_record_validation_authority.nim"
+# Indexed-family validation: descriptor tables are array literals
+# and the typed guard discharges the direct walks (#805 Gate 4).
+run_step nim c -r $NC --hints:off $P "tests/test_indexed_family_validation_authority.nim"
 # Unchecked body entries stay private to their generated module (#581/#805).
 run_step sh "tests/test_checked_body_visibility.sh"
 # Import-origin body entries thread through the cross-block registry (#805).

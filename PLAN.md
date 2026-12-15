@@ -141,10 +141,11 @@ regression evidence, not a new production admission rule.
 Checked-body call sites select the callee's private body entry (a
 genSym proc threaded through the cross-block registry), discharging
 boundary re-validation for canonical checked-code values; the typed
-wrapper selects it only when its Bool conversion discharged every
-obligation. Ordinary importing Nim code can call only the fully
-checked direct representation entry; see
+wrapper selects it only when its Bool conversion or indexed-family
+guard discharged every obligation. Ordinary importing Nim code can
+call only the fully checked direct representation entry; see
 `test_record_validation_authority.nim`,
+`test_indexed_family_validation_authority.nim`,
 `test_checked_body_visibility.sh`, and `test_crossblock_body_entry.nim`.
 
 The #802 repository review changes the #581 work order from successive

@@ -1536,30 +1536,34 @@ proc initRuntimeIndexedFamilyGroupNode*[familyKey: static[string], Layout;
     result.childExpectedFamilies[i] = childFamilies[i]
     result.childExpectedIndices[i] = childIndices[i]
 
+# The node accessors and shallow validators below are `{.inline.}`:
+# generated boundary validators call several per node per walk, and
+# uninlined generic calls measured a large share of the ~280 ns/node
+# indexed-family validation slope (Gate 4, #581).
 proc runtimeIndexedFamilyConstructor*[familyKey: static[string], Layout;
     maxChildren: static[int]](
-    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int =
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int {.inline.} =
   if value.isNil:
     raise newException(ValueError, "nil indexed-family value")
   value.constructor
 
 proc runtimeIndexedFamilyFamilyTag*[familyKey: static[string], Layout;
     maxChildren: static[int]](
-    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int =
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int {.inline.} =
   if value.isNil:
     raise newException(ValueError, "nil indexed-family value")
   value.familyTag
 
 proc runtimeIndexedFamilyIndex*[familyKey: static[string], Layout;
     maxChildren: static[int]](
-    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int =
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): int {.inline.} =
   if value.isNil:
     raise newException(ValueError, "nil indexed-family value")
   value.index
 
 proc runtimeIndexedFamilyPayload*[familyKey: static[string], Layout;
     maxChildren: static[int]](
-    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): Layout =
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): Layout {.inline.} =
   if value.isNil:
     raise newException(ValueError, "nil indexed-family value")
   value.payload
@@ -1567,7 +1571,7 @@ proc runtimeIndexedFamilyPayload*[familyKey: static[string], Layout;
 proc runtimeIndexedFamilyChild*[familyKey: static[string], Layout;
     maxChildren: static[int]](
     value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
-    child: int): RuntimeIndexedFamily[familyKey, Layout, maxChildren] =
+    child: int): RuntimeIndexedFamily[familyKey, Layout, maxChildren] {.inline.} =
   if value.isNil or child < 0 or child >= maxChildren:
     raise newException(ValueError, "indexed-family child is out of range")
   value.children[child]
@@ -1575,7 +1579,7 @@ proc runtimeIndexedFamilyChild*[familyKey: static[string], Layout;
 proc runtimeIndexedFamilyChildExpectedIndex*[familyKey: static[string], Layout;
     maxChildren: static[int]](
     value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
-    child: int): int =
+    child: int): int {.inline.} =
   if value.isNil or child < 0 or child >= maxChildren:
     raise newException(ValueError, "indexed-family child is out of range")
   value.childExpectedIndices[child]
@@ -1583,7 +1587,7 @@ proc runtimeIndexedFamilyChildExpectedIndex*[familyKey: static[string], Layout;
 proc runtimeIndexedFamilyChildExpectedFamily*[familyKey: static[string], Layout;
     maxChildren: static[int]](
     value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
-    child: int): int =
+    child: int): int {.inline.} =
   if value.isNil or child < 0 or child >= maxChildren:
     raise newException(ValueError, "indexed-family child is out of range")
   value.childExpectedFamilies[child]
@@ -1591,7 +1595,7 @@ proc runtimeIndexedFamilyChildExpectedFamily*[familyKey: static[string], Layout;
 proc runtimeIndexedFamilyNatArgument*[familyKey: static[string], Layout;
     maxChildren: static[int]](
     value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
-    argument: int): int =
+    argument: int): int {.inline.} =
   if value.isNil or argument < 0 or
       argument >= value.constructorNatArguments.len or
       value.constructorNatArguments[argument] < 0:
@@ -1605,7 +1609,7 @@ proc runtimeMatrixDimensionsMatch*[T](matrix: seq[seq[T]], rows, columns: int): 
     if row.len != columns: return false
   true
 
-proc runtimeIndexedFamilyLayoutTag[Layout](payload: Layout): int =
+proc runtimeIndexedFamilyLayoutTag[Layout](payload: Layout): int {.inline.} =
   ## Read the ordinal encoded by the structural sum. The tuple product at
   ## the final branch has no `isA` field, so it terminates at ordinal zero.
   when compiles(payload.isA):
@@ -1617,7 +1621,7 @@ proc runtimeIndexedFamilyLayoutTag[Layout](payload: Layout): int =
 proc validateRuntimeIndexedFamilyValueShallow*[familyKey: static[string],
     Layout; maxChildren: static[int]](
     value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
-    expectedIndex: int, fixedIndices, childCounts: openArray[int]) =
+    expectedIndex: int, fixedIndices, childCounts: openArray[int]) {.inline.} =
   ## Check one node against the descriptor emitted for its checked family.
   ## The family key is stored in the node so a value forged by `cast` from a
   ## different family cannot pass merely because both families use the same
@@ -1660,7 +1664,7 @@ proc validateRuntimeIndexedFamilyGroupValueShallow*[familyKey: static[string],
     Layout; maxChildren: static[int]](
     value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
     expectedFamilyTag, expectedIndex: int,
-    familyTags, fixedIndices, childCounts, childFamilyTags: openArray[int]) =
+    familyTags, fixedIndices, childCounts, childFamilyTags: openArray[int]) {.inline.} =
   ## Validate one mutual-group node. Child-family descriptors are flattened
   ## in constructor-major order at `constructor * maxChildren + child`.
   if value.isNil or value.familyIdentity != familyKey:
