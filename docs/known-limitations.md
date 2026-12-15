@@ -600,10 +600,14 @@ definition's boundary shape and use of its length:
   wrapper's conversion discharges a scalar check -- a Bool argument
   leaf converted `bool -> 0/1` under `runtimeType(Bool, int)` is
   canonical by construction -- the typed wrapper contains a local body
-  helper omitting that check; importing Nim code can call only the checked
+  helper omitting that check. An imported definition's body entry is a
+  private genSym proc threaded through the cross-block registry, called
+  from generated checked bodies in compiling and reusing blocks;
+  importing Nim code can call only the checked
   representation entry, which retains the check. Nat, Vec-length, callback
   invocation, and result checks remain in both. See
-  `test_checked_entry_body_split.nim` and `test_checked_body_visibility.sh`.
+  `test_checked_entry_body_split.nim`, `test_crossblock_body_entry.nim`,
+  and `test_checked_body_visibility.sh`.
   Registration likewise
   applies when an earlier block exported the helper and a later
   block mentions it only in a signature. See

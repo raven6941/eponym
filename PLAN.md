@@ -139,8 +139,11 @@ also covered through typed/direct wrappers and nested eliminators. This is
 regression evidence, not a new production admission rule.
 
 The Bool conversion fast path is kept inside the typed wrapper as a local
-helper. Ordinary importing Nim code can call only the fully checked direct
-representation entry; see `test_checked_body_visibility.sh`.
+helper; an import-origin definition's body entry is a private genSym proc
+threaded through the cross-block registry for generated checked bodies.
+Ordinary importing Nim code can call only the fully checked direct
+representation entry; see `test_checked_body_visibility.sh` and
+`test_crossblock_body_entry.nim`.
 
 The #802 repository review changes the #581 work order from successive
 example-shaped gaps to shared compositional contracts. R0 (#803) freezes the

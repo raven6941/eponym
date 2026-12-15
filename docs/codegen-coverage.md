@@ -99,10 +99,15 @@ checked entry also splits where the typed conversion discharges a
 check: converting a Bool argument leaf `bool -> 0/1` under
 `runtimeType(Bool, int)` is canonical by construction, so the typed
 wrapper includes a local helper omitting the argument Bool-canonicality
-checks when its plan performed the conversion. The checked direct entry
+checks when its plan performed the conversion. An import-origin
+definition has no wrapper to nest in, so its body entry is a private
+genSym proc threaded through the cross-block export registry; checked
+bodies in the compiling and reusing blocks call it, since Bool values
+inside checked code are canonical. The checked direct entry
 keeps every check for importing callers; Nat, Vec-length, callback
 invocation, and result checks remain in both paths.
-`tests/test_checked_entry_body_split.nim` and
+`tests/test_checked_entry_body_split.nim`,
+`tests/test_crossblock_body_entry.nim`, and
 `tests/test_checked_body_visibility.sh` are the evidence.
 
 ## Core term-kind inventory for direct representation codegen

@@ -7510,6 +7510,8 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                            initTable[string, seq[ReprType]](),
                          compiledReprBody: Table[string, NimNode] =
                            initTable[string, NimNode](),
+                         compiledReprBodySymbol: Table[string, NimNode] =
+                           initTable[string, NimNode](),
                          requireCompiled = false,
                          forceValueBackend = false,
                          analyzedReprTypes: seq[ReprType] = @[],
@@ -8013,15 +8015,24 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     # Checked-entry/body split (#805): when this wrapper's adapter
     # plan converted a Bool data leaf `bool -> 0/1`, the canonicality
     # obligation is discharged by construction, so call the body
-    # entry that omits the redundant check. Any other shape -- no
-    # conversion, or no body entry emitted (cross-block reuse,
-    # imported definition) -- keeps the checked entry.
+    # entry that omits the redundant check. A local definition's
+    # helper is nested in this wrapper (#917); an import-origin
+    # definition's private body entry is referenced by its genSym
+    # symbol, threaded through the cross-block registry when reused.
+    # Any other shape -- no conversion, or no body entry emitted --
+    # keeps the checked entry.
     let bodyEntryProc = compiledReprBody.getOrDefault(defName)
-    let useBodyEntry = not bodyEntryProc.isNil and
-        (argAdapterPlans.anyIt(adapterPlanConvertsBoolData(it)) or
-         returnedArgPlans.anyIt(adapterPlanConvertsBoolData(it)))
+    let bodyEntrySymbol = compiledReprBodySymbol.getOrDefault(defName)
+    let convertsBool = argAdapterPlans.anyIt(
+        adapterPlanConvertsBoolData(it)) or
+      returnedArgPlans.anyIt(adapterPlanConvertsBoolData(it))
+    let useBodyEntry = not bodyEntryProc.isNil and convertsBool
+    let useBodySymbol = bodyEntryProc.isNil and
+      not bodyEntrySymbol.isNil and convertsBool
     let entryName = if useBodyEntry:
       bodyEntryProc[0]
+    elif useBodySymbol:
+      bodyEntrySymbol
     else:
       ident(compiledReprName)
     if useRepr and partialFunctionResult:
@@ -8047,7 +8058,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         resultAdapterPlan)
       var closureBody = newStmtList()
       if useBodyEntry:
-        closureBody.add(copyNimTree(bodyEntryProc))
+        closureBody.add(copyTreePreservingSymbols(bodyEntryProc))
       closureBody.add(newTree(nnkReturnStmt,
         if adaptedResult.isNil: partialCall else: adaptedResult))
       let closure = newProc(params = closureParams,
@@ -8077,7 +8088,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     if useRepr:
       var reprStatements = newStmtList()
       if useBodyEntry:
-        reprStatements.add(copyNimTree(bodyEntryProc))
+        reprStatements.add(copyTreePreservingSymbols(bodyEntryProc))
       for i, argSym in argSyms:
         if argSym.isNil: continue
         if hasExplicitGenericTypeWitness(argEponymTypes[i], codecMappings) and
@@ -9168,7 +9179,7 @@ proc emitRuntimeDirectBoundaryGuards(plan: RuntimeDirectBoundaryPlan,
   ## Consume a source-to-host plan to emit only the currently supported
   ## witness-backed scalar domain checks. The plan itself is independent of
   ## that emitter and preserves the recursive descriptor for future rules.
-  result = copyNimTree(directProc)
+  result = copyTreePreservingSymbols(directProc)
   if not applyGenericGuards: return
   var guards = newStmtList()
   for arg in plan.args:
@@ -9181,7 +9192,7 @@ proc emitRuntimeDirectBoundaryGuards(plan: RuntimeDirectBoundaryPlan,
   if hasExplicitGenericTypeWitness(plan.checkedResultType, codecMappings) and
       not containsEponymPiType(plan.checkedResultType):
     let resultSym = genSym(nskLet, "checkedGenericReprResult")
-    let originalBody = copyNimTree(result[6])
+    let originalBody = copyTreePreservingSymbols(result[6])
     let resultGuard = runtimeDirectScalarDomainValidationExpr(
       plan.checkedResultType, resultSym, plan.hostResultType,
       codecMappings, records)
@@ -9191,7 +9202,7 @@ proc emitRuntimeDirectBoundaryGuards(plan: RuntimeDirectBoundaryPlan,
     guards.add(resultSym)
     result[6] = guards
   elif guards.len > 0:
-    guards.add(copyNimTree(result[6]))
+    guards.add(copyTreePreservingSymbols(result[6]))
     result[6] = guards
 
 proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
@@ -10388,7 +10399,13 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     crossBlockExports[info.origin & "\x00" & d.name] =
       CrossBlockExport(valueProc: valueProc, reprProc: reprProc,
                        sigSummary: sigSummary,
-                       reprTypes: info.reprTypes)
+                       reprTypes: info.reprTypes,
+                       # The private body entry travels only with an
+                       # exported repr tier; a withheld repr (bound
+                       # postulate closure) withholds the body too.
+                       reprBodySymbol: if reprProc != "":
+                                         info.reprBodySymbol
+                                       else: nil)
 
   if requireCompiled:
     # Issue #518: name the real conceptual mistake when the failing
@@ -10547,7 +10564,12 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   for p in cgBlock.procs:
     if not requireCompiled or
         (p.kind == nnkProcDef and p[0].kind == nnkPostfix and
-         ($p[0][1]).startsWith("eponymCompiledRepr_")):
+         ($p[0][1]).startsWith("eponymCompiledRepr_")) or
+        # Issue #805: the private body entry of an import-origin
+        # definition -- a genSym symbol, unnameable by Nim source,
+        # referenced only from generated checked bodies/wrappers.
+        (p.kind == nnkProcDef and p[0].kind == nnkSym and
+         ($p[0]).startsWith("eponymCompiledRepr_")):
       result.add(p)
   # Apply generic direct-entry guards once all staged and codegen direct
   # declarations are registered, before typed/runtime wrappers are emitted.
@@ -10676,7 +10698,9 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           bindings, runtimeTypes, checkedGlobals, records,
           d.name in trustedRuntimePairs,
           cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
-          cgBlock.compiledReprBody, false,
+          cgBlock.compiledReprBody,
+          compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
+          requireCompiled = false,
           d.name in runtimeValueNames,
           analyzedDirectReprTypes(d.loc.source, d.name),
           analyzedDirectArgPaths(d.loc.source, d.name),
@@ -10838,7 +10862,10 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       let typedWrapper = typedRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
         bindings, runtimeTypes, checkedGlobals, records, allowDependentSigma,
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
-        cgBlock.compiledReprBody, requireCompiled, d.name in runtimeValueNames,
+        cgBlock.compiledReprBody,
+        compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
+        requireCompiled = requireCompiled,
+        forceValueBackend = d.name in runtimeValueNames,
         analyzedDirectReprTypes(d.loc.source, d.name),
         analyzedDirectArgPaths(d.loc.source, d.name),
         binderCache = binderCache)
@@ -10916,7 +10943,9 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         if not importedDecl.isNil:
           let typedImportedWrapper = typedRuntimeWrapper(importedDecl,
             baseDir, wrapperSrc, requested, bindings, runtimeTypes, checkedGlobals,
-            records, false, initTable[string, string](),
+            records, false, cgBlock.compiled, cgBlock.compiledRepr,
+            cgBlock.reprTypes, cgBlock.compiledReprBody,
+            compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
             analyzedReprTypes = analyzedDirectReprTypes(importedDef.loc.source,
               requested),
             analyzedArgPaths = analyzedDirectArgPaths(importedDef.loc.source,
