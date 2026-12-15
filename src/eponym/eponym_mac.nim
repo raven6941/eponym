@@ -10493,8 +10493,14 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     definitionHovers.add(DefinitionHoverInfo(name: d.name,
       nimLine: sourceLoc.line, nimCol: sourceLoc.col,
       report: checkedReport))
-  if definitionHovers.len > 0:
-    writeShedSidecar(nimFile, sheds, "", definitionHovers)
+  var runtimeEntries: seq[RuntimeEntryBinding] = @[]
+  for d in codegenDefs:
+    let nimEntry = cgBlock.compiledRepr.getOrDefault(d.name)
+    if nimEntry.len == 0: continue
+    runtimeEntries.add(RuntimeEntryBinding(sourceFile: d.loc.source,
+      checkedName: d.name, nimEntry: nimEntry))
+  if definitionHovers.len > 0 or runtimeEntries.len > 0:
+    writeShedSidecar(nimFile, sheds, "", definitionHovers, runtimeEntries)
 
   # Issue #408: publish this block's compiled import-origin definitions
   # into the cross-block registry for later blocks in this compilation.

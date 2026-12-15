@@ -382,6 +382,17 @@ check(direct.ok and direct.output.contains(
     "ok: accepted fold-fusion implementation runs through strict direct codegen"),
   "fresh consumer compiles and runs the accepted implementation through strict direct Nim codegen: " &
     direct.output)
+let directSidecarPath = directPath.changeFileExt("sheds.json")
+let directSidecar = parseJson(readFile(directSidecarPath))
+var checkedMapEntryPresent = false
+for entry in directSidecar["runtimeEntries"].elems:
+  if entry["checkedName"].getStr() == "mapThenLength" and
+      entry["sourceFile"].getStr().endsWith("refinement-fold-fusion.ep") and
+      entry["nimEntry"].getStr() == "eponymCompiledRepr_mapThenLength":
+    checkedMapEntryPresent = true
+    break
+check(checkedMapEntryPresent,
+  "fresh compiler sidecar binds the pinned fold-fusion definition to its generated direct Nim entry")
 
 # Malformed exports are rejected before materialization: unknown fields,
 # duplicate keys, and path traversal never reach the consumer root.

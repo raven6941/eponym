@@ -185,6 +185,14 @@ type
     nimCol*: int       # 1-based source column for its Nim declaration
     report*: string    # boundaryPreviewReport with this block's mappings
 
+  RuntimeEntryBinding* = object
+    ## Compiler-produced link from a checked source definition to its
+    ## exported direct-representation Nim symbol. Consumers must regenerate
+    ## this metadata by compiling the source tree before relying on it.
+    sourceFile*: string
+    checkedName*: string
+    nimEntry*: string
+
 proc isShedNode*(n: NimNode): bool =
   ## `![ ... ]`: prefix `!` applied to a bracket.
   n.kind == nnkPrefix and n.len == 2 and
@@ -375,6 +383,21 @@ proc definitionHoversToJson(infos: seq[DefinitionHoverInfo]): JsonNode =
 proc definitionHoversFromJson(j: JsonNode): seq[DefinitionHoverInfo] =
   for e in j.elems: result.add(definitionHoverFromJson(e))
 
+proc runtimeEntryBindingToJson(binding: RuntimeEntryBinding): JsonNode =
+  %*{"sourceFile": binding.sourceFile, "checkedName": binding.checkedName,
+      "nimEntry": binding.nimEntry}
+
+proc runtimeEntryBindingFromJson(j: JsonNode): RuntimeEntryBinding =
+  RuntimeEntryBinding(sourceFile: j["sourceFile"].getStr(),
+    checkedName: j["checkedName"].getStr(), nimEntry: j["nimEntry"].getStr())
+
+proc runtimeEntryBindingsToJson*(bindings: seq[RuntimeEntryBinding]): JsonNode =
+  result = newJArray()
+  for binding in bindings: result.add(runtimeEntryBindingToJson(binding))
+
+proc runtimeEntryBindingsFromJson*(j: JsonNode): seq[RuntimeEntryBinding] =
+  for e in j.elems: result.add(runtimeEntryBindingFromJson(e))
+
 proc sidecarPath*(nimFile: string): string =
   ## `<dir>/<base>.sheds.json` -- the metadata file the LSP server reads.
   let (dir, base, _) = splitFile(nimFile)
@@ -403,7 +426,8 @@ var sidecarResetDone {.compileTime.}: seq[string] = @[]
 
 proc writeShedSidecar*(nimFile: string, sheds: seq[ShedInfo],
                        errMsg = "",
-                       definitionHovers: seq[DefinitionHoverInfo] = @[])
+                       definitionHovers: seq[DefinitionHoverInfo] = @[],
+                       runtimeEntries: seq[RuntimeEntryBinding] = @[])
 
 proc clearStaleSidecar*(nimFile: string) =
   ## Issue #478: a file whose sheds were all filled (or removed) must
@@ -424,13 +448,15 @@ proc clearStaleSidecar*(nimFile: string) =
 
 proc writeShedSidecar*(nimFile: string, sheds: seq[ShedInfo],
                        errMsg = "",
-                       definitionHovers: seq[DefinitionHoverInfo] = @[]) =
+                       definitionHovers: seq[DefinitionHoverInfo] = @[],
+                       runtimeEntries: seq[RuntimeEntryBinding] = @[]) =
   ## Write the sidecar for the LSP server (see reset rule above).
   ## `errMsg` (issue #134): the elaboration failure, if any, so the LSP
   ## server can show *why* a brown shed is brown.
   let path = sidecarPath(nimFile)
   var old: seq[ShedInfo] = @[]
   var oldHovers: seq[DefinitionHoverInfo] = @[]
+  var oldRuntimeEntries: seq[RuntimeEntryBinding] = @[]
   if path in sidecarResetDone:
     # Later eponymBlock expansion for this file in the same compilation:
     # merge with what earlier expansions wrote.
@@ -440,6 +466,8 @@ proc writeShedSidecar*(nimFile: string, sheds: seq[ShedInfo],
         old = shedsFromJson(j["sheds"])
       if j.hasKey("definitionHovers"):
         oldHovers = definitionHoversFromJson(j["definitionHovers"])
+      if j.hasKey("runtimeEntries"):
+        oldRuntimeEntries = runtimeEntryBindingsFromJson(j["runtimeEntries"])
     except JsonParsingError, IOError:
       discard
   else:
@@ -474,9 +502,21 @@ proc writeShedSidecar*(nimFile: string, sheds: seq[ShedInfo],
         replaced = true
         break
     if not replaced: mergedHovers.add(info)
+  var mergedRuntimeEntries = oldRuntimeEntries
+  for binding in runtimeEntries:
+    var replaced = false
+    for i in 0 ..< mergedRuntimeEntries.len:
+      if mergedRuntimeEntries[i].sourceFile == binding.sourceFile and
+          mergedRuntimeEntries[i].checkedName == binding.checkedName:
+        mergedRuntimeEntries[i] = binding
+        replaced = true
+        break
+    if not replaced: mergedRuntimeEntries.add(binding)
   writeFile(path, pretty(%*{"file": nimFile, "errMsg": errMsg,
                             "sheds": shedsToJson(merged),
-                            "definitionHovers": definitionHoversToJson(mergedHovers)}))
+                            "definitionHovers": definitionHoversToJson(mergedHovers),
+                            "runtimeEntries": runtimeEntryBindingsToJson(
+                              mergedRuntimeEntries)}))
 
 proc readShedSidecarEx*(path: string): tuple[sheds: seq[ShedInfo], errMsg: string] =
   ## Read a sidecar file plus the document-level elaboration failure
