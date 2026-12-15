@@ -6929,21 +6929,38 @@ proc adapterPlanRebuilds(plan: BoundaryAdapterPlan): bool =
   ## elementwise into an identical carrier.
   not plan.isNil and plan.kind != bakIdentity
 
+proc substIndexTemplateIdents(node: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]]): NimNode =
+  ## Substitute binder-name/marker placeholder idents inside a
+  ## recorded condition or canonical Bool leaf template (#805
+  ## Gate 1) with the placeholder the adapter descent registered.
+  if node.isNil: return nil
+  if node.kind == nnkIdent:
+    for i in countdown(overrides.high, 0):
+      if $node == overrides[i].name:
+        return copyNimTree(overrides[i].value)
+    return copyNimTree(node)
+  result = copyNimNode(node)
+  for child in node:
+    result.add(substIndexTemplateIdents(child, overrides))
+
 proc resolveIndexPlanTemplate(plan: NatIndexPlan,
     overrides: seq[tuple[name: string, value: NimNode]]): NatIndexPlan =
   ## Resolve a recorded index-plan template's leaves against the
   ## adapter's binder overrides (#805 Gate 1): Sigma/Pi marker
   ## placeholders and shadowed binder names become the placeholder
   ## the descent registered; an unshadowed binder leaf denotes the
-  ## wrapper's own formal under its recorded name.
+  ## wrapper's own formal under its recorded name. A conditional
+  ## resolves its recorded condition template the same way; a
+  ## defined-function call resolves its recorded callee definition
+  ## to the helper's compiled representation proc, converting Bool
+  ## arguments by their recorded kinds -- the resolution the typed
+  ## surface classifier used to perform from the Vec syntax.
   if plan.isNil: return nil
   case plan.kind
   of nipLeaf:
-    if plan.hostExpr.kind in {nnkIdent, nnkSym}:
-      for i in countdown(overrides.high, 0):
-        if $plan.hostExpr == overrides[i].name:
-          return leafNatIndexPlan(copyNimTree(overrides[i].value))
-    return leafNatIndexPlan(copyNimTree(plan.hostExpr))
+    return leafNatIndexPlan(
+      substIndexTemplateIdents(plan.hostExpr, overrides))
   of nipLiteral:
     return litNatIndexPlan(plan.literal)
   of nipSucc:
@@ -6964,6 +6981,52 @@ proc resolveIndexPlanTemplate(plan: NatIndexPlan,
     if base.isNil: return nil
     return NatIndexPlan(kind: nipProject, base: base,
       component: plan.component)
+  of nipIf:
+    let thenPlan = resolveIndexPlanTemplate(plan.thenPlan, overrides)
+    let elsePlan = resolveIndexPlanTemplate(plan.elsePlan, overrides)
+    if thenPlan.isNil or elsePlan.isNil: return nil
+    return NatIndexPlan(kind: nipIf,
+      condition: substIndexTemplateIdents(plan.condition, overrides),
+      thenPlan: thenPlan, elsePlan: elsePlan)
+  of nipCall:
+    if not plan.calleeIsDefName:
+      var resolved = NatIndexPlan(kind: nipCall, callee: plan.callee)
+      for arg in plan.args:
+        let resolvedArg = resolveIndexPlanTemplate(arg, overrides)
+        if resolvedArg.isNil: return nil
+        resolved.args.add(resolvedArg)
+      return resolved
+    # A nearer binder of the callee's name shadows the definition
+    # in the surface spelling, exactly as the surface classifier
+    # treated it; an unregistered helper stays fail-closed.
+    for i in countdown(overrides.high, 0):
+      if plan.callee == overrides[i].name: return nil
+    if plan.callee notin indexHelperReprProcs: return nil
+    var resolved = NatIndexPlan(kind: nipCall,
+      callee: indexHelperReprProcs[plan.callee])
+    for i, arg in plan.args:
+      let resolvedArg = resolveIndexPlanTemplate(arg, overrides)
+      if resolvedArg.isNil: return nil
+      if plan.callee in indexHelperKinds and
+          i < indexHelperKinds[plan.callee].argIsBool.len and
+          indexHelperKinds[plan.callee].argIsBool[i]:
+        # Bool argument: a plain binder/projection template denotes
+        # the wrapper's Bool formal, canonicalized through `ord`;
+        # a canonical leaf or Bool-result call already carries the
+        # carrier. Convert to the callee's Bool representation.
+        var lowered = lowerNatIndexPlan(resolvedArg)
+        if resolvedArg.kind == nipProject or
+            (resolvedArg.kind == nipLeaf and
+             resolvedArg.hostExpr.kind in {nnkIdent, nnkSym}):
+          lowered = newCall(ident"ord", lowered)
+        resolved.args.add(leafNatIndexPlan(definedIndexCallArgCode(
+          indexHelperNativeBool, true, lowered)))
+      else:
+        resolved.args.add(resolvedArg)
+    if plan.resultIsBool:
+      return leafNatIndexPlan(definedIndexCallResultCode(
+        indexHelperNativeBool, true, lowerNatIndexPlan(resolved)))
+    return resolved
   else:
     return nil
 
@@ -6986,11 +7049,12 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
   ## against the recorded binder environment at signature-plan
   ## construction and resolved here against the descent's overrides
   ## (Sigma/Pi marker placeholders, recorded binder names); the
-  ## check itself is the direct entry's (#879). Only an index
-  ## outside the template language (conditional, defined function)
-  ## or an unannotated internal plan falls back to classifying the
-  ## surface Vec syntax, the bounded path the migration table
-  ## enumerates.
+  ## check itself is the direct entry's (#879). Conditional and
+  ## defined-function indices record their condition template and
+  ## callee definition in the plan; only an index outside the
+  ## template language or an unannotated internal plan falls back
+  ## to classifying the surface Vec syntax, the bounded path the
+  ## migration table enumerates.
   ##
   ## A position whose surface shape the plan recursion cannot thread
   ## (a named-field Sigma tuple, a record-shaped Sigma, a telescope

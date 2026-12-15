@@ -134,6 +134,15 @@ type
       thenPlan*, elsePlan*: NatIndexPlan
     of nipCall:
       callee*: string
+      calleeIsDefName*: bool
+        ## Template plans (#805 Gate 1) record the checked
+        ## definition's name; the typed adapter resolves it to the
+        ## helper's compiled representation proc. Surface-classified
+        ## plans record that proc name directly.
+      resultIsBool*: bool
+        ## A Bool-result call recorded as a defined-function
+        ## argument template; resolution converts its result to the
+        ## canonical carrier. Nat-index calls leave this false.
       args*: seq[NatIndexPlan]
 
 
@@ -243,9 +252,10 @@ type
       # against the recorded binder environment at signature-plan
       # construction (#805 Gate 1); leaves are binder-name or
       # Sigma/Pi-marker placeholder idents the adapter resolves
-      # against its overrides. Nil when the index is outside the
-      # template language (conditional, defined function), where the
-      # surface classifier remains the bounded fallback
+      # against its overrides. Conditional indices record their
+      # Bool condition template and defined-function indices their
+      # callee definition; nil only outside that template language,
+      # where the surface classifier remains the bounded fallback
     recordFields*: seq[ReprRecordField]  # for repOpaque over a mapped
       # record (#865): the structural field plan. Empty for a genuinely
       # opaque mapping; non-empty means the boundary validates fields
@@ -9542,15 +9552,181 @@ proc sigmaMarkerPlanName*(refId: int): string =
   "eponymSigmaMarker" & $(-refId)
 
 proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
+    binderPos: int, binderNames: seq[string]): NatIndexPlan
+
+proc indexTemplateBinderLeaf(binderPos: int, binderNames: seq[string],
+    idx: int): NimNode =
+  let binder = binderPos - 1 - idx
+  if binder < 0 or binder >= binderNames.len: return nil
+  let name = binderNames[binder].strip()
+  if name in ["", "_"]: return nil
+  ident(name)
+
+proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
+    binderPos: int, binderNames: seq[string]): NimNode =
+  ## Classify a checked Bool index subterm into a condition template
+  ## (#805 Gate 1): a denoted binder/marker, a projection leaf, the
+  ## literal constructors, `not`/`and`/`or`, or a nested conditional,
+  ## with leaves as binder-name/marker placeholder idents -- the same
+  ## condition language the typed surface classifier admitted, so
+  ## recording it in the plan changes no admission. Nil outside it
+  ## (a defined Bool function condition stays with the bounded
+  ## surface fallback, which also rejects it there).
+  if term.isNil: return nil
+  case term.kind
+  of tV:
+    return indexTemplateBinderLeaf(binderPos, binderNames, term.idx)
+  of tR:
+    if term.refId <= sigmaMarkerRefId:
+      return ident(sigmaMarkerPlanName(term.refId))
+    if term.refId in ctx.refs and
+        ctx.refs[term.refId].name in ["true", "false"] and
+        ctx.refs[term.refId].kind == cgkCtor and
+        ctx.refs[term.refId].famRefId in ctx.refs and
+        ctx.refs[ctx.refs[term.refId].famRefId].name == "Bool":
+      return ident(ctx.refs[term.refId].name)
+    return nil
+  of tFst, tSnd:
+    let base = classifyIndexTemplate(ctx, term.sub, binderPos,
+      binderNames)
+    if base.isNil: return nil
+    return newTree(nnkBracketExpr, lowerNatIndexPlan(base),
+      newLit(if term.kind == tFst: 0 else: 1))
+  of tApp:
+    var head = term
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if head.isNil or head.kind != tR or head.refId notin ctx.refs:
+      return nil
+    let name = ctx.refs[head.refId].name
+    if name == "not" and args.len == 1:
+      let operand = classifyBoolIndexTemplate(ctx, args[0], binderPos,
+        binderNames)
+      if operand.isNil: return nil
+      return newTree(nnkPrefix, ident"not", operand)
+    if name in ["and", "or"] and args.len == 2:
+      let left = classifyBoolIndexTemplate(ctx, args[0], binderPos,
+        binderNames)
+      let right = classifyBoolIndexTemplate(ctx, args[1], binderPos,
+        binderNames)
+      if left.isNil or right.isNil: return nil
+      return newTree(nnkInfix, ident(name), left, right)
+    if (name == "boolElim" and args.len == 4) or
+        (name == "ifThenElse" and args.len in {3, 4}):
+      let parts = if name == "boolElim": @[args[3], args[1], args[2]]
+                  else: @[args[^3], args[^2], args[^1]]
+      let condition = classifyBoolIndexTemplate(ctx, parts[0],
+        binderPos, binderNames)
+      let thenValue = classifyBoolIndexTemplate(ctx, parts[1],
+        binderPos, binderNames)
+      let elseValue = classifyBoolIndexTemplate(ctx, parts[2],
+        binderPos, binderNames)
+      if condition.isNil or thenValue.isNil or elseValue.isNil:
+        return nil
+      return newTree(nnkIfExpr,
+        newTree(nnkElifExpr, condition, thenValue),
+        newTree(nnkElseExpr, elseValue))
+    return nil
+  else:
+    return nil
+
+proc classifyBoolCanonicalTemplate(ctx: CodegenCtx, term: Term,
+    binderPos: int, binderNames: seq[string]): NatIndexPlan =
+  ## Classify a checked Bool subterm as a defined-function argument
+  ## template in the canonical carrier (#805 Gate 1), mirroring the
+  ## surface Bool family-index lowering: binder/marker/projection
+  ## leaves through `ord`, `not` and conditionals through the checked
+  ## helpers, a defined Bool function as a recorded call. Nil
+  ## outside that language.
+  if term.isNil: return nil
+  case term.kind
+  of tV:
+    let leaf = indexTemplateBinderLeaf(binderPos, binderNames, term.idx)
+    if leaf.isNil: return nil
+    return leafNatIndexPlan(newCall(ident"ord", leaf))
+  of tR:
+    if term.refId <= sigmaMarkerRefId:
+      return leafNatIndexPlan(newCall(ident"ord",
+        ident(sigmaMarkerPlanName(term.refId))))
+    if term.refId in ctx.refs and
+        ctx.refs[term.refId].name in ["true", "false"] and
+        ctx.refs[term.refId].kind == cgkCtor and
+        ctx.refs[term.refId].famRefId in ctx.refs and
+        ctx.refs[ctx.refs[term.refId].famRefId].name == "Bool":
+      return litNatIndexPlan(
+        if ctx.refs[term.refId].name == "true": 1 else: 0)
+    return nil
+  of tFst, tSnd:
+    let base = classifyIndexTemplate(ctx, term.sub, binderPos,
+      binderNames)
+    if base.isNil: return nil
+    return leafNatIndexPlan(newCall(ident"ord",
+      newTree(nnkBracketExpr, lowerNatIndexPlan(base),
+        newLit(if term.kind == tFst: 0 else: 1))))
+  of tApp:
+    var head = term
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if head.isNil or head.kind != tR or head.refId notin ctx.refs:
+      return nil
+    let name = ctx.refs[head.refId].name
+    if name == "not" and args.len == 1:
+      let operand = classifyBoolCanonicalTemplate(ctx, args[0],
+        binderPos, binderNames)
+      if operand.isNil: return nil
+      return leafNatIndexPlan(newCall(bindSym"boolIndexNot",
+        lowerNatIndexPlan(operand)))
+    if (name == "boolElim" and args.len == 4) or
+        (name == "ifThenElse" and args.len in {3, 4}):
+      let parts = if name == "boolElim": @[args[3], args[1], args[2]]
+                  else: @[args[^3], args[^2], args[^1]]
+      let condition = classifyBoolCanonicalTemplate(ctx, parts[0],
+        binderPos, binderNames)
+      let thenValue = classifyBoolCanonicalTemplate(ctx, parts[1],
+        binderPos, binderNames)
+      let elseValue = classifyBoolCanonicalTemplate(ctx, parts[2],
+        binderPos, binderNames)
+      if condition.isNil or thenValue.isNil or elseValue.isNil:
+        return nil
+      return leafNatIndexPlan(newCall(bindSym"natIndexCond",
+        lowerNatIndexPlan(condition), lowerNatIndexPlan(thenValue),
+        lowerNatIndexPlan(elseValue)))
+    if ctx.refs[head.refId].kind == cgkDefn and args.len >= 1 and
+        name notin ["suc", "add", "mul", "natMin", "not", "and", "or",
+                    "boolElim", "ifThenElse"]:
+      var plan = NatIndexPlan(kind: nipCall, callee: name,
+        calleeIsDefName: true, resultIsBool: true)
+      for arg in args:
+        var argPlan = classifyIndexTemplate(ctx, arg, binderPos,
+          binderNames)
+        if argPlan.isNil:
+          argPlan = classifyBoolCanonicalTemplate(ctx, arg, binderPos,
+            binderNames)
+        if argPlan.isNil: return nil
+        plan.args.add(argPlan)
+      return plan
+    return nil
+  else:
+    return nil
+
+proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
     binderPos: int, binderNames: seq[string]): NatIndexPlan =
   ## Classify a checked Vec length index term into a denotation
   ## template against the recorded binder environment (#805 Gate 1):
   ## the arithmetic index language (literals, denoted binders,
   ## `suc`/`add`/`mul`/`natMin`, `fst`/`snd` projections, Sigma/Pi
-  ## markers) with leaves as binder-name/marker placeholder idents.
-  ## Nil outside that language (conditional, defined function): the
-  ## typed surface classifier remains the bounded fallback there,
-  ## exactly the shapes it already admitted.
+  ## markers), a `boolElim`/`ifThenElse` conditional over a recorded
+  ## Bool condition, and a defined-function call with its callee
+  ## definition recorded -- leaves as binder-name/marker placeholder
+  ## idents throughout. Nil outside that language: the typed surface
+  ## classifier remains the bounded fallback there, exactly the
+  ## shapes it already admitted.
   if indexTerm.isNil: return nil
   case indexTerm.kind
   of tV:
@@ -9599,6 +9775,45 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
         if name == "mul":
           return NatIndexPlan(kind: nipMul, left: left, right: right)
         return NatIndexPlan(kind: nipMin, left: left, right: right)
+      if (name == "boolElim" and args.len == 4) or
+          (name == "ifThenElse" and args.len in {3, 4}):
+        # Conditional length (#805 Gate 1): record the Bool
+        # condition template and both branch templates; the adapter
+        # resolves placeholders instead of classifying the surface
+        # conditional spelling.
+        let parts = if name == "boolElim": @[args[3], args[1], args[2]]
+                    else: @[args[^3], args[^2], args[^1]]
+        let condition = classifyBoolIndexTemplate(ctx, parts[0],
+          binderPos, binderNames)
+        let thenPlan = classifyIndexTemplate(ctx, parts[1], binderPos,
+          binderNames)
+        let elsePlan = classifyIndexTemplate(ctx, parts[2], binderPos,
+          binderNames)
+        if condition.isNil or thenPlan.isNil or elsePlan.isNil:
+          return nil
+        return NatIndexPlan(kind: nipIf, condition: condition,
+          thenPlan: thenPlan, elsePlan: elsePlan)
+      if ctx.refs[head.refId].kind == cgkDefn and args.len >= 1 and
+          name notin ["suc", "add", "mul", "natMin", "not", "and",
+                      "or", "boolElim", "ifThenElse"]:
+        # Defined-function index (#805 Gate 1): record the callee
+        # definition and argument templates; the adapter resolves
+        # the callee to its compiled representation proc and
+        # converts Bool arguments by their recorded kinds, exactly
+        # as the surface classifier did. An argument outside both
+        # the Nat and Bool template languages stays with the
+        # bounded surface fallback.
+        var plan = NatIndexPlan(kind: nipCall, callee: name,
+          calleeIsDefName: true)
+        for arg in args:
+          var argPlan = classifyIndexTemplate(ctx, arg, binderPos,
+            binderNames)
+          if argPlan.isNil:
+            argPlan = classifyBoolCanonicalTemplate(ctx, arg,
+              binderPos, binderNames)
+          if argPlan.isNil: return nil
+          plan.args.add(argPlan)
+        return plan
     return nil
   else:
     return nil

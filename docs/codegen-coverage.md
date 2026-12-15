@@ -732,8 +732,10 @@ plan nodes; the surface spelling contributes only carrier-shape
 validation (a symbolic array's surface length must agree with the
 recorded binder name) and output element spellings; the
 Vec length denotation is the plan's recorded `indexPlan` against the
-recorded binder environment, with surface classification only as the
-conditional/defined-function fallback
+recorded binder environment -- conditional indices record their Bool
+condition template and defined-function indices their callee
+definition -- with surface classification only as the
+out-of-template fallback
 (`tests/test_adapter_plan_from_plan.nim`).
 These checks enforce only the runtime shape;
 Nim callback semantics and purity remain trusted. Definitions explicitly

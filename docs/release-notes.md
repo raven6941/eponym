@@ -281,7 +281,9 @@
   length expression, and the output element spelling, and the
   Vec length denotation is the plan's recorded `indexPlan`,
   classified from the checked index term against the recorded
-  binder environment. A callable with no
+  binder environment, conditional and defined-function indices
+  included (the template records the Bool condition and the callee
+  definition). A callable with no
   component conversion now crosses the typed wrapper unwrapped even
   when it carries a validation obligation -- the direct entry's
   invocation adapter is the one authority for that obligation, the
