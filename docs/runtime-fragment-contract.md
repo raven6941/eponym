@@ -161,7 +161,7 @@ For aligned compiled typed, dynamic, and typed `RuntimeValue` wrappers, this
 plan spelling is also the admission decision: if the plan cannot spell the
 position, the wrapper is rejected even if the legacy surface walk could
 produce a carrier. The surface walk remains for Value-only wrappers with no
-aligned plan, q0 binders with no position in the runtime plan, and Nim-written proc types
+aligned plan and Nim-written proc types
 whose pragmas and parameter grouping are surface facts -- spelling
 `{.cdecl.}` from the plan would silently change the calling convention.
 Their generated Value conversions still require the existing
@@ -179,6 +179,14 @@ wrappers take the seq discipline throughout (the Value-facing
 carrier, never the first-order array); their generic-binder
 formals keep the recorded binder classification's spellings, since
 the plan has no position for a generic binder.
+A quantity-0 binder has no runtime plan position, but its
+witness-formal decision is recorded in the slot classification
+(`Q0SlotPlan`, classified from the checked domain at signature-plan
+construction and threaded through the boundary plan): the typed,
+dynamic, and runtimeValue wrappers spell the witness formal from
+that record, and a recorded absence (a proof or other domain
+outside the fragment) declares no formal, crossing erased with a
+unit witness. `test_q0_slot_spelling.nim` pins those signatures.
 `test_surface_type_from_plan.nim` pins the typed wrapper's
 generated signatures across the data and callback shapes, and
 `test_wrapper_spelling_from_plan.nim` the dynamic/runtimeValue

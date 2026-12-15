@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Q0 witness-formal spelling from the recorded slot classification
+  (#805 Gate 1). A quantity-0 binder's witness formal in the typed,
+  dynamic, and runtimeValue wrappers now spells from the recorded
+  `Q0SlotPlan` classification of its checked domain, threaded
+  through the boundary plan and cross-block registry, instead of
+  each wrapper site re-deciding it by walking the surface AST. A
+  recorded absence (a proof or other domain outside the fragment)
+  declares no formal, as before. Signatures are unchanged, pinned
+  in `test_q0_slot_spelling.nim`. The surface walk remains for
+  Value-only wrappers and Nim-written proc types.
+
 - Symbolic array length spelling from the plan (#805 Gate 1). The
   typed adapter's elementwise array rebuild now derives its output
   array length from the plan node -- the recorded literal, or the

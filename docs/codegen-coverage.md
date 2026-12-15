@@ -320,10 +320,12 @@ rejects by name. The
 dynamic and runtimeValue wrappers spell their argument/result
 positions from the plan the same way, in the seq discipline
 throughout; generic-binder formals keep the recorded binder
-classification's spellings.
-[`tests/test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim)
-and
-[`tests/test_wrapper_spelling_from_plan.nim`](../tests/test_wrapper_spelling_from_plan.nim)
+classification's spellings. A quantity-0 binder's witness formal
+spells from its recorded slot classification (`Q0SlotPlan`); a
+recorded absence (proof/unmapped domain) declares no formal.
+[`tests/test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim),
+[`tests/test_wrapper_spelling_from_plan.nim`](../tests/test_wrapper_spelling_from_plan.nim),
+and [`tests/test_q0_slot_spelling.nim`](../tests/test_q0_slot_spelling.nim)
 pin the generated signatures.
 
 The direct representation tier supports finite nested `Vec` types over
