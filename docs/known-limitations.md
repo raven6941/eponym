@@ -885,7 +885,13 @@ not re-decided from the surface syntax; a position written as a Nim
 proc type (its pragmas and parameter grouping are surface facts) still
 spells from the surface. Typed first-order symbolic arrays use the
 source binder name recorded on the plan node when the wrapper declares
-it as static; ordinary runtime binders retain the surface-walk spelling.
+it as static, and the adapter rebuild's output array length is that
+same recorded name (the surface length is carrier validation only: it
+must agree with the recorded name). An ordinary runtime binder that
+only appears in Vec length positions compiled as a static parameter,
+so the plan cannot spell it in the wrapper and the boundary rejects
+by name -- declare it with square brackets or use it computationally
+so it stays a runtime `seq` length.
 The dynamic and
 runtimeValue wrappers take the seq discipline throughout, and
 their generic-binder formals keep the recorded binder

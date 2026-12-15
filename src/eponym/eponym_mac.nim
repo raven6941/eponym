@@ -6870,10 +6870,11 @@ type
       # length obligation (see bakVector below).
     outputElementType: NimNode
     outputLength: NimNode
-      # bakArray (#805): the output array's length expression, spelled
-      # as the surface length in both directions (the repr
-      # descriptor's symbolic name is internal to the direct proc).
-      # The length is static, so the elementwise rebuild creates no
+      # bakArray (#805): the output array's length expression, derived
+      # from the plan node in both directions -- the recorded literal,
+      # or the recorded source binder name for a symbolic length (the
+      # repr descriptor's internal name is not in wrapper scope). The
+      # length is static, so the elementwise rebuild creates no
       # length obligation and no seq coercion.
     lengthDenotation: NatIndexPlan
       # bakVector (#805): the length obligation this position carries,
@@ -6977,9 +6978,10 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
   ## generated Nim spelling in parallel. The surface spelling is
   ## consulted only for genuinely surface facts: carrier-shape
   ## validation where the walk spelled the position (a Nim proc
-  ## type's grouping/pragmas, a symbolic-length array), the symbolic
-  ## array length expression, and the output element spelling the
-  ## rebuild must produce. The Vec length denotation is the plan's
+  ## type's grouping/pragmas; a symbolic-length array's surface
+  ## length must agree with the plan's recorded binder name), and
+  ## the output element spelling the rebuild must produce. The Vec
+  ## length denotation is the plan's
   ## recorded `indexPlan`, classified from the checked index term
   ## against the recorded binder environment at signature-plan
   ## construction and resolved here against the descent's overrides
@@ -7156,9 +7158,15 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     # Literal/static-length Vec (#805): elementwise rebuild into an
     # array of the same static length -- no seq coercion, and no
     # length obligation for the direct entry to discharge. The
-    # surface length expression is the one genuinely surface fact:
-    # for a symbolic length it names the wrapper's static binder,
-    # where the plan records the direct proc's internal name.
+    # length spelling is the plan's recorded fact: the literal, or
+    # for a symbolic length the source binder name the wrapper
+    # declares as its static generic (`arrayLenSurfaceName`, Gate 1);
+    # the direct proc's internal name (`arrayLenName`) is not in
+    # scope here. The surface length is carrier validation only: it
+    # must agree with the recorded length, exactly as the literal
+    # check below. An unannotated internal plan (no recorded surface
+    # name) keeps the surface length expression, the bounded
+    # fallback the migration table enumerates.
     if reprType.elem.isNil or surfaceType.kind != nnkBracketExpr or
         surfaceType.len != 3 or
         surfaceType[0].kind notin {nnkIdent, nnkSym} or
@@ -7169,6 +7177,10 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
           nnkInt32Lit, nnkInt64Lit, nnkUIntLit..nnkUInt64Lit} and
         surfaceType[1].intVal != reprType.arrayLen:
       return nil
+    if reprType.arrayLen < 0 and reprType.arrayLenSurfaceName.len > 0 and
+        not (surfaceType[1].kind in {nnkIdent, nnkSym} and
+          $surfaceType[1] == reprType.arrayLenSurfaceName):
+      return nil
     let vector = runtimeVectorComponents(eponymType, reprType.identityName)
     if vector.elementType.isNil:
       return identityOrNil(result, surfaceType, reprType)
@@ -7178,7 +7190,12 @@ proc boundaryAdapterPlan(eponymType, surfaceType: NimNode,
     if not adapterPlanRebuilds(child): return result
     result.kind = bakArray
     result.first = child
-    result.outputLength = copyNimTree(surfaceType[1])
+    result.outputLength = if reprType.arrayLen >= 0:
+        newLit(reprType.arrayLen)
+      elif reprType.arrayLenSurfaceName.len > 0:
+        ident(reprType.arrayLenSurfaceName)
+      else:
+        copyNimTree(surfaceType[1])
     result.outputElementType = if toRepr:
       nimReprType(reprType.elem[])
     else:
@@ -7947,48 +7964,44 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     # wrapper declared a seq. The mismatch shows up positionally: a declared
     # runtime formal whose type disagrees with the compiled formal, where the
     # compiled formal is (or contains) a symbolic array. Name the binder from
-    # that array's length (`eponymN<i>` indexes the Pi telescope, which
-    # wrapperValueNames lists in order).
-    proc staticBinderPos(rt: ReprType): int =
+    # the plan node's recorded source spelling (`arrayLenSurfaceName`,
+    # Gate 1), not by decoding the direct proc's internal `eponymN<i>`
+    # parameter name back into a telescope position.
+    proc staticBinderName(rt: ReprType): string =
       case rt.kind
       of repArray:
-        if rt.arrayLen < 0 and rt.arrayLenName.startsWith("eponymN"):
-          try:
-            let pos = parseInt(rt.arrayLenName[7 .. ^1])
-            if pos >= 0 and pos < wrapperValueNames.len: return pos
-          except ValueError: discard
-        -1
+        if rt.arrayLen < 0: return rt.arrayLenSurfaceName
+        ""
       of repSigma:
         for f in rt.sigmaFields:
-          let p = staticBinderPos(f)
-          if p >= 0: return p
-        -1
+          let name = staticBinderName(f)
+          if name.len > 0: return name
+        ""
       of repFunc:
-        let p = staticBinderPos(rt.funcDom[])
-        if p >= 0: return p
-        staticBinderPos(rt.funcCod[])
+        let name = staticBinderName(rt.funcDom[])
+        if name.len > 0: return name
+        staticBinderName(rt.funcCod[])
       of repSeq, repOption:
-        staticBinderPos(rt.elem[])
-      else: -1
+        staticBinderName(rt.elem[])
+      else: ""
     if slotAlignmentMatches and compiledReprName.len > 0:
       let wantTypes = compiledReprTypes.getOrDefault(defName, @[])
       var wantArg = 0
-      var staticPos = -1
+      var staticName = ""
       for i in 0 ..< argNimTypes.len:
         let slot = generic.genericNames.len + i
         if slot >= piRuntimeSlots.len or not piRuntimeSlots[slot]: continue
         if wantArg >= wantTypes.len - 1: break
         if not nimTypeMatchesRepr(reprArgNimTypes[i], wantTypes[wantArg]):
-          staticPos = staticBinderPos(wantTypes[wantArg])
+          staticName = staticBinderName(wantTypes[wantArg])
           break
         inc wantArg
-      if staticPos < 0 and wantTypes.len > 0 and
+      if staticName.len == 0 and wantTypes.len > 0 and
           not nimTypeMatchesRepr(reprFormal[0], wantTypes[^1]):
-        staticPos = staticBinderPos(wantTypes[^1])
-      if staticPos >= 0:
-        let staticName = wrapperValueNames[staticPos]
+        staticName = staticBinderName(wantTypes[^1])
+      if staticName.len > 0:
         var bracketHint = ""
-        let argIdx = staticPos - generic.genericNames.len
+        let argIdx = argNames.find(staticName)
         if argIdx >= 0 and argIdx < argEponymTypes.len:
           let tyNode = argEponymTypes[argIdx]
           if tyNode.kind in {nnkIdent, nnkSym}:

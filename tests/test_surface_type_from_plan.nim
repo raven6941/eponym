@@ -57,6 +57,10 @@ eponymBlock:
   proc idUnit(u: unitTy): unitTy = u
   proc idVecBool3(xs: Vec[Bool, 3]): Vec[Bool, 3] = xs
   proc genericVecBoolId[n: Nat](xs: Vec[Bool, n]): Vec[Bool, n] = xs
+  proc genericSigVecBoolId[n: Nat](p: Sig(Bool, Vec[Bool, n])):
+      Sig(Bool, Vec[Bool, n]) = p
+  proc genericTwoVecBool[n: Nat, m: Nat](xs: Vec[Bool, n],
+      ys: Vec[Bool, m]): Vec[Bool, m] = ys
   proc idOptionBool(x: Option[Bool]): Option[Bool] = x
   proc idOptionVecBool(x: Option[Vec[Bool, 3]]): Option[Vec[Bool, 3]] = x
   proc idSigBoolVecNat(p: Sig(Bool, Vec[Nat, 3])):
@@ -121,6 +125,12 @@ doAssert signatureContains(idBool, ": bool): bool")
 doAssert signatureContains(idUnit, ": tuple[]): tuple[]")
 doAssert signatureContains(idVecBool3, "array[3, bool]")
 doAssert signatureContains(genericVecBoolId, "array[n, bool]")
+# Symbolic lengths spell from the plan's recorded binder name in
+# Sigma components and per-binder when two lengths are in scope; the
+# adapter rebuild's output array length is that same recorded name.
+doAssert signatureContains(genericSigVecBoolId, "(bool, array[n, bool])")
+doAssert signatureContains(genericTwoVecBool, "array[n, bool]")
+doAssert signatureContains(genericTwoVecBool, "array[m, bool]")
 doAssert signatureContains(idOptionBool, "Option[bool]")
 doAssert signatureContains(idOptionVecBool, "Option[seq[bool]]")
 doAssert signatureContains(idSigBoolVecNat, "(bool, array[3, int])")
@@ -132,6 +142,9 @@ doAssert idBool(true)
 doAssert idUnit(()) == ()
 doAssert idVecBool3([true, false, true]) == [true, false, true]
 doAssert genericVecBoolId([false, true]) == [false, true]
+doAssert genericSigVecBoolId((true, [false, true, false])) ==
+  (true, [false, true, false])
+doAssert genericTwoVecBool([true], [false, true]) == [false, true]
 doAssert idOptionBool(some(true)) == some(true)
 doAssert idOptionVecBool(some(@[true, false, true])) ==
   some(@[true, false, true])

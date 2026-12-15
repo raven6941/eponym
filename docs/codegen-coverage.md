@@ -310,7 +310,11 @@ authority; the surface-syntax walk remains for Nim proc types
 (pragmas/grouping are surface facts) and wrappers without an aligned
 plan. Typed first-order symbolic arrays use the source binder name recorded
 on the plan node when that binder is declared as a wrapper static generic;
-ordinary runtime binders keep the existing surface-walk spelling. The
+the adapter rebuild's output array length is that same recorded
+name, with the surface length as carrier validation only; an ordinary
+runtime binder that only appears in Vec length positions compiled as
+a static parameter, so the plan cannot spell it and the boundary
+rejects by name. The
 dynamic and runtimeValue wrappers spell their argument/result
 positions from the plan the same way, in the seq discipline
 throughout; generic-binder formals keep the recorded binder
@@ -724,7 +728,8 @@ by the direct entry and recorded by the typed adapter plan. The
 typed adapter plan's recursive decisions (identity collapse, Bool
 conversion, container rebuild, callback wrapping) derive from the
 plan nodes; the surface spelling contributes only carrier-shape
-validation, symbolic length expression, and output element spellings; the
+validation (a symbolic array's surface length must agree with the
+recorded binder name) and output element spellings; the
 Vec length denotation is the plan's recorded `indexPlan` against the
 recorded binder environment, with surface classification only as the
 conditional/defined-function fallback

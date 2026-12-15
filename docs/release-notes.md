@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Symbolic array length spelling from the plan (#805 Gate 1). The
+  typed adapter's elementwise array rebuild now derives its output
+  array length from the plan node -- the recorded literal, or the
+  recorded source binder name for a symbolic length -- instead of
+  copying the surface length expression; the surface length is
+  carrier validation only and must agree with the recorded name.
+  The pure-length-binder diagnostic likewise names the binder from
+  the plan's recorded spelling instead of decoding the direct
+  proc's internal parameter name. Signatures and rejection are
+  unchanged, pinned in `test_surface_type_from_plan.nim`.
+
 - Cross-block body-entry threading (#805 Gate 1). An import-origin
   definition with a Bool-as-int argument leaf now emits its discharged
   body entry as a private genSym proc, threaded through the cross-block

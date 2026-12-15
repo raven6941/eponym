@@ -165,8 +165,12 @@ codec/conversion support; this slice does not unify conversion emission or
 Value-only admission. Other runtime-type consumers retain bounded surface-walk compatibility paths, so
 this does not yet make every wrapper consumer plan-authoritative.
 Typed first-order wrapper arrays use the source binder
-name recorded on the plan node when the wrapper declares it static;
-ordinary runtime binders keep the surface-walk spelling. Dynamic and runtimeValue
+name recorded on the plan node when the wrapper declares it static,
+and the adapter rebuild's output array length is that same recorded
+name; the surface length is carrier validation only. An ordinary
+runtime binder that only appears in Vec length positions compiled as
+a static parameter, so the plan cannot spell it in the wrapper and
+the boundary rejects by name. Dynamic and runtimeValue
 wrappers take the seq discipline throughout (the Value-facing
 carrier, never the first-order array); their generic-binder
 formals keep the recorded binder classification's spellings, since
@@ -181,8 +185,8 @@ descriptor's kind, nominal identity, children, and recorded binder
 names instead of re-decided by walking the checked type's surface
 AST and the generated spelling in parallel. The surface spelling is
 consulted only for carrier-shape validation where the walk spelled
-the position, the symbolic array length expression, and output element
-spelling. The Vec length denotation is the plan's recorded
+the position (a symbolic array's surface length must agree with the
+plan's recorded binder name) and output element spelling. The Vec length denotation is the plan's recorded
 `indexPlan`, classified from the checked index term against the
 recorded binder environment (Sigma/Pi binder names and markers
 recorded on the plan); only conditional/defined-function indices
