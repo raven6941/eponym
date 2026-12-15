@@ -1894,7 +1894,9 @@ proc compileElimProc(ctx: var CodegenCtx, elimRefId: int): NimNode =
 
 proc compileDefProcWithReason*(d: ElabDef, ctx: var CodegenCtx,
                      locFile: string, locLine: int,
-                     failureReason: var string): NimNode =
+                     failureReason: var string,
+                     failurePath: var string,
+                     failureSelfExplaining: var bool): NimNode =
   ## Compile one definition to `proc eponymCompiled_<name>(args: seq[Value],
   ## bindings: RuntimeBindings, q0Args: seq[Value]): Value`. Returns nil when the definition is
   ## outside the supported fragment (caller keeps the interpreter wrapper).
@@ -1904,13 +1906,19 @@ proc compileDefProcWithReason*(d: ElabDef, ctx: var CodegenCtx,
   ## q0 values stay separate from the computational argument vector, while
   ## remaining available to instantiate dependent runtime types.
   ## As `compileDefProc`, and report why the definition did not compile.
+  failurePath = ""
+  failureSelfExplaining = false
   if d.tmTm.isNil:
-    failureReason = "definition has no checked body"
+    failurePath = "body"
+    failureReason = runtimePathDiagnostic(
+      "definition has no checked body", failurePath)
     return nil
   let erased =
     try: ctx.eraseQ0ForCodegen(d.tmTm)
     except ValueError as e:
-      failureReason = "quantity erasure failed: " & e.msg
+      failurePath = "body"
+      failureReason = runtimePathDiagnostic(
+        "quantity erasure failed: " & e.msg, failurePath)
       return nil
   let argsSym = ident"cgProcArgs"
   let bndSym = ident"cgProcBindings"
@@ -1937,7 +1945,12 @@ proc compileDefProcWithReason*(d: ElabDef, ctx: var CodegenCtx,
   let bodyCode =
     try: cg(ctx, erased, @[], bndSym)
     except CgUnsupported as e:
-      failureReason = e.msg
+      # Operation-lowering failure inside the body (#805 row 8): the
+      # structured path is the body unless the raising site knew a
+      # signature position; presenters read the fields, not the prose.
+      failurePath = if e.path.len > 0: e.path else: "body"
+      failureSelfExplaining = e.selfExplaining
+      failureReason = runtimePathDiagnostic(e.msg, failurePath)
       return nil
   var inner = newStmtList()
   inner.add(newVarStmt(accSym, bodyCode))
@@ -1995,7 +2008,10 @@ proc compileDefProc*(d: ElabDef, ctx: var CodegenCtx,
                      locFile: string, locLine: int): NimNode =
   ## Compatibility entrypoint for callers that do not need fallback details.
   var ignoredReason = ""
-  compileDefProcWithReason(d, ctx, locFile, locLine, ignoredReason)
+  var ignoredPath = ""
+  var ignoredSelfExplaining = false
+  compileDefProcWithReason(d, ctx, locFile, locLine, ignoredReason,
+    ignoredPath, ignoredSelfExplaining)
 
 # ---------------------------------------------------------------------------
 # Issue #330: representation-specialized tier.
@@ -10666,8 +10682,12 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   ## A length index mentioning a q0-erased binder has no runtime
   ## denotation: the definition falls back to Phase 1 instead of checking
   ## against a placeholder.
+  failurePath = ""
+  failureSelfExplaining = false
   if d.tmTm.isNil or d.tyTm.isNil:
-    failureReason = "definition has no checked body or type"
+    failurePath = "body"
+    failureReason = runtimePathDiagnostic(
+      "definition has no checked body or type", failurePath)
     return nil
   let reprInfo =
     try: ctx.compiledReprInfo(d)
@@ -10707,7 +10727,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var binderPos = 0
   while ty != nil and ty.kind == tPi:
     if body.isNil:
-      failureReason = "definition body has no term at a Pi binder"
+      failurePath = "body"
+      failureReason = runtimePathDiagnostic(
+        "definition body has no term at a Pi binder", failurePath)
       return nil
     if body.kind != tLam:
       # A checked definition may return a function value without spelling a
@@ -10724,7 +10746,10 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         failureSelfExplaining = e.selfExplaining
         return nil
       if returnedFunc.kind != repFunc:
-        failureReason = "checked lambda structure does not match its Pi type"
+        failurePath = "result"
+        failureReason = runtimePathDiagnostic(
+          "checked lambda structure does not match its Pi type",
+          failurePath)
         return nil
       let returned = flattenFuncType(returnedFunc)
       # The signature result may spell a dependent Vec result as a
@@ -10739,8 +10764,10 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
          sig[^1].kind == repSeq and sig[^1].isVector and
          sameReprType(returned.cod.elem[], sig[^1].elem[]))
       if not codMatches:
-        failureReason = "function-valued result representation does not " &
-          "match its checked result type"
+        failurePath = "result"
+        failureReason = runtimePathDiagnostic(
+          "function-valued result representation does not " &
+          "match its checked result type", failurePath)
         return nil
       bodyEnvOuterToInner = envOuterToInner
       bodyReprTypeVars = reprTypeVars
@@ -10748,19 +10775,30 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       var etaDomainIdx = 0
       while etaTy != nil and etaTy.kind == tPi:
         if etaTy.qty == q0:
-          failureReason = "quantity-0 function domain has no host representation"
+          failurePath = "result.dom"
+          failureReason = runtimePathDiagnostic(
+            "quantity-0 function domain has no host representation",
+            failurePath)
           return nil
         if binderPos < staticPositions.len and staticPositions[binderPos]:
-          failureReason = "returned function has a static binder that cannot " &
-            "be passed through a runtime closure"
+          failurePath = "result.dom"
+          failureReason = runtimePathDiagnostic(
+            "returned function has a static binder that cannot " &
+            "be passed through a runtime closure", failurePath)
           return nil
         if sigIdx >= sig.len - 1 or etaDomainIdx >= returned.doms.len:
-          failureReason = "function-valued result has an unsupported Pi telescope"
+          failurePath = "result"
+          failureReason = runtimePathDiagnostic(
+            "function-valued result has an unsupported Pi telescope",
+            failurePath)
           return nil
         let rt = sig[sigIdx]
         if not sameReprType(rt, returned.doms[etaDomainIdx]):
-          failureReason = "returned function argument representation differs " &
-            "from its compiled Pi domain"
+          failurePath = if rt.sourcePath.len > 0: rt.sourcePath
+                        else: "arg" & $sigIdx
+          failureReason = runtimePathDiagnostic(
+            "returned function argument representation differs " &
+            "from its compiled Pi domain", failurePath)
           return nil
         inc sigIdx
         let psym = genSym(nskParam, "cgReprEtaArg" & $etaDomainIdx)
@@ -10779,7 +10817,12 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
             preEnv.add(envOuterToInner[i])
           let adapted = adaptVecCallbackValue(ctx, rt, etaTy.dom, psym,
             preEnv, preQtys, reprTypeVars, failureReason)
-          if adapted.isNil: return nil
+          if adapted.isNil:
+            failurePath = if rt.sourcePath.len > 0: rt.sourcePath
+                          else: "arg" & $(sigIdx - 1)
+            failureReason = runtimePathDiagnostic(failureReason,
+              failurePath)
+            return nil
           let checkedSym = genSym(nskLet, "cgCheckedVecCallback")
           callbackAdapters.add(newLetStmt(checkedSym, adapted))
           appendRuntimeScalarChecks(ctx, etaTy.dom, psym, callbackAdapters)
@@ -10800,14 +10843,20 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         inc binderPos
         inc etaDomainIdx
       if etaDomainIdx != returned.doms.len:
-        failureReason = "returned function representation has unmatched Pi domains"
+        failurePath = "result"
+        failureReason = runtimePathDiagnostic(
+          "returned function representation has unmatched Pi domains",
+          failurePath)
         return nil
       etaExpanded = true
       etaExpected = returnedFunc
       etaResultTy = etaTy
       break
     if body.qty != ty.qty:
-      failureReason = "checked lambda structure does not match its Pi type"
+      failurePath = "body"
+      failureReason = runtimePathDiagnostic(
+        "checked lambda structure does not match its Pi type",
+        failurePath)
       return nil
     let isGenericType = binderPos < genericTypePositions.len and
       genericTypePositions[binderPos]
@@ -10844,7 +10893,10 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         inc binderPos
         continue
       if sigIdx >= sig.len - 1:
-        failureReason = "Phase 2 requires atomic mapped representation domains"
+        failurePath = "arg" & $sigIdx
+        failureReason = runtimePathDiagnostic(
+          "Phase 2 requires atomic mapped representation domains",
+          failurePath)
         return nil
       let rt = sig[sigIdx]
       inc sigIdx
@@ -10874,7 +10926,12 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           preEnv.add(envOuterToInner[i])
         let adapted = adaptVecCallbackValue(ctx, rt, ty.dom, psym, preEnv,
           preQtys, reprTypeVars, failureReason)
-        if adapted.isNil: return nil
+        if adapted.isNil:
+          failurePath = if rt.sourcePath.len > 0: rt.sourcePath
+                        else: "arg" & $(sigIdx - 1)
+          failureReason = runtimePathDiagnostic(failureReason,
+            failurePath)
+          return nil
         let checkedSym = genSym(nskLet, "cgCheckedVecCallback")
         callbackAdapters.add(newLetStmt(checkedSym, adapted))
         appendRuntimeScalarChecks(ctx, ty.dom, psym, callbackAdapters)
@@ -10959,9 +11016,15 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     ty = ty.scope.bdy
     inc binderPos
   if sigIdx != sig.len - 1:
+    failurePath = "body"
+    failureReason = runtimePathDiagnostic(
+      "definition body does not consume its Pi binders", failurePath)
     return nil
   if body.isNil or body.kind == tLam:
-    failureReason = "definition body retains a lambda after its Pi binders"
+    failurePath = "body"
+    failureReason = runtimePathDiagnostic(
+      "definition body retains a lambda after its Pi binders",
+      failurePath)
     return nil
   var env: seq[NimNode] = @[]
   let codegenEnv = if etaExpanded: bodyEnvOuterToInner
@@ -10985,14 +11048,25 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       appendBoundaryChecks(ctx, paramRts[i], paramEponymTypes[i], psym,
         @[], @[], false, discardedShape, prologue, failureReason,
         dischargeBool = dischargeBoolArgs)
-      if failureReason.len > 0: return nil
+      if failureReason.len > 0:
+        failurePath = if paramRts[i].sourcePath.len > 0:
+                        paramRts[i].sourcePath
+                      else: "arg" & $i
+        failureReason = runtimePathDiagnostic(failureReason,
+          failurePath)
+        return nil
   for check in vecChecks:
     let shapeChecks = newStmtList()
     let scalarChecks = newStmtList()
     appendBoundaryChecks(ctx, check.repr, check.eponymType, check.psym,
       check.preEnv, check.preQtys, true, shapeChecks, scalarChecks,
       failureReason, dischargeBool = dischargeBoolArgs)
-    if failureReason.len > 0: return nil
+    if failureReason.len > 0:
+      failurePath = if check.repr.sourcePath.len > 0:
+                      check.repr.sourcePath
+                    else: "arg"
+      failureReason = runtimePathDiagnostic(failureReason, failurePath)
+      return nil
     for stmt in shapeChecks: prologue.add(stmt)
     for stmt in scalarChecks: prologue.add(stmt)
   let savedTypeVars = ctx.reprTypeVars
@@ -11022,9 +11096,12 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                      cgReprFuncValue(ctx, body, env, sig[^1])
                    else: cgRepr(ctx, body, env)
     except CgUnsupported as e:
-      failureReason = e.msg
-      failurePath = e.path
+      # Operation-lowering failure inside the body (#805 row 8): blame
+      # the body unless the raising site knew a signature position
+      # (the array/seq mismatch diagnostics do).
+      failurePath = if e.path.len > 0: e.path else: "body"
       failureSelfExplaining = e.selfExplaining
+      failureReason = runtimePathDiagnostic(e.msg, failurePath)
       return nil
   finally:
     ctx.reprTypeVars = savedTypeVars
@@ -11080,10 +11157,14 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         if mentionsIdent(bodyCode, typeName) or
             mentionsIdent(prologue, typeName) or
             mentionsIdent(callbackAdapters, typeName):
-          failureReason = "generic type parameter '" & typeName &
+          failurePath = "body"
+          failureSelfExplaining = true
+          failureReason = runtimePathDiagnostic(
+            "generic type parameter '" & typeName &
             "' appears only in the body of '" & d.name &
             "', not in its compiled signature, so no Nim call can " &
-            "instantiate it"
+            "instantiate it; it keeps call-site specialization for " &
+            "checked callers", failurePath)
           return nil
         continue
       genericParams.add(newIdentDefs(ident(typeName),
@@ -11124,7 +11205,11 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     let adapted = adaptVecCallbackValue(ctx, sig[^1],
       if etaExpanded: etaResultTy else: ty, checkedResult,
       resultEnv, resultQtys, reprTypeVars, failureReason)
-    if adapted.isNil: return nil
+    if adapted.isNil:
+      failurePath = if sig[^1].sourcePath.len > 0: sig[^1].sourcePath
+                    else: "result"
+      failureReason = runtimePathDiagnostic(failureReason, failurePath)
+      return nil
     let adaptedSym = genSym(nskLet, "cgCheckedVecCallbackResult")
     resultChecks.add(newLetStmt(adaptedSym, adapted))
     resultValue = adaptedSym
@@ -11134,7 +11219,11 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     appendBoundaryChecks(ctx, sig[^1],
       if etaExpanded: etaResultTy else: ty, checkedResult, resultEnv,
       resultQtys, false, discardedShape, resultChecks, failureReason)
-    if failureReason.len > 0: return nil
+    if failureReason.len > 0:
+      failurePath = if sig[^1].sourcePath.len > 0: sig[^1].sourcePath
+                    else: "result"
+      failureReason = runtimePathDiagnostic(failureReason, failurePath)
+      return nil
   else:
     var resultQtys: seq[Quantity] = @[]
     for i in countdown(qtyOuterToInner.high, 0):
@@ -11145,7 +11234,11 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       if etaExpanded: etaResultTy else: ty, checkedResult, resultEnv,
       resultQtys, reprTypeHasLiveVector(sig[^1]), shapeChecks,
       scalarChecks, failureReason)
-    if failureReason.len > 0: return nil
+    if failureReason.len > 0:
+      failurePath = if sig[^1].sourcePath.len > 0: sig[^1].sourcePath
+                    else: "result"
+      failureReason = runtimePathDiagnostic(failureReason, failurePath)
+      return nil
     for stmt in shapeChecks: resultChecks.add(stmt)
     for stmt in scalarChecks: resultChecks.add(stmt)
   if resultChecks.len == 0:
@@ -11200,9 +11293,12 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
   # compiler cannot safely normalize every dependent equality motive.
   if hasRelevantGenericType and refs.anyIt(
       it in ctx.refs and ctx.refs[it].name == "eqElim"):
-    reason = "generic definition '" & d.name &
+    reasonPath = "body"
+    reasonSelfExplaining = true
+    reason = runtimePathDiagnostic(
+      "generic definition '" & d.name &
       "' eliminates an equality over a generic type parameter; it " &
-      "keeps call-site specialization"
+      "keeps call-site specialization", reasonPath)
     return false
   # Pure length binders are represented by static Nim parameters and
   # `array[n, T]` in both the generated proc and the typed wrapper. The
@@ -11218,7 +11314,9 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
                               ctx: var CodegenCtx,
                               globals: Globals,
                               locFile: string, locLine: int,
-                              failureReason: var string): NimNode =
+                              failureReason: var string,
+                              failurePath: var string,
+                              failureSelfExplaining: var bool): NimNode =
   ## Emit a representation-tier forwarder for a host-bound postulate:
   ## `proc <binding.forwarderName>*(p1: T1, ...): R = hostImpl(p1, ...)`.
   ## The boundary is the identity (issue #401): every formal and the
@@ -11241,9 +11339,13 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   ## fragment, or when the representable arity disagrees with the binding's
   ## declared argument count (callers then keep the Phase 1 backend).
   ## Quantity-0 binders have no Nim formal parameters.
+  failurePath = ""
+  failureSelfExplaining = false
   var fullSig =
     try: ctx.reprSigOfType(ty)
     except CgUnsupported as e:
+      failurePath = e.path
+      failureSelfExplaining = e.selfExplaining
       failureReason = e.msg
       return nil
   let postStatic = newSeq[bool](piQuantities(ty).len)
@@ -11279,9 +11381,11 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
     inc fullArg
   sig.add(fullSig[^1])
   if sig.len - 1 != binding.argCount:
-    failureReason = "postulate '" & postulateName & "' has " &
+    failurePath = "arg" & $binding.argCount
+    failureReason = runtimePathDiagnostic(
+      "postulate '" & postulateName & "' has " &
       $(sig.len - 1) & " representable arguments but its host binding " &
-      "declares " & $binding.argCount
+      "declares " & $binding.argCount, failurePath)
     return nil
   var formal = newNimNode(nnkFormalParams)
   formal.add(nimReprType(sig[^1]))
@@ -11354,7 +11458,11 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
     appendBoundaryChecks(ctx, sig[i], argEponymTypes[i], argSym,
       argEnvs[i], argEnvQtys[i], false, shapeChecks, scalarChecks,
       failureReason)
-    if failureReason.len > 0: return nil
+    if failureReason.len > 0:
+      failurePath = if sig[i].sourcePath.len > 0: sig[i].sourcePath
+                    else: "arg" & $i
+      failureReason = runtimePathDiagnostic(failureReason, failurePath)
+      return nil
     for check in shapeChecks: body.add(check)
     for check in scalarChecks: body.add(check)
   let checkedResult = genSym(nskLet, "cgReprPostScalarResult")
@@ -11363,7 +11471,11 @@ proc compilePostulateProcRepr(postulateName: string, ty: Term,
   appendBoundaryChecks(ctx, sig[^1], resultEponymType, checkedResult,
     resultEnv, resultEnvQtys, false, resultShapeChecks, resultChecks,
     failureReason)
-  if failureReason.len > 0: return nil
+  if failureReason.len > 0:
+    failurePath = if sig[^1].sourcePath.len > 0: sig[^1].sourcePath
+                  else: "result"
+    failureReason = runtimePathDiagnostic(failureReason, failurePath)
+    return nil
   if resultShapeChecks.len > 0:
     let combined = newStmtList()
     for check in resultShapeChecks: combined.add(check)
@@ -11761,14 +11873,20 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   # Erase first: erasure failures are not compilable.
   var erasedTerms = initTable[string, Term]()
   var phase1Failures = initTable[string, string]()
+  var phase1FailurePaths = initTable[string, string]()
+  var phase1FailureSelfExplaining = initTable[string, bool]()
   for d in defs:
     if d.tmTm.isNil:
-      phase1Failures[d.name] = "definition has no checked body"
+      phase1FailurePaths[d.name] = "body"
+      phase1Failures[d.name] = runtimePathDiagnostic(
+        "definition has no checked body", "body")
       continue
     try:
       erasedTerms[d.name] = ctx.eraseQ0ForCodegen(d.tmTm)
     except ValueError as e:
-      phase1Failures[d.name] = "quantity erasure failed: " & e.msg
+      phase1FailurePaths[d.name] = "body"
+      phase1Failures[d.name] = runtimePathDiagnostic(
+        "quantity erasure failed: " & e.msg, "body")
   # Dependency graph over block-local defs (self-edges excluded).
   var deps = initTable[string, Table[int, bool]]()
   for d in defs:
@@ -11821,10 +11939,15 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   var defBodies: seq[NimNode] = @[]
   for d in defs:
     if d.name notin erasedTerms and d.name notin phase1Failures:
-      phase1Failures[d.name] = "definition could not be erased for Phase 1"
+      phase1FailurePaths[d.name] = "body"
+      phase1Failures[d.name] = runtimePathDiagnostic(
+        "definition could not be erased for Phase 1", "body")
   for d in defs:
     if d.name in erasedTerms and not emitted.getOrDefault(d.name, false):
-      phase1Failures[d.name] = "recursive dependency cycle prevents Phase 1 compilation"
+      phase1FailurePaths[d.name] = "body"
+      phase1Failures[d.name] = runtimePathDiagnostic(
+        "recursive dependency cycle prevents Phase 1 compilation",
+        "body")
   for name in order:
     var d: ElabDef
     for cand in defs:
@@ -11835,10 +11958,15 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       r.compiledProc = cgName(name)  # pre-assign: self-recursion
       ctx.refs[refId] = r
     var failureReason = ""
+    var failurePath = ""
+    var failureSelfExplaining = false
     let procNode = compileDefProcWithReason(d, ctx, locFile,
-      userLines.getOrDefault(name, 1), failureReason)
+      userLines.getOrDefault(name, 1), failureReason, failurePath,
+      failureSelfExplaining)
     if procNode.isNil:
       phase1Failures[name] = failureReason
+      phase1FailurePaths[name] = failurePath
+      phase1FailureSelfExplaining[name] = failureSelfExplaining
       if refId in ctx.refs:
         var r = ctx.refs[refId]
         r.compiledProc = ""
@@ -11871,13 +11999,17 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     let refId = entry.tm.refId
     if refId notin ctx.refs or ctx.refs[refId].kind != cgkPostulate: continue
     var failureReason = ""
+    var failurePath = ""
+    var failureSelfExplaining = false
     let procNode = compilePostulateProcRepr(binding.postulateName, entry.ty,
       binding, ctx, globals, locFile, userLines.getOrDefault(binding.postulateName, 1),
-      failureReason)
+      failureReason, failurePath, failureSelfExplaining)
     if procNode.isNil:
       result.report[binding.postulateName] = CodegenReportEntry(
         tier: cgtValue,
-        reason: "Phase 2 unavailable: " & failureReason, slowPaths: @[])
+        reason: "Phase 2 unavailable: " & failureReason,
+        reasonPath: failurePath,
+        reasonSelfExplaining: failureSelfExplaining, slowPaths: @[])
     else:
       # Issue #522: the forwarder name is block-disambiguated by the macro
       # when an earlier block already emitted one for this postulate.
@@ -12081,6 +12213,9 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     var entry = CodegenReportEntry(tier: cgtInterpreter,
       reason: "Phase 1 unavailable: " &
         phase1Failures.getOrDefault(d.name, "definition was not compiled"),
+      reasonPath: phase1FailurePaths.getOrDefault(d.name, ""),
+      reasonSelfExplaining:
+        phase1FailureSelfExplaining.getOrDefault(d.name, false),
       slowPaths: @[])
     if d.name in result.compiled:
       entry.tier = cgtValue

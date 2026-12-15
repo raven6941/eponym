@@ -213,8 +213,11 @@ typed-wrapper admission, array/sequence mismatch, and
 signature-classification errors include a
 `[runtime path: ...]` suffix derived from the representation plan (or the
 compiler operation context for internal mismatches), carried as structured
-fields on the diagnostic rather than re-derived from prose; operation-lowering
-and Value-fallback reasons may still use legacy text without that suffix. The
+fields on the diagnostic rather than re-derived from prose. Operation-lowering
+failures inside bodies carry `[runtime path: body]` (or the signature
+position the raising site knew), boundary-check planning failures blame
+their plan position, and Value-tier and postulate-forwarder fallback
+reasons travel through the same structured report fields. The
 scalar and recursive List identity regression is recorded in the
 manifest.
 The Gate 1 migration table (decision, source of truth, consumers,
