@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Record-field host types from the field plan node (#805 Gate 1).
+  A mapped record field's host carrier is now recorded once from
+  its plan node -- Bool-as-int fields carry `int`, dependent
+  `Vec[Bool, length]` fields `seq[int]`, indexed-family fields
+  the node layout -- and admission, diagnostics, and the Value
+  codec read that record instead of re-spelling the field by
+  walking its surface type. The walk spelled the typed-wrapper
+  surface (`bool`, `seq[bool]`) for such fields and generated
+  ill-typed codec conversions against the declared host
+  object/tuple; the codec now converts the canonical int carrier
+  with validation. Host signatures are unchanged, pinned in
+  `test_record_field_host_types.nim`. The surface walk remains
+  for Value-only wrappers, Nim-written proc types, and records
+  with no structural plan.
+
 - Q0 witness-formal spelling from the recorded slot classification
   (#805 Gate 1). A quantity-0 binder's witness formal in the typed,
   dynamic, and runtimeValue wrappers now spells from the recorded

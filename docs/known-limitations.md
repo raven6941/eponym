@@ -988,6 +988,15 @@ position fails closed by name, naming the codec/trust route. For a
 obligations it can check and the trust opt-in covers the remaining
 relationships. See
 [`test_dependent_record_fields.nim`](../tests/test_dependent_record_fields.nim).
+Each field's host carrier is recorded from its field plan node
+(Bool-as-int fields carry `int`, dependent `Vec[Bool, length]`
+fields `seq[int]`, indexed-family fields the node layout), and
+admission, diagnostics, and the Value codec read that record
+rather than re-spelling the field from its surface type; the
+codec converts the canonical int carrier with validation, so a
+noncanonical Bool field rejects there as at the typed and direct
+boundaries. See
+[`test_record_field_host_types.nim`](../tests/test_record_field_host_types.nim).
 An applied family with such a mapping
 (`Chan s`, `AcceptMsg n`) denotes the one declared host type for every index
 tuple — the indices are dropped from the host signature, exactly as

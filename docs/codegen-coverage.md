@@ -322,10 +322,14 @@ positions from the plan the same way, in the seq discipline
 throughout; generic-binder formals keep the recorded binder
 classification's spellings. A quantity-0 binder's witness formal
 spells from its recorded slot classification (`Q0SlotPlan`); a
-recorded absence (proof/unmapped domain) declares no formal.
+recorded absence (proof/unmapped domain) declares no formal. A
+mapped record field's host carrier derives from its field plan
+node (`recordFieldHostTypes`), recorded once and read by
+admission, diagnostics, and the Value codec.
 [`tests/test_surface_type_from_plan.nim`](../tests/test_surface_type_from_plan.nim),
 [`tests/test_wrapper_spelling_from_plan.nim`](../tests/test_wrapper_spelling_from_plan.nim),
-and [`tests/test_q0_slot_spelling.nim`](../tests/test_q0_slot_spelling.nim)
+[`tests/test_q0_slot_spelling.nim`](../tests/test_q0_slot_spelling.nim),
+and [`tests/test_record_field_host_types.nim`](../tests/test_record_field_host_types.nim)
 pin the generated signatures.
 
 The direct representation tier supports finite nested `Vec` types over
