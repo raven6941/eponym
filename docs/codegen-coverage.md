@@ -105,18 +105,21 @@ containers in that decision too -- a converting element inside
 `array[3, bool]` rebuilds into `array[3, int]` of the same static
 length instead of rejecting the definition;
 `tests/test_identity_container_rebuild.nim` is the evidence. The
-checked entry also splits where the typed conversion discharges a
-check: converting a Bool argument leaf `bool -> 0/1` under
-`runtimeType(Bool, int)` is canonical by construction, so the typed
-wrapper includes a local helper omitting the argument Bool-canonicality
-checks when its plan performed the conversion. An import-origin
-definition has no wrapper to nest in, so its body entry is a private
-genSym proc threaded through the cross-block export registry; checked
-bodies in the compiling and reusing blocks call it, since Bool values
-inside checked code are canonical. The checked direct entry
-keeps every check for importing callers; Nat, Vec-length, callback
-invocation, and result checks remain in both paths.
+checked entry also splits for internal callers: a definition whose
+signature carries a validation obligation emits a private body
+entry (genSym proc, threaded through the cross-block export
+registry) omitting every boundary check, where a caller can
+select it (referenced from a checked body or signature,
+wrapper-selectable, or import-origin; demand-driven, since
+emission recompiles the body). Checked-body call sites
+select it, since values inside checked code are canonical; the
+typed wrapper selects it only when its Bool conversion
+(`bool -> 0/1` under `runtimeType(Bool, int)`, canonical by
+construction) discharged every argument obligation and the result
+carries none. The checked direct entry keeps every check for
+importing callers.
 `tests/test_checked_entry_body_split.nim`,
+`tests/test_record_validation_authority.nim`,
 `tests/test_crossblock_body_entry.nim`, and
 `tests/test_checked_body_visibility.sh` are the evidence.
 

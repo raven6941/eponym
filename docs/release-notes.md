@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Dependent-record validation has one authority (#805 Gate 4).
+  Gate 4 measured record validation at ~2x the identical Sigma
+  scan: `r.length` calls the record projection definition, whose
+  checked entry re-validated the whole record after the caller's
+  entry had scanned it. Checked-body call sites now select the
+  callee's private body entry, which discharges every boundary
+  check (values inside checked code are canonical; emission is
+  demand-driven -- referenced, wrapper-selectable, or
+  import-origin definitions); the typed
+  wrapper selects it only when its Bool conversion discharged
+  every obligation. The checked entry remains the one authority
+  for host callers, typed and direct, and the body entry remains
+  unnameable from Nim source. Record validation now measures the
+  Sigma slope (~2.7 ns/element, was 5.6); a three-helper checked
+  chain halves (~14 ns, was 29). Pinned in
+  `test_record_validation_authority.nim`; cost model updated in
+  `docs/boundary-costs.md`.
+
 - Boundary cost measurements (Gate 4 of #581). New dev-only
   driver `tools/bench_boundary_costs.nim` and runner
   `tools/bench-boundary.sh` (not a CI gate) measure the checked
@@ -11,10 +29,11 @@
   ~2.7 ns/element, Bool-as-int typed rebuild ~2.4 ns/element
   per direction, callback adapters +34..61 ns/call, indexed
   family validation ~280 ns/node, generics at plain-Nim cost
-  with linear instantiation duplication. Two redundant-work
-  candidates (dependent-record validation at ~2x the Sigma
-  scan, Vec-callback adapter slope) and a quadratic vecElim
-  tail copy in accumulator folds are recorded, not fixed.
+  with linear instantiation duplication. Redundant-work
+  candidates (dependent-record validation at ~2x the Sigma scan
+  -- since fixed, see above -- and the Vec-callback adapter
+  slope) and a quadratic vecElim tail copy in accumulator folds
+  are recorded.
 
 - Record-field host types from the field plan node (#805 Gate 1).
   A mapped record field's host carrier is now recorded once from

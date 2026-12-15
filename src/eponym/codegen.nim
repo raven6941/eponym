@@ -476,16 +476,15 @@ type
       ## `compilePostulateProcRepr`), so in-body calls to bound postulates
       ## become direct calls.
     reprBodySymbols*: Table[int, NimNode]
-      ## Issue #805: def refId -> genSym symbol of its private body
-      ## entry (argument Bool-canonicality discharged), for
-      ## import-origin definitions compiled in this block or reused
-      ## through the cross-block registry. Checked-body call sites
-      ## select it: every Bool-as-int value inside checked code is
-      ## canonical (boundary entries, postulate forwarders, and
-      ## callback invocation adapters validate on entry; constructors
-      ## produce 0/1), so the callee's re-check is redundant. Local
-      ## definitions keep their body helper nested in the typed
-      ## wrapper (#917) and are absent here.
+      ## Issue #805: def refId -> genSym symbol of its private
+      ## checked-body entry (every boundary check discharged), for
+      ## definitions compiled in this block or reused through the
+      ## cross-block registry. Checked-body call sites select it:
+      ## every value inside checked code is canonical (boundary
+      ## entries, postulate forwarders, and callback invocation
+      ## adapters validate on entry; constructors produce canonical
+      ## values), so the callee's re-validation is redundant. The
+      ## checked entry remains the one authority for host callers.
     reprPostulateQtys*: Table[int, seq[Quantity]]
     reprPostulateIndexPositions*: Table[int, seq[bool]]
       ## Issue #401: postulate refId -> Pi-binder quantities for postulate
@@ -6063,12 +6062,12 @@ proc cgReprApp(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
       if argIdx != appArgs.len:
         raise newException(CgUnsupported,
           "compiled repr call to '" & rh.name & "' has mismatched arity")
-      # Issue #805: a checked-body call to an import-origin definition
-      # with a registered body entry selects it -- the Bool leaves in
-      # `args` are canonical by the checked-code invariant (see
-      # `reprBodySymbols`), whether this caller is a checked entry, a
-      # body entry, or a wrapper-nested helper, and whether the callee
-      # was compiled in this block or reused cross-block.
+      # Issue #805: a checked-body call to a definition with a
+      # registered body entry selects it -- the values in `args` are
+      # canonical by the checked-code invariant (see
+      # `reprBodySymbols`), whether this caller is a checked entry or
+      # a body entry, and whether the callee was compiled in this
+      # block or reused cross-block.
       let bodySymbol = ctx.reprBodySymbols.getOrDefault(head.refId)
       var call = if bodySymbol.isNil:
           newCall(ident(ctx.reprProcs[head.refId].name))
@@ -10749,6 +10748,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                         failureReason: var string,
                         reprName: string = "",
                         dischargeBoolArgs = false,
+                        dischargeCheckedBody = false,
                         reprSymbol: NimNode = nil,
                         failurePath: var string,
                         failureSelfExplaining: var bool): NimNode =
@@ -10757,11 +10757,19 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   ## `reprName` overrides the emitted proc name (issue #522:
   ## block-disambiguated when an earlier block emitted but withheld the
   ## deterministic name); empty keeps `eponymCompiledRepr_<name>`.
-  ## `dischargeBoolArgs` (#805) emits the body entry instead of the
-  ## checked entry: identical except argument Bool-canonicality checks
-  ## are omitted, because the only caller is a typed wrapper whose
-  ## adapter plan converted those leaves `bool -> 0/1`. Nat, Vec
-  ## length, callback invocation, and result checks all remain.
+  ## `dischargeBoolArgs` (#805) emits a body entry omitting argument
+  ## Bool-canonicality checks a typed wrapper's `bool -> 0/1`
+  ## conversion already discharged. `dischargeCheckedBody` (#805
+  ## Gate 4) emits the checked-body entry: every argument/result
+  ## boundary check and callback invocation adapter is omitted,
+  ## because the only callers are checked bodies (and a typed wrapper
+  ## whose conversion discharged every obligation), where values are
+  ## canonical by the checked-code invariant -- boundary entries,
+  ## postulate forwarders, and callback invocation adapters validate
+  ## on entry, and constructors produce canonical values. The checked
+  ## entry remains the one validation authority for host callers;
+  ## internal calls must not re-scan (a record projection call
+  ## re-validating the whole record measured 2x the Sigma scan).
   ## Returns nil when the definition is outside the representation fragment
   ## (caller keeps the Phase 1 backend). q0 binders have environment
   ## placeholders but no Nim formal parameters.
@@ -10899,7 +10907,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         paramQtys.add(etaTy.qty)
         paramRts.add(rt)
         var envSym = psym
-        if reprPlanNeedsInvocationAdapter(rt):
+        if reprPlanNeedsInvocationAdapter(rt) and
+            not dischargeCheckedBody:
           var preQtys: seq[Quantity] = @[]
           var preEnv: seq[NimNode] = @[]
           for i in countdown(qtyOuterToInner.high, 0):
@@ -10917,7 +10926,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           callbackAdapters.add(newLetStmt(checkedSym, adapted))
           appendRuntimeScalarChecks(ctx, etaTy.dom, psym, callbackAdapters)
           envSym = checkedSym
-        elif reprTypeHasLiveVector(rt) or reprTypeHasIndexedFamily(rt):
+        elif not dischargeCheckedBody and
+            (reprTypeHasLiveVector(rt) or reprTypeHasIndexedFamily(rt)):
           var preQtys: seq[Quantity] = @[]
           var preEnv: seq[NimNode] = @[]
           for i in countdown(qtyOuterToInner.high, 0):
@@ -10999,7 +11009,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       var envSym = psym
       let needsVecCallbackAdapt =
         reprPlanNeedsInvocationAdapter(rt) and
-        not rt.checkedDependentVecCallback
+        not rt.checkedDependentVecCallback and
+        not dischargeCheckedBody
       if needsVecCallbackAdapt:
         # A callback mentioning a Vec or a plain-int scalar domain in
         # its signature (directly, or nested in a container/Sigma
@@ -11026,7 +11037,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         callbackAdapters.add(newLetStmt(checkedSym, adapted))
         appendRuntimeScalarChecks(ctx, ty.dom, psym, callbackAdapters)
         envSym = checkedSym
-      elif rt.kind == repFunc and rt.checkedDependentVecCallback:
+      elif rt.kind == repFunc and rt.checkedDependentVecCallback and
+          not dischargeCheckedBody:
         let nSym = genSym(nskParam, "cgCallbackN")
         let xsSym = genSym(nskParam, "cgCallbackXs")
         let ysSym = genSym(nskLet, "cgCallbackYs")
@@ -11125,6 +11137,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   for adapter in callbackAdapters:
     prologue.add(adapter)
   for i, psym in params:
+    if dischargeCheckedBody: break
     if i >= paramEponymTypes.len: continue
     if i >= paramRts.len:
       appendRuntimeScalarChecks(ctx, paramEponymTypes[i], psym, prologue,
@@ -11145,7 +11158,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         failureReason = runtimePathDiagnostic(failureReason,
           failurePath)
         return nil
-  for check in vecChecks:
+  for check in (if dischargeCheckedBody: @[] else: vecChecks):
     let shapeChecks = newStmtList()
     let scalarChecks = newStmtList()
     appendBoundaryChecks(ctx, check.repr, check.eponymType, check.psym,
@@ -11221,7 +11234,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   # wrapper in this module. Exporting it would let importing Nim code call
   # the unchecked fast path directly and skip Bool boundary validation.
   let emittedName = if reprSymbol.isNil: ident(emitName) else: reprSymbol
-  procNode.add(if dischargeBoolArgs: emittedName
+  procNode.add(if dischargeBoolArgs or dischargeCheckedBody: emittedName
                else: newTree(nnkPostfix, ident"*", emittedName))
   procNode.add(newEmptyNode())
   # Issue #866: a Univ binder whose type appears nowhere in the
@@ -11285,7 +11298,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     for v in env: resultEnv.add(v)
   let resultChecks = newStmtList()
   var resultValue = checkedResult
-  if reprPlanNeedsInvocationAdapter(sig[^1]):
+  if dischargeCheckedBody:
+    discard  # checked-body caller trusts the canonical result (#805)
+  elif reprPlanNeedsInvocationAdapter(sig[^1]):
     # A returned callback (or container of callbacks) mentioning a Vec
     # gets the same invocation adapter as a parameter, so host calls
     # after the definition returns still validate Vec lengths.
@@ -11631,6 +11646,8 @@ proc reprArgHasBoolDataLeaf(rt: ReprType): bool =
   ## entry can discharge its canonicality check. Callback-internal
   ## Bool leaves do not count: their conversion runs the other way
   ## (or not at all) and the invocation adapter validates them.
+  if rt.recordFields.len > 0:
+    return rt.recordFields.anyIt(reprArgHasBoolDataLeaf(it.rt))
   case rt.kind
   of repInt:
     rt.identityName == "Bool"
@@ -11640,6 +11657,50 @@ proc reprArgHasBoolDataLeaf(rt: ReprType): bool =
     not rt.elem.isNil and reprArgHasBoolDataLeaf(rt.elem[])
   else:
     false
+
+proc reprPositionHasValidationObligation(rt: ReprType): bool =
+  ## The checked entry emits a boundary check (scalar domain, Vec
+  ## length, indexed-family index, callback invocation adapter) for
+  ## this position, so a checked-body entry discharging it saves a
+  ## redundant scan at internal call sites (#805 Gate 4).
+  rt.checkedDependentVecCallback or
+    {rcapValidate, rcapValidateShape} * rt.capabilities != {}
+
+proc reprSigHasValidationObligation(sig: seq[ReprType]): bool =
+  sig.anyIt(reprPositionHasValidationObligation(it))
+
+proc reprArgObligationsBoolOnly(rt: ReprType): bool =
+  ## Every validation obligation in this argument position is a
+  ## Bool-as-int data leaf the typed wrapper converts `bool -> 0/1`,
+  ## so the wrapper's conversion discharges the whole position and
+  ## it may select the checked-body entry. Any other obligation
+  ## (Nat domain, live Vec length, indexed family, callback) keeps
+  ## the wrapper on the checked entry, the one authority for it.
+  if rt.recordFields.len > 0:
+    return rt.recordFields.allIt(reprArgObligationsBoolOnly(it.rt))
+  case rt.kind
+  of repInt:
+    rt.identityName in ["Bool", "Int"]
+  of repSigma:
+    rt.sigmaFields.allIt(reprArgObligationsBoolOnly(it))
+  of repSeq:
+    not rt.isVector and not rt.elem.isNil and
+      reprArgObligationsBoolOnly(rt.elem[])
+  of repArray, repOption:
+    not rt.elem.isNil and reprArgObligationsBoolOnly(rt.elem[])
+  of repFunc:
+    false
+  else:
+    not reprPositionHasValidationObligation(rt)
+
+proc reprSigWrapperCanSelectBodyEntry*(sig: seq[ReprType]): bool =
+  ## Typed-wrapper selection of the checked-body entry (#805): sound
+  ## only when the wrapper's Bool conversion discharged every
+  ## argument obligation and the result carries none the checked
+  ## entry would have discharged.
+  sig.len > 0 and
+    sig[0 ..< sig.len - 1].allIt(reprArgObligationsBoolOnly(it)) and
+    not reprPositionHasValidationObligation(sig[^1])
 
 proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                         baseDir, src, locFile: string,
@@ -11655,7 +11716,6 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                           initHashSet[string]()):
     tuple[procs: seq[NimNode], compiled: Table[string, string],
           compiledRepr: Table[string, string],
-          compiledReprBody: Table[string, NimNode],
           compiledReprBodySymbol: Table[string, NimNode],
           reprTypes: Table[string, seq[ReprType]],
           q0Types: Table[string, seq[Q0SlotPlan]],
@@ -11950,7 +12010,6 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   validateBakedRefIds(globals, bakedIds)
   result = (procs: @[], compiled: initTable[string, string](),
             compiledRepr: initTable[string, string](),
-            compiledReprBody: initTable[string, NimNode](),
             compiledReprBodySymbol: initTable[string, NimNode](),
             reprTypes: initTable[string, seq[ReprType]](),
             q0Types: initTable[string, seq[Q0SlotPlan]](),
@@ -12000,6 +12059,23 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
           acc[id] = true
           break
     deps[d.name] = acc
+  # Body entries are demand-driven (#805 Gate 4): emitting one
+  # recompiles the definition body, and doing so for every
+  # obligation-carrying definition pushed obligation-heavy blocks
+  # (mutual dependent motives) past the Nim VM iteration limit.
+  # A body entry is emitted only where a caller can select it:
+  # referenced from another (or its own) checked body or signature
+  # in this block, wrapper-selectable, or import-origin (checked
+  # bodies in later blocks may call it). Other definitions keep
+  # only the checked entry; internal callers that appear in later
+  # blocks fall back to it, which is correct, just re-validating.
+  var internallyCalled = initTable[int, bool]()
+  for d in defs:
+    if d.name in erasedTerms:
+      collectRefIds(erasedTerms[d.name], internallyCalled)
+    if not d.tyTm.isNil:
+      for id in collectReferencedRefIds(d.tyTm):
+        internallyCalled[id] = true
   # Kahn's algorithm, callees first; leftovers are cycles -> interpreter.
   var order: seq[string] = @[]
   var emitted = initTable[string, bool]()
@@ -12196,33 +12272,35 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                              genericParams: if genericParams.len > 0:
                                genericParams else: newEmptyNode(),
                              staticPositions: staticPositions)
-    # Checked-entry/body split (#805): when an argument carries a
-    # Bool-as-int data leaf, also emit a body entry omitting the
-    # argument Bool-canonicality checks already discharged -- by the
-    # typed wrapper's `bool -> 0/1` conversion for a local definition,
-    # and by the checked-code canonicality invariant for checked-body
-    # call sites to an import-origin definition. The checked entry is
-    # unchanged for direct callers. A body emission failure is not
-    # fatal: callers fall back to the checked entry, paying the
-    # redundant check.
+    # Checked-entry/body split (#805, Gate 4): when the signature
+    # carries a validation obligation, also emit a private body
+    # entry discharging every boundary check. Checked-body call
+    # sites select it -- values inside checked code are canonical
+    # (boundary entries, postulate forwarders, and callback
+    # invocation adapters validate on entry; constructors produce
+    # canonical values), so the callee's re-scan is redundant. This
+    # is the one-authority rule of #879 applied to internal calls:
+    # a record projection call re-validating the whole record
+    # measured 2x the identical Sigma scan, whose `fst` inlines.
+    # The checked entry is unchanged for direct callers, and the
+    # typed wrapper selects the body entry only when its Bool
+    # conversion discharged every obligation
+    # (`reprSigWrapperCanSelectBodyEntry`). A body emission failure
+    # is not fatal: callers fall back to the checked entry.
     #
-    # An import-origin definition has no typed wrapper in this block
-    # to nest the helper in, so its body entry is a private
-    # module-level proc under a genSym symbol: unnameable by ordinary
-    # Nim code in this or any importing module (#917), while generated
-    # code references the symbol directly. The symbol is registered
-    # before either entry compiles, so self-calls and later checked
-    # bodies select it, and it is threaded through the cross-block
-    # export registry for reuse by later blocks. A local definition
-    # keeps its helper nested in its typed wrapper, exactly as #917
-    # decided; only the wrapper, whose conversion discharged the
-    # check, selects it.
-    let importOrigin = d.loc.source.len > 0 and
-      not d.loc.source.startsWith("<eponymBlock>")
+    # The body entry is a private module-level proc under a genSym
+    # symbol: unnameable by ordinary Nim code in this or any
+    # importing module (#917), while generated code references the
+    # symbol directly. The symbol is registered before either entry
+    # compiles, so self-calls and later checked bodies select it,
+    # and it threads through the cross-block export registry.
     var bodyNode: NimNode = nil
     var bodySymbol: NimNode = nil
-    if sig.len > 1 and sig[0 ..< sig.len - 1].anyIt(
-        reprArgHasBoolDataLeaf(it)):
+    let importOrigin = d.loc.source.len > 0 and
+      not d.loc.source.startsWith("<eponymBlock>")
+    if reprSigHasValidationObligation(sig) and
+        (internallyCalled.getOrDefault(refId, false) or importOrigin or
+         reprSigWrapperCanSelectBodyEntry(sig)):
       var bodyName = reprName & "_body"
       if bodyName in takenReprNames:
         var n = 2
@@ -12231,20 +12309,18 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       takenReprNames.incl(bodyName)
       bodyEntryNames.incl(bodyName)
       bodySymbol = genSym(nskProc, bodyName)
-      if importOrigin:
-        ctx.reprBodySymbols[refId] = bodySymbol
+      ctx.reprBodySymbols[refId] = bodySymbol
       var bodyFailure = ""
       var bodyFailurePath = ""
       var bodyFailureSelfExplaining = false
       bodyNode = compileDefProcRepr(d, ctx, locFile,
         userLines.getOrDefault(name, 1), bodyFailure, bodyName,
-        dischargeBoolArgs = true, reprSymbol = bodySymbol,
+        dischargeCheckedBody = true, reprSymbol = bodySymbol,
         failurePath = bodyFailurePath,
         failureSelfExplaining = bodyFailureSelfExplaining)
       if bodyNode.isNil:
         bodySymbol = nil
-        if importOrigin:
-          ctx.reprBodySymbols.del(refId)
+        ctx.reprBodySymbols.del(refId)
     var failureReason = ""
     var failurePath = ""
     var failureSelfExplaining = false
@@ -12257,10 +12333,9 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprFailurePaths[name] = failurePath
       reprFailureSelfExplaining[name] = failureSelfExplaining
       ctx.reprProcs.del(refId)
-      if importOrigin:
-        ctx.reprBodySymbols.del(refId)
+      ctx.reprBodySymbols.del(refId)
     else:
-      if importOrigin and not bodyNode.isNil:
+      if not bodyNode.isNil:
         # Forward declaration first: the body entry's self-calls and
         # the checked entry both reference the symbol before its
         # definition in emission order. Private, like the definition.
@@ -12269,8 +12344,6 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
         reprBodies.add(bodyFwd)
         reprBodies.add(bodyNode)
         result.compiledReprBodySymbol[name] = bodySymbol
-      elif not bodyNode.isNil:
-        result.compiledReprBody[name] = bodyNode
       reprBodies.add(procNode)
       result.compiledRepr[name] = reprName
       result.reprTypes[name] = sig

@@ -408,24 +408,31 @@ elements, so a doubly-invalid value reports the length mismatch even
 when an earlier element or Sigma component also violates its scalar
 domain; scalar-only parameters validate before Vec parameters.
 `test_boundary_validation_precedence.nim` pins the order. Scalar
-validation has the dual authority rule: a check the typed wrapper's
-conversion already discharged does not run again. Converting a Bool
-argument leaf `bool -> 0/1` is canonical by construction, so a
-definition with such a leaf also emits a body helper
-omitting the argument Bool-canonicality checks, and the wrapper calls
-it when its adapter plan performed the conversion. A local definition's
-helper is wrapper-local; an import-origin definition's is a private
-genSym proc whose symbol threads through the cross-block export
-registry (withheld with a withheld repr tier), so checked bodies in
-compiling and reusing blocks select it -- Bool values inside checked
-code are canonical, as entries, forwarders, and invocation adapters
-validate on entry. Importing Nim code
-can call only the checked entry, which keeps every check. Nat (identity
-surface), Vec length, callback invocation, and result checks remain in
-both entries -- the result conversion `int -> bool` discharges nothing.
+validation has the dual authority rule: a check already discharged
+does not run again. A definition whose signature carries a
+validation obligation also emits a private body entry omitting
+every boundary check (argument, result, callback invocation),
+where a caller can select it: referenced from a checked body or
+signature in the block, wrapper-selectable, or import-origin.
+Emission is demand-driven because it recompiles the body;
+obligation-heavy blocks otherwise exceed the Nim VM iteration
+limit. A definition with no such caller keeps only the checked
+entry, and internal callers in later blocks fall back to it.
+Checked-body call sites select it -- values inside checked code
+are canonical, as entries, forwarders, and invocation adapters
+validate on entry and constructors produce canonical values -- so
+internal calls never re-scan; a record projection call previously
+re-validated the whole record (Gate 4 measured 2x the Sigma scan).
+The typed wrapper selects the body entry only when its Bool
+conversion (`bool -> 0/1`, canonical by construction) discharged
+every argument obligation and the result carries none; otherwise
+it keeps the checked entry. The body entry is a private genSym
+proc whose symbol threads through the cross-block export registry
+(withheld with a withheld repr tier). Importing Nim code can call
+only the checked entry, which keeps every check.
 See `test_checked_entry_body_split.nim`,
-`test_crossblock_body_entry.nim`, and
-`test_checked_body_visibility.sh`. Data-position
+`test_record_validation_authority.nim`,
+`test_crossblock_body_entry.nim`, and `test_checked_body_visibility.sh`. Data-position
 container rebuild has one identity decision in the typed adapter
 plan: a container (`seq`, `Option`, `Sig`, literal/static-length
 array) rebuilds elementwise only when some contained plan converts;

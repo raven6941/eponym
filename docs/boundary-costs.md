@@ -28,12 +28,17 @@ meaningless and the slope is the number to read.
   length check plus Nat nonnegativity scan. There is no way to
   discharge this for mutable host data; it is the price of the
   guarantee, and it is one scan (one validation authority).
-- **Dependent record validation costs ~2x the Sigma scan**
-  (slope 5.6 ns/element, `SizedRec` vs the identical Sigma
-  shape). That factor of two is consistent with the typed guard
-  and the direct entry each scanning the dependent field.
-  Recorded as a redundant-work candidate for a later slice;
-  not fixed here (Gate 4 measures before optimizing).
+- **Dependent record validation costs the same as the Sigma
+  scan** (slope 2.7 ns/element, `SizedRec` vs the identical Sigma
+  shape; re-measured after the fix below). It originally measured
+  ~2x (5.6 ns/element): `r.length` is a call to the record
+  projection definition, and the checked body called its checked
+  entry, re-validating the whole record after `recLen`'s entry had
+  scanned it -- not a typed-guard scan. Checked-body call sites
+  now select the callee's private body entry, which discharges
+  every boundary check (values inside checked code are canonical),
+  so the checked entry the host called is the one authority.
+  `test_record_validation_authority.nim` pins the single scan.
 - **Bool-as-int typed conversion rebuilds, ~2.4 ns/element per
   direction.** Identity `Vec[Bool, n]` typed: 5.7x at n = 10,
   164x at n = 1000 against a plain `seq[bool]` copy (which the
@@ -47,14 +52,13 @@ meaningless and the slope is the number to read.
   ways plus canonicality). A `Vec[Nat, n]` callback domain
   validates per invocation at ~12.5 ns/element of slope --
   steeper than the data-position scan; the adapter rebuilds or
-  re-walks more than the direct entry does. Candidate for the
-  same later look as the record double scan.
-- **Checked helper chains re-validate per call.** `inc3` (three
-  checked-body calls to a local helper) is 29 ns vs 3.7 ns
-  plain: each call to a local definition goes through its
-  checked entry. This is the known checked-body discharge
-  candidate (migration table row 4); import-origin callees
-  already select the private body entry.
+  re-walks more than the direct entry does. Recorded as a
+  redundant-work candidate.
+- **Checked helper chains discharge per call.** `inc3` (three
+  checked-body calls to a local helper) is ~14 ns vs 3.7 ns plain
+  (29 ns before checked-body discharge): internal calls select
+  the private body entry, so only the outer checked entry
+  validates.
 - **Generics are plain Nim generics.** `swap[int, int]` 1.0x,
   generic composition 1.23x, `mapOption[int, int]` 2.2x
   (+7 ns, eliminator lowering). Instantiation duplication is
@@ -121,9 +125,10 @@ material describes representation and checking only.
 
 - Allocation counts (not just net retention) via an instrumented
   allocator.
-- The two redundant-work candidates above (record double scan and
-  Vec-callback adapter slope): measure again after any fix, same
-  driver. Tail-inspecting `vecElim` bodies still copy suffixes.
+- The Vec-callback adapter slope: measure again after any fix,
+  same driver. (The record double scan candidate is fixed and
+  re-measured above.) Tail-inspecting `vecElim` bodies still copy
+  suffixes.
 - A stable-machine baseline before any of these numbers become
   a gate; structural emitted-code tests remain the enforced
   layer.

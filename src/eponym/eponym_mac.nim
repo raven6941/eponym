@@ -6972,7 +6972,7 @@ type
 proc adapterPlanConvertsBoolData(plan: BoundaryAdapterPlan): bool =
   ## The plan converted a Bool leaf `bool -> 0/1` in a data position
   ## (#805), so the value reaching the direct entry is canonical by
-  ## construction and the wrapper may call its local body helper, which
+  ## construction and the wrapper may call the private body entry, which
   ## omits the redundant canonicality check. Callback-internal
   ## conversions do not count: they run per invocation, in the other
   ## direction or not at all, and the invocation adapter validates
@@ -7659,8 +7659,6 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                            initTable[string, string](),
                          compiledReprTypes: Table[string, seq[ReprType]] =
                            initTable[string, seq[ReprType]](),
-                         compiledReprBody: Table[string, NimNode] =
-                           initTable[string, NimNode](),
                          compiledReprBodySymbol: Table[string, NimNode] =
                            initTable[string, NimNode](),
                          requireCompiled = false,
@@ -8173,26 +8171,22 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   if useRepr:
     if piRuntimeSlots.len != generic.genericNames.len + argSyms.len:
       if not partialFunctionResult: useRepr = false
-    # Checked-entry/body split (#805): when this wrapper's adapter
-    # plan converted a Bool data leaf `bool -> 0/1`, the canonicality
-    # obligation is discharged by construction, so call the body
-    # entry that omits the redundant check. A local definition's
-    # helper is nested in this wrapper (#917); an import-origin
-    # definition's private body entry is referenced by its genSym
+    # Checked-entry/body split (#805): the private body entry
+    # discharges every boundary check for checked-body callers. This
+    # wrapper may select it only when its adapter plan converted a
+    # Bool data leaf `bool -> 0/1` and that conversion discharged
+    # every obligation in the signature
+    # (`reprSigWrapperCanSelectBodyEntry`); any other shape keeps
+    # the checked entry, the one authority for the remaining
+    # obligations. The body entry is referenced by its genSym
     # symbol, threaded through the cross-block registry when reused.
-    # Any other shape -- no conversion, or no body entry emitted --
-    # keeps the checked entry.
-    let bodyEntryProc = compiledReprBody.getOrDefault(defName)
     let bodyEntrySymbol = compiledReprBodySymbol.getOrDefault(defName)
     let convertsBool = argAdapterPlans.anyIt(
         adapterPlanConvertsBoolData(it)) or
       returnedArgPlans.anyIt(adapterPlanConvertsBoolData(it))
-    let useBodyEntry = not bodyEntryProc.isNil and convertsBool
-    let useBodySymbol = bodyEntryProc.isNil and
-      not bodyEntrySymbol.isNil and convertsBool
-    let entryName = if useBodyEntry:
-      bodyEntryProc[0]
-    elif useBodySymbol:
+    let useBodySymbol = not bodyEntrySymbol.isNil and convertsBool and
+      reprSigWrapperCanSelectBodyEntry(directReprTypes)
+    let entryName = if useBodySymbol:
       bodyEntrySymbol
     else:
       ident(compiledReprName)
@@ -8218,8 +8212,6 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       let adaptedResult = emitBoundaryAdapter(partialCall,
         resultAdapterPlan)
       var closureBody = newStmtList()
-      if useBodyEntry:
-        closureBody.add(copyTreePreservingSymbols(bodyEntryProc))
       closureBody.add(newTree(nnkReturnStmt,
         if adaptedResult.isNil: partialCall else: adaptedResult))
       let closure = newProc(params = closureParams,
@@ -8248,8 +8240,6 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         inc reprArgIndex
     if useRepr:
       var reprStatements = newStmtList()
-      if useBodyEntry:
-        reprStatements.add(copyTreePreservingSymbols(bodyEntryProc))
       for i, argSym in argSyms:
         if argSym.isNil: continue
         if hasExplicitGenericTypeWitness(argEponymTypes[i], codecMappings) and
@@ -10917,7 +10907,6 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           bindings, runtimeTypes, checkedGlobals, records,
           d.name in trustedRuntimePairs,
           cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
-          cgBlock.compiledReprBody,
           compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
           requireCompiled = false,
           d.name in runtimeValueNames,
@@ -11083,7 +11072,6 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       let typedWrapper = typedRuntimeWrapper(procDecl, baseDir, wrapperSrc, d.name,
         bindings, runtimeTypes, checkedGlobals, records, allowDependentSigma,
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
-        cgBlock.compiledReprBody,
         compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
         requireCompiled = requireCompiled,
         forceValueBackend = d.name in runtimeValueNames,
@@ -11171,7 +11159,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           let typedImportedWrapper = typedRuntimeWrapper(importedDecl,
             baseDir, wrapperSrc, requested, bindings, runtimeTypes, checkedGlobals,
             records, false, cgBlock.compiled, cgBlock.compiledRepr,
-            cgBlock.reprTypes, cgBlock.compiledReprBody,
+            cgBlock.reprTypes,
             compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
             analyzedReprTypes = analyzedDirectReprTypes(importedDef.loc.source,
               requested),
