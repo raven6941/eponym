@@ -604,15 +604,19 @@ definition's boundary shape and use of its length:
   `test_boundary_validation_precedence.nim`. Where the typed
   wrapper's conversion discharges a scalar check -- a Bool argument
   leaf converted `bool -> 0/1` under `runtimeType(Bool, int)` is
-  canonical by construction -- the typed wrapper contains a local body
-  helper omitting that check. An imported definition's body entry is a
-  private genSym proc threaded through the cross-block registry, called
-  from generated checked bodies in compiling and reusing blocks;
-  importing Nim code can call only the checked
-  representation entry, which retains the check. Nat, Vec-length, callback
-  invocation, and result checks remain in both. See
-  `test_checked_entry_body_split.nim`, `test_crossblock_body_entry.nim`,
-  and `test_checked_body_visibility.sh`.
+  canonical by construction -- the typed wrapper may call the
+  definition's private body entry, which omits every boundary
+  check, when that conversion discharged every obligation in the
+  signature. Checked-body call sites always select the body entry:
+  values inside checked code are canonical, so internal calls do
+  not re-validate (a record projection call previously re-scanned
+  the whole record). The body entry is a private genSym proc
+  threaded through the cross-block registry; importing Nim code
+  can call only the checked representation entry, which retains
+  every check. See `test_checked_entry_body_split.nim`,
+  `test_record_validation_authority.nim`,
+  `test_crossblock_body_entry.nim`, and
+  `test_checked_body_visibility.sh`.
   Registration likewise
   applies when an earlier block exported the helper and a later
   block mentions it only in a signature. See

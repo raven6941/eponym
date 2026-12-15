@@ -1,22 +1,19 @@
-## Checked-entry/body split (#805): typed conversion discharges the
-## direct scalar check for converted Bool leaves.
+## Checked-entry/body split (#805, Gate 4): one validation authority.
 ##
-## Under `runtimeType(Bool, int)` the typed wrapper converts each
-## Bool leaf `bool -> 0/1`, canonical by construction, and then the
-## direct entry re-validated canonicality of every converted leaf
-## (`validateRuntimeBoolIntPayload` per element) -- a second check of
-## an obligation the conversion already discharged. Definitions with
-## a Bool leaf in a data argument position now also emit a private local
-## body helper (`eponymCompiledRepr_<name>_body`) that omits exactly those
-## argument Bool-canonicality checks; the typed wrapper, whose adapter
-## plan performed the conversion, calls that helper. The checked direct
-## entry is unchanged and still rejects noncanonical values for callers.
-## Everything else stays in both paths: Nat
-## nonnegativity (identity surface, nothing discharged), Vec length
-## checks (the direct entry is the one length authority), callback
-## invocation adapters, and the result scalar check (the typed
-## result conversion `int -> bool` is not canonical by construction,
-## so the body entry still validates the result before it crosses).
+## The checked direct entry validates every boundary obligation
+## (Bool canonicality, Nat domain, Vec length, callback invocation,
+## result). A private checked-body entry discharges all of them:
+## values inside checked code are canonical (boundary entries,
+## postulate forwarders, and callback invocation adapters validate
+## on entry; constructors produce canonical values), so internal
+## call sites select the body entry instead of re-scanning -- a
+## record projection call re-validating the whole record measured
+## 2x the identical Sigma scan (docs/boundary-costs.md).
+##
+## The typed wrapper may select the body entry only when its Bool
+## conversion discharged every argument obligation and the result
+## carries none; otherwise it keeps the checked entry, which still
+## rejects noncanonical values for host callers.
 import eponym_mac
 import std/[macros, strutils]
 
@@ -49,8 +46,9 @@ eponymBlock:
   requireCompiled()
 
 macro validatorCalls(x: typed, name: static string): untyped =
-  ## Count validator calls in a generated proc implementation, including
-  ## its wrapper-local helper embedded in the repr tree.
+  ## Count validator calls in a generated proc implementation. The
+  ## body entry is a separate private proc, so a wrapper that calls
+  ## it contains no validator literals of its own.
   newLit(getImpl(x).repr.count(name))
 
 static:
@@ -61,28 +59,29 @@ static:
     "validateRuntimeBoolIntPayload") == 1
   doAssert validatorCalls(eponymCompiledRepr_idBoolVec,
     "validateRuntimeBoolIntPayload") == 2
-  # The typed wrapper owns its module-private body helper. The helper
-  # discharges converted argument leaves only: the result check remains
-  # where the result carries Bool.
+  # Typed wrappers contain no validator literals: they delegate to
+  # an entry. `neg`'s result carries a Bool obligation and
+  # `countTrue`/`idBoolVec` carry Nat/Vec-length obligations the
+  # Bool conversion did not discharge, so all three keep the
+  # checked entry (the importing-module test proves the private
+  # body entry is inaccessible to host code).
   doAssert validatorCalls(neg,
-    "validateRuntimeBoolIntPayload") == 1
+    "validateRuntimeBoolIntPayload") == 0
   doAssert validatorCalls(countTrue,
     "validateRuntimeBoolIntPayload") == 0
   doAssert validatorCalls(idBoolVec,
-    "validateRuntimeBoolIntPayload") == 1
-  # Nat checks are identity-surface: nothing discharged, both
-  # entries (argument `n` and the Nat result).
+    "validateRuntimeBoolIntPayload") == 0
   doAssert validatorCalls(countTrue,
-    "validateRuntimeNatPayload") == 2
+    "validateRuntimeNatPayload") == 0
   doAssert validatorCalls(eponymCompiledRepr_countTrue,
     "validateRuntimeNatPayload") == 2
-  # Vec length validation stays with the entry the wrapper calls.
+  # Vec length validation stays with the checked entry.
   doAssert validatorCalls(countTrue,
+    "repr Vec length mismatch") == 0
+  doAssert validatorCalls(eponymCompiledRepr_countTrue,
     "repr Vec length mismatch") == 1
-  # The typed wrappers' generated trees include a local helper and use it;
-  # the importing-module test separately proves that helper is inaccessible.
-  # No Bool data argument: no discharge, wrapper keeps the checked
-  # entry (and no body entry is needed).
+  # No Bool conversion: wrapper keeps the checked entry even though
+  # a body entry exists for checked-body callers.
   doAssert validatorCalls(sumNatVec, "eponymCompiledRepr_sumNatVec") == 1
   doAssert validatorCalls(sumNatVec, "_body") == 0
 
@@ -108,7 +107,7 @@ when isMainModule:
   expectRejected("direct element Bool", "Bool", proc() =
     discard eponymCompiledRepr_countTrue(2, @[1, 2]))
   # The typed path still rejects what conversion did not discharge:
-  # negative Nat and wrong Vec length, raised by the local body helper.
+  # negative Nat and wrong Vec length, raised by the checked entry.
   expectRejected("typed negative Nat", "Nat", proc() =
     discard countTrue(-1, @[]))
   expectRejected("typed wrong length", "repr Vec length mismatch", proc() =
