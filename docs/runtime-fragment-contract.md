@@ -186,7 +186,16 @@ construction and threaded through the boundary plan): the typed,
 dynamic, and runtimeValue wrappers spell the witness formal from
 that record, and a recorded absence (a proof or other domain
 outside the fragment) declares no formal, crossing erased with a
-unit witness. `test_q0_slot_spelling.nim` pins those signatures.
+unit witness. `test_q0_slot_spelling.nim` pins those signatures. A mapped
+record field's host carrier likewise derives from its field
+plan node, recorded once at block expansion
+(`recordFieldHostTypes`): Bool-as-int fields carry `int`,
+dependent Vec fields their seq carrier, and indexed-family
+fields the node layout the `<Family>RuntimeNode` alias names.
+Admission, diagnostics, and the Value codec read that record;
+only a record with no structural plan walks field surface
+types. `test_record_field_host_types.nim` pins the host
+object/tuple signatures and codec rejection.
 `test_surface_type_from_plan.nim` pins the typed wrapper's
 generated signatures across the data and callback shapes, and
 `test_wrapper_spelling_from_plan.nim` the dynamic/runtimeValue

@@ -1717,6 +1717,14 @@ proc runtimeTermTypeAst(term: Term, ctx: seq[string],
 type HostRecordField = object
   name: string
   eponymType: NimNode
+  hostType: NimNode
+    ## The field's host carrier derived from its plan node (#805
+    ## Gate 1 row 3), recorded once at block expansion from the
+    ## checked record plan (`recordFieldHostTypes`): Bool-as-int
+    ## fields carry `int`, dependent Vec fields their seq carrier,
+    ## indexed-family fields the node layout. Nil when the record
+    ## has no structural plan; sites then keep the bounded
+    ## surface-walk spelling.
 
 type HostRecord = object
   name: string
@@ -4524,8 +4532,12 @@ proc runtimeNimType(n: NimNode, mappings: seq[HostRuntimeType],
       let recordAllowsDependentFields = allowDependentSigma or
         record.trustDependentFields
       for field in record.fields:
-        if runtimeNimType(field.eponymType, mappings, records,
-                          recordAllowsDependentFields).isNil:
+        # A recorded plan carrier (#805 Gate 1 row 3) is the field
+        # admission decision; only unplanned records walk the field's
+        # surface type.
+        if field.hostType.isNil and
+            runtimeNimType(field.eponymType, mappings, records,
+                           recordAllowsDependentFields).isNil:
           return nil
       for mapping in mappings:
         if mapping.eponymName == $head:
@@ -5769,6 +5781,26 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
       return newCall(bindSym"natToValue", value, globals)
     return newCall(bindSym"valueToNat", value, globals)
   elif scalarCodec == "bool":
+    if not nimType.isNil and nimType.kind in {nnkIdent, nnkSym} and
+        $nimType == "int":
+      # Bool-as-int carrier (#805 Gate 1 row 3): a record field (or
+      # a container element under one) whose recorded host carrier
+      # is the canonical `int`, not the surface `bool`. Encoding
+      # validates canonicality before converting, so a forged `2`
+      # rejects instead of encoding as true; decoding produces the
+      # canonical encoding.
+      if toValue:
+        let valueSym = genSym(nskLet, "runtimeBoolIntField")
+        return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+          newLetStmt(valueSym, copyNimTree(value)),
+          newCall(bindSym"validateRuntimeBoolIntPayload",
+            copyNimTree(valueSym)),
+          newCall(bindSym"boolToValue",
+            newTree(nnkInfix, ident"!=", copyNimTree(valueSym),
+              newLit(0)),
+            globals)))
+      return newCall(ident"ord",
+        newCall(bindSym"valueToBool", value, globals))
     if toValue: return newCall(bindSym"boolToValue", value, globals)
     return newCall(bindSym"valueToBool", value, globals)
   elif scalarCodec == "unit":
@@ -6104,8 +6136,14 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
         var convertedFields: seq[NimNode] = @[]
         var indexOverrides: seq[tuple[name: string, value: NimNode]] = @[]
         for field in record.fields:
-          let fieldType = runtimeNimType(field.eponymType, mappings, records,
-                                         recordAllowsDependentFields)
+          # The recorded plan carrier (#805 Gate 1 row 3), not the
+          # surface walk's spelling: a Bool-as-int field's host
+          # carrier is `int`, where the walk spelled `bool`.
+          let fieldType = if not field.hostType.isNil:
+              copyNimTree(field.hostType)
+            else:
+              runtimeNimType(field.eponymType, mappings, records,
+                             recordAllowsDependentFields)
           if fieldType.isNil: return nil
           let fieldValue = newTree(nnkDotExpr, value, ident(field.name))
           let converted = runtimeValueConversionExpr(field.eponymType,
@@ -6124,8 +6162,11 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
       var decodeBody = newStmtList()
       var indexOverrides: seq[tuple[name: string, value: NimNode]] = @[]
       for field in record.fields:
-        let fieldType = runtimeNimType(field.eponymType, mappings, records,
-                                       recordAllowsDependentFields)
+        let fieldType = if not field.hostType.isNil:
+            copyNimTree(field.hostType)
+          else:
+            runtimeNimType(field.eponymType, mappings, records,
+                           recordAllowsDependentFields)
         if fieldType.isNil: return nil
         let fieldSym = genSym(nskLet, field.name)
         let converted = runtimeValueConversionExpr(field.eponymType,
@@ -7595,8 +7636,9 @@ proc runtimeTypeFailureReason(n: NimNode, mappings: seq[HostRuntimeType],
       let recordAllowsDependentFields = allowDependentSigma or
         record.trustDependentFields
       for field in record.fields:
-        if runtimeNimType(field.eponymType, mappings, records,
-            recordAllowsDependentFields).isNil:
+        if field.hostType.isNil and
+            runtimeNimType(field.eponymType, mappings, records,
+                           recordAllowsDependentFields).isNil:
           return "record '" & $head & "' field '" & field.name &
             "' of type '" & repr(field.eponymType) & "': " &
             runtimeTypeFailureReason(field.eponymType, mappings, records,
@@ -9824,7 +9866,32 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   for i in 0 ..< runtimeTypes.len:
     if runtimeTypes[i].eponymName in trustedRuntimeRecords:
       runtimeTypes[i].hasRecordCodec = true
-  let records = hostRecords(body, trustedRuntimeRecords)
+  var records = hostRecords(body, trustedRuntimeRecords)
+  # Issue #805 Gate 1 row 3: record each mapped record field's host
+  # carrier from its plan node, once, so admission, diagnostics, and
+  # the Value codec read the recorded carrier instead of re-spelling
+  # the field by walking its surface type -- the walk spelled the
+  # typed-wrapper surface (`bool` for a Bool-as-int field whose host
+  # object field is `int`), which generated ill-typed codec
+  # conversions. Records with no structural plan keep nil and the
+  # bounded surface-walk fallback.
+  block:
+    let recordCtx = buildCodegenCtx(checkedGlobals, baseDir, src,
+      runtimeTypes)
+    for record in records.mitems:
+      if record.isVariant or record.name notin checkedGlobals:
+        continue
+      let entry = checkedGlobals[record.name]
+      if entry.tm.isNil: continue
+      let fieldHostTypes = recordFieldHostTypes(recordCtx, entry.tm)
+      if fieldHostTypes.len != record.fields.len: continue
+      var namesMatch = true
+      for i, field in record.fields:
+        if fieldHostTypes[i].name != field.name:
+          namesMatch = false
+      if not namesMatch: continue
+      for i, field in record.fields.mpairs:
+        field.hostType = fieldHostTypes[i].hostType
   # Issue #805: binder classification is computed once per (definition,
   # flags) and recorded here; wrapper/boundary sites read the record.
   let binderCache = BinderClassificationCache(
