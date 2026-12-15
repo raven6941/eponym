@@ -6845,6 +6845,26 @@ proc planSurfaceSpelling(plan: ReprType, surfaceType, walkType: NimNode):
   if containsProcType(surfaceType): return walkType
   nimSurfaceType(plan, allowArray = false)
 
+proc q0RecordedSpelling(analyzedQ0Types: seq[Q0SlotPlan], slot: int,
+                        allowArray: bool,
+                        staticArrayNames: seq[string] = @[]): NimNode =
+  ## The q0 witness formal's spelling from the recorded slot
+  ## classification (#805 Gate 1 row 3), or nil when the recorded
+  ## classification says the erased binder has no formal (a proof or
+  ## other domain outside the representation fragment) or the plan
+  ## node cannot spell a carrier. A symbolic array whose length
+  ## binder the wrapper does not declare static spells as the seq
+  ## witness the surface walk produced; `array[n, T]` only when the
+  ## wrapper declares that static generic.
+  if slot < 0 or slot >= analyzedQ0Types.len or
+      not analyzedQ0Types[slot].present:
+    return nil
+  result = nimSurfaceType(analyzedQ0Types[slot].rt,
+    allowArray = allowArray, staticArrayNames = staticArrayNames)
+  if result.isNil and allowArray:
+    result = nimSurfaceType(analyzedQ0Types[slot].rt,
+      allowArray = false, staticArrayNames = staticArrayNames)
+
 proc boolToIntRepr(value: NimNode): NimNode =
   newTree(nnkIfExpr,
     newTree(nnkElifBranch, value, newStmtList(newLit(1))),
@@ -7605,6 +7625,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          forceValueBackend = false,
                          analyzedReprTypes: seq[ReprType] = @[],
                          analyzedArgPaths: seq[string] = @[],
+                         analyzedQ0Types: seq[Q0SlotPlan] = @[],
                          binderCache: BinderClassificationCache = nil):
     tuple[node: NimNode, reason: string] =
   ## Emit concrete Nim wrappers for first-order types, including generic type
@@ -7653,8 +7674,13 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
   # remains the spelling source for positions the plan does not
   # determine (a Nim proc type, whose pragmas/grouping are surface
   # facts), for wrappers with no
-  # aligned plan (Value-only), and for q0 binders, which have no
-  # plan position.
+  # aligned plan (Value-only). A q0 binder has no runtime plan
+  # position, but its witness-formal decision is recorded in the
+  # slot classification (`analyzedQ0Types`, #805 Gate 1 row 3):
+  # formal spelled from the recorded plan, or no formal when the
+  # recorded classification has none. The walk remains only where
+  # no classification was recorded (no aligned plan) or the position
+  # is written as a Nim proc type.
   let directReprTypes = if analyzedReprTypes.len > 0: analyzedReprTypes
                         else: compiledReprTypes.getOrDefault(defName, @[])
   var runtimeArgSlots = 0
@@ -7748,14 +7774,17 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
         not piValueSlots.slots[slot]
       inc sourceArgIndex
       # A runtime slot consumes the next plan position; a q0 slot has
-      # none and keeps the surface walk (its spelling, when it has
-      # one, is a witness formal the plan never sees).
+      # none, and its witness formal (when the recorded slot
+      # classification has one) spells from that record.
       let planArg = if planAligned and not q0Slot:
           directReprTypes[planArgIndex]
         else: ReprType(kind: repFunc)
       if planAligned and not q0Slot: inc planArgIndex
       let planArgSpelling = planAligned and not q0Slot and
         not containsProcType(p[^2])
+      let q0Recorded = planAligned and q0Slot and
+        not containsProcType(p[^2]) and
+        analyzedQ0Types.len == piValueSlots.slots.len
       argPlanPaths.add(if planAligned and not q0Slot:
           planArg.sourcePath else: "arg" & $(sourceArgIndex - 1))
       var reprArgType: NimNode
@@ -7765,6 +7794,11 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
           staticArrayNames = pureLengthNames)
         valueArgType = nimSurfaceType(planArg, allowArray = false,
           staticArrayNames = pureLengthNames)
+      elif q0Recorded:
+        reprArgType = q0RecordedSpelling(analyzedQ0Types, slot,
+          allowArray = true, staticArrayNames = pureLengthNames)
+        valueArgType = q0RecordedSpelling(analyzedQ0Types, slot,
+          allowArray = false, staticArrayNames = pureLengthNames)
       else:
         reprArgType = runtimeNimTypeStaticArrays(p[^2], codecMappings,
           records, pureLengthNames)
@@ -8415,7 +8449,8 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
     returnRuntimeValue = false,
     allowGenericFunctionValues = false,
     binderCache: BinderClassificationCache = nil,
-    analyzedReprTypes: seq[ReprType] = @[]): NimNode =
+    analyzedReprTypes: seq[ReprType] = @[],
+    analyzedQ0Types: seq[Q0SlotPlan] = @[]): NimNode =
   ## Emit a sibling wrapper where supported value-indexed generics are
   ## ordinary runtime parameters instead of Nim `static` parameters. For
   ## dependent Sigma values, the caller can request a typed overload whose
@@ -8491,7 +8526,8 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
     for j in 0 ..< p.len - 2:
       let argName = if p[j].kind == nnkPragmaExpr: p[j][0] else: p[j]
       # A runtime slot consumes the next plan position; a q0 slot has
-      # none and keeps the surface walk.
+      # none, and its witness formal spells from the recorded slot
+      # classification when one was recorded.
       let slot = generic.genericNames.len + sourceArgIndex
       inc sourceArgIndex
       var argType: NimNode
@@ -8504,6 +8540,11 @@ proc dynamicGenericRuntimeWrapper(decl: NimNode, baseDir, src,
         argType = planSurfaceSpelling(analyzedReprTypes[planArgIndex],
           p[^2], walkType)
         inc planArgIndex
+      elif planSlots.len > 0 and slot < planSlots.len and
+          not containsProcType(p[^2]) and
+          analyzedQ0Types.len == planSlots.len:
+        argType = q0RecordedSpelling(analyzedQ0Types, slot,
+          allowArray = false)
       else:
         argType = runtimeNimType(p[^2], generic.codecMappings, records,
           allowDependentSigma)
@@ -8649,7 +8690,8 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
                               allowDependentSigma = false,
                               compiled: Table[string, string],
                               binderCache: BinderClassificationCache = nil,
-                              analyzedReprTypes: seq[ReprType] = @[]):
+                              analyzedReprTypes: seq[ReprType] = @[],
+                              analyzedQ0Types: seq[Q0SlotPlan] = @[]):
     NimNode =
   ## Emit a typed host-argument overload that returns the checked result as a
   ## Value. This keeps the definition's full Eponym signature while exposing
@@ -8704,6 +8746,13 @@ proc typedRuntimeValueWrapper(decl: NimNode, baseDir, src, defName: string,
         nimType = planSurfaceSpelling(analyzedReprTypes[planArgIndex],
           p[^2], walkType)
         inc planArgIndex
+      elif q0Slot and planSlots.len > 0 and
+          not containsProcType(p[^2]) and
+          analyzedQ0Types.len == planSlots.len:
+        # Witness formal from the recorded slot classification; nil
+        # is the recorded erased decision, not a walk failure.
+        nimType = q0RecordedSpelling(analyzedQ0Types, slot,
+          allowArray = false)
       else:
         nimType = runtimeNimType(p[^2], codecMappings, records,
           allowDependentSigma)
@@ -9098,6 +9147,7 @@ type
     sourceName: string
     directName: string
     reprSignature: seq[ReprType]
+    q0Types: seq[Q0SlotPlan]
     args: seq[RuntimeDirectArgPlan]
     loweredResultArgs: seq[ReprType]
     checkedResultType: NimNode
@@ -9114,6 +9164,12 @@ proc analyzedDirectReprTypes(source, name: string): seq[ReprType] =
   let key = runtimeDirectBoundaryPlanKey(source, name)
   if key in runtimeDirectBoundaryPlans:
     return runtimeDirectBoundaryPlans[key].reprSignature
+  @[]
+
+proc analyzedDirectQ0Types(source, name: string): seq[Q0SlotPlan] =
+  let key = runtimeDirectBoundaryPlanKey(source, name)
+  if key in runtimeDirectBoundaryPlans:
+    return runtimeDirectBoundaryPlans[key].q0Types
   @[]
 
 proc analyzedDirectArgPaths(source, name: string): seq[string] =
@@ -9155,13 +9211,15 @@ proc runtimeDeclGenericBinderIsType(decl: NimNode): seq[bool] =
 
 proc analyzeRuntimeDirectBoundaryPlan(globals: Globals, sourceName,
     directName: string, genericNames: seq[NimNode], reprTypes: seq[ReprType],
-    sourceDecl, directProc: NimNode): RuntimeDirectBoundaryPlan =
+    sourceDecl, directProc: NimNode,
+    q0Types: seq[Q0SlotPlan] = @[]): RuntimeDirectBoundaryPlan =
   ## Align a checked source telescope with an already registered direct
   ## entry. Pi quantities, not formal counts, decide which checked binders
   ## cross this host boundary.
   result.sourceName = sourceName
   result.directName = directName
   result.reprSignature = reprTypes
+  result.q0Types = q0Types
   let checkedParams = sourceDecl[3]
   let directParams = directProc[3]
   let piValueSlots = runtimePiValueSlotsForDecl(globals, sourceName,
@@ -10485,6 +10543,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       CrossBlockExport(valueProc: valueProc, reprProc: reprProc,
                        sigSummary: sigSummary,
                        reprTypes: info.reprTypes,
+                       q0Types: if reprProc != "": info.q0Types
+                                else: @[],
                        # The private body entry travels only with an
                        # exported repr tier; a withheld repr (bound
                        # postulate closure) withholds the body too.
@@ -10721,7 +10781,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     let directPlan = analyzeRuntimeDirectBoundaryPlan(checkedGlobals,
       d.name, directName, runtimeDeclGenericBinderNames(procDecl),
       cgBlock.reprTypes.getOrDefault(d.name, @[]), procDecl,
-      result[directIndex])
+      result[directIndex],
+      cgBlock.q0Types.getOrDefault(d.name, @[]))
     runtimeDirectBoundaryPlans[runtimeDirectBoundaryPlanKey(d.loc.source,
       d.name)] = directPlan
     directBoundaryPlans.add((directIndex: directIndex, plan: directPlan,
@@ -10789,6 +10850,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           d.name in runtimeValueNames,
           analyzedDirectReprTypes(d.loc.source, d.name),
           analyzedDirectArgPaths(d.loc.source, d.name),
+          analyzedQ0Types = analyzedDirectQ0Types(d.loc.source, d.name),
           binderCache = binderCache)
         if not tw.node.isNil:
           result.add(gateWrapperProc(tw.node, reason))
@@ -10940,7 +11002,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             records, allowDependentSigma, cgBlock.compiled,
             binderCache = binderCache,
             analyzedReprTypes = analyzedDirectReprTypes(d.loc.source,
-              d.name))
+              d.name),
+            analyzedQ0Types = analyzedDirectQ0Types(d.loc.source, d.name))
           if not typedValueWrapper.isNil:
             result.add(typedValueWrapper)
       let allowDependentSigma = d.name in trustedRuntimePairs
@@ -10953,6 +11016,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         forceValueBackend = d.name in runtimeValueNames,
         analyzedDirectReprTypes(d.loc.source, d.name),
         analyzedDirectArgPaths(d.loc.source, d.name),
+        analyzedQ0Types = analyzedDirectQ0Types(d.loc.source, d.name),
         binderCache = binderCache)
       if not typedWrapper.node.isNil:
         result.add(typedWrapper.node)
@@ -10966,7 +11030,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       let dynamicWrapper = dynamicGenericRuntimeWrapper(procDecl, baseDir,
         src, d.name, bindings, runtimeTypes, checkedGlobals, records,
         allowDependentSigma, binderCache = binderCache,
-        analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name))
+        analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name),
+        analyzedQ0Types = analyzedDirectQ0Types(d.loc.source, d.name))
       if not dynamicWrapper.isNil and not requireCompiled:
         result.add(dynamicWrapper)
       let addTypedDynamicGenericValueOverloads =
@@ -10977,7 +11042,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           procDecl, baseDir, wrapperSrc, d.name, bindings, runtimeTypes,
           checkedGlobals, records, allowDependentSigma = true,
           allowGenericFunctionValues = true, binderCache = binderCache,
-          analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name))
+          analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name),
+          analyzedQ0Types = analyzedDirectQ0Types(d.loc.source, d.name))
         if not typedDynamicGenericValueWrapper.isNil:
           result.add(typedDynamicGenericValueWrapper)
       if d.name in runtimeValueNames:
@@ -10985,7 +11051,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           baseDir, wrapperSrc, d.name, bindings, runtimeTypes, checkedGlobals,
           records, allowDependentSigma, returnRuntimeValue = true,
           binderCache = binderCache,
-          analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name))
+          analyzedReprTypes = analyzedDirectReprTypes(d.loc.source, d.name),
+          analyzedQ0Types = analyzedDirectQ0Types(d.loc.source, d.name))
         if not dynamicRuntimeValueWrapper.isNil:
           result.add(dynamicRuntimeValueWrapper)
         else:
@@ -11001,6 +11068,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
               allowDependentSigma = true, returnRuntimeValue = true,
               allowGenericFunctionValues = true, binderCache = binderCache,
               analyzedReprTypes = analyzedDirectReprTypes(d.loc.source,
+                d.name),
+              analyzedQ0Types = analyzedDirectQ0Types(d.loc.source,
                 d.name))
           if not typedDynamicGenericValueRuntimeValueWrapper.isNil:
             result.add(typedDynamicGenericValueRuntimeValueWrapper)
@@ -11034,6 +11103,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             analyzedReprTypes = analyzedDirectReprTypes(importedDef.loc.source,
               requested),
             analyzedArgPaths = analyzedDirectArgPaths(importedDef.loc.source,
+              requested),
+            analyzedQ0Types = analyzedDirectQ0Types(importedDef.loc.source,
               requested), binderCache = binderCache)
           if not typedImportedWrapper.node.isNil:
             result.add(typedImportedWrapper.node)
@@ -11042,6 +11113,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             checkedGlobals, records, false, initTable[string, string](),
             binderCache = binderCache,
             analyzedReprTypes = analyzedDirectReprTypes(
+              importedDef.loc.source, requested),
+            analyzedQ0Types = analyzedDirectQ0Types(
               importedDef.loc.source, requested))
           if not typedImportedValueWrapper.isNil:
             result.add(typedImportedValueWrapper)

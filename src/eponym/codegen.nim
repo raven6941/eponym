@@ -273,6 +273,20 @@ type
     conversion*: ReprConversion  # boundary conversion (#805)
     planClassified: bool  # recursive capability obligations are recorded
 
+  Q0SlotPlan* = object
+    ## Recorded classification of one quantity-0 Pi binder slot (#805
+    ## Gate 1 row 3): whether the erased binder's checked domain has a
+    ## representation plan, and that plan when it does. Aligned with
+    ## the checked Pi telescope (generic binders included), so wrapper
+    ## emitters read the q0 witness-formal decision -- formal spelled
+    ## from the plan, or no formal at all -- from this record instead
+    ## of re-deciding it by walking the surface AST. `present` false
+    ## covers runtime/generic slots and q0 domains outside the
+    ## representation fragment (proofs), which cross erased with a
+    ## unit witness and no Nim formal.
+    present*: bool
+    rt*: ReprType
+
   InternalIndexedVecCallbackSpec = object
     ## Narrow internal-only shape used by a Vec eliminator fold. This is
     ## deliberately not part of `reprTypeOf`: callbacks with these dependent
@@ -328,6 +342,7 @@ type
     reprProc*: string   ## "" when the def was not repr-compiled
     sigSummary*: string ## human-readable repr signature
     reprTypes*: seq[ReprType] ## exact checked identities and recursive layout
+    q0Types*: seq[Q0SlotPlan] ## recorded q0 slot classification (#805)
     reprBodySymbol*: NimNode
       ## Issue #805: genSym symbol of the private body entry (Bool
       ## canonicality discharged) for an import-origin definition, or
@@ -346,6 +361,7 @@ type
     reprProc*: string
     sigSummary*: string
     reprTypes*: seq[ReprType]
+    q0Types*: seq[Q0SlotPlan] ## recorded q0 slot classification (#805)
     reprBodySymbol*: NimNode ## private body-entry symbol, or nil (#805)
     postulatesUsed*: seq[string]
       ## Names of postulates in the definition's transitive runtime
@@ -4279,6 +4295,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
 proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
     sig: seq[ReprType], staticPositions: seq[bool],
     genericTypePositions: seq[bool], genericTypeNames: seq[string],
+    q0Types: seq[Q0SlotPlan],
     erasedBody: Term] =
   ## Erases q0/index arguments first and returns the erased body:
   ## `pureLengthBinders` must see the body codegen sees, and
@@ -4348,6 +4365,40 @@ proc compiledReprInfo(ctx: CodegenCtx, d: ElabDef): tuple[
   for i, isStatic in result.staticPositions:
     if isStatic and ("eponymN" & $i) notin referenced:
       result.staticPositions[i] = false
+  # Record the q0 slot classification (#805 Gate 1 row 3) from the
+  # checked telescope, in the same walk discipline as
+  # `reprSigWithArrayNames` (type variables for universe binders,
+  # array/index annotation against the binder environment). A q0
+  # domain inside the representation fragment records its plan, so
+  # the wrapper witness formal spells from the plan; a domain
+  # outside it (a proof) records absence, and the binder crosses
+  # erased with no formal. No demotion here: a symbolic array keeps
+  # its recorded binder name, and the wrapper spells `array[n, T]`
+  # exactly when it declares that static generic, `seq[T]` otherwise
+  # -- the surface walk's two spellings, decided from the record.
+  var q0TypeVars: seq[NimNode] = @[]
+  var q0BinderNames: seq[string] = @[]
+  var q0Cur = d.tyTm
+  var q0Pos = 0
+  while q0Cur != nil and q0Cur.kind == tPi:
+    var slot = Q0SlotPlan(present: false)
+    if q0Cur.qty == q0 and not ctx.isUniverseDomain(q0Cur.dom):
+      try:
+        var rt = ctx.reprTypeOf(q0Cur.dom, allowArray = true,
+                                typeVars = q0TypeVars)
+        annotateArrayNames(rt, q0Pos, q0BinderNames)
+        annotateIndexPlans(ctx, rt, q0Pos, q0BinderNames)
+        annotateSourcePaths(rt, "arg" & $q0Pos)
+        ctx.classifyReprPlan(rt)
+        slot = Q0SlotPlan(present: true, rt: rt)
+      except CgUnsupported:
+        slot = Q0SlotPlan(present: false)
+    result.q0Types.add(slot)
+    q0TypeVars = @[if ctx.isUniverseDomain(q0Cur.dom):
+      genericTypeName(q0Cur, q0Pos) else: NimNode(nil)] & q0TypeVars
+    q0BinderNames.add(q0Cur.scope.adv)
+    inc q0Pos
+    q0Cur = q0Cur.scope.bdy
 
 proc boundaryTerm(t: Term, ctx: Ctx, refNames: Table[int, string],
                   records: Table[string, seq[string]],
@@ -11573,6 +11624,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
           compiledReprBody: Table[string, NimNode],
           compiledReprBodySymbol: Table[string, NimNode],
           reprTypes: Table[string, seq[ReprType]],
+          q0Types: Table[string, seq[Q0SlotPlan]],
           report: Table[string, CodegenReportEntry],
           exportInfo: Table[string, CrossBlockExportInfo]] =
   ## Compile every eligible block-local definition, in dependency order.
@@ -11867,6 +11919,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
             compiledReprBody: initTable[string, NimNode](),
             compiledReprBodySymbol: initTable[string, NimNode](),
             reprTypes: initTable[string, seq[ReprType]](),
+            q0Types: initTable[string, seq[Q0SlotPlan]](),
             report: initTable[string, CodegenReportEntry](),
             exportInfo: initTable[string, CrossBlockExportInfo]())
   detectBadElims(ctx)
@@ -12069,12 +12122,14 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     var staticPositions: seq[bool]
     var genericTypePositions: seq[bool]
     var genericTypeNames: seq[string]
+    var q0SlotTypes: seq[Q0SlotPlan]
     try:
       let info = ctx.compiledReprInfo(d)
       sig = info.sig
       staticPositions = info.staticPositions
       genericTypePositions = info.genericTypePositions
       genericTypeNames = info.genericTypeNames
+      q0SlotTypes = info.q0Types
     except CgUnsupported as e:
       reprFailures[name] = e.msg
       reprFailurePaths[name] = e.path
@@ -12185,6 +12240,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprBodies.add(procNode)
       result.compiledRepr[name] = reprName
       result.reprTypes[name] = sig
+      result.q0Types[name] = q0SlotTypes
   # Summarize the best emitted tier and why the next tier was unavailable.
   for d in defs:
     if d.name in reused:
@@ -12212,6 +12268,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       if reprReused:
         result.compiledRepr[d.name] = e.reprProc
         result.reprTypes[d.name] = reusedSig[d.name]
+        result.q0Types[d.name] = e.q0Types
         if not e.reprBodySymbol.isNil:
           result.compiledReprBodySymbol[d.name] = e.reprBodySymbol
       continue
@@ -12310,6 +12367,9 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprTypes: if reprProc != "" and d.name in result.reprTypes:
                    result.reprTypes[d.name]
                  else: @[],
+      q0Types: if reprProc != "" and d.name in result.q0Types:
+                 result.q0Types[d.name]
+               else: @[],
       reprBodySymbol: if reprProc != "":
                         result.compiledReprBodySymbol.getOrDefault(d.name)
                       else: nil,

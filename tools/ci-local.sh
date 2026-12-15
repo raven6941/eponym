@@ -402,6 +402,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_identity_container_rebuild.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_surface_type_from_plan.nim"
 # Dynamic/runtimeValue wrapper spellings derive from the plan (#805).
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_wrapper_spelling_from_plan.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_q0_slot_spelling.nim"
 # Typed adapter decisions derive from the plan (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_adapter_plan_from_plan.nim"
 # Dependent Sigma Vec lengths validate against the first component (#805).
