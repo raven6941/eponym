@@ -20,6 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SEED = 581_20261214
 MAX_DEPTH = 3
 SAMPLED_CASES_PER_DEEP_LEVEL = 8
+GENERIC_PATHS = {
+    "List[Option[Nat]]",
+    "Option[List[Nat]]",
+    "List[Sig(Nat, Bool)]",
+    "List[Option[List[Nat]]]",
+    "Sig(List[Option[Nat]], Option[List[Bool]])",
+}
 
 
 @dataclass(frozen=True, order=True)
@@ -37,6 +44,20 @@ class Ty:
         if self.form in {"List", "Option"}:
             return f"{self.form}[{self.args[0].eponym()}]"
         return f"Sig({self.args[0].eponym()}, {self.args[1].eponym()})"
+
+    def nim_type(self, direct: bool) -> str:
+        """Host carrier used to instantiate a generic boundary helper."""
+        if self.form == "Nat":
+            return "int"
+        if self.form == "Bool":
+            return "int" if direct else "bool"
+        if self.form == "List":
+            return f"seq[{self.args[0].nim_type(direct)}]"
+        if self.form == "Option":
+            return f"Option[{self.args[0].nim_type(direct)}]"
+        left, right = self.args
+        return (f"tuple[first: {left.nim_type(direct)}, "
+                f"second: {right.nim_type(direct)}]")
 
     def has(self, leaf: str) -> bool:
         return self.form == leaf or any(arg.has(leaf) for arg in self.args)
@@ -90,7 +111,7 @@ def selected_types() -> list[Ty]:
     shallow = [ty for ty in all_types if ty.depth < 2]
     mandatory_by_depth = {
         2: {
-            "List[Option[Nat]]", "Option[List[Bool]]",
+            "List[Option[Nat]]", "Option[List[Nat]]", "Option[List[Bool]]",
             "List[Sig(Nat, Bool)]", "Option[Sig(Nat, Bool)]",
             "Sig(List[Nat], Option[Bool])", "Sig(Option[Bool], List[Nat])",
         },
@@ -138,9 +159,23 @@ def nim_source(cases: list[Ty]) -> str:
         "  runtimeList(List)",
         "  runtimeOption(Option)",
     ]
+    for ty in cases:
+        if ty.eponym() not in GENERIC_PATHS:
+            continue
+        seen_host_types: set[str] = set()
+        for direct in (False, True):
+            host_type = ty.nim_type(direct)
+            if host_type in seen_host_types:
+                continue
+            seen_host_types.add(host_type)
+            lines.append(
+                f"  runtimeTypeWitness({ty.eponym()}, {host_type})")
     for i, ty in enumerate(cases):
         surface = ty.eponym()
         lines += [f"  proc identity_{i}(value: {surface}): {surface} = value"]
+    lines += [
+        "  proc generatedGenericListIdentity[A: Univ](xs: List[A]): List[A] = xs",
+    ]
     lines += ["  proc generatedListLength(values: List Nat): Nat = length Nat values"]
     lines += [
         "  proc generatedNestedAppend(xs: List[Option[Nat]], ys: List[Option[Nat]]): List[Option[Nat]] =",
@@ -178,6 +213,26 @@ def nim_source(cases: list[Ty]) -> str:
                 f"    try: discard eponymCompiledRepr_identity_{i}({ty.invalid('Bool', True)})",
                 "    except ValueError as err: rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
                 f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} boundary=direct invalid=Bool\"",
+            ]
+    for i, ty in enumerate(cases):
+        if ty.eponym() not in GENERIC_PATHS:
+            continue
+        lines += [
+            f"  # generic List[A] boundary; A={ty.eponym()}",
+            f"  let generic_typed_{i} = @[{ty.valid(direct=False)}]",
+            f"  let generic_direct_{i} = @[{ty.valid(direct=True)}]",
+            f"  doAssert generatedGenericListIdentity[{ty.nim_type(direct=False)}](generic_typed_{i}) == generic_typed_{i}",
+            f"  doAssert eponymCompiledRepr_generatedGenericListIdentity[{ty.nim_type(direct=True)}](generic_direct_{i}) == generic_direct_{i}",
+        ]
+        if ty.eponym() == "Option[List[Nat]]":
+            lines += [
+                "  var generic_mutated = @[some(@[2])]",
+                "  discard eponymCompiledRepr_generatedGenericListIdentity[Option[seq[int]]](generic_mutated)",
+                "  generic_mutated[0].get[0] = -1",
+                "  var generic_rejected = false",
+                "  try: discard eponymCompiledRepr_generatedGenericListIdentity[Option[seq[int]]](generic_mutated)",
+                "  except ValueError as err: generic_rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+                "  doAssert generic_rejected, \"generic nested List boundary revalidates after mutation\"",
             ]
     lines += [
         "  doAssert generatedListLength(@[]) == 0",
@@ -244,7 +299,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations=List[Nat].length+List[Option[Nat]].append+List[Option[Nat]].map(callback)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations=List[Nat].length+List[Option[Nat]].append+List[Option[Nat]].map(callback)+generic-List[A]-identity"',
     ]
     return "\n".join(lines) + "\n"
 
