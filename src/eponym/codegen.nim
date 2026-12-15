@@ -6904,6 +6904,10 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let xSym = genSym(nskLet, "cgVecX")
   ctx.registerBinderReprType(xSym, elemRt)
   let tlSym = genSym(nskLet, "cgVecTl")
+  # V1 is the tail binder in the four-lambda cons case. Slicing a Nim seq
+  # copies it, so materializing every suffix turns an otherwise linear fold
+  # into quadratic work when the body does not inspect that binder.
+  let tailUsed = termUsesBinder(ihLam.scope.bdy, 1)
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
   if not dpsHead.isNil and branchRt.kind == repSeq:
     # #331 destination-passing fold: de Bruijn V0 = ih, V1 = xs2 are
@@ -6939,10 +6943,11 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           newLit(1))))
       loopBody.add(newLetStmt(xSym,
         newTree(nnkBracketExpr, xsSym, kSym)))
-      loopBody.add(newLetStmt(tlSym,
-        newTree(nnkBracketExpr, xsSym,
-          newTree(nnkInfix, ident"..^", newTree(nnkInfix, ident"+", kSym,
-            newLit(1)), newLit(1)))))
+      if tailUsed:
+        loopBody.add(newLetStmt(tlSym,
+          newTree(nnkBracketExpr, xsSym,
+            newTree(nnkInfix, ident"..^", newTree(nnkInfix, ident"+", kSym,
+              newLit(1)), newLit(1)))))
       if hasIndexedVecCallback:
         # The fold accumulator is a checked callback. Each step gets a fresh
         # helper frame so its returned closure captures that step's index,
@@ -6980,8 +6985,14 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         stmts.add(stepProc)
         stmts.add(newTree(nnkVarSection,
           newIdentDefs(accSym, nimReprType(branchRt), nilCode)))
+        var tailArg = tlSym
+        if not tailUsed:
+          let emptyTailSym = genSym(nskLet, "cgUnusedVecTail")
+          stmts.add(newLetStmt(emptyTailSym,
+            newCall(newTree(nnkBracketExpr, bindSym"newSeq", elemType))))
+          tailArg = emptyTailSym
         loopBody.add(newTree(nnkAsgn, accSym,
-          newCall(stepSym, accSym, iSym, xSym, tlSym)))
+          newCall(stepSym, accSym, iSym, xSym, tailArg)))
       else:
         let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
           @[accSym, tlSym, xSym, iSym] & env, branchRt, "vecElim")

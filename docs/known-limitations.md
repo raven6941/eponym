@@ -645,6 +645,13 @@ dynamic `Vec` or `List`; nested `Vec` fields inside the `Vec` case are also
 supported. `Bool -> int` fields are adapted through both aggregate boundaries,
 with an O(n) conversion when crossing a dynamic `List` wrapper.
 
+The `vecElim` repr lowering skips construction of each `seq` suffix when the
+cons-case body does not use its tail-vector binder; this keeps ordinary sum,
+length, and similar folds linear. If the body does inspect that tail, the
+current `seq` representation still copies the suffix per step and can make
+the fold quadratic. A zero-copy tail view is not yet part of the runtime
+representation.
+
 Variable-length `Vec` construction inside a compiled body (cons chains,
 `vecElim` cons branches, and folds that produce a variable-length result) is
 still sequence-based in this step. No sequence/array coercion is inserted at
