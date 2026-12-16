@@ -3023,17 +3023,18 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
           ident"ValueError", newLit(
             "runtime indexed-family child index does not match its descriptor")))))))
-      let childSym = genSym(nskLet, "indexedFamilyDirectChild")
-      branch.add(newLetStmt(childSym,
-        newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
-          newLit(childIndex))))
+      # Pass the child accessor result straight to the recursive
+      # call: it returns by reference, so no ref copy (and no ORC
+      # cycle marking) per node (Gate 4 dispatch cost, #581).
+      let childExpr = newCall(bindSym"runtimeIndexedFamilyChild",
+        nodeSym, newLit(childIndex))
       if mapping.isRuntimeIndexedFamilyGroup:
-        branch.add(newCall(validateName, childSym,
+        branch.add(newCall(validateName, childExpr,
           newLit(mapping.runtimeIndexedFamilyRecursiveArgumentFamilies[
             ctorIndex][childIndex]),
           descriptorChildIndex))
       else:
-        branch.add(newCall(validateName, childSym, descriptorChildIndex))
+        branch.add(newCall(validateName, childExpr, descriptorChildIndex))
     dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex), branch))
   dispatch.add(newTree(nnkElse, newStmtList()))
   body.add(dispatch)
@@ -5168,9 +5169,10 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     let recursivePositions =
       mapping.runtimeIndexedFamilyRecursiveArgumentPositions[ordinal]
     var branch = newStmtList()
-    let payload = genSym(nskLet, "indexedFamilyGroupElimPayload")
-    branch.add(newLetStmt(payload,
-      newCall(bindSym"runtimeIndexedFamilyPayload", nodeSym)))
+    # Payload accessor returns by reference; reading fields
+    # through it avoids copying the whole Layout (seq fields
+    # included) into a let per fold node (Gate 4, #581).
+    let payload = newCall(bindSym"runtimeIndexedFamilyPayload", nodeSym)
     var methodArgs: seq[NimNode] = @[]
     for position in 0 ..< mapping.runtimeIndexedFamilyArgumentCounts[ordinal]:
       let fieldSym = genSym(nskLet, "indexedFamilyGroupElimField")
@@ -5195,16 +5197,17 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       else:
         let childOrdinal = recursivePositions.find(position)
         if childOrdinal >= 0:
-          let childNode = genSym(nskLet, "indexedFamilyGroupElimChild")
           let childResult = genSym(nskLet, "indexedFamilyGroupElimChildResult")
-          branch.add(newLetStmt(childNode,
+          # One owned copy for the method field; the fold recursion
+          # borrows it. A second let would pay another ORC cycle
+          # marking per node (Gate 4 dispatch cost, #581).
+          branch.add(newLetStmt(fieldSym,
             newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
               newLit(childOrdinal))))
           let expectedChildIndex = newCall(
             bindSym"runtimeIndexedFamilyChildExpectedIndex", nodeSym,
             newLit(childOrdinal))
-          branch.add(newLetStmt(fieldSym, childNode))
-          branch.add(newLetStmt(childResult, newCall(foldSym, childNode,
+          branch.add(newLetStmt(childResult, newCall(foldSym, fieldSym,
             newLit(mapping.runtimeIndexedFamilyRecursiveArgumentFamilies[
               ordinal][childOrdinal]), expectedChildIndex)))
           methodArgs.add(fieldSym)
@@ -7822,9 +7825,10 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
       mapping.runtimeIndexedFamilyRecursiveArgumentPositions[ordinal]
     var branch = newStmtList()
     var methodArgs: seq[NimNode] = @[]
-    let payload = genSym(nskLet, "indexedFamilyElimPayload")
-    branch.add(newLetStmt(payload,
-      newCall(bindSym"runtimeIndexedFamilyPayload", nodeSym)))
+    # Payload accessor returns by reference; reading fields
+    # through it avoids copying the whole Layout (seq fields
+    # included) into a let per fold node (Gate 4, #581).
+    let payload = newCall(bindSym"runtimeIndexedFamilyPayload", nodeSym)
     for position in 0 ..< mapping.runtimeIndexedFamilyArgumentCounts[ordinal]:
       var fieldSym = genSym(nskLet, "indexedFamilyElimField")
       if position == mapping.runtimeIndexedFamilyIndexArgumentPositions[ordinal]:
@@ -7848,17 +7852,15 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
       else:
         let childOrdinal = recursivePositions.find(position)
         if childOrdinal >= 0:
-          let childNode = genSym(nskLet, "indexedFamilyElimChild")
           let childResult = genSym(nskLet, "indexedFamilyElimChildResult")
-          branch.add(newLetStmt(childNode,
+          branch.add(newLetStmt(fieldSym,
             newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
               newLit(childOrdinal))))
           let expectedChildIndex = newCall(
             bindSym"runtimeIndexedFamilyChildExpectedIndex", nodeSym,
             newLit(childOrdinal))
-          branch.add(newLetStmt(fieldSym, childNode))
           branch.add(newLetStmt(childResult,
-            newCall(foldSym, childNode, expectedChildIndex)))
+            newCall(foldSym, fieldSym, expectedChildIndex)))
           methodArgs.add(fieldSym)
           methodArgs.add(childResult)
           continue

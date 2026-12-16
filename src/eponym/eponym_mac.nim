@@ -4002,18 +4002,20 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                 newTree(nnkRaiseStmt, newCall(bindSym"newException",
                   ident"ValueError", newLit(
                     "runtime indexed-family child index does not match its descriptor")))))))
-            let childSym = genSym(nskLet, "indexedFamilyBoundaryChild")
-            branch.add(newLetStmt(childSym,
-              newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
-                newLit(childIndex))))
+            # Child accessor returns by reference; pass it straight
+            # to the recursive call so no ref copy (ORC cycle
+            # marking) is paid per node (Gate 4, #581).
+            let childExpr = newCall(
+              bindSym"runtimeIndexedFamilyChild", nodeSym,
+              newLit(childIndex))
             if mapping.isRuntimeIndexedFamilyGroup:
               let expectedChildFamily =
                 mapping.runtimeIndexedFamilyRecursiveArgumentFamilies[
                   ctorIndex][childIndex]
-              branch.add(newCall(validateName, childSym,
+              branch.add(newCall(validateName, childExpr,
                 newLit(expectedChildFamily), descriptorChildIndex))
             else:
-              branch.add(newCall(validateName, childSym,
+              branch.add(newCall(validateName, childExpr,
                 descriptorChildIndex))
         dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex), branch))
       dispatch.add(newTree(nnkElse, newStmtList()))

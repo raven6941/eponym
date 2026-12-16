@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Indexed-family validation dispatch cost cut ~5x more (#805
+  Gate 4). The remaining ~68 ns/node was not descriptor dispatch:
+  the generated validator bound each recursive child to a `let`,
+  copying the ref, and the copy's move/destroy pair ran ORC cycle
+  marking (`nimMarkCyclic`/`eqdestroy`) per node per walk; the
+  shallow validator's child loop copied every slot the same way.
+  Child and payload accessors now return by reference, generated
+  validators borrow the child accessor result in the recursive
+  call, shallow loops index slots without binding copies,
+  eliminator folds bind one owned child copy, and the family
+  identity is a compile-time FNV hash int instead of the long
+  source-path key string. Re-measured ~13 ns/node slope
+  (same-session ~74 -> ~13; depth 100: 7.2 us -> 1.33 us);
+  wrong-index and wrong-family rejection at both boundaries is
+  unchanged. Pinned in
+  `test_indexed_family_validation_authority.nim`; cost model
+  updated in `docs/boundary-costs.md`.
+
 - Indexed-family validation cost cut ~4x (#805 Gate 4). The
   ~280 ns/node slope was allocation plus duplication, not
   descriptor interpretation: every node of every validation walk
@@ -11,8 +29,9 @@
   Descriptor tables now emit as array literals, accessors and
   shallow validators are `{.inline.}`, and the typed wrapper
   selects the private body entry when its guard discharged every
-  indexed obligation. Re-measured ~68 ns/node (~38x the
-  hand-written check at depth 100, was ~150x); wrong-index
+  indexed obligation. Re-measured ~68 ns/node at that step (~38x the
+  hand-written check at depth 100, was ~150x; since cut to
+  ~13, see above); wrong-index
   rejection at both boundaries is unchanged. Pinned in
   `test_indexed_family_validation_authority.nim`; cost model
   updated in `docs/boundary-costs.md`.
@@ -44,7 +63,7 @@
   Headlines: identity layout 1.12x at size, scalar validation
   ~2.7 ns/element, Bool-as-int typed rebuild ~2.4 ns/element
   per direction, callback adapters +34..61 ns/call, indexed
-  family validation ~280 ns/node (since cut to ~68, see above),
+  family validation ~280 ns/node (since cut to ~13, see above),
   generics at plain-Nim cost
   with linear instantiation duplication. Redundant-work
   candidates (dependent-record validation at ~2x the Sigma scan
