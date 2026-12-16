@@ -1,0 +1,6 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+data(VTree, Nat -> Univ) where
+| vtLeaf : VTree zero
+| vtVec (n : Nat) (k : Nat) (xs : Vec (VTree n) k) : VTree n

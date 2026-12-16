@@ -169,6 +169,27 @@ type
     runtimeIndexedFamilyHoPayloadFamilies*: seq[seq[int]]
     runtimeIndexedFamilyHoPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
     runtimeIndexedFamilyHoPayloadTeleIsBool*: seq[seq[seq[bool]]]
+    ## Nested container payload fields (#581): a constructor field
+    ## `Option/List/Vec (Target idx)` or `Sig(a: A, Target idx)` /
+    ## `Sig(p: Target idx, A)` where Target is this family or a
+    ## group member. The payload layout stores the elements as
+    ## `seq[RootRef]` (the layout cannot spell its own node type),
+    ## or for Sigma a tuple of the other component and that seq.
+    ## Per constructor: payload field indices, container kinds
+    ## (0 Option, 1 List, 2 Vec, 3 Sigma member-second, 4 Sigma
+    ## member-first), target family tags, element index
+    ## expressions (a Sigma binder leaf is argument position =
+    ## the field position), Vec length expressions, and Sigma
+    ## other-component kinds (-1 other, 0 Nat, 1 Bool).
+    runtimeIndexedFamilyContainerPayloadFieldIndices*: seq[seq[int]]
+    runtimeIndexedFamilyContainerPayloadKinds*: seq[seq[int]]
+    runtimeIndexedFamilyContainerPayloadFamilies*: seq[seq[int]]
+    runtimeIndexedFamilyContainerPayloadIndices*:
+      seq[seq[RuntimeNatIndexExpr]]
+    runtimeIndexedFamilyContainerPayloadVecLengths*:
+      seq[seq[RuntimeNatIndexExpr]]
+    runtimeIndexedFamilyContainerPayloadSigmaOtherKinds*:
+      seq[seq[int]]
     runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
@@ -2223,6 +2244,23 @@ type RuntimeIndexedFamilyConstructorShape* = object
   hoPayloadIndexIsBool*: seq[bool]
   hoPayloadTeleIsBool*: seq[seq[bool]]
   hoPayloadParameterArgs*: seq[seq[Term]]
+  ## Nested container payloads (#581): constructor argument
+  ## positions whose type is Option/List/Vec/Sigma of a declared
+  ## family (this family or a group member), the container kind
+  ## (0 Option, 1 List, 2 Vec, 3 Sigma member-second, 4 Sigma
+  ## member-first), target family name, element index expression
+  ## (Sigma binder leaf = the field position), whether the target
+  ## index is Bool, the Vec length expression (literal 0 when not
+  ## a Vec), the Sigma other-component kind (-1/0 Nat/1 Bool), and
+  ## the target's parameter arguments.
+  containerPayloadArguments*: seq[int]
+  containerPayloadKinds*: seq[int]
+  containerPayloadFamilies*: seq[string]
+  containerPayloadIndices*: seq[RuntimeNatIndexExpr]
+  containerPayloadIndexIsBool*: seq[bool]
+  containerPayloadVecLengths*: seq[RuntimeNatIndexExpr]
+  containerPayloadSigmaOtherKinds*: seq[int]
+  containerPayloadParameterArgs*: seq[seq[Term]]
 
 type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
@@ -2245,6 +2283,188 @@ const runtimeIndexedFamilyParameterPlaceholder* =
 proc indexedFamilyParameterPlaceholder*(index: int): string =
   if index == 0: runtimeIndexedFamilyParameterPlaceholder
   else: runtimeIndexedFamilyParameterPlaceholder & $index
+
+const
+  containerPayloadOption* = 0
+  containerPayloadList* = 1
+  containerPayloadVec* = 2
+  containerPayloadSigmaSecond* = 3
+  containerPayloadSigmaFirst* = 4
+
+proc containerPayloadExtractCode*(kind: int, raw: NimNode): NimNode =
+  ## Erase a checked container value into its layout storage
+  ## (#581): elements as `seq[RootRef]`, Sigma as a tuple of the
+  ## other component and that seq. `raw` is the Option/List/Vec/
+  ## Sigma value in its checked representation.
+  let rawSym = genSym(nskLet, "containerPayloadRaw")
+  var body = newStmtList(newLetStmt(rawSym, raw))
+  let erasedSeqType = newTree(nnkBracketExpr, ident"seq", ident"RootRef")
+  case kind
+  of containerPayloadOption:
+    body.add(newTree(nnkIfExpr,
+      newTree(nnkElifBranch,
+        newCall(ident"isSome", copyNimTree(rawSym)),
+        newTree(nnkPrefix, ident"@",
+          newTree(nnkBracket,
+            newTree(nnkCast, ident"RootRef",
+              newCall(ident"get", copyNimTree(rawSym)))))),
+      newTree(nnkElse,
+        newCall(newTree(nnkBracketExpr, ident"newSeq", ident"RootRef"),
+          newLit(0)))))
+  of containerPayloadList, containerPayloadVec:
+    let accSym = genSym(nskVar, "containerPayloadElements")
+    let elemSym = genSym(nskForVar, "containerPayloadElement")
+    body.add(newTree(nnkVarSection,
+      newIdentDefs(accSym, erasedSeqType,
+        newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
+    body.add(newTree(nnkForStmt, elemSym, copyNimTree(rawSym),
+      newStmtList(newCall(newDotExpr(accSym, ident"add"),
+        newTree(nnkCast, ident"RootRef", copyNimTree(elemSym))))))
+    body.add(accSym)
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    let memberIx = if kind == containerPayloadSigmaSecond: 1 else: 0
+    let otherIx = 1 - memberIx
+    var tupleExpr = newNimNode(nnkTupleConstr)
+    if memberIx == 0:
+      tupleExpr.add(newTree(nnkPrefix, ident"@",
+        newTree(nnkBracket, newTree(nnkCast, ident"RootRef",
+          newTree(nnkBracketExpr, copyNimTree(rawSym), newLit(0))))))
+      tupleExpr.add(newTree(nnkBracketExpr, copyNimTree(rawSym),
+        newLit(otherIx)))
+    else:
+      tupleExpr.add(newTree(nnkBracketExpr, copyNimTree(rawSym),
+        newLit(otherIx)))
+      tupleExpr.add(newTree(nnkPrefix, ident"@",
+        newTree(nnkBracket, newTree(nnkCast, ident"RootRef",
+          newTree(nnkBracketExpr, copyNimTree(rawSym), newLit(1))))))
+    body.add(tupleExpr)
+  else:
+    raise newException(ValueError,
+      "unknown nested container payload kind " & $kind)
+  newTree(nnkBlockExpr, newEmptyNode(), body)
+
+proc containerPayloadReconstructCode*(kind: int, stored,
+    nodeType: NimNode): NimNode =
+  ## Rebuild the checked container value from layout storage
+  ## (#581), rejecting a forged element count for Option/Sigma.
+  ## Element family/index validation is the caller's walk.
+  let storedSym = genSym(nskLet, "containerPayloadStored")
+  var body = newStmtList(newLetStmt(storedSym, stored))
+  proc elementsOf(sym: NimNode): NimNode =
+    if kind == containerPayloadSigmaSecond:
+      newTree(nnkBracketExpr, copyNimTree(sym), newLit(1))
+    elif kind == containerPayloadSigmaFirst:
+      newTree(nnkBracketExpr, copyNimTree(sym), newLit(0))
+    else:
+      copyNimTree(sym)
+  proc countCheck(elements: NimNode, exact: int): NimNode =
+    newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, ident"!=", newDotExpr(elements, ident"len"),
+        newLit(exact)),
+      newStmtList(newTree(nnkRaiseStmt,
+        newCall(bindSym"newException", ident"ValueError",
+          newLit("runtime indexed-family nested container payload " &
+            "has the wrong element count"))))))
+  case kind
+  of containerPayloadOption:
+    let elements = elementsOf(storedSym)
+    body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, ident">", newDotExpr(copyNimTree(elements),
+        ident"len"), newLit(1)),
+      newStmtList(newTree(nnkRaiseStmt,
+        newCall(bindSym"newException", ident"ValueError",
+          newLit("runtime indexed-family nested container payload " &
+            "has the wrong element count")))))))
+    body.add(newTree(nnkIfExpr,
+      newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"==",
+          newDotExpr(copyNimTree(elements), ident"len"), newLit(0)),
+        newCall(newTree(nnkBracketExpr, ident"none",
+          copyNimTree(nodeType)))),
+      newTree(nnkElse,
+        newCall(ident"some", newTree(nnkCast, copyNimTree(nodeType),
+          newTree(nnkBracketExpr, copyNimTree(elements), newLit(0)))))))
+  of containerPayloadList, containerPayloadVec:
+    let accSym = genSym(nskVar, "containerPayloadRebuilt")
+    let elemSym = genSym(nskForVar, "containerPayloadElement")
+    body.add(newTree(nnkVarSection,
+      newIdentDefs(accSym,
+        newTree(nnkBracketExpr, ident"seq", copyNimTree(nodeType)),
+        newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
+    body.add(newTree(nnkForStmt, elemSym, elementsOf(storedSym),
+      newStmtList(newCall(newDotExpr(accSym, ident"add"),
+        newTree(nnkCast, copyNimTree(nodeType),
+          copyNimTree(elemSym))))))
+    body.add(accSym)
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    let elements = elementsOf(storedSym)
+    body.add(countCheck(copyNimTree(elements), 1))
+    var tupleExpr = newNimNode(nnkTupleConstr)
+    let member = newTree(nnkCast, copyNimTree(nodeType),
+      newTree(nnkBracketExpr, copyNimTree(elements), newLit(0)))
+    if kind == containerPayloadSigmaFirst:
+      tupleExpr.add(member)
+      tupleExpr.add(newTree(nnkBracketExpr, copyNimTree(storedSym),
+        newLit(1)))
+    else:
+      tupleExpr.add(newTree(nnkBracketExpr, copyNimTree(storedSym),
+        newLit(0)))
+      tupleExpr.add(member)
+    body.add(tupleExpr)
+  else:
+    raise newException(ValueError,
+      "unknown nested container payload kind " & $kind)
+  newTree(nnkBlockExpr, newEmptyNode(), body)
+
+proc containerPayloadIhCode*(kind: int, field, nodeType,
+    resultType: NimNode,
+    foldElement: proc(elem: NimNode): NimNode): NimNode =
+  ## Induction hypothesis for a nested container payload (#581):
+  ## the container mapped over existential packages
+  ## `Sig(p: Target idx, C idx p)` -- each element paired with
+  ## its fold -- or, for Sigma, the member's fold directly.
+  ## `foldElement` validates the element's family and index, so
+  ## computing the IH eagerly rejects a wrong-index or
+  ## wrong-family element before the method consumes the field.
+  let packageType = newTree(nnkTupleTy,
+    newIdentDefs(ident"field0", copyNimTree(nodeType), newEmptyNode()),
+    newIdentDefs(ident"field1", copyNimTree(resultType),
+      newEmptyNode()))
+  case kind
+  of containerPayloadOption:
+    let fieldSym = genSym(nskLet, "containerIhField")
+    newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newLetStmt(fieldSym, field),
+      newTree(nnkIfExpr,
+        newTree(nnkElifBranch,
+          newDotExpr(copyNimTree(fieldSym), ident"isSome"),
+          newCall(ident"some", newTree(nnkTupleConstr,
+            newDotExpr(copyNimTree(fieldSym), ident"get"),
+            foldElement(newDotExpr(copyNimTree(fieldSym),
+              ident"get"))))),
+        newTree(nnkElse,
+          newCall(newTree(nnkBracketExpr, ident"none",
+            copyNimTree(packageType)))))))
+  of containerPayloadList, containerPayloadVec:
+    let accSym = genSym(nskVar, "containerIhPackages")
+    let elemSym = genSym(nskForVar, "containerIhElement")
+    newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newTree(nnkVarSection,
+        newIdentDefs(accSym,
+          newTree(nnkBracketExpr, ident"seq", packageType),
+          newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))),
+      newTree(nnkForStmt, elemSym, field,
+        newStmtList(newCall(newDotExpr(accSym, ident"add"),
+          newTree(nnkTupleConstr, copyNimTree(elemSym),
+            foldElement(copyNimTree(elemSym)))))),
+      accSym))
+  of containerPayloadSigmaSecond:
+    foldElement(newTree(nnkBracketExpr, field, newLit(1)))
+  of containerPayloadSigmaFirst:
+    foldElement(newTree(nnkBracketExpr, field, newLit(0)))
+  else:
+    raise newException(ValueError,
+      "unknown nested container payload kind " & $kind)
 
 proc substIndexedFamilyParameters*(node: NimNode,
     replacements: seq[NimNode]): NimNode =
@@ -2547,6 +2767,36 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
             "runtimeIndexedFamilyGroup constructor `" & ctor.name &
             "` higher-order payload of parameterized family `" &
             hoName & "` must carry the shared uniform Univ parameters")
+
+      # Nested container payloads (#581): stored elements are
+      # nodes of the shared group layout, so the target must be a
+      # group member carrying the uniform parameters (parameter
+      # variables sit under the Sigma binder for the dependent
+      # member-second form).
+      for i, containerName in ctor.containerPayloadFamilies:
+        if containerName notin familyTags:
+          raise newException(ValueError,
+            "runtimeIndexedFamilyGroup constructor `" & ctor.name &
+            "` nested container payload target `" & containerName &
+            "` is not a group member")
+        let position = ctor.containerPayloadArguments[i]
+        let parameterArgs = ctor.containerPayloadParameterArgs[i]
+        var uniform = parameterArgs.len == result.parameterCount
+        if uniform:
+          for parameterIndex, arg in parameterArgs:
+            if arg.isNil or arg.kind != tV or
+                int(arg.idx) != result.parameterCount + position +
+                  (if ctor.containerPayloadKinds[i] ==
+                      containerPayloadSigmaSecond: 1 else: 0) -
+                  1 - parameterIndex:
+              uniform = false
+              break
+        if not uniform:
+          raise newException(ValueError,
+            "runtimeIndexedFamilyGroup constructor `" & ctor.name &
+            "` nested container payload of parameterized family `" &
+            containerName &
+            "` must carry the shared uniform Univ parameters")
 
       # Keep recursive edges in constructor argument order so generated
       # layouts, constructors, and validators share one stable ABI.
@@ -2971,6 +3221,177 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         else:
           indexExpr(payloadArgs[^1], position + teleIsBool.len))
       ctor.hoPayloadIndexIsBool.add(payloadIndexedBool)
+  proc recordContainerPayload(ctor: var RuntimeIndexedFamilyConstructorShape,
+      position: int, dom: Term) =
+    ## Record a nested container payload (#581): a field
+    ## Option/List/Vec/Sigma of a declared family (this family or
+    ## a group member; the declaration site rejects a target
+    ## outside the shared layout, like higher-order payloads).
+    ## The element index may mention earlier constructor
+    ## arguments and, for the dependent Sigma form, the Sigma
+    ## binder (encoded as argument position `position`).
+    if dom.isNil: return
+    var kind = -1
+    var elem: Term
+    var vecLen: Term
+    var sigmaOther: Term
+    var sigmaOtherKind = -1
+    if dom.kind == tSi:
+      # Member-first: other component may not depend on the
+      # member binder (de Bruijn 0 in the second component).
+      proc mentionsBinder(t: Term, depth: int): bool =
+        if t.isNil: return false
+        case t.kind
+        of tV: int(t.idx) == depth
+        of tApp: mentionsBinder(t.fn, depth) or
+          mentionsBinder(t.arg, depth)
+        of tPi, tSi, tLam:
+          mentionsBinder(t.dom, depth) or
+            mentionsBinder(t.scope.bdy, depth + 1)
+        of tPair:
+          mentionsBinder(t.pFst, depth) or
+            mentionsBinder(t.pSnd, depth + 1)
+        of tFst, tSnd, tAbsurd:
+          mentionsBinder(t.sub, depth)
+        of tLet:
+          mentionsBinder(t.letVal, depth) or
+            mentionsBinder(t.letTy, depth) or
+            mentionsBinder(t.letScope.bdy, depth + 1)
+        else: false
+      # Try member-second first, then member-first; the element
+      # classification below decides which side is a family.
+      elem = dom.scope.bdy
+      sigmaOther = dom.dom
+      kind = containerPayloadSigmaSecond
+      # If the second component is not a family application, the
+      # first may be; handled by the fallback below.
+      var secondHead = elem
+      while not secondHead.isNil and secondHead.kind == tApp:
+        secondHead = secondHead.fn
+      let secondName = if not secondHead.isNil and
+          secondHead.kind == tR:
+          globalNameForRef(secondHead.refId) else: ""
+      var secondIsFamily = secondName.len > 0 and
+        secondName notin ["Nat", "Bool", "Option", "List", "Vec"] and
+        not globals[secondName].tm.refIsDefn
+      if secondIsFamily:
+        secondIsFamily = false
+        for _, candidate in globals.pairs:
+          if candidate.isDataConstructor and not candidate.ty.isNil:
+            var ret = candidate.ty
+            while not ret.isNil and ret.kind == tPi:
+              ret = ret.scope.bdy
+            if not ret.isNil and
+                opaqueTypeHeadId(ret) == secondHead.refId:
+              secondIsFamily = true
+              break
+      if not secondIsFamily:
+        if mentionsBinder(dom.scope.bdy, 0):
+          return
+        elem = dom.dom
+        sigmaOther = dom.scope.bdy
+        kind = containerPayloadSigmaFirst
+      if isNat(sigmaOther): sigmaOtherKind = 0
+      elif isBool(sigmaOther): sigmaOtherKind = 1
+    else:
+      var head = dom
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg)
+        head = head.fn
+      args.reverse()
+      if head.isNil or head.kind != tR: return
+      let headName = globalNameForRef(head.refId)
+      if headName == "Option" and args.len == 1:
+        kind = containerPayloadOption
+        elem = args[0]
+      elif headName == "List" and args.len == 1:
+        kind = containerPayloadList
+        elem = args[0]
+      elif headName == "Vec" and args.len == 2:
+        kind = containerPayloadVec
+        elem = args[0]
+        vecLen = args[1]
+      else:
+        return
+    var payloadHead = elem
+    var payloadArgs: seq[Term] = @[]
+    while not payloadHead.isNil and payloadHead.kind == tApp:
+      payloadArgs.add(payloadHead.arg)
+      payloadHead = payloadHead.fn
+    payloadArgs.reverse()
+    if payloadHead.isNil or payloadHead.kind != tR: return
+    let payloadName = globalNameForRef(payloadHead.refId)
+    if payloadName.len == 0 or payloadName notin globals or
+        globals[payloadName].tm.isNil or
+        globals[payloadName].tm.refIsDefn:
+      return
+    if payloadName in ["Nat", "Bool", "Option", "List", "Vec"]:
+      return
+    var payloadTy = globals[payloadName].ty
+    var payloadParameterCount = 0
+    while not payloadTy.isNil and payloadTy.kind == tPi and
+        not payloadTy.dom.isNil and payloadTy.dom.kind == tType:
+      inc payloadParameterCount
+      payloadTy = payloadTy.scope.bdy
+    let payloadUnindexed = not payloadTy.isNil and
+      payloadTy.kind == tType
+    let payloadIndexedNat = not payloadTy.isNil and
+      payloadTy.kind == tPi and not payloadTy.dom.isNil and
+      payloadTy.dom.kind == tR and payloadTy.dom.refId == natId and
+      not payloadTy.scope.bdy.isNil and
+      payloadTy.scope.bdy.kind == tType
+    let payloadIndexedBool = boolId >= 0 and not payloadTy.isNil and
+      payloadTy.kind == tPi and not payloadTy.dom.isNil and
+      payloadTy.dom.kind == tR and payloadTy.dom.refId == boolId and
+      not payloadTy.scope.bdy.isNil and
+      payloadTy.scope.bdy.kind == tType
+    if not payloadUnindexed and not payloadIndexedNat and
+        not payloadIndexedBool:
+      raise newException(ValueError,
+        "runtimeIndexedFamily nested container payload target `" &
+        payloadName & "` must be unindexed or Nat/Bool-indexed")
+    if payloadArgs.len != payloadParameterCount +
+        (if payloadUnindexed: 0 else: 1):
+      raise newException(ValueError,
+        "runtimeIndexedFamily nested container payload target " &
+        "application has the wrong arity")
+    var hasConstructors = false
+    for _, candidate in globals.pairs:
+      if candidate.isDataConstructor and not candidate.ty.isNil:
+        var ret = candidate.ty
+        while not ret.isNil and ret.kind == tPi:
+          ret = ret.scope.bdy
+        if not ret.isNil and
+            opaqueTypeHeadId(ret) == payloadHead.refId:
+          hasConstructors = true
+          break
+    if not hasConstructors:
+      return
+    ctor.containerPayloadArguments.add(position)
+    ctor.containerPayloadKinds.add(kind)
+    ctor.containerPayloadFamilies.add(payloadName)
+    ctor.containerPayloadParameterArgs.add(
+      payloadArgs[0 ..< payloadParameterCount])
+    ctor.containerPayloadSigmaOtherKinds.add(sigmaOtherKind)
+    let vecLengthExpr = if kind == containerPayloadVec:
+        indexExpr(vecLen, position)
+      else:
+        RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
+    ctor.containerPayloadVecLengths.add(vecLengthExpr)
+    if payloadUnindexed:
+      ctor.containerPayloadIndices.add(RuntimeNatIndexExpr(
+        kind: rnieLiteral, literal: 0))
+      ctor.containerPayloadIndexIsBool.add(false)
+    else:
+      let bindersInScope = position +
+        (if kind == containerPayloadSigmaSecond: 1 else: 0)
+      let indexDescriptor = if payloadIndexedBool:
+          boolIndexExpr(payloadArgs[^1], bindersInScope)
+        else:
+          indexExpr(payloadArgs[^1], bindersInScope)
+      ctor.containerPayloadIndices.add(indexDescriptor)
+      ctor.containerPayloadIndexIsBool.add(payloadIndexedBool)
   proc isZero(term: Term): bool =
     "zero" in globals and not globals["zero"].tm.isNil and
       term.kind == tR and term.refId == globals["zero"].tm.refId
@@ -3386,6 +3807,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         ctor.payloadTypes.add(dom)
         recordExternalIndexedFamily(ctor, runtimePosition, dom)
         recordHoPayload(ctor, runtimePosition, dom)
+        recordContainerPayload(ctor, runtimePosition, dom)
       for i, vectorIndex in ctor.vectorPayloadIndices:
         checkIndexArguments(vectorIndex, false,
           ctor.vectorPayloadArguments[i])
@@ -3400,6 +3822,19 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         checkIndexArguments(hoIndex, ctor.hoPayloadIndexIsBool[i],
           ctor.hoPayloadArguments[i] + ctor.hoPayloadTeleIsBool[i].len,
           ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i])
+      for i, containerIndex in ctor.containerPayloadIndices:
+        # Sigma binder leaf reuses the telescope-leaf encoding:
+        # position = field position, kind from the other component.
+        let otherKind = ctor.containerPayloadSigmaOtherKinds[i]
+        checkIndexArguments(containerIndex,
+          ctor.containerPayloadIndexIsBool[i],
+          ctor.containerPayloadArguments[i] +
+            (if ctor.containerPayloadKinds[i] ==
+                containerPayloadSigmaSecond: 1 else: 0),
+          ctor.containerPayloadArguments[i],
+          if otherKind >= 0: @[otherKind == 1] else: @[])
+        checkIndexArguments(ctor.containerPayloadVecLengths[i], false,
+          ctor.containerPayloadArguments[i])
       # A Bool binder a descriptor expression references (an
       # external payload index, a Vec/Mat conditional) is stored
       # in the scalar-argument array like an indexed family's,
@@ -3417,6 +3852,15 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         collectIndexReferenced(hoIndex, hoReferenced)
         for position in hoReferenced:
           if position < ctor.hoPayloadArguments[i] and
+              position notin referenced:
+            referenced.add(position)
+      for i, containerIndex in ctor.containerPayloadIndices:
+        var containerReferenced: seq[int] = @[]
+        collectIndexReferenced(containerIndex, containerReferenced)
+        collectIndexReferenced(ctor.containerPayloadVecLengths[i],
+          containerReferenced)
+        for position in containerReferenced:
+          if position < ctor.containerPayloadArguments[i] and
               position notin referenced:
             referenced.add(position)
       var movedFromPayload: seq[int] = @[]
@@ -3466,9 +3910,13 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         let dom = binders[position].dom
         if isNat(dom) or isBool(dom): continue
         # Head must be a declared family (self or group member);
-        # recordHoPayload validates it fully during classification,
-        # and a non-family Pi payload fails there by name.
-        if dom.isNil or dom.kind != tPi:
+        # recordHoPayload/recordContainerPayload validate it fully
+        # during classification, and a non-family Pi/container
+        # payload fails there or at layout derivation by name.
+        if dom.isNil or (dom.kind notin {tPi, tSi} and
+            not (dom.kind == tApp and
+              globalNameForRef(opaqueTypeHeadId(dom)) in
+                ["Option", "List", "Vec"])):
           hoOnlyFields = false
           break
       if binders.len != offset and not indexedBool and
@@ -3541,6 +3989,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       # family's value as a recursive child of this family.
       recordExternalIndexedFamily(ctor, runtimePosition, dom)
       recordHoPayload(ctor, runtimePosition, dom)
+      recordContainerPayload(ctor, runtimePosition, dom)
     for i, childIndex in ctor.recursiveArgumentIndices:
       checkIndexArguments(childIndex, indexedBool,
         ctor.recursiveArgumentPositions[i])
@@ -3558,6 +4007,19 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       checkIndexArguments(hoIndex, ctor.hoPayloadIndexIsBool[i],
         ctor.hoPayloadArguments[i] + ctor.hoPayloadTeleIsBool[i].len,
         ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i])
+    for i, containerIndex in ctor.containerPayloadIndices:
+      # Sigma binder leaf reuses the telescope-leaf encoding:
+      # position = field position, kind from the other component.
+      let otherKind = ctor.containerPayloadSigmaOtherKinds[i]
+      checkIndexArguments(containerIndex,
+        ctor.containerPayloadIndexIsBool[i],
+        ctor.containerPayloadArguments[i] +
+          (if ctor.containerPayloadKinds[i] ==
+              containerPayloadSigmaSecond: 1 else: 0),
+        ctor.containerPayloadArguments[i],
+        if otherKind >= 0: @[otherKind == 1] else: @[])
+      checkIndexArguments(ctor.containerPayloadVecLengths[i], false,
+        ctor.containerPayloadArguments[i])
     if ctor.boolArgumentPositions.len > 0:
       # A Bool binder the descriptor never references is an ordinary
       # payload field; only index-referenced Bool binders are stored
@@ -3579,6 +4041,15 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         collectIndexReferenced(hoIndex, hoReferenced)
         for position in hoReferenced:
           if position < ctor.hoPayloadArguments[i] and
+              position notin referenced:
+            referenced.add(position)
+      for i, containerIndex in ctor.containerPayloadIndices:
+        var containerReferenced: seq[int] = @[]
+        collectIndexReferenced(containerIndex, containerReferenced)
+        collectIndexReferenced(ctor.containerPayloadVecLengths[i],
+          containerReferenced)
+        for position in containerReferenced:
+          if position < ctor.containerPayloadArguments[i] and
               position notin referenced:
             referenced.add(position)
       ctor.boolArgumentPositions =

@@ -407,12 +407,26 @@ tags, constructor layout, and child family/index after host
 mutation. Direct generated mutual folds support bounded
 groups (parameterized and mixed indexed/unindexed groups included) with common-carrier motive results -- index-dependent
 per member, validated per node -- and matching
-constructor methods; nested container (Option/List/Sigma of a
-member), indirect, negative higher-order, and constructor-index
-group occurrences fail closed by name,
+constructor methods. Nested container occurrences -- one
+`Option`/`List`/`Vec`/`Sigma` level over a member (dependent
+`Sig(m: Nat, Pattern m)` included, member-first Sigma with a
+non-dependent other component) -- admit for mutual groups and
+single families (#581): the layout stores elements type-erased
+as a `seq[RootRef]` (a Sigma field stores the other component
+beside it), construction extracts and read sites reconstruct,
+and the typed boundary, direct entry, eliminator fold, and
+Value codec walk every element at the descriptor expected
+index, so a wrong-index or wrong-family element rejects. The
+induction hypothesis maps the container over existential
+packages `Sig(p: Target idx, C idx p)`; a Sigma field's
+hypothesis is the member's fold directly. Deeper nesting
+(`Option (List (Pattern n))`), indirect, negative
+higher-order, and constructor-index group occurrences fail
+closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family
 parameter arguments
-(`test_indexed_family_mutual_ho_occurrences.nim`). A constructor payload whose type is another
+(`test_indexed_family_mutual_ho_occurrences.nim`,
+`test_indexed_family_nested_containers.nim`). A constructor payload whose type is another
 declared family -- indexed, unindexed, or parameterized either
 way, concretely instantiated (`PTree Nat`) included -- is an
 ordinary payload field whose node both boundary validators and

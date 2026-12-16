@@ -1712,6 +1712,10 @@ proc isSyntheticGenericRuntimeType(mapping: HostRuntimeType): bool =
     $mapping.nimType == mapping.eponymName
 
 proc mentionsName(node: NimNode, name: string): bool
+proc runtimeSigmaComponents(n: NimNode, allowDependent = false):
+    tuple[first, second: NimNode, binder: string]
+  ## Forward: defined below; nested container layout derivation
+  ## splits a Sigma payload field through it (#581).
 proc runtimeTermTypeAst(term: Term, ctx: seq[string],
     refNames: Table[int, string]): NimNode
 
@@ -2005,6 +2009,16 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyHoPayloadIndices:
         seq[seq[RuntimeNatIndexExpr]] = @[]
       var indexedFamilyHoPayloadTeleIsBool: seq[seq[seq[bool]]] = @[]
+      var indexedFamilyContainerPayloadFieldIndices:
+        seq[seq[int]] = @[]
+      var indexedFamilyContainerPayloadKinds: seq[seq[int]] = @[]
+      var indexedFamilyContainerPayloadFamilies: seq[seq[int]] = @[]
+      var indexedFamilyContainerPayloadIndices:
+        seq[seq[RuntimeNatIndexExpr]] = @[]
+      var indexedFamilyContainerPayloadVecLengths:
+        seq[seq[RuntimeNatIndexExpr]] = @[]
+      var indexedFamilyContainerPayloadSigmaOtherKinds:
+        seq[seq[int]] = @[]
       var indexedFamilyMaxChildren = 0
       var indexedFamilyHasIndex = false
       var indexedFamilyIndexIsBool = false
@@ -2268,6 +2282,36 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             indexedFamilyHoPayloadIndices.add(ctor.hoPayloadIndices)
             indexedFamilyHoPayloadTeleIsBool.add(
               ctor.hoPayloadTeleIsBool)
+            var containerFieldIndices: seq[int] = @[]
+            var containerFamilyTags: seq[int] = @[]
+            for containerIx, containerPosition in
+                ctor.containerPayloadArguments:
+              containerFieldIndices.add(
+                ctor.payloadArgumentPositions.find(containerPosition))
+              let containerTarget =
+                ctor.containerPayloadFamilies[containerIx]
+              if isIndexedFamilyGroup:
+                containerFamilyTags.add(
+                  indexedFamilyNames.find(containerTarget))
+              elif containerTarget == name:
+                containerFamilyTags.add(0)
+              else:
+                error("runtimeIndexedFamily constructor `" & ctor.name &
+                  "` nested container payload target `" &
+                  containerTarget & "` is not this family; declare " &
+                  "the group with runtimeIndexedFamilyGroup", st)
+            indexedFamilyContainerPayloadFieldIndices.add(
+              containerFieldIndices)
+            indexedFamilyContainerPayloadKinds.add(
+              ctor.containerPayloadKinds)
+            indexedFamilyContainerPayloadFamilies.add(
+              containerFamilyTags)
+            indexedFamilyContainerPayloadIndices.add(
+              ctor.containerPayloadIndices)
+            indexedFamilyContainerPayloadVecLengths.add(
+              ctor.containerPayloadVecLengths)
+            indexedFamilyContainerPayloadSigmaOtherKinds.add(
+              ctor.containerPayloadSigmaOtherKinds)
             var product = newNimNode(nnkTupleTy)
             var payloadHostTypes: seq[NimNode] = @[]
             var payloadEponymTypes: seq[NimNode] = @[]
@@ -2328,6 +2372,68 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     ident("hoArg" & $teleIx), carrier, newEmptyNode()))
                 hostFieldType = newTree(nnkProcTy, formal,
                   newTree(nnkPragma, ident"closure"))
+              elif ctor.containerPayloadArguments.find(
+                  payloadPosition) >= 0:
+                # Nested container payload (#581): elements are
+                # nodes of this same layout, which the structural
+                # layout cannot spell (illegal type recursion), so
+                # the field stores them type-erased as
+                # seq[RootRef] -- one entry per element (Option
+                # at most one, Sigma exactly one, Vec/List any
+                # count). Construction extracts, read sites
+                # reconstruct, and validation casts each element
+                # back and walks it (family identity, tag, and
+                # index checks catch a forged element). A Sigma
+                # field stores the other component beside the
+                # element sequence, in Sigma order.
+                let containerIx = ctor.containerPayloadArguments.find(
+                  payloadPosition)
+                let containerKind =
+                  ctor.containerPayloadKinds[containerIx]
+                let erasedElements = newTree(nnkBracketExpr,
+                  ident"seq", ident"RootRef")
+                if containerKind in {containerPayloadSigmaSecond,
+                    containerPayloadSigmaFirst}:
+                  let sigma = runtimeSigmaComponents(fieldEponymType,
+                    allowDependent = true)
+                  let otherAst = if containerKind ==
+                      containerPayloadSigmaSecond:
+                      sigma.first else: sigma.second
+                  if otherAst.isNil:
+                    error("runtimeIndexedFamily constructor `" &
+                      ctor.name & "` Sigma container payload has " &
+                      "no mapped host representation", st)
+                  var otherHost = runtimeNimType(otherAst, result,
+                    @[], allowDependentSigma = true)
+                  if otherHost.isNil and otherAst.kind == nnkIdent:
+                    # Other component is a family parameter.
+                    for parameterIx, parameterName in
+                        indexedFamilyParameterNames:
+                      if $otherAst == parameterName:
+                        otherHost = ident(
+                          indexedFamilyParameterPlaceholder(
+                            parameterIx))
+                        break
+                  if otherHost.isNil:
+                    error("runtimeIndexedFamily constructor `" &
+                      ctor.name & "` Sigma container payload other " &
+                      "component has no mapped host representation",
+                      st)
+                  hostFieldType = if containerKind ==
+                      containerPayloadSigmaSecond:
+                      newTree(nnkTupleTy,
+                        newIdentDefs(ident"field0", otherHost,
+                          newEmptyNode()),
+                        newIdentDefs(ident"field1", erasedElements,
+                          newEmptyNode()))
+                    else:
+                      newTree(nnkTupleTy,
+                        newIdentDefs(ident"field0", erasedElements,
+                          newEmptyNode()),
+                        newIdentDefs(ident"field1", otherHost,
+                          newEmptyNode()))
+                else:
+                  hostFieldType = erasedElements
               elif parameterIndexOf(fieldTerm) >= 0:
                 # Direct parameter payload (`x : A`, `y : B`): the
                 # layout template spells that parameter's
@@ -2583,6 +2689,18 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyHoPayloadIndices,
         runtimeIndexedFamilyHoPayloadTeleIsBool:
           indexedFamilyHoPayloadTeleIsBool,
+        runtimeIndexedFamilyContainerPayloadFieldIndices:
+          indexedFamilyContainerPayloadFieldIndices,
+        runtimeIndexedFamilyContainerPayloadKinds:
+          indexedFamilyContainerPayloadKinds,
+        runtimeIndexedFamilyContainerPayloadFamilies:
+          indexedFamilyContainerPayloadFamilies,
+        runtimeIndexedFamilyContainerPayloadIndices:
+          indexedFamilyContainerPayloadIndices,
+        runtimeIndexedFamilyContainerPayloadVecLengths:
+          indexedFamilyContainerPayloadVecLengths,
+        runtimeIndexedFamilyContainerPayloadSigmaOtherKinds:
+          indexedFamilyContainerPayloadSigmaOtherKinds,
         runtimeIndexedFamilyMaxChildren: indexedFamilyMaxChildren,
         runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
@@ -4053,16 +4171,23 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           result = newDotExpr(result, ident"b")
         if ctorIndex < constructorCount - 1:
           result = newDotExpr(result, ident"a")
-      proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr): NimNode =
+      proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr,
+          sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil): NimNode =
+        ## The Sigma binder leaf of a nested container payload
+        ## (#581) reads the stored other component instead of a
+        ## scalar argument.
         case expr.kind
         of rnieLiteral:
           newLit(expr.literal)
         of rnieArgument:
+          if expr.argumentPosition == sigmaLeafPosition:
+            if sigmaLeafValue.isNil: return nil
+            return copyNimTree(sigmaLeafValue)
           newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
             newLit(expr.argumentPosition))
         of rnieSuc, rnieNot:
           if expr.operand.isNil: return nil
-          let operand = storedIndex(node, expr.operand[])
+          let operand = storedIndex(node, expr.operand[], sigmaLeafPosition, sigmaLeafValue)
           if operand.isNil: return nil
           if expr.kind == rnieSuc:
             newCall(bindSym"natIndexSucc", operand)
@@ -4070,8 +4195,8 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
             newCall(bindSym"boolIndexNot", operand)
         of rnieAdd, rnieMul, rnieMin:
           if expr.left.isNil or expr.right.isNil: return nil
-          let left = storedIndex(node, expr.left[])
-          let right = storedIndex(node, expr.right[])
+          let left = storedIndex(node, expr.left[], sigmaLeafPosition, sigmaLeafValue)
+          let right = storedIndex(node, expr.right[], sigmaLeafPosition, sigmaLeafValue)
           if left.isNil or right.isNil: return nil
           if expr.kind == rnieAdd:
             newCall(bindSym"natIndexAdd", left, right)
@@ -4082,9 +4207,9 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         of rnieIf:
           if expr.condition.isNil or expr.thenIndex.isNil or
               expr.elseIndex.isNil: return nil
-          let condition = storedIndex(node, expr.condition[])
-          let thenIndex = storedIndex(node, expr.thenIndex[])
-          let elseIndex = storedIndex(node, expr.elseIndex[])
+          let condition = storedIndex(node, expr.condition[], sigmaLeafPosition, sigmaLeafValue)
+          let thenIndex = storedIndex(node, expr.thenIndex[], sigmaLeafPosition, sigmaLeafValue)
+          let elseIndex = storedIndex(node, expr.elseIndex[], sigmaLeafPosition, sigmaLeafValue)
           if condition.isNil or thenIndex.isNil or elseIndex.isNil:
             return nil
           newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
@@ -4096,7 +4221,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           var call = newCall(ident(indexHelperReprProcs[expr.calleeName]))
           for i, arg in expr.callArgs:
             if arg.isNil: return nil
-            let argCode = storedIndex(node, arg[])
+            let argCode = storedIndex(node, arg[], sigmaLeafPosition, sigmaLeafValue)
             if argCode.isNil: return nil
             call.add(definedIndexCallArgCode(
               hasNativeBoolMapping(mappings),
@@ -4132,6 +4257,9 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         newStmtList(newCall(
           bindSym"validateRuntimeIndexedFamilyValueShallow", nodeSym,
           expectedSym, fixedIndices, childCountsAst))
+      let guardNodeType = indexedFamilyNodeType(mapping, eponymType,
+        mappings, records)
+      if guardNodeType.isNil: return nil
       var dispatch = newNimNode(nnkCaseStmt)
       dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
       for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
@@ -4169,6 +4297,36 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                 mapping.runtimeIndexedFamilyParameterNames,
                 runtimeIndexedFamilyParameterAsts(eponymType, mapping))
             else: fieldType
+          let containerIx = mapping
+            .runtimeIndexedFamilyContainerPayloadFieldIndices[
+              ctorIndex].find(fieldIndex)
+          if containerIx >= 0:
+            # Nested container payload (#581): storage is an
+            # erased element sequence, not the surface container,
+            # so the surface scalar walk does not apply. A Sigma
+            # field's other component keeps its scalar-domain
+            # check; elements validate in the container walk
+            # below.
+            let containerKind = mapping
+              .runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
+                containerIx]
+            if containerKind in {containerPayloadSigmaSecond,
+                containerPayloadSigmaFirst}:
+              let sigma = runtimeSigmaComponents(
+                instantiatedFieldType, allowDependent = true)
+              if not sigma.first.isNil:
+                let memberFirst = containerKind ==
+                  containerPayloadSigmaFirst
+                let otherAst = if memberFirst: sigma.second
+                  else: sigma.first
+                let otherValue = newTree(nnkBracketExpr,
+                  copyNimTree(field), newLit(if memberFirst: 1 else: 0))
+                let otherValidation =
+                  runtimeScalarDomainValidationExpr(otherAst,
+                    otherValue, mappings, records)
+                if not otherValidation.isNil:
+                  branch.add(otherValidation)
+            continue
           let scalarValidation = runtimeScalarDomainValidationExpr(
             instantiatedFieldType, field, mappings, records)
           if not scalarValidation.isNil:
@@ -4266,6 +4424,92 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
             if childGuard.isNil: return nil
             branch.add(childGuard)
         if validateChildren:
+          # Nested container payloads (#581): walk the erased
+          # element sequence, validating each element node at the
+          # descriptor expected index (the Sigma binder leaf reads
+          # the stored other component). A forged count, nil
+          # element, wrong family, or wrong index rejects here.
+          for containerIx, fieldIndex in mapping
+              .runtimeIndexedFamilyContainerPayloadFieldIndices[
+                ctorIndex]:
+            if fieldIndex < 0: return nil
+            let containerKind = mapping
+              .runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
+                containerIx]
+            let field = newDotExpr(copyNimTree(payload),
+              ident("field" & $fieldIndex))
+            let elements = case containerKind
+              of containerPayloadSigmaSecond:
+                newTree(nnkBracketExpr, copyNimTree(field), newLit(1))
+              of containerPayloadSigmaFirst:
+                newTree(nnkBracketExpr, copyNimTree(field), newLit(0))
+              else:
+                copyNimTree(field)
+            if containerKind == containerPayloadOption:
+              branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+                newTree(nnkInfix, ident">",
+                  newDotExpr(copyNimTree(elements), ident"len"),
+                  newLit(1)),
+                newStmtList(newTree(nnkRaiseStmt,
+                  newCall(bindSym"newException", ident"ValueError",
+                    newLit("runtime indexed-family nested container " &
+                      "payload has the wrong element count")))))))
+            elif containerKind in {containerPayloadSigmaSecond,
+                containerPayloadSigmaFirst}:
+              branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+                newTree(nnkInfix, ident"!=",
+                  newDotExpr(copyNimTree(elements), ident"len"),
+                  newLit(1)),
+                newStmtList(newTree(nnkRaiseStmt,
+                  newCall(bindSym"newException", ident"ValueError",
+                    newLit("runtime indexed-family nested container " &
+                      "payload has the wrong element count")))))))
+            let fieldPosition = payloadPositions[fieldIndex]
+            let otherKind = mapping
+              .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+                ctorIndex][containerIx]
+            var sigmaLeafValue: NimNode = nil
+            if containerKind == containerPayloadSigmaSecond and
+                otherKind >= 0:
+              let other = newTree(nnkBracketExpr, copyNimTree(field),
+                newLit(0))
+              sigmaLeafValue = if otherKind == 1 and
+                  hasNativeBoolMapping(mappings):
+                  newCall(ident"ord", other)
+                elif otherKind == 1:
+                  newCall(bindSym"runtimeBoolIndexValue", other)
+                else:
+                  newCall(bindSym"natIndexAdd", other, newLit(0))
+            let expectedElement = storedIndex(nodeSym, mapping
+              .runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
+                containerIx], fieldPosition, sigmaLeafValue)
+            if expectedElement.isNil: return nil
+            let elemSym = genSym(nskForVar,
+              "indexedFamilyContainerElement")
+            let validateElement = if mapping.
+                isRuntimeIndexedFamilyGroup:
+                newCall(validateName,
+                  newTree(nnkCast, copyNimTree(guardNodeType),
+                    copyNimTree(elemSym)),
+                  newLit(mapping
+                    .runtimeIndexedFamilyContainerPayloadFamilies[
+                      ctorIndex][containerIx]),
+                  copyNimTree(expectedElement))
+              else:
+                newCall(validateName,
+                  newTree(nnkCast, copyNimTree(guardNodeType),
+                    copyNimTree(elemSym)),
+                  copyNimTree(expectedElement))
+            branch.add(newTree(nnkForStmt, elemSym, elements,
+              newStmtList(
+                newTree(nnkIfStmt, newTree(nnkElifBranch,
+                  newCall(ident"isNil", copyNimTree(elemSym)),
+                  newStmtList(newTree(nnkRaiseStmt,
+                    newCall(bindSym"newException", ident"ValueError",
+                      newLit("runtime indexed-family nested " &
+                        "container payload element is nil")))))),
+                validateElement)))
+        if validateChildren:
           for childIndex in 0 ..< childCounts[ctorIndex]:
             let descriptorChildIndex = storedIndex(nodeSym,
               mapping.runtimeIndexedFamilyRecursiveArgumentIndices[
@@ -4299,9 +4543,6 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex), branch))
       dispatch.add(newTree(nnkElse, newStmtList()))
       body.add(dispatch)
-      let guardNodeType = indexedFamilyNodeType(mapping, eponymType,
-        mappings, records)
-      if guardNodeType.isNil: return nil
       var formal = newNimNode(nnkFormalParams)
       formal.add(newEmptyNode())
       formal.add(newIdentDefs(nodeSym, guardNodeType, newEmptyNode()))
@@ -5381,6 +5622,71 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           fieldOverrides.add((binderName,
             newCall(bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
               newLit(argumentPosition))))
+      proc encodeDescriptorCode(expr: RuntimeNatIndexExpr,
+          fieldPosition: int, sigmaOther: NimNode): NimNode =
+        ## Descriptor index from the node's stored scalar
+        ## arguments; the Sigma binder leaf (argument position ==
+        ## field position) reads the other component value.
+        case expr.kind
+        of rnieLiteral:
+          newLit(expr.literal)
+        of rnieArgument:
+          if expr.argumentPosition < fieldPosition:
+            newCall(bindSym"runtimeIndexedFamilyNatArgument", nodeSym,
+              newLit(expr.argumentPosition))
+          elif expr.argumentPosition == fieldPosition and
+              not sigmaOther.isNil:
+            copyNimTree(sigmaOther)
+          else:
+            nil
+        of rnieSuc, rnieNot:
+          if expr.operand.isNil: return nil
+          let operand = encodeDescriptorCode(expr.operand[],
+            fieldPosition, sigmaOther)
+          if operand.isNil: return nil
+          if expr.kind == rnieSuc:
+            newCall(bindSym"natIndexSucc", operand)
+          else:
+            newCall(bindSym"boolIndexNot", operand)
+        of rnieAdd, rnieMul, rnieMin:
+          if expr.left.isNil or expr.right.isNil: return nil
+          let left = encodeDescriptorCode(expr.left[], fieldPosition,
+            sigmaOther)
+          let right = encodeDescriptorCode(expr.right[], fieldPosition,
+            sigmaOther)
+          if left.isNil or right.isNil: return nil
+          if expr.kind == rnieAdd:
+            newCall(bindSym"natIndexAdd", left, right)
+          elif expr.kind == rnieMul:
+            newCall(bindSym"natIndexMul", left, right)
+          else:
+            newCall(bindSym"natIndexMin", left, right)
+        of rnieIf:
+          if expr.condition.isNil or expr.thenIndex.isNil or
+              expr.elseIndex.isNil: return nil
+          let condition = encodeDescriptorCode(expr.condition[],
+            fieldPosition, sigmaOther)
+          let thenIndex = encodeDescriptorCode(expr.thenIndex[],
+            fieldPosition, sigmaOther)
+          let elseIndex = encodeDescriptorCode(expr.elseIndex[],
+            fieldPosition, sigmaOther)
+          if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+            return nil
+          newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
+        of rnieCall:
+          if expr.calleeName notin indexHelperReprProcs: return nil
+          var call = newCall(ident(indexHelperReprProcs[expr.calleeName]))
+          for i, arg in expr.callArgs:
+            if arg.isNil: return nil
+            let argCode = encodeDescriptorCode(arg[], fieldPosition,
+              sigmaOther)
+            if argCode.isNil: return nil
+            call.add(definedIndexCallArgCode(
+              hasNativeBoolMapping(mappings),
+              i < expr.callArgIsBool.len and expr.callArgIsBool[i],
+              argCode))
+          definedIndexCallResultCode(hasNativeBoolMapping(mappings),
+            expr.callResultIsBool, call)
       for fieldIndex, argPosition in payloadPositions:
         let fieldType = instantiatedFieldType(
           mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex])
@@ -5388,12 +5694,109 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           mapping.runtimeIndexedFamilyPayloadTypes[ctorIndex][fieldIndex])
         let fieldValue = newDotExpr(copyNimTree(payload),
           ident("field" & $fieldIndex))
-        let converted = runtimeValueConversionExpr(fieldType,
-          hostFieldType, fieldValue, true, mappings, records, globalsSym,
-          allowDependentSigma, fieldOverrides)
+        let containerIx = mapping.
+          runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex].
+          find(fieldIndex)
+        var converted: NimNode
+        if containerIx >= 0:
+          # Nested container payload (#581): elements encode
+          # through this same recursive encoder at the descriptor
+          # expected index -- regenerating a codec for the element
+          # type would recurse at macro time without bound.
+          let containerKind = mapping.
+            runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
+              containerIx]
+          let targetTag = mapping.
+            runtimeIndexedFamilyContainerPayloadFamilies[ctorIndex][
+              containerIx]
+          let targetName = if mapping.isRuntimeIndexedFamilyGroup:
+              mapping.runtimeIndexedFamilyMemberNames[targetTag]
+            else: mapping.eponymName
+          let sigmaOtherValue = if containerKind ==
+              containerPayloadSigmaSecond:
+              newDotExpr(copyNimTree(fieldValue), ident"field0")
+            else: nil
+          let expectedCode = encodeDescriptorCode(mapping.
+            runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
+              containerIx], argPosition, sigmaOtherValue)
+          if expectedCode.isNil: return nil
+          let parameterValues = parameterTypeValues(globalsSym)
+          if parameterValues.len != parameterAsts.len: return nil
+          let elementTypeValue = indexedFamilyAppliedType(globalsSym,
+            newLit(targetName), copyNimTree(expectedCode),
+            memberHasIndex(targetName), memberIndexIsBool(targetName),
+            parameterValues)
+          let itemSym = genSym(nskParam, "containerCodecItem")
+          let itemGlobalsSym = genSym(nskParam, "containerCodecGlobals")
+          let encodeItem = if mapping.isRuntimeIndexedFamilyGroup:
+              newCall(encodeName, itemSym, newLit(targetTag),
+                copyNimTree(expectedCode), itemGlobalsSym)
+            else:
+              newCall(encodeName, itemSym, copyNimTree(expectedCode),
+                itemGlobalsSym)
+          let encoder = newProc(params = @[bindSym"RuntimeValue",
+            newIdentDefs(itemSym, copyNimTree(nodeType), newEmptyNode()),
+            newIdentDefs(itemGlobalsSym, bindSym"Globals",
+              newEmptyNode())],
+            body = newStmtList(encodeItem))
+          let reconstructed = containerPayloadReconstructCode(
+            containerKind, fieldValue, nodeType)
+          case containerKind
+          of containerPayloadOption:
+            converted = newCall(bindSym"optionToValue", reconstructed,
+              globalsSym, newLit("Option"), encoder, elementTypeValue)
+          of containerPayloadList:
+            converted = newCall(bindSym"seqToListValue", reconstructed,
+              globalsSym, newLit("List"), encoder, elementTypeValue)
+          of containerPayloadVec:
+            let lengthCode = encodeDescriptorCode(mapping.
+              runtimeIndexedFamilyContainerPayloadVecLengths[ctorIndex][
+                containerIx], argPosition, nil)
+            if lengthCode.isNil: return nil
+            converted = newCall(bindSym"seqToVecValue", reconstructed,
+              lengthCode, globalsSym, newLit("Vec"), encoder,
+              elementTypeValue)
+          else:
+            # Sigma: other component converts ordinarily; the
+            # member encodes through the recursive encoder.
+            let sigma = runtimeSigmaComponents(fieldType,
+              allowDependent = true)
+            if sigma.first.isNil or hostFieldType.kind != nnkTupleTy or
+                hostFieldType.len != 2:
+              return nil
+            let memberFirst = containerKind ==
+              containerPayloadSigmaFirst
+            let otherAst = if memberFirst: sigma.second
+              else: sigma.first
+            let otherHost = hostFieldType[
+              if memberFirst: 1 else: 0][1]
+            let otherValue = newDotExpr(copyNimTree(fieldValue),
+              ident(if memberFirst: "field1" else: "field0"))
+            let otherConverted = runtimeValueConversionExpr(otherAst,
+              otherHost, otherValue, true, mappings, records,
+              globalsSym, allowDependentSigma, fieldOverrides)
+            if otherConverted.isNil: return nil
+            let memberNode = newTree(nnkBracketExpr, reconstructed,
+              newLit(if memberFirst: 0 else: 1))
+            let memberConverted = if mapping.
+                isRuntimeIndexedFamilyGroup:
+                newCall(encodeName, memberNode, newLit(targetTag),
+                  copyNimTree(expectedCode), globalsSym)
+              else:
+                newCall(encodeName, memberNode,
+                  copyNimTree(expectedCode), globalsSym)
+            converted = if memberFirst:
+                newCall(bindSym"pairValue", memberConverted,
+                  otherConverted)
+              else:
+                newCall(bindSym"pairValue", otherConverted,
+                  memberConverted)
+        else:
+          converted = runtimeValueConversionExpr(fieldType,
+            hostFieldType, fieldValue, true, mappings, records,
+            globalsSym, allowDependentSigma, fieldOverrides)
         if converted.isNil: return nil
         convertedPayloads.add(converted)
-        discard argPosition
       var encodedChildren = initTable[int, NimNode]()
       for childIndex, argPosition in recursivePositions:
         let child = newCall(bindSym"runtimeIndexedFamilyChild", nodeSym,
@@ -5580,11 +5983,18 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           newCall(bindSym"valueToNat", spineArg, globalsSym)
       branch.add(newLetStmt(decodedNat, decoded))
       decodedNatArguments[argumentPosition] = decodedNat
-    proc decodedIndex(expr: RuntimeNatIndexExpr): NimNode =
+    proc decodedIndex(expr: RuntimeNatIndexExpr,
+        sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil): NimNode =
+      ## The Sigma binder leaf of a nested container payload
+      ## (#581) reads the decoded other component instead of a
+      ## stored scalar argument.
       case expr.kind
       of rnieLiteral:
         newLit(expr.literal)
       of rnieArgument:
+        if expr.argumentPosition == sigmaLeafPosition and
+            not sigmaLeafValue.isNil:
+          return copyNimTree(sigmaLeafValue)
         if expr.argumentPosition < 0 or
             expr.argumentPosition >= decodedNatArguments.len or
             decodedNatArguments[expr.argumentPosition].isNil:
@@ -5592,7 +6002,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         decodedNatArguments[expr.argumentPosition]
       of rnieSuc, rnieNot:
         if expr.operand.isNil: return nil
-        let operand = decodedIndex(expr.operand[])
+        let operand = decodedIndex(expr.operand[], sigmaLeafPosition, sigmaLeafValue)
         if operand.isNil: return nil
         if expr.kind == rnieSuc:
           newCall(bindSym"natIndexSucc", operand)
@@ -5600,8 +6010,8 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           newCall(bindSym"boolIndexNot", operand)
       of rnieAdd, rnieMul, rnieMin:
         if expr.left.isNil or expr.right.isNil: return nil
-        let left = decodedIndex(expr.left[])
-        let right = decodedIndex(expr.right[])
+        let left = decodedIndex(expr.left[], sigmaLeafPosition, sigmaLeafValue)
+        let right = decodedIndex(expr.right[], sigmaLeafPosition, sigmaLeafValue)
         if left.isNil or right.isNil: return nil
         if expr.kind == rnieAdd:
           newCall(bindSym"natIndexAdd", left, right)
@@ -5612,9 +6022,9 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
       of rnieIf:
         if expr.condition.isNil or expr.thenIndex.isNil or
             expr.elseIndex.isNil: return nil
-        let condition = decodedIndex(expr.condition[])
-        let thenIndex = decodedIndex(expr.thenIndex[])
-        let elseIndex = decodedIndex(expr.elseIndex[])
+        let condition = decodedIndex(expr.condition[], sigmaLeafPosition, sigmaLeafValue)
+        let thenIndex = decodedIndex(expr.thenIndex[], sigmaLeafPosition, sigmaLeafValue)
+        let elseIndex = decodedIndex(expr.elseIndex[], sigmaLeafPosition, sigmaLeafValue)
         if condition.isNil or thenIndex.isNil or elseIndex.isNil:
           return nil
         newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
@@ -5623,7 +6033,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         var call = newCall(ident(indexHelperReprProcs[expr.calleeName]))
         for i, arg in expr.callArgs:
           if arg.isNil: return nil
-          let argCode = decodedIndex(arg[])
+          let argCode = decodedIndex(arg[], sigmaLeafPosition, sigmaLeafValue)
           if argCode.isNil: return nil
           call.add(definedIndexCallArgCode(
             hasNativeBoolMapping(mappings),
@@ -5672,11 +6082,101 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex])
       let hostFieldType = instantiatedHostFieldType(
         mapping.runtimeIndexedFamilyPayloadTypes[ctorIndex][fieldIndex])
-      let converted = runtimeValueConversionExpr(fieldType,
-        hostFieldType,
-        newCall(bindSym"whnfSpineArg", valueSym,
-          newLit(argPosition + spineOffset)), false, mappings, records,
-        globalsSym, allowDependentSigma, fieldOverrides)
+      let spineValue = newCall(bindSym"whnfSpineArg", valueSym,
+        newLit(argPosition + spineOffset))
+      let containerIx = mapping.
+        runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex].
+        find(fieldIndex)
+      var converted: NimNode
+      if containerIx >= 0:
+        # Nested container payload (#581): elements decode
+        # through this same recursive decoder at the descriptor
+        # expected index, then erase to storage.
+        let containerKind = mapping.
+          runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
+            containerIx]
+        let targetTag = mapping.
+          runtimeIndexedFamilyContainerPayloadFamilies[ctorIndex][
+            containerIx]
+        if containerKind in {containerPayloadSigmaSecond,
+            containerPayloadSigmaFirst}:
+          let sigma = runtimeSigmaComponents(fieldType,
+            allowDependent = true)
+          if sigma.first.isNil or hostFieldType.kind != nnkTupleTy or
+              hostFieldType.len != 2:
+            return nil
+          let memberFirst = containerKind ==
+            containerPayloadSigmaFirst
+          let otherAst = if memberFirst: sigma.second else: sigma.first
+          let otherHost = hostFieldType[if memberFirst: 1 else: 0][1]
+          let otherValue = newCall(
+            if memberFirst: bindSym"runtimePairSecond"
+            else: bindSym"runtimePairFirst", copyNimTree(spineValue))
+          let otherConverted = runtimeValueConversionExpr(otherAst,
+            otherHost, otherValue, false, mappings, records,
+            globalsSym, allowDependentSigma, fieldOverrides)
+          if otherConverted.isNil: return nil
+          let otherSym = genSym(nskLet, "containerCodecOther")
+          branch.add(newLetStmt(otherSym, otherConverted))
+          let expectedCode = decodedIndex(mapping.
+            runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
+              containerIx], argPosition, otherSym)
+          if expectedCode.isNil: return nil
+          let memberValue = newCall(
+            if memberFirst: bindSym"runtimePairFirst"
+            else: bindSym"runtimePairSecond", copyNimTree(spineValue))
+          let memberNode = if mapping.isRuntimeIndexedFamilyGroup:
+              newCall(decodeName, memberValue, newLit(targetTag),
+                expectedCode, globalsSym)
+            else:
+              newCall(decodeName, memberValue, expectedCode, globalsSym)
+          let erasedMember = newTree(nnkPrefix, ident"@",
+            newTree(nnkBracket, newCall(ident"RootRef", memberNode)))
+          converted = if memberFirst:
+              newTree(nnkTupleConstr, erasedMember, otherSym)
+            else:
+              newTree(nnkTupleConstr, otherSym, erasedMember)
+        else:
+          let expectedCode = decodedIndex(mapping.
+            runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
+              containerIx])
+          if expectedCode.isNil: return nil
+          let itemSym = genSym(nskParam, "containerCodecItem")
+          let itemGlobalsSym = genSym(nskParam, "containerCodecGlobals")
+          let decodeItem = if mapping.isRuntimeIndexedFamilyGroup:
+              newCall(decodeName, itemSym, newLit(targetTag),
+                copyNimTree(expectedCode), itemGlobalsSym)
+            else:
+              newCall(decodeName, itemSym, copyNimTree(expectedCode),
+                itemGlobalsSym)
+          let decoder = newProc(params = @[copyNimTree(nodeType),
+            newIdentDefs(itemSym, bindSym"RuntimeValue", newEmptyNode()),
+            newIdentDefs(itemGlobalsSym, bindSym"Globals",
+              newEmptyNode())],
+            body = newStmtList(decodeItem))
+          var hostContainer: NimNode
+          case containerKind
+          of containerPayloadOption:
+            hostContainer = newCall(bindSym"valueToOption", spineValue,
+              globalsSym, newLit("Option"), decoder)
+          of containerPayloadList:
+            hostContainer = newCall(bindSym"listValueToSeq", spineValue,
+              globalsSym, newLit("List"), decoder)
+          of containerPayloadVec:
+            let lengthCode = decodedIndex(mapping.
+              runtimeIndexedFamilyContainerPayloadVecLengths[ctorIndex][
+                containerIx])
+            if lengthCode.isNil: return nil
+            hostContainer = newCall(bindSym"vecValueToSeq", spineValue,
+              lengthCode, globalsSym, newLit("Vec"), decoder)
+          else:
+            return nil
+          converted = containerPayloadExtractCode(containerKind,
+            hostContainer)
+      else:
+        converted = runtimeValueConversionExpr(fieldType,
+          hostFieldType, spineValue, false, mappings, records,
+          globalsSym, allowDependentSigma, fieldOverrides)
       if converted.isNil: return nil
       let decodedField = genSym(nskLet, "indexedFamilyDecodedField")
       branch.add(newLetStmt(decodedField, converted))

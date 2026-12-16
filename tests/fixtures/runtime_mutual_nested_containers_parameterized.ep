@@ -1,0 +1,11 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+
+mutual
+data(GA, [A: Univ], Nat -> Univ) where
+| gaLeaf : GA A zero
+| gaOpt (n : Nat) (o : Option (GB A n)) : GA A n
+| gaSig (s : Sig(x: A, GB A zero)) : GA A zero
+data(GB, [A: Univ], Nat -> Univ) where
+| gbLeaf : GB A zero
+| gbA (n : Nat) (a : GA A n) : GB A n
