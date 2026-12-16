@@ -11,8 +11,10 @@
 ## bridge block below `dbl` is imported and no local definition
 ## calls it, so only the descriptor seeding compiles it there.
 ## Recursive and nested defined
-## functions work; generic and other-typed index functions
-## fail closed by name at the declaration (error-path fixture).
+## functions work; generic callees are covered by
+## test_indexed_family_generic_defined_indices and payload-typed
+## index arguments fail closed by name at the declaration
+## (error-path fixture).
 ## Bool-argument/result callees are covered by
 ## test_indexed_family_bool_defined_indices.
 import std/options

@@ -2255,17 +2255,27 @@ proc substIndexedFamilyParameterNames*(node: NimNode,
 proc definedIndexFunction*(globals: Globals, head: Term,
     allowGeneric = false):
     tuple[name: string, refId: int, arity: int,
-      argIsBool: seq[bool], resultIsBool: bool] =
+      argIsBool: seq[bool], resultIsBool: bool,
+      spineKinds: seq[int], resultKindCode: int] =
   ## Classify a descriptor index head as a defined function
-  ## (#867): a checked definition (not a constructor, eliminator, or
-  ## postulate) whose binders and result are each Nat or Bool.
-  ## Returns an empty name when the head is not a defined function
-  ## at all; a defined function of an unsupported shape (generic
-  ## Univ binder, other argument/result type, erased binder) raises
-  ## by name so the declaration diagnostic says which restriction
-  ## bit.
+  ## (#867, generic telescope #581): a checked definition (not a
+  ## constructor, eliminator, or postulate) whose value binders
+  ## and result are each Nat or Bool, possibly behind Univ binders
+  ## (`gDbl (A : Univ) (n : Nat) : Nat`, `idLen (A : Univ) (x : A)
+  ## : Nat` instantiated at Nat/Bool). `spineKinds` records one
+  ## entry per telescope binder: -2 = Univ binder (its spine
+  ## argument is the instantiation, not a runtime argument), -1 =
+  ## erased binder (spine argument present, no runtime argument),
+  ## 0/1 = Nat/Bool value binder, >= 2 = value binder whose type
+  ## is the Univ binder at spine position `kind - 2`, resolved
+  ## against the instantiation at the use site. `resultKindCode`
+  ## uses the same encoding. Returns an empty name when the head
+  ## is not a defined function at all; a defined function of an
+  ## unsupported shape (payload-typed argument/result, implemented
+  ## binder) raises by name so the declaration diagnostic says
+  ## which restriction bit.
   result = (name: "", refId: -1, arity: 0, argIsBool: @[],
-    resultIsBool: false)
+    resultIsBool: false, spineKinds: @[], resultKindCode: -1)
   if head.isNil or head.kind != tR or not head.refIsDefn: return
   if "Nat" notin globals or globals["Nat"].tm.isNil: return
   let natId = globals["Nat"].tm.refId
@@ -2282,39 +2292,55 @@ proc definedIndexFunction*(globals: Globals, head: Term,
   if calleeName.len == 0 or calleeEntry.isDataConstructor or
       calleeEntry.isElim or calleeEntry.isPostulate:
     return (name: "", refId: -1, arity: 0, argIsBool: @[],
-      resultIsBool: false)
+      resultIsBool: false, spineKinds: @[], resultKindCode: -1)
   if calleeName in ["add", "mul", "natMin", "not", "ifThenElse",
       "suc", "boolElim"]:
     # Index-language heads classify through their own descriptor
     # forms, never as calls: their bodies are outside the
     # representation fragment and must not enter the runtime closure.
     return (name: "", refId: -1, arity: 0, argIsBool: @[],
-      resultIsBool: false)
+      resultIsBool: false, spineKinds: @[], resultKindCode: -1)
   proc scalarKind(term: Term): int =
     ## 0 = Nat, 1 = Bool, -1 = neither.
     if term.isNil or term.kind != tR: return -1
     if term.refId == natId: return 0
     if boolId >= 0 and term.refId == boolId: return 1
     -1
+  proc isUnivDom(dom: Term): bool =
+    not dom.isNil and (dom.kind == tType or
+      (dom.kind == tR and "Univ" in globals and
+       not globals["Univ"].tm.isNil and
+       dom.refId == globals["Univ"].tm.refId))
   var ty = calleeEntry.ty
   var argIsBool: seq[bool] = @[]
+  var spineKinds: seq[int] = @[]
+  var univPositions: seq[int] = @[]
   while not ty.isNil and ty.kind == tPi:
-    if allowGeneric and not ty.dom.isNil and
-        (ty.dom.kind == tType or
-         (ty.dom.kind == tR and "Univ" in globals and
-          not globals["Univ"].tm.isNil and
-          ty.dom.refId == globals["Univ"].tm.refId)):
-      # Signature-index registry mode (#805 Gate 1): a generic
-      # helper's Univ binders are not runtime arguments; the kinds
-      # recorded are its value binders only. Descriptor indices keep
-      # the strict mode and reject generic callees by name.
+    let position = spineKinds.len
+    if isUnivDom(ty.dom):
+      # A generic helper's Univ binders are not runtime arguments
+      # (#581): the spine argument at this position is the type
+      # instantiation, which resolves any later binder typed by
+      # this parameter. The compiled representation proc is the
+      # generic proc (#866) with phantom parameters dropped, so
+      # evaluation calls it with the value arguments only.
+      spineKinds.add(-2)
+      univPositions.add(position)
       ty = ty.scope.bdy
       continue
-    let kind = scalarKind(ty.dom)
+    var kind = scalarKind(ty.dom)
+    if kind < 0 and not ty.dom.isNil and ty.dom.kind == tV:
+      # A binder typed by an earlier Univ parameter (`x : A`):
+      # its scalar kind is whatever the instantiation at the use
+      # site says, resolved there against Nat/Bool.
+      let binderPosition = position - 1 - int(ty.dom.idx)
+      if binderPosition in univPositions:
+        kind = binderPosition + 2
     if kind < 0 and allowGeneric:
       # A non-scalar value argument (a container of the generic
       # parameter) crosses as its representation; only Bool scalar
       # arguments need carrier conversion recorded.
+      spineKinds.add(0)
       argIsBool.add(false)
       ty = ty.scope.bdy
       continue
@@ -2322,28 +2348,37 @@ proc definedIndexFunction*(globals: Globals, head: Term,
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
         "` must take only Nat/Bool arguments and return Nat or " &
-        "Bool; generic and other-typed index functions are not " &
-        "supported")
-    if ty.qty == q0 or ty.impl:
-      if allowGeneric and ty.qty == q0 and not ty.impl:
-        ty = ty.scope.bdy
-        continue
+        "Bool (behind Univ binders instantiated at Nat/Bool); " &
+        "payload-typed index arguments are not supported")
+    if ty.impl:
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
-        "` has an erased or implemented binder; only plain " &
-        "Nat/Bool arguments are supported")
+        "` has an implemented binder; only plain Nat/Bool " &
+        "arguments behind Univ binders are supported")
+    if ty.qty == q0:
+      # Erased binder: present in the checked spine, absent from
+      # the compiled representation proc.
+      spineKinds.add(-1)
+      ty = ty.scope.bdy
+      continue
+    spineKinds.add(kind)
     argIsBool.add(kind == 1)
     ty = ty.scope.bdy
-  let resultKind = scalarKind(ty)
+  var resultKind = scalarKind(ty)
+  if resultKind < 0 and not ty.isNil and ty.kind == tV:
+    let binderPosition = spineKinds.len - 1 - int(ty.idx)
+    if binderPosition in univPositions:
+      resultKind = binderPosition + 2
   if resultKind < 0:
     raise newException(ValueError,
       "runtimeIndexedFamily defined-function index `" & calleeName &
       "` must take only Nat/Bool arguments and return Nat or " &
-      "Bool; generic and other-typed index functions are not " &
-      "supported")
+      "Bool (behind Univ binders instantiated at Nat/Bool); " &
+      "payload-typed index arguments are not supported")
   result = (name: calleeName, refId: head.refId,
     arity: argIsBool.len, argIsBool: argIsBool,
-    resultIsBool: resultKind == 1)
+    resultIsBool: resultKind == 1, spineKinds: spineKinds,
+    resultKindCode: resultKind)
 
 type RuntimeIndexedFamilyGroupShape* = object
   members*: seq[string]
@@ -2801,6 +2836,43 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc boxed(expr: RuntimeNatIndexExpr): ref RuntimeNatIndexExpr =
     result = new RuntimeNatIndexExpr
     result[] = expr
+  proc resolveDefinedCall(head: Term, args: seq[Term]):
+      tuple[name: string, refId: int, valueArgs: seq[Term],
+        argIsBool: seq[bool], resultIsBool: bool] =
+    ## Resolve a defined-function index spine against the callee
+    ## telescope (#581): Univ spine arguments are instantiations
+    ## and erased spine arguments drop out, leaving the value
+    ## arguments the compiled representation proc takes. A binder
+    ## typed by a Univ parameter takes its Nat/Bool kind from the
+    ## instantiation; any other instantiation (a family parameter,
+    ## a payload type) fails closed by name, since the argument
+    ## would be a payload the descriptor does not store as a
+    ## scalar. Empty name when the head is not a defined function
+    ## or the spine does not match the telescope.
+    result = (name: "", refId: -1, valueArgs: @[], argIsBool: @[],
+      resultIsBool: false)
+    let callee = definedIndexFunction(globals, head)
+    if callee.name.len == 0 or args.len != callee.spineKinds.len:
+      return
+    proc instantiationKind(code: int): int =
+      if code in {0, 1}: return code
+      let instantiation = args[code - 2]
+      if isNat(instantiation): return 0
+      if isBool(instantiation): return 1
+      raise newException(ValueError,
+        "runtimeIndexedFamily defined-function index `" &
+        callee.name & "` is instantiated at a non-Nat/Bool type; " &
+        "generic index functions admit only Nat/Bool " &
+        "instantiations for their value binders and result")
+    var valueArgs: seq[Term] = @[]
+    var argIsBool: seq[bool] = @[]
+    for i, code in callee.spineKinds:
+      if code < 0: continue
+      valueArgs.add(args[i])
+      argIsBool.add(instantiationKind(code) == 1)
+    result = (name: callee.name, refId: callee.refId,
+      valueArgs: valueArgs, argIsBool: argIsBool,
+      resultIsBool: instantiationKind(callee.resultKindCode) == 1)
   proc boolIndexExpr(term: Term, bindersInScope: int):
       RuntimeNatIndexExpr =
     ## Bool descriptor subexpression (#867): literal constructors, a
@@ -2839,11 +2911,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
         thenIndex: boxed(boolIndexExpr(args[^2], bindersInScope)),
         elseIndex: boxed(boolIndexExpr(args[^1], bindersInScope)))
-    let callee = definedIndexFunction(globals, head)
-    if callee.name.len > 0 and callee.resultIsBool and
-        args.len == callee.arity:
+    let callee = resolveDefinedCall(head, args)
+    if callee.name.len > 0 and callee.resultIsBool:
       var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
-      for i, arg in args:
+      for i, arg in callee.valueArgs:
         callArgs.add(boxed(
           if callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
           else: indexExpr(arg, bindersInScope)))
@@ -2901,11 +2972,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
         thenIndex: boxed(indexExpr(args[^2], bindersInScope)),
         elseIndex: boxed(indexExpr(args[^1], bindersInScope)))
-    let callee = definedIndexFunction(globals, head)
-    if callee.name.len > 0 and not callee.resultIsBool and
-        args.len == callee.arity:
+    let callee = resolveDefinedCall(head, args)
+    if callee.name.len > 0 and not callee.resultIsBool:
       var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
-      for i, arg in args:
+      for i, arg in callee.valueArgs:
         callArgs.add(boxed(
           if callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
           else: indexExpr(arg, bindersInScope)))

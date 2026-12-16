@@ -370,8 +370,9 @@ carrier itself is spellable: declaring a family emits
 parameterized family, so `PFamRuntimeNode[int]` is the
 `PFam[Nat, n]` node), so a host record field carrying a family
 node needs no `typeof` on a constructor result; redeclaring the
-family in a later block does not collide. Generic and
-other-typed defined-function indices, non-uniform
+family in a later block does not collide. Generic
+defined-function indices admit behind Univ binders instantiated
+at Nat/Bool; payload-typed index arguments, non-uniform
 parameters (a constructor changing or swapping a parameter
 mid-tree), duplicate parameter names, and
 mutual-family recursive edges are not part of this single-family

@@ -397,6 +397,7 @@ type
     of cgkDefn:
       compiledProc*: string  # "" = not compiled in this block
       piQuantities*: seq[Quantity]
+      piIsTypeBinder*: seq[bool]  # Univ binder per Pi position (#581)
     of cgkCtor:
       famRefId*: int  # Issue #330: the data family's refId when the
                       # constructor's result type is atomic; -1 otherwise.
@@ -836,6 +837,18 @@ proc piQuantities(ty: Term): seq[Quantity] =
     result.add(t.qty)
     t = t.scope.bdy
 
+proc piIsTypeBinder(globals: Globals, ty: Term): seq[bool] =
+  ## Univ-binder flag per Pi position, outermost first (#581): a
+  ## generic definition's type arguments are instantiations, not
+  ## runtime arguments of its compiled representation proc.
+  let univId = if "Univ" in globals and not globals["Univ"].tm.isNil:
+      globals["Univ"].tm.refId else: -1
+  var t = ty
+  while t != nil and t.kind == tPi:
+    result.add(not t.dom.isNil and (t.dom.kind == tType or
+      (t.dom.kind == tR and univId >= 0 and t.dom.refId == univId)))
+    t = t.scope.bdy
+
 proc familyRefIdOf(ctorTy: Term): int =
   ## The data family's refId from a constructor's type: walk the Pi
   ## telescope to the result type, then through the family application
@@ -969,7 +982,8 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
         famRefId: fam)
     elif e.tm.refIsDefn:
       result.refs[refId] = CgRef(name: name, refId: refId, kind: cgkDefn,
-        compiledProc: "", piQuantities: piQuantities(e.ty))
+        compiledProc: "", piQuantities: piQuantities(e.ty),
+        piIsTypeBinder: piIsTypeBinder(globals, e.ty))
     else:
       result.refs[refId] = CgRef(name: name, refId: refId, kind: cgkPostulate)
   for d in definitions:
@@ -2568,6 +2582,20 @@ proc offsetSigmaMarkers(markers: SigmaMarkerEnv, by: int): SigmaMarkerEnv =
 
 proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool
 
+proc isIndexTypeArgument(ctx: CodegenCtx, term: Term): bool =
+  ## A type argument in a generic defined-function index spine
+  ## (`gDbl Nat n`, #581): a type former reference or an applied
+  ## type former. Shape-only admission; the lowering drops it via
+  ## the callee's recorded type-binder positions, and a value
+  ## argument mistaken for one fails closed there.
+  if term.isNil: return false
+  var head = term
+  while not head.isNil and head.kind == tApp:
+    head = head.fn
+  not head.isNil and (head.kind == tType or
+    (head.kind == tR and head.refId in ctx.refs and
+     ctx.refs[head.refId].kind == cgkPostulate))
+
 proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
   ## The indexed-family host layout erases the index, but checked wrappers
   ## still need a runtime expression for its expected value. Keep that
@@ -2627,7 +2655,8 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
       # where the expected index is lowered.
       return ctx.refs[head.refId].kind == cgkDefn and
         args.allIt(ctx.isRuntimeNatIndexTerm(it) or
-          ctx.isRuntimeBoolIndexTerm(it))
+          ctx.isRuntimeBoolIndexTerm(it) or
+          ctx.isIndexTypeArgument(it))
   else:
     return false
 
@@ -2686,7 +2715,8 @@ proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
       # closed by name where the expected index is lowered.
       ctx.refs[head.refId].kind == cgkDefn and
         args.allIt(ctx.isRuntimeBoolIndexTerm(it) or
-          ctx.isRuntimeNatIndexTerm(it))
+          ctx.isRuntimeNatIndexTerm(it) or
+          ctx.isIndexTypeArgument(it))
   else:
     false
 
@@ -5106,15 +5136,27 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             indexTermMatches(context, args[^1], expr.elseIndex[],
               constructorArity)))
       of rnieCall:
+        # Generic callee (#581): the checked spine carries Univ
+        # instantiations and erased arguments the descriptor's
+        # value-argument list omits; match the kept positions.
         context.refs[head.refId].name == expr.calleeName and
-          args.len == expr.callArgs.len and
           (block:
-            var allMatch = true
-            for i, argExpr in expr.callArgs:
-              if argExpr.isNil or not indexTermMatches(context, args[i], argExpr[],
-                  constructorArity):
-                allMatch = false
-                break
+            var valueArgs: seq[Term] = @[]
+            let calleeRef = context.refs[head.refId]
+            for i, arg in args:
+              let dropped = calleeRef.kind == cgkDefn and
+                ((i < calleeRef.piIsTypeBinder.len and
+                  calleeRef.piIsTypeBinder[i]) or
+                 (i < calleeRef.piQuantities.len and
+                  calleeRef.piQuantities[i] == q0))
+              if not dropped: valueArgs.add(arg)
+            var allMatch = valueArgs.len == expr.callArgs.len
+            if allMatch:
+              for i, argExpr in expr.callArgs:
+                if argExpr.isNil or not indexTermMatches(context, valueArgs[i],
+                    argExpr[], constructorArity):
+                  allMatch = false
+                  break
             allMatch)
       else: false
 
@@ -7793,15 +7835,27 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             matchesIndexTerm(context, args[^1], expr.elseIndex[],
               constructorArity)))
       of rnieCall:
+        # Generic callee (#581): the checked spine carries Univ
+        # instantiations and erased arguments the descriptor's
+        # value-argument list omits; match the kept positions.
         context.refs[head.refId].name == expr.calleeName and
-          args.len == expr.callArgs.len and
           (block:
-            var allMatch = true
-            for i, argExpr in expr.callArgs:
-              if argExpr.isNil or not matchesIndexTerm(context, args[i], argExpr[],
-                  constructorArity):
-                allMatch = false
-                break
+            var valueArgs: seq[Term] = @[]
+            let calleeRef = context.refs[head.refId]
+            for i, arg in args:
+              let dropped = calleeRef.kind == cgkDefn and
+                ((i < calleeRef.piIsTypeBinder.len and
+                  calleeRef.piIsTypeBinder[i]) or
+                 (i < calleeRef.piQuantities.len and
+                  calleeRef.piQuantities[i] == q0))
+              if not dropped: valueArgs.add(arg)
+            var allMatch = valueArgs.len == expr.callArgs.len
+            if allMatch:
+              for i, argExpr in expr.callArgs:
+                if argExpr.isNil or not matchesIndexTerm(context, valueArgs[i],
+                    argExpr[], constructorArity):
+                  allMatch = false
+                  break
             allMatch)
       else: false
 
@@ -9842,8 +9896,10 @@ proc calleeIndexArgKeep(ctx: CodegenCtx, refId: int,
       ty = ty.scope.bdy
   elif refId in ctx.refs and ctx.refs[refId].kind == cgkDefn:
     let quantities = ctx.refs[refId].piQuantities
+    let typeBinders = ctx.refs[refId].piIsTypeBinder
     for i in 0 ..< min(argCount, quantities.len):
-      if quantities[i] == q0:
+      if quantities[i] == q0 or
+          (i < typeBinders.len and typeBinders[i]):
         result[i] = false
 
 proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
@@ -10316,9 +10372,11 @@ proc indexedFamilyExpectedIndex(ctx: var CodegenCtx, rt: ReprType,
           # the denoted binders, enforcing the canonical carrier.
           if head.refId notin context.reprProcs: return nil
           var call = newCall(ident(context.reprProcs[head.refId].name))
+          let keep = context.calleeIndexArgKeep(head.refId, args.len)
           try:
-            for arg in args:
-              call.add(cgRepr(context, arg, env))
+            for i, arg in args:
+              if keep[i]:
+                call.add(cgRepr(context, arg, env))
           except CgUnsupported:
             return nil
           return definedIndexCallResultCode(
@@ -11579,7 +11637,12 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
     reasonPath = e.path
     reasonSelfExplaining = e.selfExplaining
     return false
-  if not info.genericTypePositions.anyIt(it): return false
+  # A phantom Univ binder (#581: `gIsZero (A : Univ) (n : Nat) :
+  # Bool`) records no generic type position -- the parameter is
+  # dropped from the direct proc -- but the definition still needs
+  # a standalone representation proc when a descriptor index
+  # evaluates through it and no signature mentions it. The probe
+  # below decides, exactly as for relevant parameters.
   let refs = collectReferencedRefIds(d.tmTm)
   var hasRelevantGenericType = false
   var ty = d.tyTm
@@ -12303,6 +12366,51 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       phase1Failures[d.name] = runtimePathDiagnostic(
         "quantity erasure failed: " & e.msg, "body")
   # Dependency graph over block-local defs (self-edges excluded).
+  # Descriptor defined-function callees (#867/#581) are dependencies
+  # of every definition mentioning their family: boundary validation
+  # evaluates the descriptor through the callee's representation
+  # proc, which must exist before the mentioning definition
+  # compiles, even when neither its signature nor body names the
+  # callee (`passFlag (b) (v : GFlag b)` validates against a
+  # descriptor whose index is `gIsZero Nat n`).
+  var familyDescriptorCallees = initTable[int, seq[int]]()
+  proc collectDescriptorCalleeIds(expr: RuntimeNatIndexExpr,
+      acc: var seq[int]) =
+    case expr.kind
+    of rnieCall:
+      if expr.calleeRefId notin acc: acc.add(expr.calleeRefId)
+      for arg in expr.callArgs:
+        if not arg.isNil: collectDescriptorCalleeIds(arg[], acc)
+    of rnieSuc, rnieNot:
+      if not expr.operand.isNil:
+        collectDescriptorCalleeIds(expr.operand[], acc)
+    of rnieAdd, rnieMul, rnieMin:
+      if not expr.left.isNil: collectDescriptorCalleeIds(expr.left[], acc)
+      if not expr.right.isNil:
+        collectDescriptorCalleeIds(expr.right[], acc)
+    of rnieIf:
+      if not expr.condition.isNil:
+        collectDescriptorCalleeIds(expr.condition[], acc)
+      if not expr.thenIndex.isNil:
+        collectDescriptorCalleeIds(expr.thenIndex[], acc)
+      if not expr.elseIndex.isNil:
+        collectDescriptorCalleeIds(expr.elseIndex[], acc)
+    of rnieArgument, rnieLiteral:
+      discard
+  for familyRefId, mapping in ctx.reps.pairs:
+    if not mapping.isRuntimeIndexedFamily: continue
+    var callees: seq[int] = @[]
+    for expr in mapping.runtimeIndexedFamilyResultIndices:
+      collectDescriptorCalleeIds(expr, callees)
+    for indices in mapping.runtimeIndexedFamilyRecursiveArgumentIndices:
+      for expr in indices: collectDescriptorCalleeIds(expr, callees)
+    for indices in mapping.runtimeIndexedFamilyVectorPayloadIndices:
+      for expr in indices: collectDescriptorCalleeIds(expr, callees)
+    for dims in mapping.runtimeIndexedFamilyMatrixPayloadIndices:
+      for indices in dims:
+        for expr in indices: collectDescriptorCalleeIds(expr, callees)
+    if callees.len > 0:
+      familyDescriptorCallees[familyRefId] = callees
   var deps = initTable[string, Table[int, bool]]()
   for d in defs:
     if d.name notin erasedTerms: continue
@@ -12316,6 +12424,13 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     if not d.tyTm.isNil:
       for id in collectReferencedRefIds(d.tyTm):
         ids[id] = true
+    var descriptorIds: seq[int] = @[]
+    for id in ids.keys:
+      if id in familyDescriptorCallees:
+        for calleeId in familyDescriptorCallees[id]:
+          descriptorIds.add(calleeId)
+    for id in descriptorIds:
+      ids[id] = true
     for id in ids.keys:
       if id == selfId: continue
       for _, depId in defRefIds.pairs:

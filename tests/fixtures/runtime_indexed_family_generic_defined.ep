@@ -1,0 +1,29 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+# Generic defined-function descriptor indices (#581 Gate 3):
+# Univ binders in the callee telescope are instantiations, not
+# runtime arguments. `gDbl` is phantom-generic, `idNat`'s value
+# binder and result are typed by the parameter (instantiated at
+# Nat and at Bool below), `gIsZero` is a phantom-generic
+# Bool-result callee, and `gQ0` interleaves an erased binder.
+proc gDbl (A : Univ) (n : Nat) : Nat = add n n
+proc idNat (A : Univ) (x : A) : A = x
+proc isZero (n : Nat) : Bool =
+  natElim (lam(u: Nat) => Bool) true
+    (lam(p: Nat) => lam(ih: Bool) => false) n
+proc gIsZero (A : Univ) (n : Nat) : Bool = isZero n
+proc gQ0 (A : Univ) (0 m : Nat) (n : Nat) : Nat = add n n
+
+data(GFam, Nat -> Univ) where
+| gLeaf (n : Nat) : GFam (gDbl Nat n)
+| gId (n : Nat) : GFam (idNat Nat n)
+| gWrap (n : Nat) (child : GFam (gDbl Nat n)) : GFam (suc (gDbl Nat n))
+| gVec (n : Nat) (xs : Vec Nat (gDbl Nat n)) :
+    GFam (idNat Nat (gDbl Nat n))
+| gQ (n : Nat) : GFam (gQ0 Nat zero n)
+
+data(GFlag, Bool -> Univ) where
+| gfLeaf (n : Nat) : GFlag (gIsZero Nat n)
+| gfId (b : Bool) : GFlag (idNat Bool b)
