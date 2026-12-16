@@ -147,7 +147,7 @@ for (path, expected) in [
     inc failed
 
 if not checkFixture("tests/fixtures/embedded_err_indexed_family_payload.nim",
-    "runtimeIndexedFamily constructor `badFunction` has unsupported payload field shape"):
+    "runtimeIndexedFamily constructor `badFunction` higher-order payload target `Nat` is not this family"):
   inc failed
 
 if not checkFixture("tests/fixtures/embedded_err_source_map.nim",
