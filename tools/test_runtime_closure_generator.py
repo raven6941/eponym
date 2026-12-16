@@ -29,6 +29,7 @@ GENERIC_PATHS = {
 }
 MAP_OPTION_NAT_PATHS = {
     "List[Bool]",
+    "List[Nat]",
 }
 
 
@@ -212,12 +213,6 @@ def nim_source(cases: list[Ty]) -> str:
             f"      f: Pi(x: {elem.eponym()}, {elem.eponym()})): {ty.eponym()} =",
             f"    map {elem.type_argument()} {elem.type_argument()} f values",
         ]
-        if ty.eponym() in MAP_OPTION_NAT_PATHS:
-            lines += [
-                f"  proc generatedListMapOptionNat_{i}(values: {ty.eponym()},",
-                f"      f: Pi(x: {elem.eponym()}, Option[Nat])): List[Option[Nat]] =",
-                f"    map {elem.type_argument()} (Option Nat) f values",
-            ]
     lines += ["  requireCompiled()", "", "when isMainModule:"]
     for i, ty in enumerate(cases):
         lines += [
@@ -276,9 +271,6 @@ def nim_source(cases: list[Ty]) -> str:
                     if direct else f"generatedListAppend_{i}")
             map_call = (f"eponymCompiledRepr_generatedListMap_{i}"
                         if direct else f"generatedListMap_{i}")
-            map_option_nat_call = (
-                f"eponymCompiledRepr_generatedListMapOptionNat_{i}"
-                if direct else f"generatedListMapOptionNat_{i}")
             host_type = elem.nim_type(direct)
             item = elem.valid(direct)
             lines += [
@@ -293,18 +285,6 @@ def nim_source(cases: list[Ty]) -> str:
                 f"  let map_callback_{i}_{suffix}: proc(x: {host_type}): {host_type} {{.closure.}} = proc(x: {host_type}): {host_type} = x",
                 f"  doAssert {map_call}(map_input_{i}_{suffix}, map_callback_{i}_{suffix}) == map_input_{i}_{suffix}",
             ]
-            if ty.eponym() in MAP_OPTION_NAT_PATHS:
-                lines += [
-                    f"  # seed={SEED} type={ty.eponym()} operation=map(Option[Nat]) boundary={suffix}",
-                    f"  let option_map_callback_{i}_{suffix}: proc(x: {host_type}): Option[int] {{.closure.}} = proc(x: {host_type}): Option[int] = some(2)",
-                    f"  doAssert {map_option_nat_call}(@[{item}], option_map_callback_{i}_{suffix}) == @[some(2)]",
-                    "  block:",
-                    "    var rejected = false",
-                    f"    let invalid_option_map_callback: proc(x: {host_type}): Option[int] {{.closure.}} = proc(x: {host_type}): Option[int] = some(-1)",
-                    f"    try: discard {map_option_nat_call}(@[{item}], invalid_option_map_callback)",
-                    "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
-                    f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=map(Option[Nat]) boundary={suffix} invalid=result-Nat\"",
-                ]
             if elem.has("Nat"):
                 bad_result = elem.invalid("Nat", direct)
                 lines += [
@@ -414,8 +394,52 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+1xList[Bool].map(Option[Nat])+5xgeneric-List[A]-append+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+2xList.map(Option[Nat])+5xgeneric-List[A]-append+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
     ]
+    return "\n".join(lines) + "\n"
+
+
+def map_result_source(ty: Ty) -> str:
+    """Compile one alternate-result map shape in its own macro budget."""
+    elem = ty.args[0]
+    lines = [
+        "import std/[options, strutils]",
+        "import eponym_mac",
+        "",
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/bool.ep"',
+        '  import "../../lib/list.ep"',
+        '  import "../../lib/option.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeType(Bool, int)",
+        "  runtimeList(List)",
+        "  runtimeOption(Option)",
+        f"  proc generatedMapOptionNat(values: {ty.eponym()},",
+        f"      f: Pi(x: {elem.eponym()}, Option[Nat])): List[Option[Nat]] =",
+        f"    map {elem.type_argument()} (Option Nat) f values",
+        "  requireCompiled()",
+        "",
+        "when isMainModule:",
+    ]
+    for direct in (False, True):
+        boundary = "direct" if direct else "typed"
+        host_type = elem.nim_type(direct)
+        callback = f"map_{boundary}_callback"
+        call = ("eponymCompiledRepr_generatedMapOptionNat"
+                if direct else "generatedMapOptionNat")
+        item = elem.valid(direct)
+        lines += [
+            f"  # seed={SEED} type={ty.eponym()} operation=map(Option[Nat]) boundary={boundary}",
+            f"  let {callback}: proc(x: {host_type}): Option[int] {{.closure.}} = proc(x: {host_type}): Option[int] = some(2)",
+            f"  doAssert {call}(@[{item}], {callback}) == @[some(2)]",
+            "  block:",
+            "    var rejected = false",
+            f"    let invalid_map_callback: proc(x: {host_type}): Option[int] {{.closure.}} = proc(x: {host_type}): Option[int] = some(-1)",
+            f"    try: discard {call}(@[{item}], invalid_map_callback)",
+            "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+            f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=map(Option[Nat]) boundary={boundary} invalid=result-Nat\"",
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -484,6 +508,25 @@ def main() -> int:
         if result.returncode:
             print(f"generated fixture: {source}")
             return result.returncode
+
+        for index, ty in enumerate(cases):
+            if ty.eponym() not in MAP_OPTION_NAT_PATHS:
+                continue
+            map_source = work / f"generated_map_option_nat_{index}.nim"
+            map_source.write_text(map_result_source(ty))
+            map_command = [
+                nim, "c", "-r", "--hints:off", "--path:src", "--path:src/eponym",
+                f"--nimcache:{work / f'map-option-nat-nimcache-{index}'}",
+                str(map_source),
+            ]
+            map_result = subprocess.run(
+                map_command, cwd=ROOT, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if map_result.stdout:
+                print(map_result.stdout, end="")
+            if map_result.returncode:
+                print(f"generated alternate-result map fixture: {map_source}")
+                return map_result.returncode
 
         producer = work / "imported_producer.nim"
         consumer = work / "imported_consumer.nim"
