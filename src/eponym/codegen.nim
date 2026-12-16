@@ -99,12 +99,24 @@ type
                 # the direct analysis compiles the eliminator term)
     nipCall     # a defined helper's compiled representation proc
                 # (typed surface only, same reason)
-    nipNatElim  # `natElim` over a denoted Nat with a constant
-                # Nat/Bool motive: zero/step/scrutinee subplans, the
-                # step classified with the predecessor and induction
-                # hypothesis as placeholder leaves; lowering is the
-                # iterative fold, so the obligation is evaluable
-                # from values already present (#581 Gate 3)
+    nipNatElim  # `natElim` over a denoted Nat: zero/step/scrutinee
+                # subplans, the step classified with the predecessor
+                # and induction hypothesis as placeholder leaves;
+                # lowering is the iterative fold, so the obligation
+                # is evaluable from values already present. The
+                # motive is not evaluated: a dependent motive whose
+                # result carrier stays the canonical int (Nat/Bool
+                # index position) admits exactly as a constant one
+                # (#581 Gate 3)
+    nipOptionElim # `optionElim` over a denoted Option value:
+                # none/some/scrutinee subplans, the some branch
+                # classified with the element as a placeholder leaf
+    nipSeqElim  # `listElim`/`vecElim` over a denoted seq value:
+                # nil/cons/scrutinee subplans, the cons branch
+                # classified with element, tail length (vecElim),
+                # and induction hypothesis as placeholder leaves;
+                # a step mentioning the tail value itself stays
+                # fail-closed (no tail view is materialized)
     nipHost     # a host expression the direct analysis compiled from
                 # the checked index term itself (conditional, defined
                 # function, or any other compilable shape)
@@ -150,8 +162,12 @@ type
         ## argument template; resolution converts its result to the
         ## canonical carrier. Nat-index calls leave this false.
       args*: seq[NatIndexPlan]
-    of nipNatElim:
+    of nipNatElim, nipOptionElim, nipSeqElim:
       elimZero*, elimStep*, elimScrut*: NatIndexPlan
+      elimElemIsBool*: bool
+        ## Option/seq element is Bool: the typed surface element is
+        ## a native `bool`, the direct element the canonical int;
+        ## lowering canonicalizes through `ord` either way.
 
 
 type
@@ -1615,34 +1631,54 @@ proc reachablePostulateDependencies*(d: ElabDef, globals: Globals,
   let graph = buildDefinitionDependencyGraph(globals, allDefs)
   reachablePostulateDependenciesWithGraph(d, globals, graph)
 
-proc collectRuntimeRefIds(t: Term, acc: var Table[int, bool]) =
+proc collectRuntimeRefIds(t: Term, acc: var Table[int, bool],
+    refs: Table[int, CgRef]) =
   ## Collect every `tR` refId occurring in a *runtime term position* of an
   ## erased term. Binder domains, `let` types, pair type annotations, and
   ## primop types are type positions and skipped; quantity-0 arguments are
-  ## already unit after erasure. A `tPi`/`tSi` occurring as a term (a type
-  ## passed as an explicit `Univ` argument) is walked conservatively.
+  ## already unit after erasure. A fully applied eliminator's parameter
+  ## and motive arguments are type positions too: the motive is never
+  ## evaluated (#581 Gate 3), so a defined motive referenced only there
+  ## does not enter the runtime closure. A `tPi`/`tSi` occurring as a
+  ## term (a type passed as an explicit `Univ` argument) is walked
+  ## conservatively.
   if t.isNil: return
   case t.kind
   of tR:
     acc[t.refId] = true
   of tPi, tSi:
-    collectRuntimeRefIds(t.dom, acc)
-    collectRuntimeRefIds(t.scope.bdy, acc)
+    collectRuntimeRefIds(t.dom, acc, refs)
+    collectRuntimeRefIds(t.scope.bdy, acc, refs)
   of tLam:
-    collectRuntimeRefIds(t.scope.bdy, acc)
+    collectRuntimeRefIds(t.scope.bdy, acc, refs)
   of tPair:
-    collectRuntimeRefIds(t.pFst, acc)
-    collectRuntimeRefIds(t.pSnd, acc)
+    collectRuntimeRefIds(t.pFst, acc, refs)
+    collectRuntimeRefIds(t.pSnd, acc, refs)
   of tApp:
-    collectRuntimeRefIds(t.fn, acc)
-    collectRuntimeRefIds(t.arg, acc)
+    var head = t
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if not head.isNil and head.kind == tR and head.refId in refs and
+        refs[head.refId].kind == cgkElim and
+        args.len == refs[head.refId].nargs:
+      acc[head.refId] = true
+      for i, arg in args:
+        if i <= refs[head.refId].nParams:
+          continue
+        collectRuntimeRefIds(arg, acc, refs)
+    else:
+      collectRuntimeRefIds(t.fn, acc, refs)
+      collectRuntimeRefIds(t.arg, acc, refs)
   of tFst, tSnd, tAbsurd:
-    collectRuntimeRefIds(t.sub, acc)
+    collectRuntimeRefIds(t.sub, acc, refs)
   of tLet:
-    collectRuntimeRefIds(t.letVal, acc)
-    collectRuntimeRefIds(t.letScope.bdy, acc)
+    collectRuntimeRefIds(t.letVal, acc, refs)
+    collectRuntimeRefIds(t.letScope.bdy, acc, refs)
   of tMeta:
-    for arg in t.metaSpine: collectRuntimeRefIds(arg, acc)
+    for arg in t.metaSpine: collectRuntimeRefIds(arg, acc, refs)
   else: discard
 
 proc elimDispatchCase(procNode: NimNode): NimNode =
@@ -2425,23 +2461,24 @@ proc collectVecIndexTerms(rt: ReprType, terms: var seq[Term]) =
 
 proc natElimConstantMotive(ctx: CodegenCtx, motive: Term): string =
   ## The result type name of a `natElim` index whose motive is the
-  ## constant `lam(k: Nat) => Nat` / `=> Bool` (#581 Gate 3): the
-  ## carrier is then index-independent and the fold is a boundary
-  ## obligation evaluable from the scrutinee's host value. Any
-  ## other motive (dependent result type, defined motive) returns
-  ## "" and stays fail-closed.
-  if motive.isNil or motive.kind != tLam: return ""
+  ## constant `lam(k: Nat) => Nat` / `=> Bool` (#581 Gate 3), or
+  ## "elim" for any other motive. The motive is never evaluated:
+  ## the checker has already placed the fold in a Nat or Bool
+  ## index position, so its result carrier is the canonical int
+  ## either way, and a dependent or defined motive whose branches
+  ## classify in the index language evaluates through the same
+  ## fold. A motive whose result shape is not that carrier cannot
+  ## occur in an index position the checker accepted.
+  if motive.isNil or motive.kind != tLam: return "elim"
   let body = motive.scope.bdy
   if body.isNil or body.kind != tR or body.refId notin ctx.refs:
-    return ""
+    return "elim"
   let name = ctx.refs[body.refId].name
-  if name in ["Nat", "Bool"]: name else: ""
+  if name in ["Nat", "Bool"]: name else: "elim"
 
-proc natElimIndexParts(ctx: CodegenCtx, t: Term):
-    tuple[resultName: string, zero, stepBody, scrut: Term] =
-  ## Decompose a `natElim(motive, zero, lam(k) => lam(ih) => body,
-  ## scrut)` index application, or resultName "" outside that shape.
-  result = ("", nil, nil, nil)
+proc elimSpine(ctx: CodegenCtx, t: Term):
+    tuple[headName: string, args: seq[Term]] =
+  result = ("", @[])
   if t.isNil or t.kind != tApp: return
   var head = t
   var args: seq[Term] = @[]
@@ -2449,19 +2486,139 @@ proc natElimIndexParts(ctx: CodegenCtx, t: Term):
     args.add(head.arg)
     head = head.fn
   args.reverse()
-  if head.isNil or head.kind != tR or head.refId notin ctx.refs or
-      ctx.refs[head.refId].name != "natElim" or args.len != 4:
+  if head.isNil or head.kind != tR or head.refId notin ctx.refs:
     return
-  let resultName = ctx.natElimConstantMotive(args[0])
-  if resultName == "": return
+  result = (ctx.refs[head.refId].name, args)
+
+proc natElimIndexParts(ctx: CodegenCtx, t: Term):
+    tuple[resultName: string, zero, stepBody, scrut: Term] =
+  ## Decompose a `natElim(motive, zero, lam(k) => lam(ih) => body,
+  ## scrut)` index application, or resultName "" outside that shape.
+  result = ("", nil, nil, nil)
+  let (headName, args) = ctx.elimSpine(t)
+  if headName != "natElim" or args.len != 4:
+    return
   let step = args[2]
   if step.isNil or step.kind != tLam or step.scope.bdy.isNil or
       step.scope.bdy.kind != tLam:
     return
-  result = (resultName, args[1], step.scope.bdy.scope.bdy, args[3])
+  result = (ctx.natElimConstantMotive(args[0]), args[1],
+    step.scope.bdy.scope.bdy, args[3])
+
+type ElimIndexParts* = object
+  ## A non-`natElim` eliminator computing an index (#581 Gate 3):
+  ## `optionElim`/`listElim`/`vecElim` over a denoted container
+  ## value, or `eqElim` whose value is its base branch (every Eq
+  ## proof computes to `refl`, so the dependent motive's result is
+  ## the base, evaluable without the proof). The motive is never
+  ## evaluated, as for `natElim`.
+  head*: string
+  elemIsBool*: bool
+  elemIsGeneric*: bool
+  zero*: Term       ## none/nil branch, or the eqElim base
+  stepBody*: Term   ## some/cons branch body (nil for eqElim)
+  scrut*: Term      ## denoted container value (nil for eqElim)
+
+proc termMentionsVar(t: Term, idx: int): bool =
+  ## Does `t` mention de Bruijn variable `idx`, accounting for
+  ## binders inside `t`?
+  if t.isNil: return false
+  case t.kind
+  of tV: t.idx == idx
+  of tPi, tSi, tLam:
+    termMentionsVar(t.dom, idx) or
+      termMentionsVar(t.scope.bdy, idx + 1)
+  of tPair:
+    termMentionsVar(t.pFst, idx) or termMentionsVar(t.pSnd, idx) or
+      termMentionsVar(t.pScope.bdy, idx + 1)
+  of tApp:
+    termMentionsVar(t.fn, idx) or termMentionsVar(t.arg, idx)
+  of tFst, tSnd, tAbsurd:
+    termMentionsVar(t.sub, idx)
+  of tLet:
+    termMentionsVar(t.letVal, idx) or termMentionsVar(t.letTy, idx) or
+      termMentionsVar(t.letScope.bdy, idx + 1)
+  of tMeta:
+    t.metaSpine.anyIt(termMentionsVar(it, idx))
+  else:
+    false
+
+proc elimIndexParts(ctx: CodegenCtx, t: Term): ElimIndexParts =
+  ## Decompose an `optionElim`/`listElim`/`vecElim`/`eqElim` index
+  ## application, or head "" outside those shapes. A seq step
+  ## mentioning the tail value itself is outside: no tail view is
+  ## materialized at the boundary (the Vec tail-view exclusion).
+  result = ElimIndexParts(head: "")
+  let (headName, args) = ctx.elimSpine(t)
+  case headName
+  of "optionElim", "listElim":
+    if args.len != 5: return
+    let step = args[3]
+    if step.isNil or step.kind != tLam: return
+    var body = step.scope.bdy
+    if headName == "listElim":
+      if body.isNil or body.kind != tLam or body.scope.bdy.isNil or
+          body.scope.bdy.kind != tLam:
+        return
+      body = body.scope.bdy.scope.bdy
+      if termMentionsVar(body, 1): return
+    result.head = headName
+    result.zero = args[2]
+    result.stepBody = body
+    result.scrut = args[4]
+  of "vecElim":
+    if args.len != 6: return
+    let step = args[3]
+    if step.isNil or step.kind != tLam or step.scope.bdy.isNil or
+        step.scope.bdy.kind != tLam or
+        step.scope.bdy.scope.bdy.isNil or
+        step.scope.bdy.scope.bdy.kind != tLam:
+      return
+    let body = step.scope.bdy.scope.bdy.scope.bdy.scope.bdy
+    if termMentionsVar(body, 1): return
+    result.head = headName
+    result.zero = args[2]
+    result.stepBody = body
+    result.scrut = args[5]
+  of "eqElim":
+    if args.len != 6: return
+    result.head = headName
+    result.zero = args[3]
+    return
+  else:
+    return
+  let elemTy = args[0]
+  if not elemTy.isNil and elemTy.kind == tR and
+      elemTy.refId in ctx.refs and
+      ctx.refs[elemTy.refId].name == "Bool":
+    result.elemIsBool = true
+  elif not elemTy.isNil and elemTy.kind == tV:
+    result.elemIsGeneric = true
+
+proc elimStepMentionsElem(parts: ElimIndexParts): bool =
+  ## Does the step/some branch mention its element binder? A
+  ## generic element type then has no known host carrier for the
+  ## placeholder (a Bool instantiation would need `ord`), so
+  ## classifiers reject that combination by name.
+  if parts.stepBody.isNil: return false
+  case parts.head
+  of "optionElim": termMentionsVar(parts.stepBody, 0)
+  of "listElim": termMentionsVar(parts.stepBody, 2)
+  of "vecElim": termMentionsVar(parts.stepBody, 2)
+  else: false
+
+proc scrutineeDenoted(t: Term): bool =
+  ## A container scrutinee the boundary already holds: a binder, a
+  ## Sigma/record marker, or a projection chain rooted at one.
+  if t.isNil: return false
+  var root = t
+  while not root.isNil and root.kind in {tFst, tSnd}:
+    root = root.sub
+  not root.isNil and (root.kind == tV or
+    (root.kind == tR and root.refId <= -401))
 
 proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
-                        bareOk, projOk: bool): bool =
+                        bareOk, projOk: bool, scrutOk = false): bool =
   ## May this `Vec` length index mention a dependent Sigma's bound
   ## value? The boundary plan evaluates the index against the first
   ## component's host value, so the mention must denote a Nat leaf of
@@ -2470,11 +2627,14 @@ proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
   ## projection chain rooted at it when the first component is a Sigma
   ## tuple (`projOk`) — in each case under Nat arithmetic
   ## (`suc`/`add`/`mul`/`natMin`, `not`, or a `boolElim`
-  ## conditional over a Bool leaf). The checker guarantees a projection chain
-  ## used as a length index lands on a Nat leaf. Other eliminator or
-  ## callback applications over the bound value (e.g. calling a
-  ## stored function) stay fail-closed: boundary validation does not
-  ## run checked or host code to learn the expected length.
+  ## conditional over a Bool leaf), or the bound value itself as
+  ## an `optionElim`/`listElim`/`vecElim` scrutinee when the first
+  ## component is a container the boundary already holds
+  ## (`scrutOk`), or an `eqElim` base mentioning it. The checker
+  ## guarantees a projection chain used as a length index lands on
+  ## a Nat leaf. Stored-callback applications over the bound value
+  ## stay fail-closed: boundary validation does not run host code
+  ## to learn the expected length.
   if t.isNil: return true
   case t.kind
   of tR:
@@ -2489,7 +2649,7 @@ proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
       if not root.isNil and root.kind == tR and
           root.refId == markerRefId:
         return true
-    ctx.sigmaIndexMarkerOk(t.sub, markerRefId, bareOk, projOk)
+    ctx.sigmaIndexMarkerOk(t.sub, markerRefId, bareOk, projOk, scrutOk)
   of tApp:
     var head = t
     var args: seq[Term] = @[]
@@ -2503,7 +2663,7 @@ proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
          (ctx.refs[head.refId].name in ["add", "mul", "natMin"] and
           args.len == 2)):
       return args.allIt(ctx.sigmaIndexMarkerOk(it, markerRefId,
-        bareOk, projOk))
+        bareOk, projOk, scrutOk))
     if not head.isNil and head.kind == tR and head.refId in ctx.refs and
         ((ctx.refs[head.refId].name == "boolElim" and args.len == 4) or
          (ctx.refs[head.refId].name == "ifThenElse" and
@@ -2518,21 +2678,46 @@ proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
         else:
           @[args[^3], args[^2], args[^1]]
       return parts.allIt(ctx.sigmaIndexMarkerOk(it, markerRefId,
-        bareOk, projOk))
+        bareOk, projOk, scrutOk))
     let elim = ctx.natElimIndexParts(t)
     if elim.resultName != "":
-      # Eliminator-computed index (#581 Gate 3): constant motive,
-      # so the fold evaluates from the bound value's host value
-      # through the shared plan; zero/step/scrutinee mentions of
-      # the marker must each denote as in the arithmetic language.
-      # The step body's predecessor/induction-hypothesis binders
-      # are de Bruijn leaves, not marker mentions.
+      # Eliminator-computed index (#581 Gate 3): the motive is not
+      # evaluated, so the fold evaluates from the bound value's
+      # host value through the shared plan; zero/step/scrutinee
+      # mentions of the marker must each denote as in the
+      # arithmetic language. The step body's
+      # predecessor/induction-hypothesis binders are de Bruijn
+      # leaves, not marker mentions.
       return ctx.sigmaIndexMarkerOk(elim.zero, markerRefId, bareOk,
-          projOk) and
+          projOk, scrutOk) and
         ctx.sigmaIndexMarkerOk(elim.stepBody, markerRefId, bareOk,
-          projOk) and
+          projOk, scrutOk) and
         ctx.sigmaIndexMarkerOk(elim.scrut, markerRefId, bareOk,
-          projOk)
+          projOk, scrutOk)
+    let otherElim = ctx.elimIndexParts(t)
+    if otherElim.head == "eqElim":
+      # The base is the value; motive, endpoints, and proof are
+      # not evaluated, so marker mentions there do not matter.
+      return ctx.sigmaIndexMarkerOk(otherElim.zero, markerRefId,
+        bareOk, projOk, scrutOk)
+    if otherElim.head != "":
+      # Container eliminator over a denoted value: branches
+      # mention the marker as in the arithmetic language, and
+      # the scrutinee denotes the bound container itself (or a
+      # projection of it, or another denoted binder).
+      if otherElim.elemIsGeneric and
+          elimStepMentionsElem(otherElim):
+        return false
+      let scrutIsMarker = not otherElim.scrut.isNil and
+        otherElim.scrut.kind == tR and
+        otherElim.scrut.refId == markerRefId
+      return ctx.sigmaIndexMarkerOk(otherElim.zero, markerRefId,
+          bareOk, projOk, scrutOk) and
+        ctx.sigmaIndexMarkerOk(otherElim.stepBody, markerRefId,
+          bareOk, projOk, scrutOk) and
+        (if scrutIsMarker: scrutOk
+         else: ctx.sigmaIndexMarkerOk(otherElim.scrut, markerRefId,
+           bareOk, projOk, scrutOk))
     not reprTypeMentionsMarker(t, markerRefId)
   else:
     not reprTypeMentionsMarker(t, markerRefId)
@@ -2639,14 +2824,23 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
         ctx.isRuntimeNatIndexTerm(args[^2]) and
         ctx.isRuntimeNatIndexTerm(args[^1])
     of "natElim":
-      # Eliminator-computed index (#581 Gate 3): constant Nat
-      # motive, branches and scrutinee in the index language; the
-      # expected index folds at the boundary through the plan.
+      # Eliminator-computed index (#581 Gate 3): branches and
+      # scrutinee in the index language, motive not evaluated;
+      # the expected index folds at the boundary through the plan.
       let elim = ctx.natElimIndexParts(term)
-      return elim.resultName == "Nat" and
+      return elim.resultName in ["Nat", "elim"] and
         ctx.isRuntimeNatIndexTerm(elim.zero) and
         ctx.isRuntimeNatIndexTerm(elim.stepBody) and
         ctx.isRuntimeNatIndexTerm(elim.scrut)
+    of "optionElim", "listElim", "vecElim", "eqElim":
+      let elim = ctx.elimIndexParts(term)
+      if elim.head == "": return false
+      if elim.head == "eqElim":
+        return ctx.isRuntimeNatIndexTerm(elim.zero)
+      return scrutineeDenoted(elim.scrut) and
+        not (elim.elemIsGeneric and elimStepMentionsElem(elim)) and
+        ctx.isRuntimeNatIndexTerm(elim.zero) and
+        ctx.isRuntimeNatIndexTerm(elim.stepBody)
     else:
       # Defined-function index (#867): `DFam[dbl(n)]` evaluates
       # through the callee's compiled representation proc at the
@@ -2703,10 +2897,19 @@ proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
         ctx.isRuntimeBoolIndexTerm(args[^1])
     of "natElim":
       let elim = ctx.natElimIndexParts(term)
-      elim.resultName == "Bool" and
+      elim.resultName in ["Bool", "elim"] and
         ctx.isRuntimeBoolIndexTerm(elim.zero) and
         ctx.isRuntimeBoolIndexTerm(elim.stepBody) and
         ctx.isRuntimeNatIndexTerm(elim.scrut)
+    of "optionElim", "listElim", "vecElim", "eqElim":
+      let elim = ctx.elimIndexParts(term)
+      if elim.head == "": return false
+      if elim.head == "eqElim":
+        return ctx.isRuntimeBoolIndexTerm(elim.zero)
+      scrutineeDenoted(elim.scrut) and
+        not (elim.elemIsGeneric and elimStepMentionsElem(elim)) and
+        ctx.isRuntimeBoolIndexTerm(elim.zero) and
+        ctx.isRuntimeBoolIndexTerm(elim.stepBody)
     else:
       # Defined-function index (#867): `BFlag[negB(b)]` /
       # `BFlag[isZero(n)]` evaluate through the callee's compiled
@@ -3372,7 +3575,9 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
                 if not reprLiveMarkerOnlyVecIndices(frt, plan[j].marker) or
                     not indexTerms.allIt(ctx.sigmaIndexMarkerOk(it,
                       plan[j].marker, earlierIsNat,
-                      fields[j].rt.kind == repSigma)):
+                      fields[j].rt.kind == repSigma,
+                      fields[j].rt.kind in {repSeq, repArray,
+                        repOption})):
                   raise newException(CgUnsupported,
                     "record '" & recName & "' field '" & f.name &
                     "' depends on earlier field '" & plan[j].name &
@@ -3443,13 +3648,15 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       collectVecIndexTerms(second, indexTerms)
       if not reprLiveMarkerOnlyVecIndices(second, markerId) or
           not indexTerms.allIt(ctx.sigmaIndexMarkerOk(it, markerId,
-            firstIsNat, first.kind == repSigma)):
+            firstIsNat, first.kind == repSigma,
+            first.kind in {repSeq, repArray, repOption})):
         raise newException(CgUnsupported,
           "Sigma codomain mentions the bound value in a live index " &
           "position; dependent Sigma admission covers Vec length " &
           "and indexed-family indices computed by Nat arithmetic " &
-          "(suc/add/mul/natMin), not, a boolElim conditional, or a " &
-          "constant-motive natElim fold over a runtime Nat/Bool " &
+          "(suc/add/mul/natMin), not, a boolElim conditional, or " &
+          "an eliminator fold (natElim/boolElim/optionElim/" &
+          "listElim/vecElim/eqElim) over a denoted " &
           "first component, or leaves projected " &
           "(fst/snd) from a Sigma first component")
     return ReprType(kind: repSigma, sigmaFields: @[first, second],
@@ -3496,13 +3703,15 @@ proc reprTypeLayoutOf(ctx: CodegenCtx, t: Term, allowArray = false,
       collectVecIndexTerms(codRt, indexTerms)
       if not reprLiveMarkerOnlyVecIndices(codRt, markerId) or
           not indexTerms.allIt(ctx.sigmaIndexMarkerOk(it, markerId,
-            domIsScalar, domRt.kind == repSigma)):
+            domIsScalar, domRt.kind == repSigma,
+            domRt.kind in {repSeq, repArray, repOption})):
         raise newException(CgUnsupported,
           "function codomain mentions the bound value in a live index " &
           "position; dependent callable admission covers Vec length " &
           "and indexed-family indices computed by Nat arithmetic " &
-          "(suc/add/mul/natMin), not, a boolElim conditional, or a " &
-          "constant-motive natElim fold over a runtime Nat/Bool " &
+          "(suc/add/mul/natMin), not, a boolElim conditional, or " &
+          "an eliminator fold (natElim/boolElim/optionElim/" &
+          "listElim/vecElim/eqElim) over a denoted " &
           "binder, or leaves projected " &
           "(fst/snd) from a Sigma binder")
     return ReprType(kind: repFunc, funcDom: boxRepr(domRt),
@@ -4921,7 +5130,7 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
     try: body = ctx.eraseQ0ForCodegen(d.tmTm)
     except ValueError: body = d.tmTm
     var acc = initTable[int, bool]()
-    collectRuntimeRefIds(body, acc)
+    collectRuntimeRefIds(body, acc, ctx.refs)
     for refId in acc.keys:
       referencers.mgetOrPut(refId, @[]).add((d.name, false))
   var compileTimeOnly = initTable[string, string]()
@@ -5011,7 +5220,7 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
       var body: Term
       try: body = ctx.eraseQ0ForCodegen(d.tmTm)
       except ValueError: body = d.tmTm
-      collectRuntimeRefIds(body, acc)
+      collectRuntimeRefIds(body, acc, ctx.refs)
     # Issue #805: registration follows the signature closure too. A
     # representable helper mentioned only in a definition's type — a
     # defined function computing a Vec length index, say — is needed
@@ -8633,9 +8842,9 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         for argPos in 0 ..< recArgs.len - 1:
           if mapping.runtimeIndexedFamilyHasIndex and
               argPos == recursiveIndexArgPosition:
-            if recursiveIndex.kind == rnieLiteral:
-              raise newException(CgUnsupported,
-                "runtimeIndexedFamily induction hypothesis with a literal child index is not supported")
+            # A literal child index (zero/true/false) matches the
+            # IH's index term directly; the fold validates the
+            # child against that literal descriptor index.
             if not matchesIndexTerm(ctx, recArgs[argPos], recursiveIndex,
                 branch.ctorArity):
               raise newException(CgUnsupported,
@@ -10606,30 +10815,35 @@ proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode =
     raise newException(CgUnsupported,
       "term kind outside the representation fragment")
 
-proc collectTVarIndices(t: Term, acc: var Table[int, bool]) =
-  ## Collect every `tV` de Bruijn index occurring in `t` (through binders;
-  ## indices are relative to `t`'s own scope).
+proc collectTVarIndices(t: Term, acc: var Table[int, bool],
+    depth = 0) =
+  ## Collect every free `tV` de Bruijn index occurring in `t`,
+  ## relative to `t`'s own scope: a variable bound inside `t`
+  ## (an eliminator step's element/induction hypothesis) is not
+  ## a boundary-environment reference.
   if t.isNil: return
   case t.kind
   of tV:
-    acc[t.idx] = true
+    if t.idx >= depth:
+      acc[t.idx - depth] = true
   of tPi, tSi, tLam:
-    collectTVarIndices(t.dom, acc)
-    collectTVarIndices(t.scope.bdy, acc)
+    collectTVarIndices(t.dom, acc, depth)
+    collectTVarIndices(t.scope.bdy, acc, depth + 1)
   of tPair:
-    collectTVarIndices(t.pFst, acc)
-    collectTVarIndices(t.pSnd, acc)
+    collectTVarIndices(t.pFst, acc, depth)
+    collectTVarIndices(t.pSnd, acc, depth)
+    collectTVarIndices(t.pScope.bdy, acc, depth + 1)
   of tApp:
-    collectTVarIndices(t.fn, acc)
-    collectTVarIndices(t.arg, acc)
+    collectTVarIndices(t.fn, acc, depth)
+    collectTVarIndices(t.arg, acc, depth)
   of tFst, tSnd, tAbsurd:
-    collectTVarIndices(t.sub, acc)
+    collectTVarIndices(t.sub, acc, depth)
   of tLet:
-    collectTVarIndices(t.letVal, acc)
-    collectTVarIndices(t.letTy, acc)
-    collectTVarIndices(t.letScope.bdy, acc)
+    collectTVarIndices(t.letVal, acc, depth)
+    collectTVarIndices(t.letTy, acc, depth)
+    collectTVarIndices(t.letScope.bdy, acc, depth + 1)
   of tPrim:
-    collectTVarIndices(t.primTy, acc)
+    collectTVarIndices(t.primTy, acc, depth)
   else: discard
 
 proc reprTypeHasLiveVector(rt: ReprType): bool =
@@ -10764,6 +10978,90 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
             newTree(nnkInfix, ident"+", copyNimTree(kVar),
               newLit(1))))),
       copyNimTree(acc)))
+  of nipOptionElim:
+    # Case over the scrutinee's host Option value; the some
+    # branch's element placeholder substitutes the unwrapped
+    # element, canonicalized when the element is Bool.
+    let scrut = genSym(nskLet, "eponymOptionElimScrut")
+    let elem = newTree(nnkDotExpr, copyNimTree(scrut), ident"get")
+    let elemCode = if plan.elimElemIsBool:
+        newCall(ident"ord", elem)
+      else:
+        elem
+    proc substOptionPlaceholder(node: NimNode): NimNode =
+      if node.kind in {nnkIdent, nnkSym}:
+        if $node == "eponymOptionElimX": return copyNimTree(elemCode)
+        return copyNimTree(node)
+      result = copyNimNode(node)
+      for child in node:
+        result.add(substOptionPlaceholder(child))
+    let someCode = substOptionPlaceholder(
+      lowerNatIndexPlan(plan.elimStep))
+    newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newTree(nnkLetSection, newTree(nnkIdentDefs, scrut,
+        newEmptyNode(), lowerNatIndexPlan(plan.elimScrut))),
+      newTree(nnkIfExpr,
+        newTree(nnkElifExpr,
+          newTree(nnkDotExpr, copyNimTree(scrut), ident"isSome"),
+          someCode),
+        newTree(nnkElseExpr, lowerNatIndexPlan(plan.elimZero)))))
+  of nipSeqElim:
+    # Right fold over the scrutinee's host seq value, iterated
+    # back to front so the induction hypothesis is the fold of
+    # the tail exactly as `listElim`/`vecElim` recurse. The
+    # vecElim tail-length placeholder is the remaining length;
+    # the tail value itself has no placeholder (classifiers
+    # reject a step mentioning it).
+    let acc = genSym(nskVar, "eponymSeqElimAcc")
+    let scrut = genSym(nskLet, "eponymSeqElimScrut")
+    let pos = genSym(nskVar, "eponymSeqElimPos")
+    let elem = newTree(nnkBracketExpr, copyNimTree(scrut),
+      copyNimTree(pos))
+    let elemCode = if plan.elimElemIsBool:
+        newCall(ident"ord", elem)
+      else:
+        elem
+    let tailLen = newTree(nnkInfix, ident"-",
+      newTree(nnkInfix, ident"-",
+        newTree(nnkDotExpr, copyNimTree(scrut), ident"len"),
+        copyNimTree(pos)),
+      newLit(1))
+    proc substSeqPlaceholders(node: NimNode): NimNode =
+      if node.kind in {nnkIdent, nnkSym}:
+        if $node == "eponymSeqElimX": return copyNimTree(elemCode)
+        if $node == "eponymSeqElimIh": return copyNimTree(acc)
+        if $node == "eponymSeqElimI": return copyNimTree(tailLen)
+        return copyNimTree(node)
+      result = copyNimNode(node)
+      for child in node:
+        result.add(substSeqPlaceholders(child))
+    let stepCode = substSeqPlaceholders(lowerNatIndexPlan(plan.elimStep))
+    newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+      newTree(nnkVarSection, newTree(nnkIdentDefs, acc, newEmptyNode(),
+        lowerNatIndexPlan(plan.elimZero))),
+      newTree(nnkLetSection, newTree(nnkIdentDefs, scrut,
+        newEmptyNode(), lowerNatIndexPlan(plan.elimScrut))),
+      newTree(nnkVarSection, newTree(nnkIdentDefs, pos, newEmptyNode(),
+        newTree(nnkInfix, ident"-",
+          newTree(nnkDotExpr, copyNimTree(scrut), ident"len"),
+          newLit(1)))),
+      newTree(nnkWhileStmt,
+        newTree(nnkInfix, ident">=", copyNimTree(pos), newLit(0)),
+        newStmtList(
+          newTree(nnkAsgn, copyNimTree(acc), stepCode),
+          newTree(nnkAsgn, copyNimTree(pos),
+            newTree(nnkInfix, ident"-", copyNimTree(pos),
+              newLit(1))))),
+      copyNimTree(acc)))
+
+proc elimIndexPlan*(head: string, zero, step, scrut: NatIndexPlan,
+    elemIsBool: bool): NatIndexPlan =
+  if head == "optionElim":
+    NatIndexPlan(kind: nipOptionElim, elimZero: zero,
+      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool)
+  else:
+    NatIndexPlan(kind: nipSeqElim, elimZero: zero,
+      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool)
 
 proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
                           env: seq[NimNode]): NatIndexPlan =
@@ -10817,8 +11115,31 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
         if name == "mul":
           return NatIndexPlan(kind: nipMul, left: left, right: right)
         return NatIndexPlan(kind: nipMin, left: left, right: right)
+      if name == "boolElim" and args.len == 4:
+        # Conditional length: branches classify in the index
+        # language; the condition is the denoted Bool scrutinee,
+        # compared against zero when it is a canonical-carrier
+        # eliminator placeholder (Bool element / induction
+        # hypothesis), and compiled as before otherwise.
+        let thenPlan = classifyTermNatIndex(ctx, args[1], env)
+        let elsePlan = classifyTermNatIndex(ctx, args[2], env)
+        var condition: NimNode
+        if args[3].kind == tV and args[3].idx >= 0 and
+            args[3].idx < env.len and
+            env[args[3].idx].kind in {nnkIdent, nnkSym} and
+            $env[args[3].idx] in ["eponymSeqElimX",
+              "eponymOptionElimX", "eponymNatElimIh"]:
+          condition = newTree(nnkInfix, ident"!=",
+            copyNimTree(env[args[3].idx]), newLit(0))
+        else:
+          condition = cgRepr(ctx, args[3], env)
+          if not ctx.hasNativeBoolMapping:
+            condition = newTree(nnkInfix, ident"!=", condition,
+              newLit(0))
+        return NatIndexPlan(kind: nipIf, condition: condition,
+          thenPlan: thenPlan, elsePlan: elsePlan)
       let elim = ctx.natElimIndexParts(indexTerm)
-      if elim.resultName == "Nat":
+      if elim.resultName in ["Nat", "elim"]:
         # Eliminator-computed length (#581 Gate 3): classify the
         # fold into the shared plan instead of compiling the term,
         # so both boundaries evaluate the same obligation. The
@@ -10829,6 +11150,43 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
           elimZero: classifyTermNatIndex(ctx, elim.zero, env),
           elimStep: classifyTermNatIndex(ctx, elim.stepBody, stepEnv),
           elimScrut: classifyTermNatIndex(ctx, elim.scrut, env))
+      let otherElim = ctx.elimIndexParts(indexTerm)
+      if otherElim.head == "eqElim":
+        # Every Eq proof computes to refl: the index is the base.
+        return classifyTermNatIndex(ctx, otherElim.zero, env)
+      if otherElim.head != "":
+        if not scrutineeDenoted(otherElim.scrut):
+          raise newException(CgUnsupported,
+            otherElim.head & " index scrutinee is not a denoted " &
+            "container value the boundary already holds")
+        if otherElim.elemIsGeneric and
+            elimStepMentionsElem(otherElim):
+          raise newException(CgUnsupported,
+            otherElim.head & " index step mentions a generic " &
+            "element whose host carrier is not known")
+        proc scrutPlan(t: Term): NatIndexPlan =
+          case t.kind
+          of tV:
+            if t.idx < 0 or t.idx >= env.len:
+              raise newException(CgUnsupported,
+                "eliminator index scrutinee binder out of range")
+            leafNatIndexPlan(copyNimTree(env[t.idx]))
+          of tFst, tSnd:
+            NatIndexPlan(kind: nipProject, base: scrutPlan(t.sub),
+              component: if t.kind == tFst: 0 else: 1)
+          else:
+            raise newException(CgUnsupported,
+              "eliminator index scrutinee is not denoted")
+        let stepEnv = case otherElim.head
+          of "optionElim": @[ident"eponymOptionElimX"] & env
+          of "listElim": @[ident"eponymSeqElimIh",
+            ident"eponymSeqElimTail", ident"eponymSeqElimX"] & env
+          else: @[ident"eponymSeqElimIh", ident"eponymSeqElimTail",
+            ident"eponymSeqElimX", ident"eponymSeqElimI"] & env
+        return elimIndexPlan(otherElim.head,
+          classifyTermNatIndex(ctx, otherElim.zero, env),
+          classifyTermNatIndex(ctx, otherElim.stepBody, stepEnv),
+          scrutPlan(otherElim.scrut), otherElim.elemIsBool)
   else:
     discard
   NatIndexPlan(kind: nipHost, hostExpr: cgRepr(ctx, indexTerm, env))
@@ -10884,6 +11242,41 @@ proc calleeIndexArgKeep(ctx: CodegenCtx, refId: int,
           (i < typeBinders.len and typeBinders[i]):
         result[i] = false
 
+proc elimTemplateScrutPlan(ctx: CodegenCtx, t: Term, binderPos: int,
+    binderNames: seq[string]): NatIndexPlan =
+  ## Denoted container scrutinee template: binder/marker leaf or a
+  ## projection chain rooted at one. Nil otherwise.
+  if t.isNil: return nil
+  case t.kind
+  of tV:
+    let leaf = indexTemplateBinderLeaf(binderPos, binderNames, t.idx)
+    if leaf.isNil: return nil
+    leafNatIndexPlan(leaf)
+  of tR:
+    if t.refId <= sigmaMarkerRefId:
+      leafNatIndexPlan(ident(sigmaMarkerPlanName(t.refId)))
+    else:
+      nil
+  of tFst, tSnd:
+    let base = elimTemplateScrutPlan(ctx, t.sub, binderPos,
+      binderNames)
+    if base.isNil: return nil
+    NatIndexPlan(kind: nipProject, base: base,
+      component: if t.kind == tFst: 0 else: 1)
+  else:
+    nil
+
+proc elimStepBinderNames(head: string): seq[string] =
+  ## Placeholder binder names a container-eliminator step
+  ## classifies under, in binder-introduction order.
+  case head
+  of "optionElim": @["eponymOptionElimX"]
+  of "listElim": @["eponymSeqElimX", "eponymSeqElimTail",
+      "eponymSeqElimIh"]
+  of "vecElim": @["eponymSeqElimI", "eponymSeqElimX",
+      "eponymSeqElimTail", "eponymSeqElimIh"]
+  else: @[]
+
 proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
     binderPos: int, binderNames: seq[string]): NimNode =
   ## Classify a checked Bool index subterm into a condition template
@@ -10897,7 +11290,16 @@ proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
   if term.isNil: return nil
   case term.kind
   of tV:
-    return indexTemplateBinderLeaf(binderPos, binderNames, term.idx)
+    let leaf = indexTemplateBinderLeaf(binderPos, binderNames,
+      term.idx)
+    if leaf.isNil: return nil
+    # A container element in condition position is a Bool element:
+    # its placeholder substitutes the canonical carrier, so the
+    # condition compares against zero.
+    if $leaf in ["eponymSeqElimX", "eponymOptionElimX",
+        "eponymNatElimIh"]:
+      return newTree(nnkInfix, ident"!=", leaf, newLit(0))
+    return leaf
   of tR:
     if term.refId <= sigmaMarkerRefId:
       return ident(sigmaMarkerPlanName(term.refId))
@@ -10951,11 +11353,31 @@ proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
       return newTree(nnkIfExpr,
         newTree(nnkElifExpr, condition, thenValue),
         newTree(nnkElseExpr, elseValue))
+    if name in ["optionElim", "listElim", "vecElim", "eqElim"]:
+      let elim = ctx.elimIndexParts(term)
+      if elim.head == "": return nil
+      if elim.head == "eqElim":
+        return classifyBoolIndexTemplate(ctx, elim.zero, binderPos,
+          binderNames)
+      if elim.elemIsGeneric and elimStepMentionsElem(elim):
+        return nil
+      let scrut = elimTemplateScrutPlan(ctx, elim.scrut, binderPos,
+        binderNames)
+      let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
+        binderPos, binderNames)
+      let stepNames = elimStepBinderNames(elim.head)
+      let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
+        binderPos + stepNames.len, binderNames & stepNames)
+      if scrut.isNil or zero.isNil or step.isNil: return nil
+      return newTree(nnkInfix, ident"!=",
+        lowerNatIndexPlan(elimIndexPlan(elim.head, zero, step,
+          scrut, elim.elemIsBool)),
+        newLit(0))
     if name == "natElim":
       # Eliminator-computed Bool condition (#581 Gate 3): fold in
       # the canonical carrier through the shared plan.
       let elim = ctx.natElimIndexParts(term)
-      if elim.resultName != "Bool": return nil
+      if elim.resultName notin ["Bool", "elim"]: return nil
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
@@ -11036,9 +11458,27 @@ proc classifyBoolCanonicalTemplate(ctx: CodegenCtx, term: Term,
       return leafNatIndexPlan(newCall(bindSym"natIndexCond",
         lowerNatIndexPlan(condition), lowerNatIndexPlan(thenValue),
         lowerNatIndexPlan(elseValue)))
+    if name in ["optionElim", "listElim", "vecElim", "eqElim"]:
+      let elim = ctx.elimIndexParts(term)
+      if elim.head == "": return nil
+      if elim.head == "eqElim":
+        return classifyBoolCanonicalTemplate(ctx, elim.zero,
+          binderPos, binderNames)
+      if elim.elemIsGeneric and elimStepMentionsElem(elim):
+        return nil
+      let scrut = elimTemplateScrutPlan(ctx, elim.scrut, binderPos,
+        binderNames)
+      let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
+        binderPos, binderNames)
+      let stepNames = elimStepBinderNames(elim.head)
+      let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
+        binderPos + stepNames.len, binderNames & stepNames)
+      if scrut.isNil or zero.isNil or step.isNil: return nil
+      return elimIndexPlan(elim.head, zero, step, scrut,
+        elim.elemIsBool)
     if name == "natElim":
       let elim = ctx.natElimIndexParts(term)
-      if elim.resultName != "Bool": return nil
+      if elim.resultName notin ["Bool", "elim"]: return nil
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
@@ -11051,7 +11491,8 @@ proc classifyBoolCanonicalTemplate(ctx: CodegenCtx, term: Term,
         elimStep: step, elimScrut: scrut)
     if ctx.refs[head.refId].kind == cgkDefn and args.len >= 1 and
         name notin ["suc", "add", "mul", "natMin", "not", "and", "or",
-                    "boolElim", "ifThenElse", "natElim"]:
+                    "boolElim", "ifThenElse", "natElim",
+                    "optionElim", "listElim", "vecElim", "eqElim"]:
       var plan = NatIndexPlan(kind: nipCall, callee: name,
         calleeIsDefName: true, resultIsBool: true)
       let keep = ctx.calleeIndexArgKeep(head.refId, args.len)
@@ -11147,12 +11588,30 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
           return nil
         return NatIndexPlan(kind: nipIf, condition: condition,
           thenPlan: thenPlan, elsePlan: elsePlan)
+      if name in ["optionElim", "listElim", "vecElim", "eqElim"]:
+        let elim = ctx.elimIndexParts(indexTerm)
+        if elim.head == "": return nil
+        if elim.head == "eqElim":
+          return classifyIndexTemplate(ctx, elim.zero, binderPos,
+            binderNames)
+        if elim.elemIsGeneric and elimStepMentionsElem(elim):
+          return nil
+        let scrut = elimTemplateScrutPlan(ctx, elim.scrut,
+          binderPos, binderNames)
+        let zero = classifyIndexTemplate(ctx, elim.zero, binderPos,
+          binderNames)
+        let stepNames = elimStepBinderNames(elim.head)
+        let step = classifyIndexTemplate(ctx, elim.stepBody,
+          binderPos + stepNames.len, binderNames & stepNames)
+        if scrut.isNil or zero.isNil or step.isNil: return nil
+        return elimIndexPlan(elim.head, zero, step, scrut,
+          elim.elemIsBool)
       if name == "natElim":
         # Eliminator-computed length template (#581 Gate 3): the
         # step classifies with predecessor/induction-hypothesis
         # placeholder leaves appended to the binder environment.
         let elim = ctx.natElimIndexParts(indexTerm)
-        if elim.resultName != "Nat": return nil
+        if elim.resultName notin ["Nat", "elim"]: return nil
         let zero = classifyIndexTemplate(ctx, elim.zero, binderPos,
           binderNames)
         let step = classifyIndexTemplate(ctx, elim.stepBody,
@@ -11165,7 +11624,9 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
           elimStep: step, elimScrut: scrut)
       if ctx.refs[head.refId].kind == cgkDefn and args.len >= 1 and
           name notin ["suc", "add", "mul", "natMin", "not", "and",
-                      "or", "boolElim", "ifThenElse", "natElim"]:
+                      "or", "boolElim", "ifThenElse", "natElim",
+                      "optionElim", "listElim", "vecElim",
+                      "eqElim"]:
         # Defined-function index (#805 Gate 1): record the callee
         # definition and argument templates; the adapter resolves
         # the callee to its compiled representation proc and
@@ -11339,11 +11800,23 @@ proc indexedFamilyExpectedIndex(ctx: var CodegenCtx, rt: ReprType,
             return nil
           return newCall(bindSym"natIndexCond", condition, thenIndex,
             elseIndex)
-        of "natElim":
+        of "natElim", "optionElim", "listElim", "vecElim",
+            "eqElim":
           # Eliminator-computed Bool index (#581 Gate 3): compile
-          # the fold term and canonicalize its Bool carrier.
-          let elim = context.natElimIndexParts(term)
-          if elim.resultName != "Bool": return nil
+          # the fold term and canonicalize its Bool carrier. A
+          # container scrutinee must be denoted, as in the plan
+          # classifiers, so the boundaries admit the same shapes.
+          if context.refs[head.refId].name == "natElim":
+            let elim = context.natElimIndexParts(term)
+            if elim.resultName notin ["Bool", "elim"]: return nil
+          else:
+            let elim = context.elimIndexParts(term)
+            if elim.head == "": return nil
+            if elim.head != "eqElim" and
+                (not scrutineeDenoted(elim.scrut) or
+                 (elim.elemIsGeneric and
+                  elimStepMentionsElem(elim))):
+              return nil
           try:
             return context.boolToIndexCode(cgRepr(context, term, env))
           except CgUnsupported:
@@ -13767,7 +14240,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       # caller only a callee without a repr proc is a slow path; a
       # value-tier caller still needs compiledProc.
       var ids = initTable[int, bool]()
-      collectRuntimeRefIds(erasedTerms[d.name], ids)
+      collectRuntimeRefIds(erasedTerms[d.name], ids, ctx.refs)
       var seenSlowPaths = initTable[string, bool]()
       for refId in ids.keys:
         if refId notin ctx.refs or ctx.refs[refId].kind != cgkDefn:
@@ -13814,7 +14287,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       visited.incl(nm)
       if nm notin erasedTerms: continue
       var ids = initTable[int, bool]()
-      collectRuntimeRefIds(erasedTerms[nm], ids)
+      collectRuntimeRefIds(erasedTerms[nm], ids, ctx.refs)
       for refId in ids.keys:
         if refId notin ctx.refs: continue
         let r = ctx.refs[refId]

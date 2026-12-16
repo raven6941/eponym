@@ -409,14 +409,18 @@ array descriptor fails closed by name, and indexed-family/CExpr/indexed-Nat fold
 closed by name where the descriptor contains a Vec shape they cannot
 select.
 [`tests/test_dependent_sigma_boundary.nim`](../tests/test_dependent_sigma_boundary.nim)
-is the evidence. A constant-motive `natElim` fold length index over the
-bound value admits through the shared index plan (compiled-loop
-evaluation at both boundaries), as do the same fold indices in
-dependent callable codomains, dependent record fields, and
+is the evidence. An eliminator fold length index over the bound
+value (`natElim`/`optionElim`/`listElim`/`vecElim` over a denoted
+container, `eqElim` base branch; motive not evaluated, so
+dependent/defined motives admit) admits through the shared index
+plan (evaluation at both boundaries), as do the same fold indices
+in dependent callable codomains, dependent record fields, and
 signature-side indexed-family indices
-([`tests/test_eliminator_computed_indices.nim`](../tests/test_eliminator_computed_indices.nim)).
-Dependent Sigma whose length index requires a dependent-motive
-eliminator or stored-callback application over the bound value remains
+([`tests/test_eliminator_computed_indices.nim`](../tests/test_eliminator_computed_indices.nim),
+[`tests/test_eliminator_index_heads.nim`](../tests/test_eliminator_index_heads.nim)).
+Dependent Sigma whose length index requires a seq step mentioning
+the tail value, a non-denoted scrutinee, or a stored-callback
+application over the bound value remains
 a named compile-time rejection, naming the admitted shapes, in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim),
 as do bound values in other structural collection
@@ -608,8 +612,8 @@ distinct cases:
   Recursive mapped records fail closed; custom codecs remain trusted. The
   generic descriptor path supports unindexed families and cross-family indexed payload fields,
   as well as descriptor-driven folds for the accepted method shapes. Recursive
-  induction hypotheses whose child index is a constructor Nat binder are
-  supported; literal child-index IH applications are explicitly rejected.
+  induction hypotheses whose child index is a constructor Nat binder or
+  a literal zero/Bool child index are supported.
 - **Mutually recursive indexed-family groups:**
   `runtimeIndexedFamilyGroup(F, G, ...)` derives one canonical structural
   payload layout for families whose members may mix Nat-indexed,
@@ -687,9 +691,8 @@ distinct cases:
   and its induction hypothesis; cConst receives its Float value; cScale
   receives its Float factor, child, and folded child value. Other CExpr
   constructors and proof families remain unsupported. Recursive IH lowering
-  currently accepts child-index expressions that refer directly to a
-  constructor Nat binder; literal child-index IHs fail closed with a specific
-  unsupported diagnostic. The numeric kernels
+  accepts child-index expressions that refer directly to a
+  constructor Nat binder or a literal zero/Bool child index. The numeric kernels
   used by the focused logistic evaluation and its small LBFGS exercise are
   explicit trusted host bindings, not verified Nim implementations. The
   gradient and optimizer stay in Nim.

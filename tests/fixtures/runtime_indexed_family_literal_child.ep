@@ -1,0 +1,17 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+
+# Literal child indices (#581 Gate 3): a recursive child at a fixed
+# zero/Bool index. The eliminator fold validates the child against
+# that literal descriptor index.
+data(BFam, Bool -> Univ) where
+| bOn (x : Nat) : BFam true
+| bWrap (child : BFam true) : BFam false
+
+data(ZFam, Nat -> Univ) where
+| zEmpty : ZFam zero
+| zWrap (child : ZFam zero) : ZFam (suc zero)
+
+data(LFam, Nat -> Univ) where
+| lEmpty : LFam zero
+| lNode (n : Nat) (child : LFam n) : LFam (suc n)

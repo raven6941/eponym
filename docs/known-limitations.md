@@ -454,8 +454,9 @@ records fail closed. Native Nim `bool` is constrained by its host type; direct
 semantics and any unsupported nested host shape remain trusted.
 Cross-family indexed payloads are supported, including unindexed CExpr fields
 that contain `VExpr[n]`. Descriptor-driven folds support the accepted
-constructor/method shapes; recursive IH child indices must refer directly to
-a constructor Nat binder. Literal child-index IH applications fail closed.
+constructor/method shapes; recursive IH child indices refer to a
+constructor Nat binder or a literal zero/Bool child index, which the
+fold validates against the literal descriptor index.
 Unsupported payload or index forms fail with the constructor named in the
 diagnostic. The logistic expression mapping uses `runtimeIndexedFamily`; the
 legacy `runtimeCExpr(CExpr,VExpr)` form supports a `vLogSum(n:Nat,VExpr[n]):CExpr` leaf,
@@ -562,13 +563,16 @@ definition's boundary shape and use of its length:
   chains builds the `seq`, a non-dependent component keeps the `array`, and
   a branch returning an existing value of the other shape (or an
   indexed-family fold whose methods cannot select the descriptor) fails
-  closed by name. A constant-motive `natElim` fold length index over
-  the bound value admits and validates as a compiled loop at both
-  boundaries (see `test_eliminator_computed_indices.nim`). Dependent
-  Sigma whose length index would require running a dependent-motive
-  eliminator or a stored callback over the bound value, or with the
-  bound value in another live position, remains fail-closed with a
-  diagnostic naming the admitted shapes. The bound value may appear in an
+  closed by name. An eliminator fold length index over the bound
+  value (`natElim`/`optionElim`/`listElim`/`vecElim` over a denoted
+  container, `eqElim` base branch; motive not evaluated, so
+  dependent/defined motives admit) admits and validates at both
+  boundaries (see `test_eliminator_computed_indices.nim`,
+  `test_eliminator_index_heads.nim`). Dependent Sigma whose length
+  index would require a seq step mentioning the tail value, a
+  non-denoted scrutinee, or a stored callback over the bound value,
+  or with the bound value in another live position, remains
+  fail-closed with a diagnostic naming the admitted shapes. The bound value may appear in an
   indexed-family index in the second component (#867) -- bare Bool,
   Nat arithmetic over a Nat first component, or fst/snd leaves of a
   Sigma first component -- validated against the first component at
@@ -863,9 +867,10 @@ against `n` on every call. See
 [`test_dependent_callable_composition.nim`](../tests/test_dependent_callable_composition.nim).
 General dependent callable signatures admit (#868): the codomain may
 mention the bound value in Vec length / indexed-family indices computed
-by Nat arithmetic, `not`, a boolElim conditional, or a constant-motive
-`natElim` fold over a runtime
-Nat/Bool binder (or fst/snd leaves of a Sigma binder) -- dependent
+by Nat arithmetic, `not`, a boolElim conditional, or an eliminator
+fold (`natElim`/`optionElim`/`listElim`/`vecElim`/`eqElim`, motive
+not evaluated) over a denoted binder (or fst/snd leaves of a Sigma
+binder) -- dependent
 later domains with scalar results (`Pi(n, Pi(xs: Vec[Nat, n], Nat))`),
 dependent results (`Pi(n, Vec[Nat, n])`, Sigma results), and Pi
 payloads in Vec/Option/Sigma, dependent Sigma/record-field callables,
@@ -879,14 +884,14 @@ adapter validates every dependent index per call against the actual
 argument. List-of-dependent-callback in one block remains blocked by
 qualified imports (#898, the List/Vec `nil`/`cons` collision); plain
 Pi payloads in List admit. Callables whose domains or results lack
-direct representations, or whose index needs a dependent-motive
-eliminator or callback
+direct representations, or whose index needs a stored-callback
 application over the bound value, remain unsupported. The same
-constant-motive `natElim` fold index language serves dependent Sigma
-lengths, dependent record fields, and signature-side indexed-family
-indices (Nat- and Bool-result folds), validated at typed and direct
+eliminator-fold index language serves dependent Sigma lengths,
+dependent record fields, and signature-side indexed-family indices
+(Nat- and Bool-result folds), validated at typed and direct
 boundaries; see
-[`test_eliminator_computed_indices.nim`](../tests/test_eliminator_computed_indices.nim). See
+[`test_eliminator_computed_indices.nim`](../tests/test_eliminator_computed_indices.nim)
+and [`test_eliminator_index_heads.nim`](../tests/test_eliminator_index_heads.nim). See
 [`test_dependent_callable_signatures.nim`](../tests/test_dependent_callable_signatures.nim).
 A bare or partially-applied constructor at a position with a known expected
 function representation eta-expands into a typed closure over the saturated
