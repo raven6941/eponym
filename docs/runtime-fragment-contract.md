@@ -71,18 +71,20 @@ three, generates one strict identity procedure per expression, and calls both
 the typed wrapper and public direct entry. It also instantiates a generic
 `List[A]` identity at five representative nested and product shapes. Generated
 operations include a `List[Nat]` length definition using the library
-eliminator, typed and direct `append` across all eight selected List child
-shapes, plus generic `List[A]` append at five representative nested and
-product instantiations. The nested `List[Option[Nat]]` callback-driven map,
-captured callbacks, and callback-result validation remain covered.
+eliminator, typed and direct `append` and identity-callback `map` across all
+eight selected List child shapes, with invalid nested Nat and Bool callback
+results rejected. Generic `List[A]` append is checked at five representative
+nested and product instantiations. The fixed `List[Option[Nat]]`
+callback-driven map, captured callbacks, and callback-result validation remain
+covered.
 `requireCompiled()` rejects evaluator fallback for the generated roots. The checks include negative Nat,
 noncanonical direct Bool, and mutation of List inputs after an earlier
 successful call.
 
 This is limited transport, operation, and boundary evidence for the selected
-grammar, not the full R6 closure suite. List append now crosses the selected
-List child shapes, but other operations are still represented by a few fixed
-specimens rather than a full shape-by-operation matrix. It does not yet cross
+grammar, not the full R6 closure suite. Append and identity-callback map cross
+the selected List child shapes; other operations still use fixed specimens,
+and map does not yet vary its callback result type. It does not yet cross
 constructors with callbacks, runtime/static Vecs, broad generic or imported
 helper chains, separate producer/consumer modules, or records and indexed
 families.
