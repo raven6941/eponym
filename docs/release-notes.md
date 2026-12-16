@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Eliminator index heads and dependent motives admit, literal
+  child-index IH folds (#581/#805 Gate 3 plumbing). A Vec length
+  or indexed-family index computed by `optionElim`/`listElim`/
+  `vecElim` over a denoted container value, or by `eqElim` (whose
+  value is its base branch), now admits in dependent
+  Sigma/record/callable and signature-side family positions
+  through the shared index plan, evaluated at typed and direct
+  boundaries with wrong-length/wrong-index rejection. The motive
+  is never evaluated, so a dependent or defined `natElim` motive
+  admits exactly as a constant one, and a defined motive
+  referenced only in motive position no longer enters the
+  runtime closure. A recursive child at a literal zero/Bool
+  index now folds, validated against the literal descriptor
+  index. A seq step mentioning the tail value, a non-denoted
+  scrutinee, a generic element mentioned by the step, descriptor
+  constructor indices computed by an eliminator, and
+  stored-callback indices remain fail-closed by name. Evidence:
+  `test_eliminator_index_heads.nim`.
+
 - Automatic structural witness derivation (#581 Gate 3 plumbing).
   A generic `[A: Univ]` instantiated with a structural host carrier
   composed of unambiguous registered leaves -- Option/List/Sigma

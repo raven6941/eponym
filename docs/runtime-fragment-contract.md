@@ -484,18 +484,24 @@ branches constructing the component select its shape at the construction
 site; indexed-family folds that cannot select a Vec-shaped descriptor
 fail closed by name. `test_dependent_sigma_boundary.nim` and
 `test_elim_branch_array_seq_mismatch.sh` are the evidence. Dependent Sigma
-whose length index is a constant-motive `natElim` fold over the bound
-value (`Sig(n: Nat, Vec[T, natElim[lam(k: Nat) => Nat](zero,
-lam(k: Nat) => lam(ih: Nat) => suc (suc ih), n)])`) admits: the shared
-index plan records the fold and boundary validation evaluates it as a
-compiled loop over the first component, the same treatment dependent
+whose length index is an eliminator fold over the bound value
+(`Sig(n: Nat, Vec[T, natElim[lam(k: Nat) => Nat](zero,
+lam(k: Nat) => lam(ih: Nat) => suc (suc ih), n)])`, or
+`optionElim`/`listElim`/`vecElim` over a denoted container first
+component, or an `eqElim` whose value is its base branch) admits:
+the shared index plan records the fold and boundary validation
+evaluates it over the first component, the same treatment dependent
 callable codomains, dependent record fields, and signature-side
 indexed-family indices (`Fam (natElim ... n)`, Bool-result folds for
 Bool-indexed families) receive; wrong-length/wrong-index values reject
-at typed and direct boundaries (`test_eliminator_computed_indices.nim`).
-A dependent-motive eliminator, another eliminator head, or a stored
-callback computing the index remains fail-closed with
-a diagnostic naming the admitted shapes; a Bool-first conditional
+at typed and direct boundaries (`test_eliminator_computed_indices.nim`,
+`test_eliminator_index_heads.nim`). The motive is never evaluated, so
+a dependent or defined motive admits exactly as a constant one; a
+seq step mentioning the tail value, a non-denoted scrutinee, a
+generic element mentioned by the step, descriptor constructor
+indices computed by an eliminator, or a stored callback computing
+the index remains fail-closed with a diagnostic naming the admitted
+shapes; a Bool-first conditional
 length and the bound value in an
 indexed-family index (bare Bool, `not`, Nat arithmetic including
 `natMin`, conditionals, or fst/snd leaves)
@@ -636,8 +642,10 @@ contract, stated once:
   with each instantiation argument's carrier at use sites.
 - **Index expression language:** literals, denoted binders,
   `suc`/`add`/`mul`/`natMin`, `not`, `boolElim`/`ifThenElse` conditionals,
-  constant-motive `natElim` folds (Nat/Bool result, evaluated as a
-  compiled loop in the shared index plan),
+  eliminator folds (`natElim`/`boolElim`/`optionElim`/`listElim`/
+  `vecElim`/`eqElim`, Nat/Bool result, motive not evaluated,
+  evaluated in the shared index plan; descriptor constructor
+  indices do not yet admit the eliminator forms),
   `fst`/`snd` Sigma-leaf projections, and defined checked functions
   (Nat/Bool binders and result, recursive and nested) evaluated through
   their compiled representation proc. One language serves Vec lengths,
@@ -664,10 +672,10 @@ reclassifies a runtime definition as `compileTimeOnly`.
 | Non-uniform family parameters | Representation-changing; separate design decision |
 | Recursive records, dependent field layouts | Representation-changing; separate design decision |
 | Arbitrary type-level inspection, staged dynamic eliminators | Representation-changing; separate design decision |
-| Dependent index needing eliminator application over the bound value | Constant-motive `natElim` folds admitted through the shared index plan (dependent Sigma/record/callable and signature-side family indices); dependent-motive eliminators, other eliminator heads, and descriptor constructor indices remain missing plumbing |
+| Dependent index needing eliminator application over the bound value | Eliminator folds admitted through the shared index plan (dependent Sigma/record/callable and signature-side family indices; motive not evaluated, so dependent/defined motives admit; container scrutinee must be denoted, seq step must not mention the tail value, generic element must not be mentioned by the step); descriptor constructor indices computed by an eliminator remain missing plumbing |
 | Dependent index needing stored-callback application | Invariant carrier, but the boundary would run host code; rejected by name pending an explicit trust/cost policy |
 | Payload-typed defined-function index arguments (`length Nat xs`) | Admitted for direct constructor payload fields at construction, typed/direct validation, eliminator, and Value codec; compound payload arguments and erased-field arguments remain named rejections |
-| Indirect occurrences, literal child-index IH | Missing plumbing; positive higher-order occurrences (`Pi tele. Member index`, Nat/Bool telescope) and one-level nested container occurrences (`Option`/`List`/`Vec`/`Sigma` of a member, dependent Sigma included) admitted for mutual groups and single families -- produced node validated per invocation (higher-order; Value codec fails closed), container elements stored type-erased and walked at every boundary including the Value codec |
+| Indirect occurrences | Missing plumbing; literal child-index IH (zero/Bool child) admitted, the fold validating the child against the literal descriptor index; positive higher-order occurrences (`Pi tele. Member index`, Nat/Bool telescope) and one-level nested container occurrences (`Option`/`List`/`Vec`/`Sigma` of a member, dependent Sigma included) admitted for mutual groups and single families -- produced node validated per invocation (higher-order; Value codec fails closed), container elements stored type-erased and walked at every boundary including the Value codec |
 | Automatic structural witness derivation | Admitted for bounded compositions (shape size at most 4, at most 96 derived shapes, validation-bearing first) of unambiguous registered leaves through Option/List/Sig -- including record, codec, and unindexed-family leaves; ambiguous carriers, Vec/indexed/parameterized-family/Pi/dependent-Sigma shapes, and shapes past the bound keep opaque pass-through or the explicit `runtimeTypeWitness` choice. Uniform imported generic descriptor propagation remains missing plumbing |
 | Index mentioning an erased (quantity-0) binder | Absent index evidence; intentional rejection, diagnostic names the fix |
 | Array Vec into a seq callback position | Decided exclusion: no O(n) conversion at any boundary |

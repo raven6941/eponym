@@ -21,8 +21,8 @@ constructor Nat argument or a non-negative literal; arithmetic index
 expressions and cross-family recursive fields remain unsupported. Generic
 descriptor-driven folds reconstruct method arguments and recursive hypotheses
 from constructor metadata. Recursive IH lowering supports child indices that
-refer directly to constructor Nat binders; literal child-index IH applications
-fail closed with a specific unsupported diagnostic.
+refer directly to constructor Nat binders or literal zero/Bool child
+indices.
 
 `runtimeIndexedNat(F)`
 supports the two-constructor family below. `runtimeIndexedNatRecursive(F)`
@@ -135,9 +135,8 @@ compatibility alias.
 The generic fold reads constructor and recursive-field positions from
 descriptor metadata. It validates the node result index and each child
 expected index against constructor arguments before folding. Recursive IH
-lowering currently accepts child-index expressions that refer directly to a
-constructor Nat binder; literal child-index IH applications remain
-unsupported.
+lowering accepts child-index expressions that refer directly to a
+constructor Nat binder or a literal zero/Bool child index.
 
 The logistic evaluation uses these mappings to consume a CExpr and call checked
 VExpr and Vec folds. Its residual fold returns `Vec Float n`, so generated

@@ -12,8 +12,8 @@ eponymBlock:
   # have to run host code over the bound value to learn the expected
   # length. Dependent Sigma admission (#805/#867) covers Vec length
   # and indexed-family indices computed by Nat arithmetic
-  # (suc/add/mul/natMin), `not`, a boolElim conditional, or a
-  # constant-motive natElim fold over a runtime Nat/Bool first
+  # (suc/add/mul/natMin), `not`, a boolElim conditional, or an
+  # eliminator fold over a denoted first
   # component, or over leaves projected (fst/snd) from a Sigma
   # first component -- not stored-callback applications over the
   # bound value.
