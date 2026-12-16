@@ -1,0 +1,11 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+mutual
+data(VExpr, Nat -> Univ) where
+| vLeaf : VExpr zero
+| vVec (n : Nat) (k : Nat) (xs : Vec (VPattern n) k) : VExpr n
+data(VPattern, Nat -> Univ) where
+| vpLeaf : VPattern zero
+| vpExpr (n : Nat) (e : VExpr n) : VPattern n
+

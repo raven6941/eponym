@@ -7,8 +7,10 @@
 ## the produced node's family and index per invocation, so a
 ## wrong-index or wrong-family produced node rejects when checked
 ## code consumes it through either the typed or the direct entry.
-## Nested container occurrences (Option/List/Sigma of a member)
-## and negative higher-order occurrences stay rejected by name.
+## Nested container occurrences (Option/List/Sigma/Vec of a
+## member) admit compositionally (see
+## test_indexed_family_nested_containers); negative higher-order
+## occurrences stay rejected by name.
 import std/strutils
 import eponym_mac
 import eponym_embed
@@ -129,7 +131,7 @@ expectReject("wrong-family produced node",
   proc() = discard count(0, badFamily))
 produced.testSetRuntimeIndexedFamilyFamilyTag(1)
 
-# Elaborator: nested container and negative occurrences stay rejected.
+# Elaborator: negative occurrences stay rejected by name.
 let prelude = """
 data(Nat, Univ) where
 | zero : Nat
@@ -148,27 +150,6 @@ proc rejects(src, fragment: string): bool =
   except ElabError as e:
     fragment in e.msg
 
-doAssert rejects("""
-mutual
-data(Expr, Nat -> Univ) where
-| eOpt (n : Nat) (p : Option (Pattern n)) : Expr n
-data(Pattern, Nat -> Univ) where
-| pExpr (n : Nat) (e : Expr n) : Pattern n
-""", "nested, higher-order, or unsupported family occurrence")
-doAssert rejects("""
-mutual
-data(Expr, Nat -> Univ) where
-| eList (n : Nat) (ps : List (Pattern n)) : Expr n
-data(Pattern, Nat -> Univ) where
-| pExpr (n : Nat) (e : Expr n) : Pattern n
-""", "nested, higher-order, or unsupported family occurrence")
-doAssert rejects("""
-mutual
-data(Expr, Nat -> Univ) where
-| ePair (n : Nat) (p : Sig(m: Nat, Pattern m)) : Expr n
-data(Pattern, Nat -> Univ) where
-| pExpr (n : Nat) (e : Expr n) : Pattern n
-""", "nested, higher-order, or unsupported family occurrence")
 doAssert rejects("""
 mutual
 data(Expr, Nat -> Univ) where

@@ -2890,16 +2890,23 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     ## validation walk (Gate 4: ~280 ns/node, mostly this).
     result = newNimNode(nnkBracket)
     for item in values: result.add(newLit(item))
-  proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr): NimNode =
+  proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr,
+      sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil): NimNode =
+    ## The Sigma binder leaf of a nested container payload
+    ## (#581) reads the stored other component instead of a
+    ## scalar argument.
     case expr.kind
     of rnieLiteral:
       newLit(expr.literal)
     of rnieArgument:
+      if expr.argumentPosition == sigmaLeafPosition:
+        if sigmaLeafValue.isNil: return nil
+        return copyNimTree(sigmaLeafValue)
       newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
         newLit(expr.argumentPosition))
     of rnieSuc, rnieNot:
       if expr.operand.isNil: return nil
-      let operand = storedIndex(node, expr.operand[])
+      let operand = storedIndex(node, expr.operand[], sigmaLeafPosition, sigmaLeafValue)
       if operand.isNil: return nil
       if expr.kind == rnieSuc:
         newCall(bindSym"natIndexSucc", operand)
@@ -2907,8 +2914,8 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         newCall(bindSym"boolIndexNot", operand)
     of rnieAdd, rnieMul, rnieMin:
       if expr.left.isNil or expr.right.isNil: return nil
-      let left = storedIndex(node, expr.left[])
-      let right = storedIndex(node, expr.right[])
+      let left = storedIndex(node, expr.left[], sigmaLeafPosition, sigmaLeafValue)
+      let right = storedIndex(node, expr.right[], sigmaLeafPosition, sigmaLeafValue)
       if left.isNil or right.isNil: return nil
       if expr.kind == rnieAdd:
         newCall(bindSym"natIndexAdd", left, right)
@@ -2919,9 +2926,9 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     of rnieIf:
       if expr.condition.isNil or expr.thenIndex.isNil or
           expr.elseIndex.isNil: return nil
-      let condition = storedIndex(node, expr.condition[])
-      let thenIndex = storedIndex(node, expr.thenIndex[])
-      let elseIndex = storedIndex(node, expr.elseIndex[])
+      let condition = storedIndex(node, expr.condition[], sigmaLeafPosition, sigmaLeafValue)
+      let thenIndex = storedIndex(node, expr.thenIndex[], sigmaLeafPosition, sigmaLeafValue)
+      let elseIndex = storedIndex(node, expr.elseIndex[], sigmaLeafPosition, sigmaLeafValue)
       if condition.isNil or thenIndex.isNil or elseIndex.isNil:
         return nil
       newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
@@ -2934,7 +2941,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       var call = newCall(ident(ctx.reprProcs[expr.calleeRefId].name))
       for i, arg in expr.callArgs:
         if arg.isNil: return nil
-        let argCode = storedIndex(node, arg[])
+        let argCode = storedIndex(node, arg[], sigmaLeafPosition, sigmaLeafValue)
         if argCode.isNil: return nil
         call.add(definedIndexCallArgCode(ctx.hasNativeBoolMapping,
           i < expr.callArgIsBool.len and expr.callArgIsBool[i], argCode))
@@ -3114,6 +3121,85 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         childParameterSurfaceTypes)
       if childValidator.isNil: return nil
       branch.add(childValidator)
+    # Nested container payloads (#581): walk the erased element
+    # sequence, validating each element node at the descriptor
+    # expected index (the Sigma binder leaf reads the stored
+    # other component). A forged count, nil element, wrong
+    # family, or wrong index rejects at this boundary.
+    for containerIx, fieldIndex in mapping
+        .runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex]:
+      if fieldIndex < 0: return nil
+      let containerKind = mapping
+        .runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
+          containerIx]
+      let field = newDotExpr(copyNimTree(payload),
+        ident("field" & $fieldIndex))
+      let elements = case containerKind
+        of containerPayloadSigmaSecond:
+          newTree(nnkBracketExpr, copyNimTree(field), newLit(1))
+        of containerPayloadSigmaFirst:
+          newTree(nnkBracketExpr, copyNimTree(field), newLit(0))
+        else:
+          copyNimTree(field)
+      if containerKind == containerPayloadOption:
+        branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newTree(nnkInfix, ident">",
+            newDotExpr(copyNimTree(elements), ident"len"), newLit(1)),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(bindSym"newException", ident"ValueError",
+              newLit("runtime indexed-family nested container " &
+                "payload has the wrong element count")))))))
+      elif containerKind in {containerPayloadSigmaSecond,
+          containerPayloadSigmaFirst}:
+        branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newTree(nnkInfix, ident"!=",
+            newDotExpr(copyNimTree(elements), ident"len"), newLit(1)),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(bindSym"newException", ident"ValueError",
+              newLit("runtime indexed-family nested container " &
+                "payload has the wrong element count")))))))
+      let fieldPosition = payloadPositions[fieldIndex]
+      let otherKind = mapping
+        .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+          ctorIndex][containerIx]
+      var sigmaLeafValue: NimNode = nil
+      if containerKind == containerPayloadSigmaSecond and
+          otherKind >= 0:
+        let other = newTree(nnkBracketExpr, copyNimTree(field),
+          newLit(0))
+        sigmaLeafValue = if otherKind == 1 and
+            ctx.hasNativeBoolMapping:
+            newCall(ident"ord", other)
+          elif otherKind == 1:
+            newCall(bindSym"runtimeBoolIndexValue", other)
+          else:
+            newCall(bindSym"natIndexAdd", other, newLit(0))
+      let expectedElement = storedIndex(nodeSym, mapping
+        .runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
+          containerIx], fieldPosition, sigmaLeafValue)
+      if expectedElement.isNil: return nil
+      let elemSym = genSym(nskForVar, "indexedFamilyContainerElement")
+      let castNodeType = if nodeType.isNil: copyNimTree(mapping.nimType)
+        else: copyNimTree(nodeType)
+      let validateElement = if mapping.isRuntimeIndexedFamilyGroup:
+          newCall(validateName,
+            newTree(nnkCast, castNodeType, copyNimTree(elemSym)),
+            newLit(mapping
+              .runtimeIndexedFamilyContainerPayloadFamilies[ctorIndex][
+                containerIx]),
+            copyNimTree(expectedElement))
+        else:
+          newCall(validateName,
+            newTree(nnkCast, castNodeType, copyNimTree(elemSym)),
+            copyNimTree(expectedElement))
+      branch.add(newTree(nnkForStmt, elemSym, elements, newStmtList(
+        newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newCall(ident"isNil", copyNimTree(elemSym)),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(bindSym"newException", ident"ValueError",
+              newLit("runtime indexed-family nested container " &
+                "payload element is nil")))))),
+        validateElement)))
     for childIndex in 0 ..< childCounts[ctorIndex]:
       let descriptorChildIndex = storedIndex(nodeSym,
         mapping.runtimeIndexedFamilyRecursiveArgumentIndices[
@@ -4978,6 +5064,66 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
 proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
                      expected: ReprType,
                      forceClosure = false): NimNode  # forward
+proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
+    fieldVar: int, elimName: string): bool =
+  ## Validate a nested container induction hypothesis in a
+  ## reduction contractum (#581): Option/List/Vec map the target
+  ## eliminator over the field through the container eliminator;
+  ## Sigma folds the member component directly. Generation is
+  ## descriptor-driven, so this checks the contractum's shape
+  ## (container eliminator head, field scrutinee, target
+  ## eliminator present) rather than re-deriving the index.
+  if ihTerm.isNil: return false
+  proc containsElim(t: Term): bool =
+    if t.isNil: return false
+    case t.kind
+    of tR:
+      t.refId in ctx.refs and ctx.refs[t.refId].kind == cgkElim and
+        ctx.refs[t.refId].name == elimName
+    of tApp:
+      containsElim(t.fn) or containsElim(t.arg)
+    of tPi, tSi, tLam:
+      containsElim(t.dom) or containsElim(t.scope.bdy)
+    of tPair:
+      containsElim(t.pFst) or containsElim(t.pSnd) or
+        containsElim(t.pScope.bdy)
+    of tFst, tSnd, tAbsurd:
+      containsElim(t.sub)
+    of tLet:
+      containsElim(t.letVal) or containsElim(t.letTy) or
+        containsElim(t.letScope.bdy)
+    else:
+      false
+  var head = ihTerm
+  var args: seq[Term] = @[]
+  while not head.isNil and head.kind == tApp:
+    args.add(head.arg)
+    head = head.fn
+  args.reverse()
+  if head.isNil or head.kind != tR or head.refId notin ctx.refs or
+      args.len == 0:
+    return false
+  let headName = ctx.refs[head.refId].name
+  case kind
+  of containerPayloadOption, containerPayloadList,
+      containerPayloadVec:
+    let expectedHead = case kind
+      of containerPayloadOption: "optionElim"
+      of containerPayloadList: "listElim"
+      else: "vecElim"
+    headName == expectedHead and not args[^1].isNil and
+      args[^1].kind == tV and int(args[^1].idx) == fieldVar and
+      containsElim(ihTerm)
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    let scrutinee = args[^1]
+    headName == elimName and not scrutinee.isNil and
+      scrutinee.kind == (if kind == containerPayloadSigmaSecond:
+          tSnd else: tFst) and
+      not scrutinee.sub.isNil and scrutinee.sub.kind == tV and
+      int(scrutinee.sub.idx) == fieldVar
+  else:
+    false
+
 proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode =
@@ -5230,6 +5376,15 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         result.add(mapping.runtimeIndexedFamilyPayloadArgumentPositions[
           ordinal][fieldIx])
 
+  proc containerArgumentPositions(ordinal: int): seq[int] =
+    for fieldIx in mapping
+        .runtimeIndexedFamilyContainerPayloadFieldIndices[ordinal]:
+      if fieldIx >= 0 and fieldIx <
+          mapping.runtimeIndexedFamilyPayloadArgumentPositions[
+            ordinal].len:
+        result.add(mapping.runtimeIndexedFamilyPayloadArgumentPositions[
+          ordinal][fieldIx])
+
   var familyElims = newSeq[CgRef](motiveCount)
   for familyTag, familyName in members:
     var elimName = familyName
@@ -5277,8 +5432,10 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup reduction must apply its constructor method")
       let hoPositions = hoArgumentPositions(ordinal)
+      let containerPositions = containerArgumentPositions(ordinal)
       let expectedMethodArity = branch.ctorArity +
-        recursivePositions.len + hoPositions.len
+        recursivePositions.len + hoPositions.len +
+        containerPositions.len
       if branchArgs.len != expectedMethodArity:
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup method must receive fields and interleaved induction hypotheses")
@@ -5355,6 +5512,28 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             raise newException(CgUnsupported,
               "runtimeIndexedFamilyGroup higher-order induction " &
               "hypothesis uses an unsupported child index")
+          inc methodArg
+          continue
+        let containerOrdinal = containerPositions.find(fieldPosition)
+        if containerOrdinal >= 0:
+          let childFamily = mapping
+            .runtimeIndexedFamilyContainerPayloadFamilies[ordinal][
+              containerOrdinal]
+          if childFamily < 0 or childFamily >= members.len:
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamilyGroup has an invalid nested " &
+              "container family tag")
+          var childElimName = members[childFamily]
+          if childElimName.len > 0:
+            childElimName[0] = childElimName[0].toLowerAscii()
+          childElimName.add("Elim")
+          if not containerIhTermOk(ctx, branchArgs[methodArg], mapping
+              .runtimeIndexedFamilyContainerPayloadKinds[ordinal][
+                containerOrdinal], expectedFieldVar, childElimName):
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamilyGroup nested container induction " &
+              "hypothesis must map the target-family eliminator " &
+              "over the field")
           inc methodArg
           continue
         let childOrdinal = recursivePositions.find(fieldPosition)
@@ -5669,6 +5848,62 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   position, teleSyms, teleIsBool)))
           let ihSym = genSym(nskLet, "indexedFamilyGroupHoIh")
           branch.add(newLetStmt(ihSym, ihClosure))
+          methodArgs.add(fieldSym)
+          methodArgs.add(ihSym)
+          continue
+        let containerOrdinal = containerArgumentPositions(ordinal)
+          .find(position)
+        if containerOrdinal >= 0:
+          # Nested container field (#581): reconstruct the
+          # checked container from erased storage; the IH folds
+          # each element at the descriptor expected index,
+          # validating family and index eagerly before the
+          # method consumes the field.
+          let storedSym = genSym(nskLet,
+            "indexedFamilyGroupContainerStored")
+          branch.add(newLetStmt(storedSym, fieldValue))
+          let containerKind = mapping
+            .runtimeIndexedFamilyContainerPayloadKinds[ordinal][
+              containerOrdinal]
+          branch.add(newLetStmt(fieldSym,
+            containerPayloadReconstructCode(containerKind, storedSym,
+              hoNodeType)))
+          let targetFamily = mapping
+            .runtimeIndexedFamilyContainerPayloadFamilies[ordinal][
+              containerOrdinal]
+          let otherKind = mapping
+            .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+              ordinal][containerOrdinal]
+          var teleSyms: seq[NimNode] = @[]
+          var teleIsBool: seq[bool] = @[]
+          if containerKind == containerPayloadSigmaSecond:
+            teleSyms.add(newTree(nnkBracketExpr, copyNimTree(storedSym),
+              newLit(0)))
+            teleIsBool.add(otherKind == 1)
+          let expectedCode = hoIndexCode(hoNativeBool, hoReprProcs,
+            nodeSym, mapping
+              .runtimeIndexedFamilyContainerPayloadIndices[ordinal][
+                containerOrdinal], position, teleSyms, teleIsBool)
+          if containerKind == containerPayloadVec:
+            let lengthCode = hoIndexCode(hoNativeBool, hoReprProcs,
+              nodeSym, mapping
+                .runtimeIndexedFamilyContainerPayloadVecLengths[
+                  ordinal][containerOrdinal], position, @[], @[])
+            branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+              newTree(nnkInfix, ident"!=",
+                newDotExpr(copyNimTree(fieldSym), ident"len"),
+                lengthCode),
+              newStmtList(newTree(nnkRaiseStmt,
+                newCall(bindSym"newException", ident"ValueError",
+                  newLit("runtime indexed-family nested container " &
+                    "Vec payload length does not match its index")))))))
+          let ihSym = genSym(nskLet, "indexedFamilyGroupContainerIh")
+          branch.add(newLetStmt(ihSym, containerPayloadIhCode(
+            containerKind, fieldSym, hoNodeType,
+            nimReprType(resultRt),
+            proc(elem: NimNode): NimNode =
+              newCall(foldSym, elem, newLit(targetFamily),
+                copyNimTree(expectedCode)))))
           methodArgs.add(fieldSym)
           methodArgs.add(ihSym)
           continue
@@ -8174,6 +8409,15 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         result.add(mapping.runtimeIndexedFamilyPayloadArgumentPositions[
           ordinal][fieldIx])
 
+  proc containerArgumentPositions(ordinal: int): seq[int] =
+    for fieldIx in mapping
+        .runtimeIndexedFamilyContainerPayloadFieldIndices[ordinal]:
+      if fieldIx >= 0 and fieldIx <
+          mapping.runtimeIndexedFamilyPayloadArgumentPositions[
+            ordinal].len:
+        result.add(mapping.runtimeIndexedFamilyPayloadArgumentPositions[
+          ordinal][fieldIx])
+
   proc hoMatchesIndexTerm(context: CodegenCtx, term: Term,
       expr: RuntimeNatIndexExpr, constructorArity, fieldPosition,
       teleLen: int): bool =
@@ -8249,8 +8493,9 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
       raise newException(CgUnsupported,
         "runtimeIndexedFamily reduction must apply its constructor method")
     let hoPositions = hoArgumentPositions(ordinal)
+    let containerPositions = containerArgumentPositions(ordinal)
     let expectedMethodArity = branch.ctorArity + recursivePositions.len +
-      hoPositions.len
+      hoPositions.len + containerPositions.len
     if branchArgs.len != expectedMethodArity:
       raise newException(CgUnsupported,
         "runtimeIndexedFamily method must receive fields and interleaved induction hypotheses")
@@ -8311,6 +8556,16 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           raise newException(CgUnsupported,
             "runtimeIndexedFamily higher-order induction hypothesis " &
             "uses the wrong descriptor-derived child index")
+        inc methodArg
+        continue
+      let containerOrdinal = containerPositions.find(fieldPosition)
+      if containerOrdinal >= 0:
+        if not containerIhTermOk(ctx, branchArgs[methodArg], mapping
+            .runtimeIndexedFamilyContainerPayloadKinds[ordinal][
+              containerOrdinal], expectedFieldVar, r.name):
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily nested container induction " &
+            "hypothesis must map the family eliminator over the field")
         inc methodArg
         continue
       let childIndex = recursivePositions.find(fieldPosition)
@@ -8586,6 +8841,57 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   position, teleSyms, teleIsBool)))
           let ihSym = genSym(nskLet, "indexedFamilyHoIh")
           branch.add(newLetStmt(ihSym, ihClosure))
+          methodArgs.add(fieldSym)
+          methodArgs.add(ihSym)
+          continue
+        let containerOrdinal = containerArgumentPositions(ordinal)
+          .find(position)
+        if containerOrdinal >= 0:
+          # Nested container field (#581): reconstruct the
+          # checked container from erased storage; the IH folds
+          # each element at the descriptor expected index,
+          # validating index eagerly before the method consumes
+          # the field.
+          let storedSym = genSym(nskLet, "indexedFamilyContainerStored")
+          branch.add(newLetStmt(storedSym, fieldValue))
+          let containerKind = mapping
+            .runtimeIndexedFamilyContainerPayloadKinds[ordinal][
+              containerOrdinal]
+          branch.add(newLetStmt(fieldSym,
+            containerPayloadReconstructCode(containerKind, storedSym,
+              hoNodeType)))
+          let otherKind = mapping
+            .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+              ordinal][containerOrdinal]
+          var teleSyms: seq[NimNode] = @[]
+          var teleIsBool: seq[bool] = @[]
+          if containerKind == containerPayloadSigmaSecond:
+            teleSyms.add(newTree(nnkBracketExpr, copyNimTree(storedSym),
+              newLit(0)))
+            teleIsBool.add(otherKind == 1)
+          let expectedCode = hoIndexCode(hoNativeBool, hoReprProcs,
+            nodeSym, mapping
+              .runtimeIndexedFamilyContainerPayloadIndices[ordinal][
+                containerOrdinal], position, teleSyms, teleIsBool)
+          if containerKind == containerPayloadVec:
+            let lengthCode = hoIndexCode(hoNativeBool, hoReprProcs,
+              nodeSym, mapping
+                .runtimeIndexedFamilyContainerPayloadVecLengths[
+                  ordinal][containerOrdinal], position, @[], @[])
+            branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+              newTree(nnkInfix, ident"!=",
+                newDotExpr(copyNimTree(fieldSym), ident"len"),
+                lengthCode),
+              newStmtList(newTree(nnkRaiseStmt,
+                newCall(bindSym"newException", ident"ValueError",
+                  newLit("runtime indexed-family nested container " &
+                    "Vec payload length does not match its index")))))))
+          let ihSym = genSym(nskLet, "indexedFamilyContainerIh")
+          branch.add(newLetStmt(ihSym, containerPayloadIhCode(
+            containerKind, fieldSym, hoNodeType,
+            nimReprType(resultRt),
+            proc(elem: NimNode): NimNode =
+              newCall(foldSym, elem, copyNimTree(expectedCode)))))
           methodArgs.add(fieldSym)
           methodArgs.add(ihSym)
           continue
@@ -9409,6 +9715,19 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
             newEmptyNode(), formal, newTree(nnkPragma, ident"closure"),
             newEmptyNode(), newStmtList(call))))
+      elif m.runtimeIndexedFamilyContainerPayloadFieldIndices[
+          ctorIndex].find(i) >= 0:
+        # Nested container payload (#581): erase element nodes to
+        # RootRef storage. Element index/family validation runs
+        # at the boundary and in the fold, like recursive
+        # children.
+        let containerIx = m.
+          runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex].
+          find(i)
+        body.add(newLetStmt(payloadSyms[i],
+          containerPayloadExtractCode(m.
+            runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
+              containerIx], payloadCode)))
       else:
         body.add(newLetStmt(payloadSyms[i], payloadCode))
     let vectorPositions =

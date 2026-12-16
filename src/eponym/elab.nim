@@ -2764,6 +2764,12 @@ proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
         let scrutArg = rspine[^1]
         var structOk = scrutArg.kind == pkVar and
                        scrutArg.name in smallerVars
+        if not structOk and scrutArg.kind in {pkFst, pkSnd} and
+            scrutArg.c1.kind == pkVar and
+            scrutArg.c1.name in smallerVars:
+          # Sigma container occurrence (#581): the member component
+          # of a constructor field is a direct subterm.
+          structOk = true
         if not structOk:
           # Issue #113: higher-order subterm.
           let ssp = flattenAppSpine(scrutArg)
@@ -2783,29 +2789,64 @@ proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
             "lambda-bound variables)")
       # Recurse into the spine args (they may contain nested calls)
       for a in rspine:
-        checkStructuralRec(a, elimName, nargs, smallerVars, loc, lamBound)
-    else:
-      checkStructuralRec(h, elimName, nargs, smallerVars, loc, lamBound)
+        checkStructuralRec(a, elimName, nargs, smallerVars, loc, lamBound,
+          mutualElims)
+    elif h.kind == pkVar and
+        h.name in ["optionElim", "listElim", "vecElim"] and
+        rspine.len > 0 and rspine[^1].kind == pkVar and
+        rspine[^1].name in smallerVars:
+      # Nested container occurrence (#581): mapping the eliminator
+      # over a container constructor field -- the container
+      # eliminator's method binders include the element, a direct
+      # subterm of the field. Typing of the contractum ensures only
+      # the element binder can be the recursive scrutinee (the
+      # tail/IH/length binders have container/package/Nat types).
+      var innerSmaller = smallerVars
+      proc collectLamBinders(t: PreTerm) =
+        if t.kind == pkLam:
+          if t.name notin innerSmaller: innerSmaller.add(t.name)
+          collectLamBinders(t.c2)
+      for a in rspine: collectLamBinders(a)
       for a in rspine:
-        checkStructuralRec(a, elimName, nargs, smallerVars, loc, lamBound)
+        checkStructuralRec(a, elimName, nargs, innerSmaller, loc, lamBound,
+          mutualElims)
+    else:
+      checkStructuralRec(h, elimName, nargs, smallerVars, loc, lamBound,
+        mutualElims)
+      for a in rspine:
+        checkStructuralRec(a, elimName, nargs, smallerVars, loc, lamBound,
+          mutualElims)
   of pkLam:
     if rhs.c1 != nil:
-      checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc, lamBound)
+      checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc, lamBound,
+        mutualElims)
     checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc,
-                       lamBound & @[rhs.name])
-  of pkPi:
-    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc)
-    checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc)
+                       lamBound & @[rhs.name], mutualElims)
+  of pkPi, pkSigma:
+    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
+    checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
   of pkPair:
-    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc)
-    checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc)
+    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
+    checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
+  of pkFst, pkSnd, pkProj:
+    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
   of pkLet:
-    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc)
-    checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc)
-    checkStructuralRec(rhs.c3, elimName, nargs, smallerVars, loc)
+    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
+    checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
+    checkStructuralRec(rhs.c3, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
   of pkAnn:
-    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc)
-    checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc)
+    checkStructuralRec(rhs.c1, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
+    checkStructuralRec(rhs.c2, elimName, nargs, smallerVars, loc, lamBound,
+      mutualElims)
   else:
     discard
 
@@ -2971,11 +3012,97 @@ proc mentionsFam(pre: PreTerm, famName: string): bool =
   of pkAnn: mentionsFam(pre.c1, famName) or mentionsFam(pre.c2, famName)
   else: false
 
+type ContainerOcc* = object
+  ## Nested container occurrence of a family member (#581): a
+  ## constructor field `Option (Target idx)`, `List (Target idx)`,
+  ## `Vec (Target idx) len`, or `Sig(a: A, Target idx)` /
+  ## `Sig(p: Target idx, A)`. `kind` is "" when the field is not
+  ## such an occurrence. The Sigma index may mention the Sigma
+  ## binder (dependent form `Sig(m: Nat, Pattern m)`); the other
+  ## component may not mention the family.
+  kind*: string
+  target*: string
+  params*: seq[PreTerm]
+  indices*: seq[PreTerm]
+  vecLen*: PreTerm
+  sigmaBinder*: string
+  sigmaOther*: PreTerm
+  sigmaMemberFirst*: bool
+
+proc classifyContainerOcc*(fieldTy: PreTerm,
+    targets: seq[tuple[name: string, nParams: int, indexArity: int]]):
+    ContainerOcc =
+  ## Recognize a one-level container occurrence of a target family.
+  ## `indexArity` -1 accepts any index count (single family with a
+  ## dependent index telescope). Deeper nesting, a family in the
+  ## Vec length / Sigma other component / element indices, and a
+  ## Sigma other component depending on the member binder do not
+  ## classify; the caller rejects them by name.
+  proc mentionsAny(t: PreTerm): bool =
+    for target in targets:
+      if mentionsFam(t, target.name): return true
+    false
+  proc element(t: PreTerm): tuple[ok: bool, occ: ContainerOcc] =
+    let spine = flattenAppSpine(t)
+    if spine.len == 0 or spine[0].kind != pkVar: return (false, ContainerOcc())
+    for target in targets:
+      if spine[0].name != target.name: continue
+      if target.indexArity >= 0 and
+          spine.len != 1 + target.nParams + target.indexArity:
+        return (false, ContainerOcc())
+      if spine.len < 1 + target.nParams:
+        return (false, ContainerOcc())
+      var occ = ContainerOcc(target: target.name,
+        params: spine[1 ..< 1 + target.nParams],
+        indices: spine[1 + target.nParams .. ^1])
+      for idx in occ.indices:
+        if mentionsAny(idx): return (false, ContainerOcc())
+      return (true, occ)
+    (false, ContainerOcc())
+  if fieldTy.kind == pkSigma:
+    if fieldTy.erased: return ContainerOcc()
+    let (firstOk, firstOcc) = element(fieldTy.c1)
+    let (secondOk, secondOcc) = element(fieldTy.c2)
+    if firstOk and not secondOk and not mentionsAny(fieldTy.c2) and
+        not mentionsFam(fieldTy.c2, fieldTy.name):
+      result = firstOcc
+      result.kind = "Sigma"
+      result.sigmaBinder = fieldTy.name
+      result.sigmaOther = fieldTy.c2
+      result.sigmaMemberFirst = true
+      return
+    if secondOk and not firstOk and not mentionsAny(fieldTy.c1):
+      result = secondOcc
+      result.kind = "Sigma"
+      result.sigmaBinder = fieldTy.name
+      result.sigmaOther = fieldTy.c1
+      result.sigmaMemberFirst = false
+      return
+    return ContainerOcc()
+  let spine = flattenAppSpine(fieldTy)
+  if spine.len == 0 or spine[0].kind != pkVar: return ContainerOcc()
+  let head = spine[0].name
+  if head in ["Option", "List"] and spine.len == 2:
+    let (ok, occ) = element(spine[1])
+    if ok:
+      result = occ
+      result.kind = head
+    return
+  if head == "Vec" and spine.len == 3 and not mentionsAny(spine[2]):
+    let (ok, occ) = element(spine[1])
+    if ok:
+      result = occ
+      result.kind = "Vec"
+      result.vecLen = spine[2]
+    return
+  ContainerOcc()
+
 proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc):
     tuple[target: string,
           hoTele: seq[tuple[name: string, ty: PreTerm]],
-          childIndex: PreTerm]
+          childIndex: PreTerm,
+          container: ContainerOcc]
 proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc): string
 proc mutualIndexArity(d: SurfDecl): int
@@ -3013,14 +3140,16 @@ proc checkFamIndices(idxs: seq[PreTerm], famName, ctorName, where: string,
 proc splitCtorArg(argTy: PreTerm, famName, ctorName, argName: string,
                   nParams: int, loc: Loc):
     tuple[tele: seq[tuple[name: string, ty: PreTerm]],
-          indices: seq[PreTerm]] =
+          indices: seq[PreTerm], container: ContainerOcc] =
   ## Issue #113: split a constructor argument type into its leading Pi
   ## telescope and the family indices of its head. The head must be a
   ## direct application of the family (first-order case: empty telescope),
-  ## and the telescope domains must not mention the family (strict
-  ## positivity). Raises accurate errors naming the offending argument —
-  ## the old `extractIndices`-only path reported these as "constructor
-  ## return type must be the family", which was misleading.
+  ## a one-level container occurrence of it (#581: Option/List/Vec/
+  ## Sigma of a member, empty telescope), and the telescope domains
+  ## must not mention the family (strict positivity). Raises accurate
+  ## errors naming the offending argument — the old
+  ## `extractIndices`-only path reported these as "constructor return
+  ## type must be the family", which was misleading.
   var tele: seq[tuple[name: string, ty: PreTerm]] = @[]
   var head = argTy
   while head.kind == pkPi:
@@ -3032,12 +3161,18 @@ proc splitCtorArg(argTy: PreTerm, famName, ctorName, argName: string,
         argName & "': the family '" & famName &
         "' occurs in the domain of a higher-order argument " &
         "(not strictly positive)")
+  if tele.len == 0:
+    let container = classifyContainerOcc(head,
+      @[(name: famName, nParams: nParams, indexArity: -1)])
+    if container.kind.len > 0:
+      return (tele, container.indices, container)
   let spine = flattenAppSpine(head)
   if spine.len == 0 or spine[0].kind != pkVar or spine[0].name != famName:
     raise elabErr(loc, "constructor '" & ctorName & "' argument '" &
       argName & "': the family '" & famName &
-      "' must occur as a direct application to indices " &
-      "(nested occurrences are not supported)")
+      "' must occur as a direct application to indices or under " &
+      "one Option/List/Vec/Sigma container " &
+      "(deeper nested occurrences are not supported)")
   if spine.len < 1 + nParams:
     raise elabErr(loc, "constructor '" & ctorName & "' argument '" &
       argName & "': family application is missing parameters")
@@ -3045,7 +3180,7 @@ proc splitCtorArg(argTy: PreTerm, famName, ctorName, argName: string,
   # family-headed argument type either (not strictly positive).
   checkFamIndices(spine[1 + nParams .. ^1], famName, ctorName,
                   "an index of argument '" & argName & "'", loc)
-  (tele, spine[1 + nParams .. ^1])
+  (tele, spine[1 + nParams .. ^1], ContainerOcc())
 
 proc freshenHoTele(tele: seq[tuple[name: string, ty: PreTerm]],
                    taken: var seq[string], loc: Loc):
@@ -3092,6 +3227,153 @@ proc famAppPre(famName: string, params: seq[tuple[name: string, ty: PreTerm, imp
   result = mkVar(famName, loc)
   for p in params: result = mkApp(result, mkVar(p.name, loc), loc)
   for t in idxTerms: result = mkApp(result, t, loc)
+
+proc containerElemTy(occ: ContainerOcc, loc: Loc): PreTerm =
+  result = mkVar(occ.target, loc)
+  for param in occ.params: result = mkApp(result, param, loc)
+  for idx in occ.indices: result = mkApp(result, idx, loc)
+
+proc containerPackageTy(occ: ContainerOcc, motiveName: string,
+    taken: var seq[string], loc: Loc): PreTerm =
+  ## The existential package an element's induction hypothesis is
+  ## carried in (#581): `Sig(p: Target idx, C idx p)`. The motive
+  ## result mentions the element, so a plain container of motive
+  ## results cannot be typed; packaging element and result is the
+  ## standard nested-induction hypothesis.
+  var pName = "__eponym_container_elem"
+  while pName in taken: pName &= "_"
+  taken.add(pName)
+  var motiveApp = mkVar(motiveName, loc)
+  for idx in occ.indices: motiveApp = mkApp(motiveApp, idx, loc)
+  motiveApp = mkApp(motiveApp, mkVar(pName, loc), loc)
+  mkSigma(pName, containerElemTy(occ, loc), motiveApp, loc)
+
+proc containerIhTy(occ: ContainerOcc, motiveName, fieldName: string,
+    taken: var seq[string], loc: Loc): PreTerm =
+  ## Induction-hypothesis type for a container field (#581): the
+  ## container mapped over existential packages, or for a Sigma
+  ## field the motive at the member component (the dependent
+  ## index's Sigma binder replaced by the first projection).
+  case occ.kind
+  of "Option", "List":
+    result = mkApp(mkVar(occ.kind, loc),
+      containerPackageTy(occ, motiveName, taken, loc), loc)
+  of "Vec":
+    result = mkApp(mkApp(mkVar("Vec", loc),
+      containerPackageTy(occ, motiveName, taken, loc), loc),
+      occ.vecLen, loc)
+  of "Sigma":
+    var fresh = 0
+    result = mkVar(motiveName, loc)
+    for idx in occ.indices:
+      let idxSub = if occ.sigmaMemberFirst: idx
+        else: substPre(idx, occ.sigmaBinder,
+          mkFst(mkVar(fieldName, loc), loc), fresh)
+      result = mkApp(result, idxSub, loc)
+    let member = if occ.sigmaMemberFirst:
+        mkFst(mkVar(fieldName, loc), loc)
+      else:
+        mkSnd(mkVar(fieldName, loc), loc)
+    result = mkApp(result, member, loc)
+  else:
+    raise elabErr(loc, "internal: container IH for kind '" & occ.kind & "'")
+
+proc containerIhTerm(occ: ContainerOcc, motiveName, fieldName: string,
+    elimCall: proc(indices: seq[PreTerm], scrut: PreTerm): PreTerm,
+    taken: var seq[string], loc: Loc): PreTerm =
+  ## Reduction contractum for a container field's IH (#581): map
+  ## the target eliminator over the container, packaging each
+  ## element with its fold. `elimCall` builds the target-family
+  ## eliminator application (parameters, motives, methods, indices,
+  ## scrutinee) for one element.
+  proc freshName(base: string, taken: var seq[string]): string =
+    result = base
+    while result in taken: result &= "_"
+    taken.add(result)
+  let elemTy = containerElemTy(occ, loc)
+  var packageTaken = taken
+  let packageTy = containerPackageTy(occ, motiveName, packageTaken, loc)
+  case occ.kind
+  of "Option":
+    let oName = freshName("__eponym_container_opt", taken)
+    let pName = freshName("__eponym_container_elem", taken)
+    let motive = mkLam(oName,
+      mkApp(mkVar("Option", loc), elemTy, loc),
+      mkApp(mkVar("Option", loc), packageTy, loc), loc)
+    let someMethod = mkLam(pName, elemTy,
+      mkApp(mkApp(mkVar("some", loc), packageTy, loc),
+        mkPair(mkVar(pName, loc),
+          elimCall(occ.indices, mkVar(pName, loc)), loc), loc), loc)
+    result = mkVar("optionElim", loc)
+    for arg in [elemTy, motive,
+        mkApp(mkVar("none", loc), packageTy, loc), someMethod,
+        mkVar(fieldName, loc)]:
+      result = mkApp(result, arg, loc)
+  of "List":
+    let xsName = freshName("__eponym_container_list", taken)
+    let xName = freshName("__eponym_container_elem", taken)
+    let tlName = freshName("__eponym_container_tail", taken)
+    let ihName = freshName("__eponym_container_ih", taken)
+    let motive = mkLam(xsName,
+      mkApp(mkVar("List", loc), elemTy, loc),
+      mkApp(mkVar("List", loc), packageTy, loc), loc)
+    let consMethod = mkLam(xName, elemTy,
+      mkLam(tlName, mkApp(mkVar("List", loc), elemTy, loc),
+        mkLam(ihName, mkApp(mkVar("List", loc), packageTy, loc),
+          mkApp(mkApp(mkApp(mkVar("cons", loc), packageTy, loc),
+            mkPair(mkVar(xName, loc),
+              elimCall(occ.indices, mkVar(xName, loc)), loc), loc),
+            mkVar(ihName, loc), loc), loc), loc), loc)
+    result = mkVar("listElim", loc)
+    for arg in [elemTy, motive,
+        mkApp(mkVar("nil", loc), packageTy, loc), consMethod,
+        mkVar(fieldName, loc)]:
+      result = mkApp(result, arg, loc)
+  of "Vec":
+    let iName = freshName("__eponym_container_len", taken)
+    let vName = freshName("__eponym_container_vec", taken)
+    let xName = freshName("__eponym_container_elem", taken)
+    let xsName = freshName("__eponym_container_tail", taken)
+    let ihName = freshName("__eponym_container_ih", taken)
+    let motive = mkLam(iName, mkVar("Nat", loc),
+      mkLam(vName,
+        mkApp(mkApp(mkVar("Vec", loc), elemTy, loc),
+          mkVar(iName, loc), loc),
+        mkApp(mkApp(mkVar("Vec", loc), packageTy, loc),
+          mkVar(iName, loc), loc), loc), loc)
+    let consMethod = mkLam(iName, mkVar("Nat", loc),
+      mkLam(xName, elemTy,
+        mkLam(xsName,
+          mkApp(mkApp(mkVar("Vec", loc), elemTy, loc),
+            mkVar(iName, loc), loc),
+          mkLam(ihName,
+            mkApp(mkApp(mkVar("Vec", loc), packageTy, loc),
+              mkVar(iName, loc), loc),
+            mkApp(mkApp(mkApp(mkApp(mkVar("cons", loc), packageTy, loc),
+              mkVar(iName, loc), loc),
+              mkPair(mkVar(xName, loc),
+                elimCall(occ.indices, mkVar(xName, loc)), loc), loc),
+              mkVar(ihName, loc), loc), loc), loc), loc), loc)
+    result = mkVar("vecElim", loc)
+    for arg in [elemTy, motive,
+        mkApp(mkVar("nil", loc), packageTy, loc), consMethod,
+        occ.vecLen, mkVar(fieldName, loc)]:
+      result = mkApp(result, arg, loc)
+  of "Sigma":
+    var fresh = 0
+    var indices: seq[PreTerm] = @[]
+    for idx in occ.indices:
+      indices.add(if occ.sigmaMemberFirst: idx
+        else: substPre(idx, occ.sigmaBinder,
+          mkFst(mkVar(fieldName, loc), loc), fresh))
+    let member = if occ.sigmaMemberFirst:
+        mkFst(mkVar(fieldName, loc), loc)
+      else:
+        mkSnd(mkVar(fieldName, loc), loc)
+    result = elimCall(indices, member)
+  else:
+    raise elabErr(loc, "internal: container IH term for kind '" &
+      occ.kind & "'")
 
 proc genElimTy(d: SurfDecl, loc: Loc): tuple[ty: PreTerm, methodNames: seq[string]] =
   ## Generate the eliminator type PreTerm and the method binder names.
@@ -3148,9 +3430,20 @@ proc genElimTy(d: SurfDecl, loc: Loc): tuple[ty: PreTerm, methodNames: seq[strin
       if mentionsFam(argTy, famName):
         # Issue #113: split off a leading Pi telescope; the empty
         # telescope is the first-order case (identical to the old code).
-        let (hoTele, argIndices) = splitCtorArg(argTy, famName, ctor.name,
-                                               argName, d.params.len,
-                                               ctor.cloc)
+        let (hoTele, argIndices, container) = splitCtorArg(argTy, famName,
+                                               ctor.name, argName,
+                                               d.params.len, ctor.cloc)
+        if container.kind.len > 0:
+          # Nested container occurrence (#581): IH is the container
+          # mapped over existential packages (Sigma: motive at the
+          # member component).
+          let ihTy = containerIhTy(container, "C", argName, taken, loc)
+          let ihName = "ih" & $ihCount
+          taken.add(ihName)
+          mTy = mkPi(ihName, ihTy, mTy, loc)
+          inc ihCount
+          mTy = mkPi(argName, argTy, mTy, loc)
+          continue
         let (freshTele, hoNames, hoSubst) =
           freshenHoTele(hoTele, taken, ctor.cloc)
         var fresh = 0
@@ -3258,14 +3551,30 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
       var ihCount = 0
       for fieldIx in countdown(ctor.tele.high, 0):
         let field = ctor.tele[fieldIx]
-        let (target, hoTele, childIndex) = mutualRecursiveField(
-          field.ty, decls, ctor.name, field.name, ctor.cloc)
+        let (target, hoTele, childIndex, container) =
+          mutualRecursiveField(field.ty, decls, ctor.name, field.name,
+            ctor.cloc)
         if target.len > 0:
           var targetIx = -1
           for i, member in decls:
             if member.dname == target: targetIx = i
           if targetIx < 0:
             raise elabErr(ctor.cloc, "unknown mutual family '" & target & "'")
+          if container.kind.len > 0:
+            # Nested container occurrence (#581): IH is the
+            # container mapped over existential packages at the
+            # target motive.
+            var takenSeq: seq[string] = @[]
+            for name in taken: takenSeq.add(name)
+            for f in ctor.tele: takenSeq.add(f.name)
+            let ihTy = containerIhTy(container, motiveNames[targetIx],
+              field.name, takenSeq, loc)
+            let ihName = freshMutualName("__eponym_mutual_ih_" &
+              $familyIx & "_" & $methodIx & "_" & $ihCount, taken)
+            inc ihCount
+            mTy = mkPi(ihName, ihTy, mTy, ctor.cloc)
+            mTy = mkPi(field.name, field.ty, mTy, ctor.cloc)
+            continue
           # Higher-order field (#581): freshen the Pi telescope and
           # the IH is Pi tele. C_target index (field args), mirroring
           # the single-family #113 form.
@@ -3371,9 +3680,32 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
     var rhs = mkVar(methodByCtor[ctor.name], loc)
     for field in ctor.tele:
       rhs = mkApp(rhs, mkVar(field.name, loc), loc)
-      let (target, hoTele, childIndex) = mutualRecursiveField(
-        field.ty, decls, ctor.name, field.name, ctor.cloc)
-      if target.len > 0:
+      let (target, hoTele, childIndex, container) =
+        mutualRecursiveField(field.ty, decls, ctor.name, field.name,
+          ctor.cloc)
+      if target.len > 0 and container.kind.len > 0:
+        # Nested container occurrence (#581): map the target
+        # eliminator over the container.
+        var targetIx = -1
+        for i, member in decls:
+          if member.dname == target: targetIx = i
+        var takenSeq: seq[string] = @[]
+        for name in usedNames: takenSeq.add(name)
+        let elimCall = proc(indices: seq[PreTerm],
+            scrut: PreTerm): PreTerm =
+          var call = mkVar(elimNameFor(target), loc)
+          for param in decls[0].params:
+            call = mkApp(call, mkVar(param.name, loc), loc)
+          for i in motiveOrder:
+            call = mkApp(call, mkVar(motiveNames[i], loc), loc)
+          for name in methodNames:
+            call = mkApp(call, mkVar(name, loc), loc)
+          for ai in indices: call = mkApp(call, ai, loc)
+          mkApp(call, scrut, loc)
+        rhs = mkApp(rhs, containerIhTerm(container,
+          motiveNames[targetIx], field.name, elimCall, takenSeq,
+          ctor.cloc), loc)
+      elif target.len > 0:
         # Higher-order field (#581): the IH contractum is
         # lam tele. targetElim motives methods index (field args),
         # mirroring the single-family #113 form. Telescope binders
@@ -3447,9 +3779,25 @@ proc genRedDecls(d: SurfDecl, elimName: string, methodNames: seq[string],
       if mentionsFam(t.ty, famName):
         # Issue #113: split off a leading Pi telescope (empty = first-order,
         # identical to the old code below).
-        let (hoTele, argIndices) = splitCtorArg(t.ty, famName, ctor.name,
-                                               t.name, d.params.len,
-                                               ctor.cloc)
+        let (hoTele, argIndices, container) = splitCtorArg(t.ty, famName,
+                                               ctor.name, t.name,
+                                               d.params.len, ctor.cloc)
+        if container.kind.len > 0:
+          # Nested container occurrence (#581): map the eliminator
+          # over the container, packaging element and fold.
+          let elimCall = proc(indices: seq[PreTerm],
+              scrut: PreTerm): PreTerm =
+            var call = mkVar(elimName, loc)
+            for p in d.params:
+              call = mkApp(call, mkVar(p.name, loc), loc)
+            call = mkApp(call, mkVar("C", loc), loc)
+            for mn in methodNames:
+              call = mkApp(call, mkVar(mn, loc), loc)
+            for ai in indices: call = mkApp(call, ai, loc)
+            mkApp(call, scrut, loc)
+          rhs = mkApp(rhs, containerIhTerm(container, "C", t.name,
+            elimCall, taken, ctor.cloc), loc)
+          continue
         let (freshTele, hoNames, hoSubst) =
           freshenHoTele(hoTele, taken, ctor.cloc)
         var fresh = 0
@@ -3563,16 +3911,17 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
               mutualRecursiveField(field.ty, mutualGroup, ctor.name,
                 field.name, ctor.cloc)
             else: ("", newSeq[tuple[name: string, ty: PreTerm]](),
-                   PreTerm(nil))
+                   PreTerm(nil), ContainerOcc())
             let groupTarget = groupField.target
             if groupTarget.len > 0 or mentionsFam(field.ty, d.dname):
               recursivePositions.add(fieldIndex)
-              if groupField.hoTele.len > 0:
+              if groupField.hoTele.len > 0 or
+                  groupField.container.kind.len > 0:
                 recursiveSupported = false
               if groupTarget.len == 0:
-                let (hoTele, _) = splitCtorArg(field.ty, d.dname, ctor.name,
-                  field.name, d.params.len, ctor.cloc)
-                if hoTele.len != 0:
+                let (hoTele, _, container) = splitCtorArg(field.ty,
+                  d.dname, ctor.name, field.name, d.params.len, ctor.cloc)
+                if hoTele.len != 0 or container.kind.len > 0:
                   recursiveSupported = false
             elif field.ty.kind == pkVar and field.ty.name in globals and
                 globals[field.ty.name].tm.qttGroundType:
@@ -3643,12 +3992,14 @@ proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc):
     tuple[target: string,
           hoTele: seq[tuple[name: string, ty: PreTerm]],
-          childIndex: PreTerm] =
+          childIndex: PreTerm,
+          container: ContainerOcc] =
   ## A group-recursive field is a direct occurrence of a group
   ## family, optionally under a leading Pi telescope whose domains
   ## do not mention the group (positive higher-order occurrence,
-  ## #581 -- parity with the single-family #113 form). Nested
-  ## container occurrences stay rejected. A parameterized group
+  ## #581 -- parity with the single-family #113 form), or a
+  ## one-level container occurrence of a member (#581:
+  ## Option/List/Vec/Sigma of a member). A parameterized group
   ## (#867) shares one Univ parameter telescope across members, and
   ## a recursive field must carry those parameter variables
   ## unchanged before its index. An unindexed member's field
@@ -3658,7 +4009,7 @@ proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
   var names = initHashSet[string]()
   for d in decls: names.incl(d.dname)
   if not occursInFamilyGroup(fieldTy, names):
-    return ("", @[], nil)
+    return ("", @[], nil, ContainerOcc())
   var hoTele: seq[tuple[name: string, ty: PreTerm]] = @[]
   var head = fieldTy
   while head.kind == pkPi:
@@ -3670,6 +4021,26 @@ proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
         "' field '" & fieldName &
         "' has a group family in the domain of a higher-order " &
         "argument (not strictly positive)")
+  if hoTele.len == 0:
+    var targets: seq[tuple[name: string, nParams: int,
+        indexArity: int]] = @[]
+    for d in decls:
+      targets.add((name: d.dname, nParams: d.params.len,
+        indexArity: mutualIndexArity(d)))
+    let container = classifyContainerOcc(head, targets)
+    if container.kind.len > 0:
+      var targetDecl: SurfDecl
+      for d in decls:
+        if d.dname == container.target: targetDecl = d
+      for i, param in targetDecl.params:
+        if container.params[i].kind != pkVar or
+            container.params[i].name != param.name:
+          raise elabErr(loc, "mutual data constructor '" & ctorName &
+            "' field '" & fieldName &
+            "' must carry the shared uniform Univ parameters")
+      return (container.target, hoTele,
+        if container.indices.len > 0: container.indices[0] else: nil,
+        container)
   let spine = flattenAppSpine(head)
   if spine.len == 0 or spine[0].kind != pkVar or
       spine[0].name notin names:
@@ -3693,7 +4064,8 @@ proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
     raise elabErr(loc, "mutual data constructor '" & ctorName &
       "' field '" & fieldName & "' uses a group family in its index")
   (spine[0].name, hoTele,
-   if mutualIndexArity(target) == 1: spine[^1] else: nil)
+   if mutualIndexArity(target) == 1: spine[^1] else: nil,
+   ContainerOcc())
 
 proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc): string =
@@ -4727,11 +5099,14 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
   var ihNames = newSeq[string](ctor.tele.len)
   for ti, te in ctor.tele:
     if mentionsFam(te.ty, dd.dname):
-      let (hoTele, _) = splitCtorArg(te.ty, dd.dname, ctor.name, te.name,
-                                     dd.params.len, ctor.cloc)
-      if hoTele.len > 0:
+      let (hoTele, _, container) = splitCtorArg(te.ty, dd.dname,
+        ctor.name, te.name, dd.params.len, ctor.cloc)
+      if hoTele.len > 0 or container.kind.len > 0:
         raise elabErr(sub0[0].cloc, "constructor '" & ctor.name &
-          "' has a higher-order recursive argument '" & te.name &
+          "' has a " &
+          (if container.kind.len > 0: "nested container"
+           else: "higher-order") &
+          " recursive argument '" & te.name &
           "'; clause-style definitions over such datatypes are not yet " &
           "supported (use the '" & elimNameFor(dd.dname) &
           "' eliminator directly)" & ctxMsg)
