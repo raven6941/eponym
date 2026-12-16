@@ -42,7 +42,7 @@
       "trustDependencies": ["explicit child mappings or witnesses", "Nim callback behavior when a host closure is invoked"],
       "selectedBackend": "Direct representation for tested collection operations; a representable seq alone does not imply every eliminator/motive is supported.",
       "evidence": ["tests/test_codegen_generic_list.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_list_callable_composition.nim", "tests/test_list_option_callable_composition.nim", "tests/test_list_callback_nested_result.nim", "tools/test_runtime_closure_generator.py"],
-      "knownGaps": ["shared recursive operation/adapter plan", "all admitted child shapes and motives", "general imported generic call chains", "the generated closure suite crosses typed/direct List.append over eight selected child shapes and generic List[A].append over five selected types; other operations still use fixed specimens rather than a full shape-by-operation/context matrix"]
+      "knownGaps": ["shared recursive operation/adapter plan", "all admitted child shapes and motives", "general imported generic call chains", "the generated closure suite crosses typed/direct List.append and identity-callback List.map over eight selected child shapes (including invalid nested Nat and Bool callback-result rejection), and generic List[A].append over five selected types; other operations still use fixed specimens rather than a full shape-by-operation/context matrix"]
     },
     {
       "id": "option",
@@ -56,7 +56,7 @@
       "trustDependencies": ["explicit child mappings or witnesses", "Nim callback behavior for callable payloads"],
       "selectedBackend": "Direct representation for the tested Option fragment; dependent callback payloads remain rejected.",
       "evidence": ["tests/test_codegen_phase2_option.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_option_callable_composition.nim", "tests/test_list_option_callable_composition.nim", "tests/test_list_callback_nested_result.nim", "tools/test_runtime_closure_generator.py"],
-      "knownGaps": ["uniform recursive child-plan consumption across all operations", "List-of-dependent-callback in one block (qualified imports #898)", "the generated closure suite crosses typed/direct List.append over eight selected child shapes and generic List[A].append over five selected types; other operations still use fixed specimens rather than a full shape-by-operation/context matrix"]
+      "knownGaps": ["uniform recursive child-plan consumption across all operations", "List-of-dependent-callback in one block (qualified imports #898)", "the generated closure suite crosses typed/direct List.append and identity-callback List.map over eight selected child shapes (including invalid nested Nat and Bool callback-result rejection), and generic List[A].append over five selected types; other operations still use fixed specimens rather than a full shape-by-operation/context matrix"]
     },
     {
       "id": "vec",
@@ -84,7 +84,7 @@
       "trustDependencies": ["field mapping/order", "runtimeTypeWitness for ambiguous host carriers", "custom codec implementations"],
       "selectedBackend": "Direct representation for the tested Sigma fragment, including dependent Sigma with Vec-length dependence on a Nat or projected Nat leaf, and dependent record fields planned in declared order under the same Vec-length rule against earlier fields.",
       "evidence": ["tests/test_codegen_strict_forms.nim", "tests/test_list_option_composition.nim", "tests/test_nested_list_option_composition.nim", "tests/test_runtime_record_collections.nim", "tests/test_codegen_generic_list.nim", "tests/test_checked_list_sigma.nim", "tests/test_dependent_sigma_boundary.nim", "tests/test_dependent_record_fields.nim", "tools/test_runtime_closure_generator.py"],
-      "knownGaps": ["general recursive product analysis", "dependent record/Sigma dependence outside Vec length and indexed-family indices (eliminator/callback-computed) needs codec/trust opt-in", "dependent Sigma whose length index needs an eliminator/callback application over the bound value", "the generated closure suite crosses typed/direct List.append over eight selected child shapes and generic List[A].append over five selected types; other operations still use fixed specimens rather than a full shape-by-operation/context matrix"]
+      "knownGaps": ["general recursive product analysis", "dependent record/Sigma dependence outside Vec length and indexed-family indices (eliminator/callback-computed) needs codec/trust opt-in", "dependent Sigma whose length index needs an eliminator/callback application over the bound value", "the generated closure suite crosses typed/direct List.append and identity-callback List.map over eight selected child shapes (including invalid nested Nat and Bool callback-result rejection), and generic List[A].append over five selected types; other operations still use fixed specimens rather than a full shape-by-operation/context matrix"]
     },
     {
       "id": "function",

@@ -205,6 +205,9 @@ def nim_source(cases: list[Ty]) -> str:
         lines += [
             f"  proc generatedListAppend_{i}(left, right: {ty.eponym()}): {ty.eponym()} =",
             f"    append {elem.type_argument()} left right",
+            f"  proc generatedListMap_{i}(values: {ty.eponym()},",
+            f"      f: Pi(x: {elem.eponym()}, {elem.eponym()})): {ty.eponym()} =",
+            f"    map {elem.type_argument()} {elem.type_argument()} f values",
         ]
     lines += ["  requireCompiled()", "", "when isMainModule:"]
     for i, ty in enumerate(cases):
@@ -262,6 +265,9 @@ def nim_source(cases: list[Ty]) -> str:
             suffix = "direct" if direct else "typed"
             call = (f"eponymCompiledRepr_generatedListAppend_{i}"
                     if direct else f"generatedListAppend_{i}")
+            map_call = (f"eponymCompiledRepr_generatedListMap_{i}"
+                        if direct else f"generatedListMap_{i}")
+            host_type = elem.nim_type(direct)
             item = elem.valid(direct)
             lines += [
                 f"  # seed={SEED} type={ty.eponym()} operation=append boundary={suffix}",
@@ -269,6 +275,32 @@ def nim_source(cases: list[Ty]) -> str:
                 f"  let append_right_{i}_{suffix} = @[{item}]",
                 f"  doAssert {call}(append_left_{i}_{suffix}, append_right_{i}_{suffix}) == append_left_{i}_{suffix} & append_right_{i}_{suffix}",
             ]
+            lines += [
+                f"  # seed={SEED} type={ty.eponym()} operation=map(identity) boundary={suffix}",
+                f"  let map_input_{i}_{suffix} = @[{item}]",
+                f"  let map_callback_{i}_{suffix}: proc(x: {host_type}): {host_type} {{.closure.}} = proc(x: {host_type}): {host_type} = x",
+                f"  doAssert {map_call}(map_input_{i}_{suffix}, map_callback_{i}_{suffix}) == map_input_{i}_{suffix}",
+            ]
+            if elem.has("Nat"):
+                bad_result = elem.invalid("Nat", direct)
+                lines += [
+                    "  block:",
+                    "    var rejected = false",
+                    f"    let bad_map_callback: proc(x: {host_type}): {host_type} {{.closure.}} = proc(x: {host_type}): {host_type} = {bad_result}",
+                    f"    try: discard {map_call}(@[{item}], bad_map_callback)",
+                    "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+                    f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=map boundary={suffix} invalid=result-Nat\"",
+                ]
+            if direct and elem.has("Bool"):
+                bad_result = elem.invalid("Bool", True)
+                lines += [
+                    "  block:",
+                    "    var rejected = false",
+                    f"    let bad_bool_map_callback: proc(x: {host_type}): {host_type} {{.closure.}} = proc(x: {host_type}): {host_type} = {bad_result}",
+                    f"    try: discard {map_call}(@[{item}], bad_bool_map_callback)",
+                    "    except ValueError as err: rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
+                    f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=map boundary={suffix} invalid=result-Bool\"",
+                ]
             if elem.has("Nat"):
                 bad = elem.invalid("Nat", direct)
                 lines += [
@@ -358,7 +390,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append(typed/direct)+5xgeneric-List[A]-append(typed/direct)+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+5xgeneric-List[A]-append+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
     ]
     return "\n".join(lines) + "\n"
 
