@@ -2000,6 +2000,11 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyExternalPayloadFamilies: seq[seq[string]] = @[]
       var indexedFamilyExternalPayloadIndices:
         seq[seq[RuntimeNatIndexExpr]] = @[]
+      var indexedFamilyHoPayloadFieldIndices: seq[seq[int]] = @[]
+      var indexedFamilyHoPayloadFamilies: seq[seq[int]] = @[]
+      var indexedFamilyHoPayloadIndices:
+        seq[seq[RuntimeNatIndexExpr]] = @[]
+      var indexedFamilyHoPayloadTeleIsBool: seq[seq[seq[bool]]] = @[]
       var indexedFamilyMaxChildren = 0
       var indexedFamilyHasIndex = false
       var indexedFamilyIndexIsBool = false
@@ -2243,6 +2248,26 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               ctor.externalIndexedFamilyNames)
             indexedFamilyExternalPayloadIndices.add(
               ctor.externalIndexedFamilyIndexExprs)
+            var hoFieldIndices: seq[int] = @[]
+            var hoFamilyTags: seq[int] = @[]
+            for hoIx, hoPosition in ctor.hoPayloadArguments:
+              hoFieldIndices.add(
+                ctor.payloadArgumentPositions.find(hoPosition))
+              let hoTarget = ctor.hoPayloadFamilies[hoIx]
+              if isIndexedFamilyGroup:
+                hoFamilyTags.add(indexedFamilyNames.find(hoTarget))
+              elif hoTarget == name:
+                hoFamilyTags.add(0)
+              else:
+                error("runtimeIndexedFamily constructor `" & ctor.name &
+                  "` higher-order payload target `" & hoTarget &
+                  "` is not this family; declare the group with " &
+                  "runtimeIndexedFamilyGroup", st)
+            indexedFamilyHoPayloadFieldIndices.add(hoFieldIndices)
+            indexedFamilyHoPayloadFamilies.add(hoFamilyTags)
+            indexedFamilyHoPayloadIndices.add(ctor.hoPayloadIndices)
+            indexedFamilyHoPayloadTeleIsBool.add(
+              ctor.hoPayloadTeleIsBool)
             var product = newNimNode(nnkTupleTy)
             var payloadHostTypes: seq[NimNode] = @[]
             var payloadEponymTypes: seq[NimNode] = @[]
@@ -2280,7 +2305,30 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                   referenced
                 else: -1
               var hostFieldType: NimNode
-              if parameterIndexOf(fieldTerm) >= 0:
+              let hoIx = ctor.hoPayloadArguments.find(payloadPosition)
+              if hoIx >= 0:
+                # Higher-order recursive payload (#581): the layout
+                # stores a type-erased closure returning RootRef --
+                # the structural layout cannot spell its own node
+                # type (illegal type recursion through a tuple).
+                # Generated construction/read sites wrap it and
+                # validate the produced node per invocation.
+                var formal = newNimNode(nnkFormalParams)
+                formal.add(ident"RootRef")
+                for teleIx, teleIsBool in
+                    ctor.hoPayloadTeleIsBool[hoIx]:
+                  let teleName = if teleIsBool: "Bool" else: "Nat"
+                  var carrier = ident"int"
+                  if teleName in checkedGlobals and
+                      not checkedGlobals[teleName].tm.isNil and
+                      checkedGlobals[teleName].tm.refId in reps:
+                    carrier = copyNimTree(
+                      reps[checkedGlobals[teleName].tm.refId].nimType)
+                  formal.add(newIdentDefs(
+                    ident("hoArg" & $teleIx), carrier, newEmptyNode()))
+                hostFieldType = newTree(nnkProcTy, formal,
+                  newTree(nnkPragma, ident"closure"))
+              elif parameterIndexOf(fieldTerm) >= 0:
                 # Direct parameter payload (`x : A`, `y : B`): the
                 # layout template spells that parameter's
                 # placeholder, substituted with the instantiation's
@@ -2527,6 +2575,14 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyExternalPayloadFamilies,
         runtimeIndexedFamilyExternalPayloadIndices:
           indexedFamilyExternalPayloadIndices,
+        runtimeIndexedFamilyHoPayloadFieldIndices:
+          indexedFamilyHoPayloadFieldIndices,
+        runtimeIndexedFamilyHoPayloadFamilies:
+          indexedFamilyHoPayloadFamilies,
+        runtimeIndexedFamilyHoPayloadIndices:
+          indexedFamilyHoPayloadIndices,
+        runtimeIndexedFamilyHoPayloadTeleIsBool:
+          indexedFamilyHoPayloadTeleIsBool,
         runtimeIndexedFamilyMaxChildren: indexedFamilyMaxChildren,
         runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
@@ -4098,6 +4154,13 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         # external-boundary walk; opaque/custom payloads stay trusted.
         for fieldIndex, fieldType in
             mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
+          # Higher-order payload (#581): a stored closure has no
+          # scalar domain to walk; its produced node is validated
+          # per invocation at read sites.
+          if fieldIndex in
+              mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
+                ctorIndex]:
+            continue
           let field = newDotExpr(copyNimTree(payload),
             ident("field" & $fieldIndex))
           let instantiatedFieldType =
@@ -5208,6 +5271,10 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
   let familyName = newLit(mapping.eponymName)
   let constructorCount = mapping.runtimeIndexedFamilyConstructorNames.len
   if constructorCount == 0: return nil
+  # Higher-order payloads (#581) store a closure; there is no
+  # Value encoding of a function, so the codec fails closed.
+  for hoFields in mapping.runtimeIndexedFamilyHoPayloadFieldIndices:
+    if hoFields.len > 0: return nil
   proc memberIndexIsBool(memberName: string): bool =
     ## A mutual group may mix Nat- and Bool-indexed members (#867);
     ## codec index conversion follows the constructor's own family,

@@ -3923,6 +3923,15 @@ proc nimTypeName*(n: NimNode): string =
           ": " & nimTypeName(it[^2])
       else:
         nimTypeName(it)).join(", ") & ")"
+  of nnkProcTy:
+    # Higher-order payload layout closure (#581).
+    if n.len >= 1 and n[0].kind == nnkFormalParams and n[0].len >= 1:
+      "(" & toSeq(n[0].children)[1 .. ^1].mapIt(
+        if it.kind == nnkIdentDefs and it.len >= 2:
+          nimTypeName(it[^2])
+        else: nimTypeName(it)).join(", ") & ") -> " &
+        nimTypeName(n[0][0]) & " {.closure.}"
+    else: "proc {.closure.}"
   else:
     try: $n
     except: "?"
@@ -5160,6 +5169,67 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             allMatch)
       else: false
 
+  proc hoIndexTermMatches(context: CodegenCtx, term: Term,
+      expr: RuntimeNatIndexExpr, constructorArity, fieldPosition,
+      teleLen: int): bool =
+    ## Child index term inside a higher-order IH lambda (#581):
+    ## descriptor leaves before the field position are constructor
+    ## arguments (shifted by the telescope), leaves at/after it are
+    ## telescope binders.
+    if term.isNil: return false
+    case expr.kind
+    of rnieArgument:
+      let expectedVar =
+        if expr.argumentPosition < fieldPosition:
+          teleLen + constructorArity - 1 - expr.argumentPosition
+        else:
+          teleLen - 1 - (expr.argumentPosition - fieldPosition)
+      term.kind == tV and int(term.idx) == expectedVar
+    of rnieLiteral:
+      indexTermMatches(context, term, expr, constructorArity)
+    of rnieSuc, rnieNot:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      not expr.operand.isNil and not head.isNil and head.kind == tR and
+        head.refId in context.refs and
+        context.refs[head.refId].name ==
+          (if expr.kind == rnieSuc: "suc" else: "not") and
+        args.len == 1 and hoIndexTermMatches(context, args[0],
+          expr.operand[], constructorArity, fieldPosition, teleLen)
+    of rnieAdd, rnieMul, rnieMin:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      not expr.left.isNil and not expr.right.isNil and
+        not head.isNil and head.kind == tR and
+        head.refId in context.refs and
+        context.refs[head.refId].name ==
+          (if expr.kind == rnieAdd: "add"
+           elif expr.kind == rnieMul: "mul" else: "natMin") and
+        args.len == 2 and
+        hoIndexTermMatches(context, args[0], expr.left[],
+          constructorArity, fieldPosition, teleLen) and
+        hoIndexTermMatches(context, args[1], expr.right[],
+          constructorArity, fieldPosition, teleLen)
+    of rnieIf, rnieCall:
+      # Conditional / defined-function child indices inside an IH
+      # lambda fail closed in this slice.
+      false
+
+  proc hoArgumentPositions(ordinal: int): seq[int] =
+    for fieldIx in mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
+        ordinal]:
+      if fieldIx >= 0 and fieldIx <
+          mapping.runtimeIndexedFamilyPayloadArgumentPositions[
+            ordinal].len:
+        result.add(mapping.runtimeIndexedFamilyPayloadArgumentPositions[
+          ordinal][fieldIx])
+
   var familyElims = newSeq[CgRef](motiveCount)
   for familyTag, familyName in members:
     var elimName = familyName
@@ -5206,7 +5276,9 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       if head.isNil or head.kind != tV or int(head.idx) != expectedMethodSlot:
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup reduction must apply its constructor method")
-      let expectedMethodArity = branch.ctorArity + recursivePositions.len
+      let hoPositions = hoArgumentPositions(ordinal)
+      let expectedMethodArity = branch.ctorArity +
+        recursivePositions.len + hoPositions.len
       if branchArgs.len != expectedMethodArity:
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup method must receive fields and interleaved induction hypotheses")
@@ -5219,6 +5291,72 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           raise newException(CgUnsupported,
             "runtimeIndexedFamilyGroup method fields are not in constructor order")
         inc methodArg
+        let hoOrdinal = hoPositions.find(fieldPosition)
+        if hoOrdinal >= 0:
+          # Higher-order IH (#581): lam tele. targetElim motives
+          # methods index (field tele...).
+          let teleLen = mapping.runtimeIndexedFamilyHoPayloadTeleIsBool[
+            ordinal][hoOrdinal].len
+          var ihTerm = branchArgs[methodArg]
+          for _ in 0 ..< teleLen:
+            if ihTerm.isNil or ihTerm.kind != tLam:
+              raise newException(CgUnsupported,
+                "runtimeIndexedFamilyGroup higher-order induction " &
+                "hypothesis must be a lambda over its telescope")
+            ihTerm = ihTerm.scope.bdy
+          var recHead = ihTerm
+          var recArgs: seq[Term] = @[]
+          while not recHead.isNil and recHead.kind == tApp:
+            recArgs.add(recHead.arg)
+            recHead = recHead.fn
+          recArgs.reverse()
+          let childFamily = mapping
+            .runtimeIndexedFamilyHoPayloadFamilies[ordinal][hoOrdinal]
+          if childFamily < 0 or childFamily >= members.len:
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamilyGroup has an invalid higher-order " &
+              "family tag")
+          var childElimName = members[childFamily]
+          if childElimName.len > 0:
+            childElimName[0] = childElimName[0].toLowerAscii()
+          childElimName.add("Elim")
+          let childHasIndex = memberHasIndex[childFamily]
+          var scrutinee = recArgs[^1]
+          var scrutineeArgs: seq[Term] = @[]
+          while not scrutinee.isNil and scrutinee.kind == tApp:
+            scrutineeArgs.add(scrutinee.arg)
+            scrutinee = scrutinee.fn
+          scrutineeArgs.reverse()
+          var scrutineeOk = not scrutinee.isNil and
+            scrutinee.kind == tV and
+            int(scrutinee.idx) == teleLen + expectedFieldVar and
+            scrutineeArgs.len == teleLen
+          if scrutineeOk:
+            for teleIx, teleArg in scrutineeArgs:
+              if teleArg.isNil or teleArg.kind != tV or
+                  int(teleArg.idx) != teleLen - 1 - teleIx:
+                scrutineeOk = false
+                break
+          if recHead.isNil or recHead.kind != tR or
+              recHead.refId notin ctx.refs or
+              ctx.refs[recHead.refId].kind != cgkElim or
+              ctx.refs[recHead.refId].name != childElimName or
+              recArgs.len != parameterCount + motiveCount +
+                constructorCount + (if childHasIndex: 2 else: 1) or
+              not scrutineeOk:
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamilyGroup higher-order induction " &
+              "hypothesis must fold the applied field with the " &
+              "target-family eliminator")
+          if childHasIndex and not hoIndexTermMatches(ctx,
+              recArgs[^2], mapping.runtimeIndexedFamilyHoPayloadIndices[
+                ordinal][hoOrdinal], branch.ctorArity, fieldPosition,
+              teleLen):
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamilyGroup higher-order induction " &
+              "hypothesis uses an unsupported child index")
+          inc methodArg
+          continue
         let childOrdinal = recursivePositions.find(fieldPosition)
         if childOrdinal < 0: continue
         var recHead = branchArgs[methodArg]
@@ -5300,6 +5438,104 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         families[childIndex] else: -1)
   let childCounts = newTree(nnkBracket, childCountsValues.mapIt(newLit(it)))
   let childFamilies = newTree(nnkBracket, childFamilyValues.mapIt(newLit(it)))
+  var hoNodeType = copyNimTree(mapping.nimType)
+  if parameterCount > 0:
+    var parameterCarriers: seq[NimNode] = @[]
+    for parameterIndex in 0 ..< parameterCount:
+      let parameterRt = ctx.reprTypeOf(appArgs[parameterIndex],
+        typeVars = ctx.reprTypeVarsAtEnv(env))
+      parameterCarriers.add(nimReprType(parameterRt))
+    hoNodeType = substIndexedFamilyParameters(hoNodeType,
+      parameterCarriers)
+  let hoNativeBool = ctx.hasNativeBoolMapping
+  let hoReprProcs = ctx.reprProcs
+  proc hoTeleCarrier(nativeBool: bool, teleIsBool: bool): NimNode =
+    if teleIsBool and nativeBool: ident"bool"
+    else: ident"int"
+  proc hoIndexCode(nativeBool: bool,
+      reprProcs: typeof(ctx.reprProcs), node: NimNode,
+      expr: RuntimeNatIndexExpr, fieldPosition: int,
+      teleSyms: seq[NimNode], teleIsBool: seq[bool]): NimNode =
+    ## Expected child index of a higher-order payload invocation
+    ## (#581): constructor-argument leaves read the node's stored
+    ## scalar arguments, telescope leaves read the invocation
+    ## arguments (Bool converted to the canonical carrier).
+    case expr.kind
+    of rnieLiteral:
+      newLit(expr.literal)
+    of rnieArgument:
+      if expr.argumentPosition < fieldPosition:
+        newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
+          newLit(expr.argumentPosition))
+      else:
+        let teleIx = expr.argumentPosition - fieldPosition
+        if teleIx < 0 or teleIx >= teleSyms.len:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup higher-order index descriptor " &
+            "is inconsistent")
+        if teleIsBool[teleIx]:
+          (if nativeBool: newCall(ident"ord", copyNimTree(teleSyms[teleIx]))
+          else: newCall(bindSym"runtimeBoolIndexValue",
+            copyNimTree(teleSyms[teleIx])))
+        else:
+          newCall(bindSym"natIndexAdd", copyNimTree(teleSyms[teleIx]),
+            newLit(0))
+    of rnieSuc, rnieNot:
+      if expr.operand.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup higher-order index descriptor " &
+          "is incomplete")
+      let operand = hoIndexCode(nativeBool, reprProcs, node, expr.operand[],
+        fieldPosition, teleSyms, teleIsBool)
+      if expr.kind == rnieSuc:
+        newCall(bindSym"natIndexSucc", operand)
+      else:
+        newCall(bindSym"boolIndexNot", operand)
+    of rnieAdd, rnieMul, rnieMin:
+      if expr.left.isNil or expr.right.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup higher-order index descriptor " &
+          "is incomplete")
+      let left = hoIndexCode(nativeBool, reprProcs, node, expr.left[], fieldPosition,
+        teleSyms, teleIsBool)
+      let right = hoIndexCode(nativeBool, reprProcs, node, expr.right[],
+        fieldPosition, teleSyms, teleIsBool)
+      if expr.kind == rnieAdd:
+        newCall(bindSym"natIndexAdd", left, right)
+      elif expr.kind == rnieMul:
+        newCall(bindSym"natIndexMul", left, right)
+      else:
+        newCall(bindSym"natIndexMin", left, right)
+    of rnieIf:
+      if expr.condition.isNil or expr.thenIndex.isNil or
+          expr.elseIndex.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup higher-order index descriptor " &
+          "is incomplete")
+      newCall(bindSym"natIndexCond",
+        hoIndexCode(nativeBool, reprProcs, node, expr.condition[], fieldPosition,
+          teleSyms, teleIsBool),
+        hoIndexCode(nativeBool, reprProcs, node, expr.thenIndex[], fieldPosition,
+          teleSyms, teleIsBool),
+        hoIndexCode(nativeBool, reprProcs, node, expr.elseIndex[], fieldPosition,
+          teleSyms, teleIsBool))
+    of rnieCall:
+      if expr.calleeRefId notin reprProcs:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup higher-order defined-function " &
+          "index has no compiled representation proc")
+      var call = newCall(ident(reprProcs[expr.calleeRefId].name))
+      for i, arg in expr.callArgs:
+        if arg.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup higher-order index descriptor " &
+            "is incomplete")
+        call.add(definedIndexCallArgCode(nativeBool,
+          i < expr.callArgIsBool.len and expr.callArgIsBool[i],
+          hoIndexCode(nativeBool, reprProcs, node, arg[], fieldPosition, teleSyms,
+            teleIsBool)))
+      definedIndexCallResultCode(nativeBool,
+        expr.callResultIsBool, call)
   var foldBody = newStmtList(newCall(
     bindSym"validateRuntimeIndexedFamilyGroupValueShallow", nodeSym,
     familySym, expectedSym, constructorFamilyTags, fixedIndices, childCounts,
@@ -5366,6 +5602,76 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         if ordinal < constructorCount - 1:
           fieldValue = newDotExpr(fieldValue, ident"a")
         fieldValue = newDotExpr(fieldValue, ident("field" & $payloadOrdinal))
+        let hoOrdinal = hoArgumentPositions(ordinal).find(position)
+        if hoOrdinal >= 0:
+          # Higher-order field (#581): the stored type-erased
+          # closure is wrapped twice -- the method field validates
+          # the produced node's family/index per invocation, and
+          # the IH folds it at the expected index.
+          let storedSym = genSym(nskLet, "indexedFamilyGroupHoStored")
+          branch.add(newLetStmt(storedSym, fieldValue))
+          let teleIsBool = mapping
+            .runtimeIndexedFamilyHoPayloadTeleIsBool[ordinal][hoOrdinal]
+          let targetFamily = mapping
+            .runtimeIndexedFamilyHoPayloadFamilies[ordinal][hoOrdinal]
+          proc hoClosure(resultType: NimNode,
+              body: proc(teleSyms: seq[NimNode]): NimNode): NimNode =
+            var teleSyms: seq[NimNode] = @[]
+            var formal = newNimNode(nnkFormalParams)
+            formal.add(resultType)
+            for teleIx, isBool in teleIsBool:
+              let teleSym = genSym(nskParam, "indexedFamilyGroupHoArg")
+              teleSyms.add(teleSym)
+              formal.add(newIdentDefs(teleSym,
+                hoTeleCarrier(hoNativeBool, isBool), newEmptyNode()))
+            newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
+              newEmptyNode(), formal, newTree(nnkPragma, ident"closure"),
+              newEmptyNode(), body(teleSyms))
+          proc producedNode(teleSyms: seq[NimNode]): NimNode =
+            var call = newCall(copyNimTree(storedSym))
+            for teleSym in teleSyms: call.add(copyNimTree(teleSym))
+            newTree(nnkCast, copyNimTree(hoNodeType), call)
+          let fieldClosure = hoClosure(copyNimTree(hoNodeType),
+            proc(teleSyms: seq[NimNode]): NimNode =
+              let producedSym = genSym(nskLet,
+                "indexedFamilyGroupHoProduced")
+              let expectedCode = hoIndexCode(hoNativeBool, hoReprProcs, nodeSym, mapping
+                .runtimeIndexedFamilyHoPayloadIndices[ordinal][hoOrdinal],
+                position, teleSyms, teleIsBool)
+              newStmtList(
+                newLetStmt(producedSym, producedNode(teleSyms)),
+                newTree(nnkIfStmt, newTree(nnkElifBranch,
+                  newTree(nnkInfix, ident"or",
+                    newCall(ident"isNil", producedSym),
+                    newTree(nnkInfix, ident"or",
+                      newTree(nnkInfix, ident"!=",
+                        newCall(bindSym"runtimeIndexedFamilyFamilyTag",
+                          producedSym),
+                        newLit(targetFamily)),
+                      newTree(nnkInfix, ident"!=",
+                        newCall(bindSym"runtimeIndexedFamilyIndex",
+                          producedSym),
+                        expectedCode))),
+                  newStmtList(newTree(nnkRaiseStmt,
+                    newCall(bindSym"newException", ident"ValueError",
+                      newLit("runtime indexed-family higher-order " &
+                        "payload produced a node of the wrong family " &
+                        "or index")))))),
+                producedSym))
+          branch.add(newLetStmt(fieldSym, fieldClosure))
+          let ihClosure = hoClosure(nimReprType(resultRt),
+            proc(teleSyms: seq[NimNode]): NimNode =
+              newCall(foldSym, producedNode(teleSyms),
+                newLit(targetFamily),
+                hoIndexCode(hoNativeBool, hoReprProcs, nodeSym, mapping
+                  .runtimeIndexedFamilyHoPayloadIndices[ordinal][
+                    hoOrdinal],
+                  position, teleSyms, teleIsBool)))
+          let ihSym = genSym(nskLet, "indexedFamilyGroupHoIh")
+          branch.add(newLetStmt(ihSym, ihClosure))
+          methodArgs.add(fieldSym)
+          methodArgs.add(ihSym)
+          continue
         branch.add(newLetStmt(fieldSym, fieldValue))
       methodArgs.add(fieldSym)
     var methodBody = appArgs[parameterCount + motiveCount + ordinal]
@@ -7859,6 +8165,61 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             allMatch)
       else: false
 
+  proc hoArgumentPositions(ordinal: int): seq[int] =
+    for fieldIx in mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
+        ordinal]:
+      if fieldIx >= 0 and fieldIx <
+          mapping.runtimeIndexedFamilyPayloadArgumentPositions[
+            ordinal].len:
+        result.add(mapping.runtimeIndexedFamilyPayloadArgumentPositions[
+          ordinal][fieldIx])
+
+  proc hoMatchesIndexTerm(context: CodegenCtx, term: Term,
+      expr: RuntimeNatIndexExpr, constructorArity, fieldPosition,
+      teleLen: int): bool =
+    if term.isNil: return false
+    case expr.kind
+    of rnieArgument:
+      let expectedVar =
+        if expr.argumentPosition < fieldPosition:
+          teleLen + constructorArity - 1 - expr.argumentPosition
+        else:
+          teleLen - 1 - (expr.argumentPosition - fieldPosition)
+      term.kind == tV and int(term.idx) == expectedVar
+    of rnieLiteral:
+      matchesIndexTerm(context, term, expr, constructorArity)
+    of rnieSuc, rnieNot:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      not expr.operand.isNil and not head.isNil and head.kind == tR and
+        head.refId in context.refs and
+        context.refs[head.refId].name ==
+          (if expr.kind == rnieSuc: "suc" else: "not") and
+        args.len == 1 and hoMatchesIndexTerm(context, args[0],
+          expr.operand[], constructorArity, fieldPosition, teleLen)
+    of rnieAdd, rnieMul, rnieMin:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      not expr.left.isNil and not expr.right.isNil and
+        not head.isNil and head.kind == tR and
+        head.refId in context.refs and
+        context.refs[head.refId].name ==
+          (if expr.kind == rnieAdd: "add"
+           elif expr.kind == rnieMul: "mul" else: "natMin") and
+        args.len == 2 and
+        hoMatchesIndexTerm(context, args[0], expr.left[],
+          constructorArity, fieldPosition, teleLen) and
+        hoMatchesIndexTerm(context, args[1], expr.right[],
+          constructorArity, fieldPosition, teleLen)
+    of rnieIf, rnieCall:
+      false
+
   var seen = newSeq[bool](constructorCount)
   var methodArities = newSeq[int](constructorCount)
   var recursiveCounts = newSeq[int](constructorCount)
@@ -7887,7 +8248,9 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     if head.isNil or head.kind != tV or head.idx != expectedMethodSlot:
       raise newException(CgUnsupported,
         "runtimeIndexedFamily reduction must apply its constructor method")
-    let expectedMethodArity = branch.ctorArity + recursivePositions.len
+    let hoPositions = hoArgumentPositions(ordinal)
+    let expectedMethodArity = branch.ctorArity + recursivePositions.len +
+      hoPositions.len
     if branchArgs.len != expectedMethodArity:
       raise newException(CgUnsupported,
         "runtimeIndexedFamily method must receive fields and interleaved induction hypotheses")
@@ -7900,6 +8263,56 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         raise newException(CgUnsupported,
           "runtimeIndexedFamily method fields are not in constructor order")
       inc methodArg
+      let hoOrdinal = hoPositions.find(fieldPosition)
+      if hoOrdinal >= 0:
+        let teleLen = mapping.runtimeIndexedFamilyHoPayloadTeleIsBool[
+          ordinal][hoOrdinal].len
+        var ihTerm = branchArgs[methodArg]
+        for _ in 0 ..< teleLen:
+          if ihTerm.isNil or ihTerm.kind != tLam:
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamily higher-order induction hypothesis " &
+              "must be a lambda over its telescope")
+          ihTerm = ihTerm.scope.bdy
+        var recHead = ihTerm
+        var recArgs: seq[Term] = @[]
+        while not recHead.isNil and recHead.kind == tApp:
+          recArgs.add(recHead.arg)
+          recHead = recHead.fn
+        recArgs.reverse()
+        var scrutinee = recArgs[^1]
+        var scrutineeArgs: seq[Term] = @[]
+        while not scrutinee.isNil and scrutinee.kind == tApp:
+          scrutineeArgs.add(scrutinee.arg)
+          scrutinee = scrutinee.fn
+        scrutineeArgs.reverse()
+        var scrutineeOk = not scrutinee.isNil and
+          scrutinee.kind == tV and
+          int(scrutinee.idx) == teleLen + expectedFieldVar and
+          scrutineeArgs.len == teleLen
+        if scrutineeOk:
+          for teleIx, teleArg in scrutineeArgs:
+            if teleArg.isNil or teleArg.kind != tV or
+                int(teleArg.idx) != teleLen - 1 - teleIx:
+              scrutineeOk = false
+              break
+        if recHead.isNil or recHead.kind != tR or
+            recHead.refId notin ctx.refs or
+            ctx.refs[recHead.refId].kind != cgkElim or
+            ctx.refs[recHead.refId].name != r.name or
+            recArgs.len != expectedNargs or not scrutineeOk:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily higher-order induction hypothesis " &
+            "must fold the applied field")
+        if mapping.runtimeIndexedFamilyHasIndex and
+            not hoMatchesIndexTerm(ctx, recArgs[^2], mapping
+              .runtimeIndexedFamilyHoPayloadIndices[ordinal][hoOrdinal],
+              branch.ctorArity, fieldPosition, teleLen):
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily higher-order induction hypothesis " &
+            "uses the wrong descriptor-derived child index")
+        inc methodArg
+        continue
       let childIndex = recursivePositions.find(fieldPosition)
       if childIndex >= 0:
         var recHead = branchArgs[methodArg]
@@ -7968,6 +8381,96 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
   for positions in mapping.runtimeIndexedFamilyRecursiveArgumentPositions:
     childCountsValues.add(positions.len)
   let childCounts = newTree(nnkBracket, childCountsValues.mapIt(newLit(it)))
+  var hoNodeType = copyNimTree(mapping.nimType)
+  if parameterCount > 0:
+    var parameterCarriers: seq[NimNode] = @[]
+    for parameterIndex in 0 ..< parameterCount:
+      let parameterRt = ctx.reprTypeOf(appArgs[parameterIndex],
+        typeVars = ctx.reprTypeVarsAtEnv(env))
+      parameterCarriers.add(nimReprType(parameterRt))
+    hoNodeType = substIndexedFamilyParameters(hoNodeType,
+      parameterCarriers)
+  let hoNativeBool = ctx.hasNativeBoolMapping
+  let hoReprProcs = ctx.reprProcs
+  proc hoIndexCode(nativeBool: bool,
+      reprProcs: typeof(ctx.reprProcs), node: NimNode,
+      expr: RuntimeNatIndexExpr, fieldPosition: int,
+      teleSyms: seq[NimNode], teleIsBool: seq[bool]): NimNode =
+    case expr.kind
+    of rnieLiteral:
+      newLit(expr.literal)
+    of rnieArgument:
+      if expr.argumentPosition < fieldPosition:
+        newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
+          newLit(expr.argumentPosition))
+      else:
+        let teleIx = expr.argumentPosition - fieldPosition
+        if teleIx < 0 or teleIx >= teleSyms.len:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily higher-order index descriptor " &
+            "is inconsistent")
+        if teleIsBool[teleIx]:
+          if nativeBool: newCall(ident"ord", copyNimTree(teleSyms[teleIx]))
+          else: newCall(bindSym"runtimeBoolIndexValue",
+            copyNimTree(teleSyms[teleIx]))
+        else:
+          newCall(bindSym"natIndexAdd", copyNimTree(teleSyms[teleIx]),
+            newLit(0))
+    of rnieSuc, rnieNot:
+      if expr.operand.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily higher-order index descriptor " &
+          "is incomplete")
+      let operand = hoIndexCode(nativeBool, reprProcs, node,
+        expr.operand[], fieldPosition, teleSyms, teleIsBool)
+      if expr.kind == rnieSuc:
+        newCall(bindSym"natIndexSucc", operand)
+      else:
+        newCall(bindSym"boolIndexNot", operand)
+    of rnieAdd, rnieMul, rnieMin:
+      if expr.left.isNil or expr.right.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily higher-order index descriptor " &
+          "is incomplete")
+      let left = hoIndexCode(nativeBool, reprProcs, node, expr.left[],
+        fieldPosition, teleSyms, teleIsBool)
+      let right = hoIndexCode(nativeBool, reprProcs, node, expr.right[],
+        fieldPosition, teleSyms, teleIsBool)
+      if expr.kind == rnieAdd:
+        newCall(bindSym"natIndexAdd", left, right)
+      elif expr.kind == rnieMul:
+        newCall(bindSym"natIndexMul", left, right)
+      else:
+        newCall(bindSym"natIndexMin", left, right)
+    of rnieIf:
+      if expr.condition.isNil or expr.thenIndex.isNil or
+          expr.elseIndex.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily higher-order index descriptor " &
+          "is incomplete")
+      newCall(bindSym"natIndexCond",
+        hoIndexCode(nativeBool, reprProcs, node, expr.condition[],
+          fieldPosition, teleSyms, teleIsBool),
+        hoIndexCode(nativeBool, reprProcs, node, expr.thenIndex[],
+          fieldPosition, teleSyms, teleIsBool),
+        hoIndexCode(nativeBool, reprProcs, node, expr.elseIndex[],
+          fieldPosition, teleSyms, teleIsBool))
+    of rnieCall:
+      if expr.calleeRefId notin reprProcs:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily higher-order defined-function index " &
+          "has no compiled representation proc")
+      var call = newCall(ident(reprProcs[expr.calleeRefId].name))
+      for i, arg in expr.callArgs:
+        if arg.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily higher-order index descriptor " &
+            "is incomplete")
+        call.add(definedIndexCallArgCode(nativeBool,
+          i < expr.callArgIsBool.len and expr.callArgIsBool[i],
+          hoIndexCode(nativeBool, reprProcs, node, arg[], fieldPosition,
+            teleSyms, teleIsBool)))
+      definedIndexCallResultCode(nativeBool, expr.callResultIsBool, call)
   var foldBody = newStmtList(newCall(
     bindSym"validateRuntimeIndexedFamilyValueShallow", nodeSym,
     expectedSym, fixedIndices, childCounts))
@@ -8028,6 +8531,64 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         if ordinal < constructorCount - 1:
           fieldValue = newDotExpr(fieldValue, ident"a")
         fieldValue = newDotExpr(fieldValue, ident("field" & $payloadOrdinal))
+        let hoOrdinal = hoArgumentPositions(ordinal).find(position)
+        if hoOrdinal >= 0:
+          let storedSym = genSym(nskLet, "indexedFamilyHoStored")
+          branch.add(newLetStmt(storedSym, fieldValue))
+          let teleIsBool = mapping
+            .runtimeIndexedFamilyHoPayloadTeleIsBool[ordinal][hoOrdinal]
+          proc hoClosure(resultType: NimNode,
+              body: proc(teleSyms: seq[NimNode]): NimNode): NimNode =
+            var teleSyms: seq[NimNode] = @[]
+            var formal = newNimNode(nnkFormalParams)
+            formal.add(resultType)
+            for isBool in teleIsBool:
+              let teleSym = genSym(nskParam, "indexedFamilyHoArg")
+              teleSyms.add(teleSym)
+              formal.add(newIdentDefs(teleSym,
+                if isBool and hoNativeBool: ident"bool" else: ident"int",
+                newEmptyNode()))
+            newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
+              newEmptyNode(), formal, newTree(nnkPragma, ident"closure"),
+              newEmptyNode(), body(teleSyms))
+          proc producedNode(teleSyms: seq[NimNode]): NimNode =
+            var call = newCall(copyNimTree(storedSym))
+            for teleSym in teleSyms: call.add(copyNimTree(teleSym))
+            newTree(nnkCast, copyNimTree(hoNodeType), call)
+          let fieldClosure = hoClosure(copyNimTree(hoNodeType),
+            proc(teleSyms: seq[NimNode]): NimNode =
+              let producedSym = genSym(nskLet, "indexedFamilyHoProduced")
+              let expectedCode = hoIndexCode(hoNativeBool, hoReprProcs,
+                nodeSym, mapping.runtimeIndexedFamilyHoPayloadIndices[
+                  ordinal][hoOrdinal],
+                position, teleSyms, teleIsBool)
+              newStmtList(
+                newLetStmt(producedSym, producedNode(teleSyms)),
+                newTree(nnkIfStmt, newTree(nnkElifBranch,
+                  newTree(nnkInfix, ident"or",
+                    newCall(ident"isNil", producedSym),
+                    newTree(nnkInfix, ident"!=",
+                      newCall(bindSym"runtimeIndexedFamilyIndex",
+                        producedSym),
+                      expectedCode)),
+                  newStmtList(newTree(nnkRaiseStmt,
+                    newCall(bindSym"newException", ident"ValueError",
+                      newLit("runtime indexed-family higher-order " &
+                        "payload produced a node of the wrong index")))))),
+                producedSym))
+          branch.add(newLetStmt(fieldSym, fieldClosure))
+          let ihClosure = hoClosure(nimReprType(resultRt),
+            proc(teleSyms: seq[NimNode]): NimNode =
+              newCall(foldSym, producedNode(teleSyms),
+                hoIndexCode(hoNativeBool, hoReprProcs, nodeSym, mapping
+                  .runtimeIndexedFamilyHoPayloadIndices[ordinal][
+                    hoOrdinal],
+                  position, teleSyms, teleIsBool)))
+          let ihSym = genSym(nskLet, "indexedFamilyHoIh")
+          branch.add(newLetStmt(ihSym, ihClosure))
+          methodArgs.add(fieldSym)
+          methodArgs.add(ihSym)
+          continue
         branch.add(newLetStmt(fieldSym, fieldValue))
       methodArgs.add(fieldSym)
     var methodBody = methods[ordinal]
@@ -8823,8 +9384,33 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     let payloadPositions =
       m.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
     for i, position in payloadPositions:
-      body.add(newLetStmt(payloadSyms[i],
-        cgRepr(ctx, spineArgs[position], env)))
+      let payloadCode = cgRepr(ctx, spineArgs[position], env)
+      let hoIx = m.runtimeIndexedFamilyHoPayloadFieldIndices[
+        ctorIndex].find(i)
+      if hoIx >= 0:
+        # Higher-order payload (#581): erase the produced node
+        # type to RootRef for the structural layout.
+        let rawSym = genSym(nskLet, "indexedFamilyHoRaw")
+        body.add(newLetStmt(rawSym, payloadCode))
+        var teleSyms: seq[NimNode] = @[]
+        var formal = newNimNode(nnkFormalParams)
+        formal.add(ident"RootRef")
+        for isBool in m.runtimeIndexedFamilyHoPayloadTeleIsBool[
+            ctorIndex][hoIx]:
+          let teleSym = genSym(nskParam, "indexedFamilyHoArg")
+          teleSyms.add(teleSym)
+          formal.add(newIdentDefs(teleSym,
+            if isBool and ctx.hasNativeBoolMapping: ident"bool"
+            else: ident"int", newEmptyNode()))
+        var call = newCall(copyNimTree(rawSym))
+        for teleSym in teleSyms: call.add(copyNimTree(teleSym))
+        call = newTree(nnkCast, ident"RootRef", call)
+        body.add(newLetStmt(payloadSyms[i],
+          newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
+            newEmptyNode(), formal, newTree(nnkPragma, ident"closure"),
+            newEmptyNode(), newStmtList(call))))
+      else:
+        body.add(newLetStmt(payloadSyms[i], payloadCode))
     let vectorPositions =
       m.runtimeIndexedFamilyVectorPayloadArguments[ctorIndex]
     for i, position in vectorPositions:

@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tFun (n : Nat) (k : Nat -> Tree n) : Tree (suc n)
+| tDep (k : Pi(m: Nat, Tree m)) : Tree zero
+| tBool (b : Bool) (k : Bool -> Tree zero) : Tree zero
+

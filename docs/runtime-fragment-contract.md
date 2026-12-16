@@ -657,7 +657,7 @@ reclassifies a runtime definition as `compileTimeOnly`.
 | Dependent index needing eliminator application over the bound value | Constant-motive `natElim` folds admitted through the shared index plan (dependent Sigma/record/callable and signature-side family indices); dependent-motive eliminators, other eliminator heads, and descriptor constructor indices remain missing plumbing |
 | Dependent index needing stored-callback application | Invariant carrier, but the boundary would run host code; rejected by name pending an explicit trust/cost policy |
 | Payload-typed defined-function index arguments (`length Nat xs`) | Missing plumbing: descriptor must read a stored payload field at every evaluation site, including the Value codec; generic Univ telescopes admit |
-| Mutual-group nested/higher-order/indirect occurrences, literal child-index IH | Missing plumbing |
+| Mutual-group nested container / indirect occurrences, literal child-index IH | Missing plumbing; positive higher-order occurrences (`Pi tele. Member index`, Nat/Bool telescope) admitted for mutual groups and single families, produced node validated per invocation, Value codec fails closed |
 | Automatic structural witness derivation, uniform imported generic descriptor propagation | Missing plumbing |
 | Index mentioning an erased (quantity-0) binder | Absent index evidence; intentional rejection, diagnostic names the fix |
 | Array Vec into a seq callback position | Decided exclusion: no O(n) conversion at any boundary |

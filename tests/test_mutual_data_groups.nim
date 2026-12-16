@@ -107,8 +107,8 @@ data(Expr, Nat -> Univ) where
 data(Pattern, Nat -> Univ) where
 | pExpr (n : Nat) (e : Expr n) : Pattern n
 """
-doAssert rejects(higherOrder, "nested, higher-order, or unsupported family occurrence"),
-  "higher-order group recursion is rejected"
+doAssert rejects(higherOrder, "not strictly positive"),
+  "negative higher-order group recursion is rejected"
 
 let familyInIndex = prelude & """
 mutual
