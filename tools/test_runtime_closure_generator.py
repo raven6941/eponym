@@ -45,6 +45,15 @@ class Ty:
             return f"{self.form}[{self.args[0].eponym()}]"
         return f"Sig({self.args[0].eponym()}, {self.args[1].eponym()})"
 
+    def type_argument(self) -> str:
+        """Term-level application spelling used for an implicit type arg."""
+        if self.form in {"Nat", "Bool"}:
+            return self.form
+        if self.form in {"List", "Option"}:
+            return f"({self.form} {self.args[0].type_argument()})"
+        return (f"(Sig(a: {self.args[0].type_argument()}, "
+                f"{self.args[1].type_argument()}))")
+
     def nim_type(self, direct: bool) -> str:
         """Host carrier used to instantiate a generic boundary helper."""
         if self.form == "Nat":
@@ -143,6 +152,8 @@ def selected_types() -> list[Ty]:
 
 
 def nim_source(cases: list[Ty]) -> str:
+    list_cases = [(i, ty) for i, ty in enumerate(cases)
+                  if ty.form == "List"]
     lines = [
         "import std/[options, strutils]",
         "import eponym_mac",
@@ -183,7 +194,18 @@ def nim_source(cases: list[Ty]) -> str:
         "  proc generatedNestedMap(xs: List[Option[Nat]],",
         "      f: Pi(x: Option[Nat], Nat)): List[Nat] =",
         "    map (Option Nat) Nat f xs",
+        "  proc generatedGenericListAppend[A: Univ](xs, ys: List[A]): List[A] =",
+        "    append A xs ys",
     ]
+    # Cross the standard List append helper with each selected child shape.
+    # Identity transport above alone does not establish that a child can flow
+    # through an eliminator-backed operation.
+    for i, ty in list_cases:
+        elem = ty.args[0]
+        lines += [
+            f"  proc generatedListAppend_{i}(left, right: {ty.eponym()}): {ty.eponym()} =",
+            f"    append {elem.type_argument()} left right",
+        ]
     lines += ["  requireCompiled()", "", "when isMainModule:"]
     for i, ty in enumerate(cases):
         lines += [
@@ -233,6 +255,43 @@ def nim_source(cases: list[Ty]) -> str:
                 "  try: discard eponymCompiledRepr_generatedGenericListIdentity[Option[seq[int]]](generic_mutated)",
                 "  except ValueError as err: generic_rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
                 "  doAssert generic_rejected, \"generic nested List boundary revalidates after mutation\"",
+            ]
+    for i, ty in list_cases:
+        elem = ty.args[0]
+        for direct in (False, True):
+            suffix = "direct" if direct else "typed"
+            call = (f"eponymCompiledRepr_generatedListAppend_{i}"
+                    if direct else f"generatedListAppend_{i}")
+            item = elem.valid(direct)
+            lines += [
+                f"  # seed={SEED} type={ty.eponym()} operation=append boundary={suffix}",
+                f"  let append_left_{i}_{suffix} = @[{item}]",
+                f"  let append_right_{i}_{suffix} = @[{item}]",
+                f"  doAssert {call}(append_left_{i}_{suffix}, append_right_{i}_{suffix}) == append_left_{i}_{suffix} & append_right_{i}_{suffix}",
+            ]
+            if elem.has("Nat"):
+                bad = elem.invalid("Nat", direct)
+                lines += [
+                    "  block:",
+                    "    var rejected = false",
+                    f"    try: discard {call}(@[{bad}], @[])",
+                    "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+                    f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=append boundary={suffix} invalid=Nat\"",
+                ]
+    for i, ty in enumerate(cases):
+        if ty.eponym() not in GENERIC_PATHS:
+            continue
+        for direct in (False, True):
+            suffix = "direct" if direct else "typed"
+            host_type = ty.nim_type(direct)
+            item = ty.valid(direct)
+            call = ("eponymCompiledRepr_generatedGenericListAppend"
+                    if direct else "generatedGenericListAppend")
+            lines += [
+                f"  # generic append; A={ty.eponym()} boundary={suffix}",
+                f"  let generic_append_left_{i}_{suffix} = @[{item}]",
+                f"  let generic_append_right_{i}_{suffix} = @[{item}]",
+                f"  doAssert {call}[{host_type}](generic_append_left_{i}_{suffix}, generic_append_right_{i}_{suffix}) == generic_append_left_{i}_{suffix} & generic_append_right_{i}_{suffix}",
             ]
     lines += [
         "  doAssert generatedListLength(@[]) == 0",
@@ -299,7 +358,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations=List[Nat].length+List[Option[Nat]].append+List[Option[Nat]].map(callback)+generic-List[A]-identity+imported-generic-map(callback)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append(typed/direct)+5xgeneric-List[A]-append(typed/direct)+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
     ]
     return "\n".join(lines) + "\n"
 
