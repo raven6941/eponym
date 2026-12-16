@@ -19,6 +19,20 @@
 ## entry runs, with the binder index the direct entry cannot see,
 ## so the direct walks were pure duplication. The checked direct
 ## entry remains the authority for direct callers.
+##
+## The remaining ~68 ns/node was descriptor dispatch in name only:
+## profiling the generated C showed the dominant cost was ORC
+## cycle marking. The generated validator bound each recursive
+## child to a `let`, copying the ref; the copy's move/destroy pair
+## ran `nimMarkCyclic`/`eqdestroy` per node per walk, and the
+## shallow validator's child loop copied every slot the same way.
+## The child and payload accessors now return by reference, the
+## generated validators pass the child accessor straight to the
+## recursive call (borrowing), the shallow loops index slots
+## without binding copies, and the family identity is a
+## compile-time FNV hash int instead of the long source-path key
+## string memcmp-ed twice per node. Measured slope after:
+## ~13 ns/node (docs/boundary-costs.md).
 import eponym_mac
 import eponym_embed
 import std/[macros, strutils]
@@ -55,6 +69,15 @@ static:
   # walks for direct callers.
   doAssert implCount(eponymCompiledRepr_passAny,
     "validateRuntimeIndexedFamilyValueShallow") == 2
+  # No child `let` in either validator: binding the child ref
+  # copies it and pays ORC cycle marking per node. The recursive
+  # call borrows the by-reference child accessor result directly.
+  doAssert implCount(passAny, "indexedFamilyBoundaryChild") == 0
+  doAssert implCount(eponymCompiledRepr_passAny,
+    "indexedFamilyDirectChild") == 0
+  doAssert implCount(passAny, "runtimeIndexedFamilyChild(") == 2
+  doAssert implCount(eponymCompiledRepr_passAny,
+    "runtimeIndexedFamilyChild(") == 2
 
 proc expectRejected(message: string, body: proc()) =
   var rejected = false

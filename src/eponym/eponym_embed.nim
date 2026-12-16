@@ -1442,6 +1442,20 @@ type RuntimeVariant* = object
   constructor*: string
   arguments*: seq[Value]
 
+proc indexedFamilyIdentityTag*(familyKey: string): int =
+  ## 64-bit FNV-1a over the family key. Evaluated at compile time
+  ## for the `static[string]` key in generated code (see
+  ## `indexedFamilyIdentity` below); the runtime form exists for
+  ## the bridge-test identity setter.
+  var hash = 14695981039346656037'u64
+  for ch in familyKey:
+    hash = (hash xor uint64(ord(ch))) * 1099511628211'u64
+  cast[int](hash)
+
+template indexedFamilyIdentity(familyKey: static[string]): int =
+  const tag = indexedFamilyIdentityTag(familyKey)
+  tag
+
 type
   RuntimeEither*[A, B] = object
     ## Structural sum used by generated indexed-family layouts. The exact
@@ -1457,7 +1471,16 @@ type
     ## Family-neutral direct representation. Constructor payloads use a
     ## structural nested sum-of-products `Layout`; recursive same-index
     ## children occupy a fixed-size array and retain their own indices.
-    familyIdentity: string
+    ## `familyIdentity` is a compile-time 64-bit FNV-1a hash of
+    ## `familyKey` (source path + family name), stored as an int so
+    ## boundary validation compares one word per node instead of
+    ## memcmp-ing the long key string twice per node per walk
+    ## (Gate 4 dispatch cost, #581). The hash is deterministic across
+    ## separately compiled blocks and modules, like the string was.
+    ## A collision would need a deliberately colliding family name;
+    ## the threat model is `cast` forgery, which can forge the int
+    ## as easily as the string.
+    familyIdentity: int
     familyTag: int
     constructor: int
     index: int
@@ -1476,10 +1499,10 @@ proc initRuntimeIndexedFamily*[familyKey: static[string], Layout;
     raise newException(ValueError,
       "invalid generated indexed-family constructor or index")
   result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
-    familyIdentity: familyKey, familyTag: 0, constructor: constructor, index: index,
+    familyIdentity: indexedFamilyIdentity(familyKey), familyTag: 0, constructor: constructor, index: index,
     payload: payload, constructorNatArguments: @[index])
   for i, child in children:
-    if child.isNil or child.familyIdentity != familyKey or
+    if child.isNil or child.familyIdentity != indexedFamilyIdentity(familyKey) or
         child.familyTag != 0 or child.index != index:
       raise newException(ValueError,
         "generated indexed-family recursive child has the wrong index")
@@ -1498,10 +1521,10 @@ proc initRuntimeIndexedFamilyWithChildIndices*[familyKey: static[string], Layout
     raise newException(ValueError,
       "invalid generated indexed-family constructor, index, or child indices")
   result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
-    familyIdentity: familyKey, familyTag: 0, constructor: constructor, index: index,
+    familyIdentity: indexedFamilyIdentity(familyKey), familyTag: 0, constructor: constructor, index: index,
     payload: payload, constructorNatArguments: @natArguments)
   for i, child in children:
-    if child.isNil or child.familyIdentity != familyKey or
+    if child.isNil or child.familyIdentity != indexedFamilyIdentity(familyKey) or
         child.familyTag != 0 or child.index != childIndices[i] or
         childIndices[i] < 0:
       raise newException(ValueError,
@@ -1524,10 +1547,10 @@ proc initRuntimeIndexedFamilyGroupNode*[familyKey: static[string], Layout;
     raise newException(ValueError,
       "invalid generated indexed-family group node or child descriptors")
   result = RuntimeIndexedFamily[familyKey, Layout, maxChildren](
-    familyIdentity: familyKey, familyTag: familyTag, constructor: constructor,
+    familyIdentity: indexedFamilyIdentity(familyKey), familyTag: familyTag, constructor: constructor,
     index: index, payload: payload, constructorNatArguments: @natArguments)
   for i, child in children:
-    if child.isNil or child.familyIdentity != familyKey or
+    if child.isNil or child.familyIdentity != indexedFamilyIdentity(familyKey) or
         child.familyTag != childFamilies[i] or child.index != childIndices[i] or
         childFamilies[i] < 0 or childIndices[i] < 0:
       raise newException(ValueError,
@@ -1563,7 +1586,12 @@ proc runtimeIndexedFamilyIndex*[familyKey: static[string], Layout;
 
 proc runtimeIndexedFamilyPayload*[familyKey: static[string], Layout;
     maxChildren: static[int]](
-    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]): Layout {.inline.} =
+    value: RuntimeIndexedFamily[familyKey, Layout, maxChildren]):
+    var Layout {.inline.} =
+  ## Returns the payload by reference: generated validators and
+  ## eliminators read one field per node, and returning the whole
+  ## structural Layout by value copied it (seq fields included) on
+  ## every access (Gate 4 dispatch cost, #581).
   if value.isNil:
     raise newException(ValueError, "nil indexed-family value")
   value.payload
@@ -1571,7 +1599,13 @@ proc runtimeIndexedFamilyPayload*[familyKey: static[string], Layout;
 proc runtimeIndexedFamilyChild*[familyKey: static[string], Layout;
     maxChildren: static[int]](
     value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
-    child: int): RuntimeIndexedFamily[familyKey, Layout, maxChildren] {.inline.} =
+    child: int):
+    var RuntimeIndexedFamily[familyKey, Layout, maxChildren] {.inline.} =
+  ## By reference, like the payload accessor: binding the child to a
+  ## `let` copies the ref, and the copy's move/destroy pair runs
+  ## ORC cycle marking (`nimMarkCyclic`) per node per validation
+  ## walk (Gate 4 dispatch cost, #581). Generated validators pass
+  ## the accessor result straight to the recursive call, borrowing.
   if value.isNil or child < 0 or child >= maxChildren:
     raise newException(ValueError, "indexed-family child is out of range")
   value.children[child]
@@ -1609,7 +1643,7 @@ proc runtimeMatrixDimensionsMatch*[T](matrix: seq[seq[T]], rows, columns: int): 
     if row.len != columns: return false
   true
 
-proc runtimeIndexedFamilyLayoutTag[Layout](payload: Layout): int {.inline.} =
+proc runtimeIndexedFamilyLayoutTag[Layout](payload: var Layout): int {.inline.} =
   ## Read the ordinal encoded by the structural sum. The tuple product at
   ## the final branch has no `isA` field, so it terminates at ordinal zero.
   when compiles(payload.isA):
@@ -1626,7 +1660,7 @@ proc validateRuntimeIndexedFamilyValueShallow*[familyKey: static[string],
   ## The family key is stored in the node so a value forged by `cast` from a
   ## different family cannot pass merely because both families use the same
   ## structural Layout.
-  if value.isNil or value.familyIdentity != familyKey:
+  if value.isNil or value.familyIdentity != indexedFamilyIdentity(familyKey):
     raise newException(ValueError,
       "runtime indexed-family value belongs to a different family")
   if expectedIndex < 0 or value.index != expectedIndex or
@@ -1645,18 +1679,22 @@ proc validateRuntimeIndexedFamilyValueShallow*[familyKey: static[string],
   if requiredChildren < 0 or requiredChildren > maxChildren:
     raise newException(ValueError,
       "runtime indexed-family descriptor has an invalid child count")
-  for i, child in value.children:
+  # Index-based child access throughout: binding a child ref to a
+  # loop variable copies it, paying ORC cycle marking per slot.
+  for i in 0 ..< maxChildren:
     if i < requiredChildren:
-      if child.isNil:
+      if value.children[i].isNil:
         raise newException(ValueError,
           "runtime indexed-family constructor is missing a recursive child")
-      if child.familyIdentity != familyKey or
-          child.familyTag != 0 or value.childExpectedFamilies[i] != 0 or
-          child.index != value.childExpectedIndices[i] or
+      if value.children[i].familyIdentity !=
+            indexedFamilyIdentity(familyKey) or
+          value.children[i].familyTag != 0 or
+          value.childExpectedFamilies[i] != 0 or
+          value.children[i].index != value.childExpectedIndices[i] or
           value.childExpectedIndices[i] < 0:
         raise newException(ValueError,
           "runtime indexed-family recursive child has the wrong family or index")
-    elif not child.isNil:
+    elif not value.children[i].isNil:
       raise newException(ValueError,
         "runtime indexed-family constructor has an extra recursive child")
 
@@ -1667,7 +1705,7 @@ proc validateRuntimeIndexedFamilyGroupValueShallow*[familyKey: static[string],
     familyTags, fixedIndices, childCounts, childFamilyTags: openArray[int]) {.inline.} =
   ## Validate one mutual-group node. Child-family descriptors are flattened
   ## in constructor-major order at `constructor * maxChildren + child`.
-  if value.isNil or value.familyIdentity != familyKey:
+  if value.isNil or value.familyIdentity != indexedFamilyIdentity(familyKey):
     raise newException(ValueError,
       "runtime indexed-family group value belongs to a different group")
   if expectedFamilyTag < 0 or value.familyTag != expectedFamilyTag or
@@ -1688,21 +1726,22 @@ proc validateRuntimeIndexedFamilyGroupValueShallow*[familyKey: static[string],
   if requiredChildren < 0 or requiredChildren > maxChildren:
     raise newException(ValueError,
       "runtime indexed-family group descriptor has an invalid child count")
-  for i, child in value.children:
+  for i in 0 ..< maxChildren:
     if i < requiredChildren:
       let expectedChildFamily =
         childFamilyTags[value.constructor * maxChildren + i]
-      if child.isNil:
+      if value.children[i].isNil:
         raise newException(ValueError,
           "runtime indexed-family group constructor is missing a child")
-      if child.familyIdentity != familyKey or
-          child.familyTag != expectedChildFamily or
-          child.index != value.childExpectedIndices[i] or
+      if value.children[i].familyIdentity !=
+            indexedFamilyIdentity(familyKey) or
+          value.children[i].familyTag != expectedChildFamily or
+          value.children[i].index != value.childExpectedIndices[i] or
           value.childExpectedFamilies[i] != expectedChildFamily or
           value.childExpectedIndices[i] < 0:
         raise newException(ValueError,
           "runtime indexed-family group child has the wrong family or index")
-    elif not child.isNil:
+    elif not value.children[i].isNil:
       raise newException(ValueError,
         "runtime indexed-family group constructor has an extra child")
 
@@ -1714,9 +1753,9 @@ proc validateRuntimeIndexedFamilyValue*[familyKey: static[string], Layout;
   ## checks descriptor-declared Vec payload lengths at every recursive node.
   validateRuntimeIndexedFamilyValueShallow(value, expectedIndex,
     fixedIndices, childCounts)
-  for child in value.children:
-    if not child.isNil:
-      validateRuntimeIndexedFamilyValue(child, expectedIndex,
+  for i in 0 ..< maxChildren:
+    if not value.children[i].isNil:
+      validateRuntimeIndexedFamilyValue(value.children[i], expectedIndex,
         fixedIndices, childCounts)
 
 proc runtimeValueSpineIsApplication*(value: Value, position: int): bool =
@@ -1776,7 +1815,7 @@ when defined(eponymRuntimeBridgeTests):
       maxChildren: static[int]](
       value: RuntimeIndexedFamily[familyKey, Layout, maxChildren],
       identity: string) =
-    value.familyIdentity = identity
+    value.familyIdentity = indexedFamilyIdentityTag(identity)
 
 type RuntimeIndexedNatVariant*[familyKey: static[string]] = object
   ## A transparent two-constructor indexed family value. Callers cannot

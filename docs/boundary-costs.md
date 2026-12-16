@@ -68,24 +68,36 @@ meaningless and the slope is the number to read.
   same shape as hand-written Nim generics. No specialization
   blowup beyond the instantiation count itself.
 - **Indexed-family validation is the expensive boundary, now
-  ~68 ns/node** for `passAny` over a `Flag[true]` wrap chain
-  (36 ns at depth 1, 6.7 us at depth 100; ~38x a hand-written
-  recursive index check at depth 100). It originally measured
-  ~280 ns/node (~150x). The mechanism was not descriptor
-  interpretation -- the generated validators are already
-  specialized per family. Every node of every walk heap-allocated
-  the descriptor tables as seq literals (`@[0, 1, -1]`,
-  `@[0, 0, 1]`), a typed call paid four walks (typed guard and
-  direct entry, argument and result), and the generic node
-  accessors did not inline. Descriptor tables now emit as array
-  literals, the accessors and shallow validators are
-  `{.inline.}`, and the typed wrapper selects the private body
-  entry when its guard discharged every indexed obligation, so a
-  typed crossing pays two walks (guard argument and result), the
-  same as a direct crossing. The remaining ~34 ns/node/walk is
-  the descriptor dispatch itself: family-identity string
-  compares, layout-tag walk, and payload access per node.
-  Pinned in `test_indexed_family_validation_authority.nim`.
+  ~13 ns/node** for `passAny` over a `Flag[true]` wrap chain
+  (26 ns at depth 1, 1.33 us at depth 100; ~7.5x the plain
+  baseline at depth 100, which does not traverse). It originally
+  measured ~280 ns/node (~150x a hand-written recursive index
+  check). The mechanism was not descriptor interpretation -- the
+  generated validators are already specialized per family. Every
+  node of every walk heap-allocated the descriptor tables as seq
+  literals (`@[0, 1, -1]`, `@[0, 0, 1]`), a typed call paid four
+  walks (typed guard and direct entry, argument and result), and
+  the generic node accessors did not inline. Descriptor tables
+  now emit as array literals, the accessors and shallow
+  validators are `{.inline.}`, and the typed wrapper selects the
+  private body entry when its guard discharged every indexed
+  obligation, so a typed crossing pays two walks (guard argument
+  and result), the same as a direct crossing; that reached
+  ~68 ns/node. The remaining cost was not the descriptor dispatch
+  it was recorded as: the generated validator bound each
+  recursive child to a `let`, copying the ref, and the copy's
+  move/destroy pair ran ORC cycle marking (`nimMarkCyclic`,
+  `eqdestroy`) per node per walk; the shallow validator's child
+  loop copied every slot the same way. The child and payload
+  accessors now return by reference, generated validators pass
+  the child accessor straight to the recursive call (borrowing),
+  the shallow loops index slots without binding copies, eliminator
+  folds bind one owned child copy for the method field and borrow
+  it for the recursion, and the family identity is a compile-time
+  FNV hash int instead of the long source-path key string
+  memcmp-ed twice per node. Same-session slope: ~74 -> ~13
+  ns/node. Pinned in
+  `test_indexed_family_validation_authority.nim`.
 - **Net allocation retention is zero** in identity, Bool-rebuild,
   and fold cases over 100k calls (occupied-memory delta 0 B).
   That measures retention, not allocation count: the Bool
