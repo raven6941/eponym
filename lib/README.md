@@ -51,8 +51,9 @@ chain. `tests/run_examples.nim` elaborates every file with
   reflexivity, transitivity, antisymmetry, congruence, and `leOfEq`.
 - **bool.ep** — `Bool`, `not`/`and`/`or`; lemma `notNot`.
 - **debug.ep** — type-preserving `debugEcho[A]` postulate for explicit
-  runtime tracing. Bind it to `debugEchoRuntimeValue` or a custom adapter;
-  output occurs only when a checked runtime wrapper executes.
+  runtime tracing. Bind it to `debugEchoRuntimeValue` or a custom adapter
+  through the non-strict runtime bridge (strict-block adapter emission is
+  #962); output occurs only when a checked runtime wrapper executes.
 - **list.ep** — `List`, `map`/`append`/`length`; lemmas `mapId`,
   `mapComp` (fusion), `appendAssoc`, `appendNilR`, `lengthAppend`.
 - **reverse.ep** — quadratic specification `reverse`, accumulator

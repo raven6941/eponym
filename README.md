@@ -12,6 +12,9 @@ is your problem.
 
 See [known limitations](docs/known-limitations.md) for the current Nim
 runtime boundary, supported embedding surface, and code-generation gaps.
+The [runtime-fragment contract](docs/runtime-fragment-contract.md) states
+the finite admitted runtime fragment, and
+[boundary costs](docs/boundary-costs.md) records measured crossing costs.
 See the [release notes](docs/release-notes.md) for user-visible behavior
 changes.
 
@@ -65,13 +68,29 @@ show a few useful patterns:
 Most examples show compile-time checking of Eponym models. The runtime bridge
 generates typed Nim wrappers for the representation fragment documented on
 the [known limitations](docs/known-limitations.md) page: primitive `Int`,
-`Nat`, and `Bool`, explicitly mapped opaque types, supported `Sig` pairs and
-records, `Vec`/`List`/`Option`, and compiled closure forms, including returned
-Pi-valued functions when their flattened representation is supported and
-callable values inside supported `List`, `Vec`, and `Option` elements. The
-precise closure rules and evidence are in the
-[runtime-fragment contract](docs/runtime-fragment-contract.md) and
-[capability manifest](docs/runtime-capabilities.json). The session runtime demo
+`Nat`, and `Bool`, the unit type, explicitly mapped opaque types, supported
+`Sig` pairs and records (including dependent fields validated against
+earlier fields), `Vec`/`List`/`Option`, indexed families, generic
+definitions over `Univ` binders (emitted as Nim generic procs), and compiled
+closure forms, including dependent callable signatures validated per
+invocation, returned Pi-valued functions when their flattened representation
+is supported, and callable values inside supported `List`, `Vec`, and
+`Option` elements. Strict compilation is the default for every
+`eponymBlock`: a runtime definition with no supported representation is a
+compile error naming the gap, never a silent interpreter fallback;
+`compileTimeOnly(name)` is the explicit opt-out for checked definitions
+with no runtime API. The admitted fragment is invariant-carrier — the Nim
+layout of a value never depends on a runtime value, and dependence becomes
+a boundary check — as stated in the
+[runtime-fragment contract](docs/runtime-fragment-contract.md), with
+per-rule evidence in the
+[capability manifest](docs/runtime-capabilities.json) and measured
+crossing costs in [boundary costs](docs/boundary-costs.md). Full
+checker/runtime parity remains the open target of
+[#581](https://github.com/raven6941/eponym/issues/581): shapes that would
+change representation with a runtime value (scrutinee-value motives,
+non-uniform family parameters, recursive records) are named rejections
+pending a separate design decision, not silent gaps. The session runtime demo
 connects checked roles to Nim adapters, and
 `paxos_session.nim` runs its checked proposer and acceptor through bound TCP
 adapters. The QTT borrow callbacks and DCP certificate trees remain checked
@@ -120,15 +139,17 @@ eponymBlock:
   as Nim, and the elaborator typechecks it at compile time.
 - Integer literals overload to `Nat` via `checkTm` (or primitive `Int`).
 - Two-layer shape: the checked definitions are the proof layer; the
-  surrounding Nim is the running layer. Checked definitions compile to
-  native Nim procs, per definition: the Value backend (boxed runtime
-  values) covers the compiled fragment, including dependent and indexed
-  definitions such as the Paxos session roles; the representation backend
-  emits direct host code where a representation mapping applies
-  (`Int`/`Nat`/`Bool` as `int`, runtime-length `Vec` and `List` as
-  sequences, fixed-length `Vec` at supported first-order boundaries as Nim
-  arrays, and `Option` as `Option[int]`, with destination-passing folds for
-  sequence eliminators). One nested `Vec` layer over scalar values maps to
+  surrounding Nim is the running layer. Checked runtime definitions compile
+  to native Nim procs through the representation backend, which emits
+  direct host code where a representation mapping applies
+  (`Int`/`Nat`/`Bool` as `int`, the unit type as `tuple[]`,
+  runtime-length `Vec` and `List` as sequences, fixed-length `Vec` at
+  supported first-order boundaries as Nim arrays, and `Option` as
+  `Option[int]`, with destination-passing folds for sequence eliminators).
+  The interpreter and the boxed `Value` backend remain available only
+  through explicit non-strict routes (for example `runtimeValue` markers
+  and postulate value adapters); an ordinary `eponymBlock` never falls
+  back to them silently. One nested `Vec` layer over scalar values maps to
   nested sequences for runtime dimensions, with recursive entry checks; see
   `tests/test_checked_nested_vec_matvec.nim`. Already-supported nondependent
   Pi closures can also be stored and called as `List` or `Vec` elements; see
@@ -192,9 +213,10 @@ eponymBlock:
   opaque/custom codecs remain explicit trust boundaries.
   `compileTimeOnly(name)` is the explicit opt-out for a checked
   definition with no runtime API.
-  `requireCompiled()` remains accepted as a redundant compatibility marker.
-  `-d:eponymCodegenReport` names each definition's backend and why it did
-  not reach a higher one. The
+  `requireCompiled()` remains accepted as a redundant compatibility marker,
+  since strict compilation is already the default.
+  `-d:eponymCodegenReport` names each definition's backend and why the
+  representation backend did not apply where it did not. The
   [known limitations](docs/known-limitations.md) page carries the
   current backend coverage and the trust boundary.
 - The headline demos in `examples/embedded/` are built this way:
@@ -228,10 +250,14 @@ To use Eponym in your own project:
 
 ```nim
 import eponym_mac   # eponymBlock macro
+import eponym_embed
 
 eponymBlock:
-  import "nat.ep"   # resolves relative to THIS Nim file
-  ...
+  import "nat.ep"   # resolves relative to THIS Nim file first
+  runtimeType(Nat, int)
+  proc two(): Nat = suc (suc zero)
+
+echo two()   # 2
 ```
 
 Relative `import "x.ep"` paths first resolve beside the Nim file containing
@@ -266,7 +292,7 @@ To build and run one suite while developing (flags from
 export PATH=$HOME/.nimble/bin:$PATH
 P="--path:src --path:src/eponym"
 nim c -r --hints:off $P src/eponym/elab.nim   # build + run one test suite
-nim c -r --hints:off $P tests/run_examples.nim            # 57 .ep examples
+nim c -r --hints:off $P tests/run_examples.nim            # 59 .ep examples
 nim c -r --hints:off $P tests/fuzz_soundness.nim -- --seed 424242 -n 1000
 # (src/eponym/lsp.nim is built but not run: it is a server that blocks on stdin.)
 ```

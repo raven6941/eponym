@@ -3,7 +3,7 @@
 ## Staged runtime type injection (#499)
 
 The `{.stagedType.}` annotation is recognized on embedded checked
-definitions and retained in compile-time metadata. Phase 3 wires marked local
+definitions and retained in compile-time metadata. The staged-inject route wires marked local
 definitions through the strict evaluator-free `stageFamily` emitter and emits
 an exported `<name>StagedType` residual proc alongside the ordinary block
 output. The landed E2E covers the closed `Nat`/`String`/`Arrow` descriptor
@@ -13,13 +13,14 @@ representation mappings; an unknown host type is a compile error.
 
 Dynamic-eliminator E2E through the Eponym surface is intentionally not landed:
 a family such as `PrintfType` needs large elimination (`Univ` as its motive),
-which awaits issue #500 and the separate `univ-stratified-flag` work. Dynamic
-eliminators remain covered at the `stageFamily` level. Codec-factory consumers,
+which is a known limitation (the univ-stratified-flag experiment, #500,
+closed keep-waiting; large elimination is not filed as scheduled work).
+Dynamic eliminators remain covered at the `stageFamily` level. Codec-factory consumers,
 residual caching, and a generated family-specific descriptor algebra remain
 future work.
 
 <!-- Maintainer note (#372, 2026-10-21): a codegen or interop merge must update
-this page in the same PR when it changes runtime behavior, tiering, or
+this page in the same PR when it changes runtime behavior, backend selection, or
 wrapper/codec coverage. Re-sync passes are not deferred "for later". -->
 
 ## Conservative QTT usage diagnostics (#521)
@@ -92,12 +93,12 @@ accepted where `Int` is expected. Import `lib/nat_to_int.ep` and call
 `natToInt(n)` to convert it. The direction is total for values represented by
 the runtime's Nim `int`; larger Nat values cannot fit in primitive `Int`.
 `high(int)` is the runtime boundary and depends on the host architecture.
-The interpreter and Phase 1 use unary `Value` constructors and can form a
+The interpreter and Value backend use unary `Value` constructors and can form a
 larger Nat while memory permits, but `valueToNat` raises
-`ValueError("runtime Nat does not fit Nim int")` when decoding it. Phase 2
+`ValueError("runtime Nat does not fit Nim int")` when decoding it. The representation backend
 stores Nat directly as `int`; its generated successor raises the same
-`ValueError` at the boundary, even with Nim overflow checks disabled. No tier
-silently wraps. The Phase 2 `natElim` fold is iterative but remains O(n), so
+`ValueError` at the boundary, even with Nim overflow checks disabled. No backend
+silently wraps. The representation backend `natElim` fold is iterative but remains O(n), so
 values close to `high(int)` are representable but impractical to fold. The
 interpreter's constructor-based folds can also run slowly or exhaust the
 stack on large inputs.
@@ -189,7 +190,7 @@ rules are shared by `lib/order.ep`; moving the inequality postulates there
 does not change the trust boundary.
 The embedded example is [tests/test_bq_bound.nim](../tests/test_bq_bound.nim).
 
-## CG Bayesian-inference proof boundary (#569, Phase 3)
+## CG Bayesian-inference proof boundary (#569)
 
 The CG proof checks dimensions and equality composition, while Gaussian
 conditioning, matrix arithmetic, and symmetric-Kronecker projection rules
@@ -227,7 +228,7 @@ assumptions; it does not prove the postulates or the host Float operations.
 
 Issue [#581](https://github.com/raven6941/eponym/issues/581) tracks the gap
 between the language accepted by the checker and the definitions strict
-codegen can execute. The current direct representation tier is a subset.
+codegen can execute. The current direct representation backend is a subset.
 `runtimeIndexedNat(F)` supports a transparent family `F : Nat -> Univ` with
 `at(n: Nat): F[n]`, `atVec(n: Nat, xs: Vec Float n): F[n]`, or
 `atData(n: Nat, xs: VectorData[n]): F[n]`, and `base(): F[zero]`. The Vec
@@ -252,7 +253,7 @@ codec retain and validate the Nat index and payload length. The optional
 `vMatVec(m,n,Mat[m,n],VExpr[n]):VExpr[m]` requires `runtimeType(Mat,FMat)`
 with FMat compatible with nested `seq[seq[float64]]`; construction and Value
 conversion verify rows=m and row lengths=n. The opaque mapping alone does not
-prove shape. Direct representation-tier eliminator lowering supports the
+prove shape. Direct representation-backend eliminator lowering supports the
 three-constructor same-index family, optionally followed by `vMatVec`, for an
 index-independent mapped atomic result, `VectorData[index]`, or `Vec A index`,
 with matching syntactic methods. Dependent vector results are checked at each
@@ -459,7 +460,7 @@ or `compileTimeOnly(name)` as the relevant next step. Boundary failures that
 know their signature position carry a stable `[runtime path: argN]` (or
 `result`) suffix from the representation plan, the same at the typed and
 direct boundaries; operation-lowering failures inside a body carry
-`[runtime path: body]`, and Value-tier fallback reasons use the same
+`[runtime path: body]`, and Value-backend fallback reasons use the same
 structured path/self-explaining fields in the codegen report. A reason
 that already names the governing rule and the
 working alternative (for example the array/seq conversion rule) is marked
@@ -553,7 +554,7 @@ definition's boundary shape and use of its length:
   runtime callback shape `Pi(n: Nat, Pi(xs: Vec[Int,n], Vec[Int,n]))` is
   supported as a flattened Nim closure over `int` and `seq[int]`; each call
   checks nonnegative `n`, input length, and output length in the generated
-  Phase 2 procedure. More generally, a callback whose signature mentions a
+  representation backend procedure. More generally, a callback whose signature mentions a
   `Vec` in a domain or result position (literal length, a preceding runtime
   length binder, an earlier callback domain, or a computed index —
   `suc`/`add`/`mul` arithmetic and `fst`/`snd` projections over denoted
@@ -646,7 +647,7 @@ builds that array; elsewhere it builds a `seq`. Nested
 function types/callbacks remain seq-based. Collection elements beyond finite
 nested `Vec` types over supported scalar or opaque leaves and the two-field
 Sigma slices described above remain outside this representation
-tier. A scalar/opaque two-field Sigma is supported as an element of either a
+fragment. A scalar/opaque two-field Sigma is supported as an element of either a
 dynamic `Vec` or `List`; nested `Vec` fields inside the `Vec` case are also
 supported. `Bool -> int` fields are adapted through both aggregate boundaries,
 with an O(n) conversion when crossing a dynamic `List` wrapper.
@@ -691,10 +692,10 @@ through `runtimeValue(name)` keeps its typed wrapper on the existing
 Value-backed, sequence-based path. For generic bodies outside that
 lowerable fragment, call-site specialization remains the fallback; never
 silent boxing. Indexed families remain unsupported by this
-representation tier.
+representation backend.
 Vectors and lists of mapped opaque scalar values work when their element type
 has a codec. Lists, options, and other composite collection elements remain
-outside the direct representation tier when their elements are not otherwise
+outside the direct representation backend when their elements are not otherwise
 supported. Dynamic generic value
 binders also support `Vec`, non-dependent `Sig`, `List`, and `Option` when the
 corresponding codecs are registered.
@@ -729,7 +730,7 @@ host type mapping, and compiled calls use an inert unit witness for erasure.
 A live proof binder still needs a runtime representation and is rejected when
 none is declared.
 
-Other types can still be checked by Eponym but may have no representation-tier
+Other types can still be checked by Eponym but may have no representation-backend
 runtime form. A runtime definition using one is rejected; use a supported
 `runtimeType` mapping or mark a proof-only definition with
 `compileTimeOnly(name)`. Some dependent records and pairs need explicit
@@ -1061,9 +1062,9 @@ the macro rejects any runtime definition that calls one. An unrepresentable
 definition that is neither type-level nor explicitly marked compile-time-only
 (for example a higher-order runtime argument or a definition referenced from
 nowhere) is rejected with its representation reason instead of being silently
-dropped. The tier
-report (`-d:eponymCodegenReport`) names the new kinds and says why each
-definition did or did not reach them.
+dropped. The codegen
+report (`-d:eponymCodegenReport`) names each definition's backend and
+why the representation backend did or did not apply.
 
 The strict wrapper uses no `Value` runtime and rejects dynamic `runtimeValue`
 entrypoints. A regression inspects the compiled artifact and confirms it has
@@ -1081,11 +1082,11 @@ into a compile-time registry, and later blocks call those already-emitted
 procs directly instead of re-emitting them (emitted proc names are
 deterministic, so re-emission would be a redefinition error). Exports flow
 in source order, so the exporting block must come first in the file. The
-value tier reuses unconditionally; the representation tier reuses only when
+Value backend reuses unconditionally; the representation backend reuses only when
 the importing block computes the same representation signature, and only
 when the definition's transitive closure references no postulate bound in
 the exporting block — otherwise the later block would silently inherit the
-earlier block's host implementation. The tier report
+earlier block's host implementation. The codegen report
 (`-d:eponymCodegenReport`) names reused definitions and their origin.
 
 ### Derived representation mappings (#402)
@@ -1254,7 +1255,11 @@ supported Nim shed syntax.
 
 Checked definitions can emit a runtime debug trace by importing
 `lib/debug.ep` and binding its generic `debugEcho` postulate to
-`debugEchoRuntimeValue` (or a custom `bindPostulateValue` adapter). It returns
+`debugEchoRuntimeValue` (or a custom `bindPostulateValue` adapter).
+This route is currently exercised through the non-strict runtime
+bridge; in a strict `eponymBlock` the representation adapter for such
+an instantiation is not yet emitted correctly (#962), so the shape
+below is not strict-usable until that is fixed. It returns
 the value unchanged and prints its Eponym representation when the checked
 wrapper runs. This is an explicit, trusted Nim effect; checking or compiling
 the definition does not print. Opaque host payloads are shown only by Nim type
@@ -1263,17 +1268,17 @@ compiled definition must instantiate the postulate's type arguments at
 statically known types; the macro then emits one typed adapter per distinct
 instantiation and routes each matching call site to a direct call of the host
 procedure (no per-call bindings-table lookup, no per-argument application
-fold — values in the Value tier need no codecs). A call site whose type
+fold — values in the Value backend need no codecs). A call site whose type
 arguments are not statically known is a compile-time error rather than a
 silent slow path. When every value argument and the result of an
 instantiation denote the `int` representation (e.g. `debugEcho[Int]` with
 `runtimeType(Int, int)` declared), the macro additionally emits a
-representation-tier adapter with the representation signature
-(`int -> int`): it encodes each argument, calls the Value-tier adapter,
+representation-backend adapter with the representation signature
+(`int -> int`): it encodes each argument, calls the Value-backend adapter,
 and decodes the result, so representation-compiled callers never allocate
 a `Value` and the adapter's signature contains no `RuntimeValue`.
-Instantiations outside the int fragment keep the Value-tier adapter; their
-representation-tier callers fall back to the Value backend as before.
+Instantiations outside the int fragment keep the Value-backend adapter; their
+representation-backend callers fall back to the Value backend as before.
 
 A `runtimeCodec` mapping for an unindexed Eponym type can also supply the
 runtime type witness and encoder/decoder for a generic type parameter. This
@@ -1457,10 +1462,10 @@ have no bodies to analyze, so write their required quantity explicitly.
 
 Quantitative checking already drives code generation where the
 representation choice follows the quantity: erasure (#328) and the
-representation tier (#330) omit quantity-0 formals and use plain host
+representation backend (#330) omit quantity-0 formals and use plain host
 representations wherever the block's `runtimeType` mapping permits them.
 What quantitative checking does *not* yet do is turn linear (quantity-1)
-values into in-place mutation — that half of Phase 3 (#331) is still
+values into in-place mutation — that half of the destination-passing work (#331) is still
 guarantees-only. Destination-passing itself has landed in a
 quantity-independent form: `vecElim`/`listElim` folds whose cons case
 rebuilds (`cons xHead ih` with the accumulator as the tail and a head
@@ -1472,7 +1477,7 @@ the false branch, and a condition mentioning only the head (and, for
 `vecElim`, the index) — compiles to the same destination with a write
 pointer: the condition is tested per iteration and only kept heads are
 written (capacity `xs.len + acc0.len`, truncated afterwards). Pi-motive
-eliminators (#602) compile at the repr tier too: a `listElim` whose
+eliminators (#602) compile at the repr backend too: a `listElim` whose
 motive codomain is a function type folds with a closure-valued
 accumulator. The rebuild shape under one extra lambda
 (`lam(a). ih (cons A xHead a)`, with the tail exactly the lambda binder
@@ -1513,15 +1518,19 @@ through Nim value semantics. `Vec` parameters are never mutated in place
 is meaningless on `int`).
 
 Checked definitions compile to native Nim procs per definition:
-in-fragment definitions run compiled `eponymCompiled_<name>` procs (Phase 1
+in-fragment definitions run compiled `eponymCompiled_<name>` procs (Value backend
 `Value` backend) or, when their signature maps to plain host types,
-`eponymCompiledRepr_<name>` procs (Phase 2 representation tier, emitting
-direct host code such as Nim arithmetic). The repr tier currently covers the
-scalar fragment (`Int`/`Nat`/`Bool`) plus `Vec`/`List` over scalar int or opaque
-elements (as `seq[element]`) and `Option` (as `Option[element]`). Eliminators compile to
+`eponymCompiledRepr_<name>` procs (representation backend representation backend, emitting
+direct host code such as Nim arithmetic). The repr backend covers the
+invariant-carrier fragment stated in the
+[runtime-fragment contract](runtime-fragment-contract.md): scalars
+(`Int`/`Nat`/`Bool`, unit), `Vec`/`List`/`Option`, Sigma and records
+(including dependent fields), indexed families, generic definitions,
+and dependent callable signatures, each with boundary validation.
+Eliminators compile to
 sequence folds or `isSome` branches; each `Vec A n` parameter gets an entry
 length check that raises `ValueError` on mismatch, preserving the interpreter
-codec's loud failure. `eqElim` has a narrow repr-tier lowering when its proof
+codec's loud failure. `eqElim` has a narrow repr-backend lowering when its proof
 binder is erased, its motive is a two-lambda equality family, and the motive's
 result type has a supported representation: codegen returns the base case,
 preserving the host representation. This does not make equality proofs
@@ -1543,26 +1552,26 @@ checked structural value. Automatic derivation from arbitrary Nim structure
 remains unsupported;
 an eliminator result applied to further arguments (over-application) applies
 the extra arguments to the eliminator's result. A definition whose value is a
-Pi-typed term that is not a lambda spine can now use Phase 2 when the returned
+Pi-typed term that is not a lambda spine can now use representation backend when the returned
 function has a supported flattened representation (#603): the repr proc
 eta-applies it to the remaining Pi arguments, and the typed Nim wrapper
 returns a closure over the already supplied arguments. Quantity-0 function
 domains, dependent live-index domains, and mismatched host representations
-remain unsupported. In the Phase 1 `Value` backend, a partially-applied or
+remain unsupported. In the `Value` backend, a partially-applied or
 bare eliminator eta-expands at macro time into nested `vHostFunc` closures
 over the missing arguments whose innermost body is the saturated eliminator
 dispatch call (#407) — the closure is an ordinary first-class function value,
-so such definitions compile at the `Value` tier instead of falling back to the
-interpreter. The repr tier also generates closures: a partially-applied
+so such definitions compile in the `Value` backend instead of falling back to the
+interpreter. The repr backend also generates closures: a partially-applied
 eliminator whose case arguments are present eta-expands at macro time into a
 typed `{.closure.}` Nim proc over the missing arguments (at
 representation-backend types), with the provided value arguments evaluated
 left-to-right at the creation site and captured, and the saturated
 eliminator match-compiled as the body (#407) — so such definitions compile
-at the repr tier instead of falling back to Phase 1. Case arguments are
+at the repr backend instead of falling back to Value backend. Case arguments are
 inlined, never passed as values: a partial application missing its step /
-cons / some case is honestly rejected by the repr tier with a named
-diagnostic and falls back to the Phase 1 `Value` backend (which still
+cons / some case is honestly rejected by the repr backend with a named
+diagnostic and falls back to the `Value` backend (which still
 eta-expands it). A bare eliminator reference has no motive, so the closure
 result representation cannot be established there either. Function types
 themselves are representable (#407 slice 3): a (non-dependent) function
@@ -1571,7 +1580,7 @@ type maps to a `{.closure.}` Nim proc type, flattened across curried binders
 closure value — a partially-applied eliminator, or a compiled definition
 whose uncurried host arity matches the flattened shape — can be stored in a
 `let`, passed to another compiled definition, and applied there, all at the
-repr tier. Dependency of a codomain on the bound value is erased: a live
+repr backend. Dependency of a codomain on the bound value is erased: a live
 index position (a `Vec` length) mentioning it is honestly rejected, as is a
 quantity-0 function domain (its argument is erased at every call site).
 Passing a compiled definition whose host arity does not match the flattened
@@ -1582,21 +1591,21 @@ rejected; the general application path does not track the formal's expected
 shape there. Nested collections, non-`int` elements, indices mentioning
 quantity-0-erased binders, and declared wrapper types that disagree with the
 compiled representation are likewise compile-time errors. No accepted
-`eponymBlock` call falls back to Phase 1 or the interpreter. See the
+`eponymBlock` call falls back to Value backend or the interpreter. See the
 [pipeline trace](paxos-pipeline-trace.md) for the stage layout. Ordinary Nim
 code remains the place to choose data structures and performance strategies
 the compiler does not yet exploit.
 
 To inspect backend selection during a Nim build, pass
 `-d:eponymCodegenReport`. The compile-time report names each block-local
-definition's highest emitted tier, why it did not reach a higher tier, and
+definition's emitted backend, why it did not reach the representation backend, and
 definition calls that still use a runtime slow path (including definitions
 from other blocks or imported `.ep` files). This reports code emitted for
 the definition; typed wrapper eligibility can impose an additional boundary.
 
 ## Some demos still have host-side parts
 
-The session and Paxos examples call checked roles through representation-tier
+The session and Paxos examples call checked roles through representation-backend
 bound Nim adapters. `linear_handles.nim` keeps its direct and omega runtime
 clients; its `withJob` bracket now crosses a typed host postulate as a
 representation-compiled closure, with no Value interpreter in that strict

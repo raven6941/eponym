@@ -1,19 +1,20 @@
 # Staged `inject` for runtime type structure
 
-Status: Phase 3 production wiring for issue #499. The generic family API is
+Status: production wiring for issue #499. The generic family API is
 evaluator-free and strict, and `{.stagedType.}` definitions in an embedded
 block now emit an exported `<name>StagedType` residual proc. The landed E2E
 uses a static `Nat -> String`-shaped descriptor in the closed v1 slice.
-Dynamic-eliminator surface E2E remains out of scope until issue #500 supplies
-the required large-elimination/universe policy; those eliminators are tested
-at the `stageFamily` level.
+Dynamic-eliminator surface E2E remains out of scope: it needs large
+elimination, a known limitation (the univ-stratified-flag experiment,
+#500, closed keep-waiting); those eliminators are tested at the
+`stageFamily` level.
 
 ## Problem and boundary
 
 Ordinary runtime codecs need only a value representation for an already-known
 type. A `Vec` index, for example, is erased from the Nim element type and
-checked against the sequence length at the wrapper boundary. Tier 2 is the
-rarer case where a runtime value selects the *shape* of a type that a runtime
+checked against the sequence length at the wrapper boundary. Staged
+inject is the rarer case where a runtime value selects the *shape* of a type that a runtime
 consumer must then inspect. `PrintfType format` is a small example: a runtime
 `Format` value selects a chain of argument types and ultimately `String`.
 

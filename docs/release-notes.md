@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Documentation refresh (2026-12-16). README, tutorial, PLAN, and the
+  runtime docs now state strict compilation as the default (no silent
+  interpreter fallback; `requireCompiled()` is a redundant marker),
+  name the backends interpreter / Value / representation instead of
+  tier/phase language, and describe the admitted invariant-carrier
+  fragment with links to the runtime-fragment contract and measured
+  boundary costs. Tutorial snippets were re-verified by compiling
+  them: the Sigma-pair, Nat-to-Int, and session snippets gained the
+  mappings/bracket syntax/compile-time-only markers strict compilation
+  requires, and the `debugEcho` trace shape is no longer presented as
+  strict-usable (#962).
+
 - Indexed-family validation dispatch cost cut ~5x more (#805
   Gate 4). The remaining ~68 ns/node was not descriptor dispatch:
   the generated validator bound each recursive child to a `let`,

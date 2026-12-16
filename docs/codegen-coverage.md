@@ -39,13 +39,13 @@ Checking and runtime generation are separate stages. The elaborator can
 accept a term that has no Nim representation. The generated runtime then has
 three possible routes:
 
-| Route | Generated runtime | Boundary cost | Strict `requireCompiled()` |
+| Route | Generated runtime | Boundary cost | Ordinary `eponymBlock` (strict by default) |
 | --- | --- | --- | --- |
 | Interpreter | Evaluate checked `Value` terms | Value conversion and interpreter dispatch | Rejected |
-| Phase 1 | Ahead-of-time Nim procedures over Eponym `Value`s | Typed codecs encode/decode values | Rejected |
-| Phase 2 | Nim procedures over mapped host types (`int`, `seq[T]`, arrays, tuples, closures, opaque mapped types) | Identity when the wrapper types agree; required checks remain | Accepted |
+| Value backend | Ahead-of-time Nim procedures over Eponym `Value`s | Typed codecs encode/decode values | Rejected |
+| Representation backend | Nim procedures over mapped host types (`int`, `seq[T]`, arrays, tuples, closures, opaque mapped types) | Identity when the wrapper types agree; required checks remain | Accepted |
 
-The compiler reports the highest emitted tier per definition. A tier report
+The compiler reports the emitted backend per definition. A backend report
 does not by itself guarantee that a typed Nim wrapper can be generated; the
 wrapper must also reconstruct the checked Pi telescope and map each live
 argument and result to a Nim type. `compileTimeOnly(name)` explicitly opts a
@@ -143,7 +143,7 @@ representable: the enclosing signature, mapping, quantity, and type-directed
 guards still apply. New core term kinds and new runtime forms must update this
 table and add a strict-codegen fixture (issue #699).
 
-| Core term kind | Direct representation tier |
+| Core term kind | Direct representation backend |
 | --- | --- |
 | `tV` | Supported when the bound slot has a selected representation. |
 | `tR` | Supported for a mapped runtime value, emitted definition/postulate forwarder, or recognized constructor/eliminator. Bare eliminators without a result motive and unmapped references fail with named diagnostics. |
@@ -153,7 +153,7 @@ table and add a strict-codegen fixture (issue #699).
 | `tLet` | Supported when the bound value and body are representable. Linear straight-line `int`/non-Vec sequence chains may use the destination-passing optimization; other lets keep ordinary bindings. |
 | `tApp` | Supported for representable direct calls, primitive applications, beta-reduced lambdas, and eliminators whose exact representation/motive/method shape has a lowering. Other applications fail closed. |
 | `tLam` | Supported only when a closure representation is known or the lambda is immediately applied. That includes a lambda argument to a higher-order callback binder, whose domain representation supplies the expected closure type. An untyped lambda argument without an expected closure type is rejected. |
-| `tC`, `tAbsurd` | Not general runtime values in this tier; no direct lowering is currently defined. |
+| `tC`, `tAbsurd` | Not general runtime values in this backend; no direct lowering is currently defined. |
 | `tPi`, `tSi`, `tNatSing`, `tType` | Used in checked types and indices, not emitted as ordinary runtime values. A restricted `Pi`-valued closure is a value only when its flattened signature is representable. |
 | `tMeta` | Never a valid post-elaboration runtime term; unresolved metavariables fail closed. |
 
@@ -347,11 +347,11 @@ admission, diagnostics, and the Value codec.
 and [`tests/test_record_field_host_types.nim`](../tests/test_record_field_host_types.nim)
 pin the generated signatures.
 
-The direct representation tier supports finite nested `Vec` types over
+The direct representation backend supports finite nested `Vec` types over
 scalar `Int`, `Bool`, or opaque host elements, for example
 `Vec[Vec[Vec[Float, k], n], m]` as `seq[seq[seq[float]]]` for runtime
 dimensions. Entry checks validate each vector length recursively. Other
-composite collection elements remain outside this representation tier except
+composite collection elements remain outside this representation fragment except
 for a non-dependent two-field `Sig` pair with scalar or opaque fields as a
 `Vec` element. That shape maps to `seq[(repr[A], repr[B])]`; generated entry
 checks validate the outer vector length and revalidate `Nat` fields inside
@@ -628,7 +628,7 @@ distinct cases:
   Optional `vMatVec(m,n,Mat[m,n],F[n]):F[m]` requires a Mat mapping
   compatible with `seq[seq[float64]]`; codecs check rows=m and every row
   length=n. The opaque `runtimeType(Mat,FMat)` mapping alone does not establish
-  shape. Direct representation-tier eliminator lowering supports only the
+  shape. Direct representation-backend eliminator lowering supports only the
   exact three-constructor same-index family, or that family with its optional
   final `vMatVec` constructor. The two-binder motive must return an
   index-independent mapped atomic type, `VectorData[index]`, or `Vec A index`;

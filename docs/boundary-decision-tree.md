@@ -100,8 +100,9 @@ runtime. → `{.stagedType.}` on the type-level family
 How to tell: ask whether knowing the value at compile time would change
 which Nim types the wrapper mentions. If yes and the value is genuinely
 dynamic, no codec can express it — the stager compiles the type-level
-program into a residual `TypeRep` function. This is the Tier 2 escape hatch;
-Tier 1 (questions 2–4) covers the overwhelmingly common case.
+program into a residual `TypeRep` function. This staged-inject route is
+the escape hatch; erasure and codecs (questions 2–4) cover the
+overwhelmingly common case.
 
 **Check before you commit.** Annotate a definition with `{.boundaryPreview.}`
 to print the boundary the compiler will generate — the Nim signature and
