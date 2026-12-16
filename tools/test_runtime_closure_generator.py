@@ -388,7 +388,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+5xgeneric-List[A]-append+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
     ]
     return "\n".join(lines) + "\n"
 
@@ -434,6 +434,69 @@ def map_result_source(ty: Ty) -> str:
             "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
             f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=map(Option[Nat]) boundary={boundary} invalid=result-Nat\"",
         ]
+    return "\n".join(lines) + "\n"
+
+
+def list_length_source(ty: Ty) -> str:
+    """Compile a List length fold over one independently selected element."""
+    elem = ty.args[0]
+    lines = [
+        "import std/[options, strutils]",
+        "import eponym_mac",
+        "",
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/bool.ep"',
+        '  import "../../lib/list.ep"',
+        '  import "../../lib/option.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeType(Bool, int)",
+        "  runtimeList(List)",
+        "  runtimeOption(Option)",
+    ]
+    if ty.eponym() in GENERIC_PATHS:
+        seen_host_types: set[str] = set()
+        for direct in (False, True):
+            host_type = ty.nim_type(direct)
+            if host_type in seen_host_types:
+                continue
+            seen_host_types.add(host_type)
+            lines.append(
+                f"  runtimeTypeWitness({ty.eponym()}, {host_type})")
+    lines += [
+        f"  proc generatedListLengthForShape(values: {ty.eponym()}): Nat =",
+        f"    length {elem.type_argument()} values",
+        "  requireCompiled()",
+        "",
+        "when isMainModule:",
+    ]
+    for direct in (False, True):
+        boundary = "direct" if direct else "typed"
+        call = ("eponymCompiledRepr_generatedListLengthForShape"
+                if direct else "generatedListLengthForShape")
+        item = elem.valid(direct)
+        lines += [
+            f"  # seed={SEED} type={ty.eponym()} operation=length boundary={boundary}",
+            f"  doAssert {call}(@[{item}]) == 1",
+        ]
+        if elem.has("Nat"):
+            bad_nat = elem.invalid("Nat", direct)
+            lines += [
+                "  block:",
+                "    var rejected = false",
+                f"    try: discard {call}(@[{bad_nat}])",
+                "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+                f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=length boundary={boundary} invalid=Nat\"",
+            ]
+        if direct and elem.has("Bool"):
+            bad_bool = elem.invalid("Bool", True)
+            lines += [
+                "  block:",
+                "    var rejected = false",
+                f"    try: discard {call}(@[{bad_bool}])",
+                "    except ValueError as err: rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
+                f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=length boundary=direct invalid=Bool\"",
+            ]
     return "\n".join(lines) + "\n"
 
 
@@ -521,6 +584,25 @@ def main() -> int:
             if map_result.returncode:
                 print(f"generated alternate-result map fixture: {map_source}")
                 return map_result.returncode
+
+        for index, ty in enumerate(cases):
+            if ty.form != "List":
+                continue
+            length_source = work / f"generated_list_length_{index}.nim"
+            length_source.write_text(list_length_source(ty))
+            length_command = [
+                nim, "c", "-r", "--hints:off", "--path:src", "--path:src/eponym",
+                f"--nimcache:{work / f'list-length-nimcache-{index}'}",
+                str(length_source),
+            ]
+            length_result = subprocess.run(
+                length_command, cwd=ROOT, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if length_result.stdout:
+                print(length_result.stdout, end="")
+            if length_result.returncode:
+                print(f"generated List length fixture: {length_source}")
+                return length_result.returncode
 
         producer = work / "imported_producer.nim"
         consumer = work / "imported_consumer.nim"
