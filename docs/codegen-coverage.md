@@ -23,12 +23,12 @@ identity-callback `List.map` across the eight selected List child shapes,
 including rejection of invalid nested Nat and Bool callback results. Generic
 append is tested at five representative `List[A]` instantiations. The fixed
 `List[Option[Nat]]` map case also checks callback capture and result validation.
-Alternate-result maps from `List[Bool]` and `List[Nat]` to
-`List[Option[Nat]]` check typed and direct callbacks plus nested Nat-result
-rejection for both input shapes.
+Separate alternate-result map fixtures cover all eight selected `List[A]`
+input shapes mapped to `List[Option[Nat]]`, checking typed and direct callbacks
+and nested Nat-result rejection for each shape.
 It checks malformed scalar payloads and revalidation after host mutation.
 This remains an early R6 slice: map uses identity callbacks for its eight-shape
-cross and two selected different-result cases, while other operations, Vec,
+cross and eight selected different-result cases, while other operations, Vec,
 broad import contexts, and full systematic shape-by-operation/context
 cross-products remain future closure-suite work.
 

@@ -27,12 +27,6 @@ GENERIC_PATHS = {
     "List[Option[List[Nat]]]",
     "Sig(List[Option[Nat]], Option[List[Bool]])",
 }
-MAP_OPTION_NAT_PATHS = {
-    "List[Bool]",
-    "List[Nat]",
-}
-
-
 @dataclass(frozen=True, order=True)
 class Ty:
     form: str
@@ -394,7 +388,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+2xList.map(Option[Nat])+5xgeneric-List[A]-append+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+5xgeneric-List[A]-append+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
     ]
     return "\n".join(lines) + "\n"
 
@@ -510,7 +504,7 @@ def main() -> int:
             return result.returncode
 
         for index, ty in enumerate(cases):
-            if ty.eponym() not in MAP_OPTION_NAT_PATHS:
+            if ty.form != "List":
                 continue
             map_source = work / f"generated_map_option_nat_{index}.nim"
             map_source.write_text(map_result_source(ty))
