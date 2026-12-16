@@ -594,6 +594,64 @@ and Pi payloads in Vec/Option/Sigma compose; List-of-dependent-callback
 in one block is blocked by qualified imports (#898). See
 `test_dependent_callable_signatures.nim`.
 
+## Finite admitted contract and remaining-item classification (Gate 3)
+
+The admitted fragment above is an **invariant-carrier** fragment: the Nim
+layout of a value never depends on a runtime value. Dependence becomes a
+boundary obligation evaluated from values already present. The finite
+contract, stated once:
+
+- **Parameter telescope:** uniform `Univ` parameters before an optional
+  Nat/Bool index, for a single family or a mutual group sharing one
+  telescope; unindexed and parameterized-unindexed families; mixed
+  indexed/unindexed group members. The layout is a template substituted
+  with each instantiation argument's carrier at use sites.
+- **Index expression language:** literals, denoted binders,
+  `suc`/`add`/`mul`/`natMin`, `not`, `boolElim`/`ifThenElse` conditionals,
+  `fst`/`snd` Sigma-leaf projections, and defined checked functions
+  (Nat/Bool binders and result, recursive and nested) evaluated through
+  their compiled representation proc. One language serves Vec lengths,
+  Sigma/record dependence, dependent callable codomains, and family
+  descriptor indices; new operator names are not added without deciding
+  why the general expression/binder mechanism cannot apply.
+- **Dependency forms:** dependence only in Vec-length and indexed-family
+  index positions, validated per crossing, per invocation, or per fold
+  node against the actual argument, earlier component/field, or node
+  index. General dependent motives whose result mentions the index admit
+  for single families and common-carrier mutual groups.
+- **Representation policy:** one carrier per type, chosen from the plan;
+  no O(n) sequence/array conversion at any boundary; identity layouts
+  pass through unrebuilt; one validation authority per obligation;
+  unchecked body entries are private and unnameable from Nim source.
+
+Remaining items classify as follows. A named rejection is predictability,
+not support for a promised runtime form, and no item below silently
+reclassifies a runtime definition as `compileTimeOnly`.
+
+| Remaining item | Classification |
+|---|---|
+| Scrutinee-value-dependent motives | Representation kind changes with a runtime value; separate design decision (tagged packaging or explicit runtime type representation) |
+| Non-uniform family parameters | Representation-changing; separate design decision |
+| Recursive records, dependent field layouts | Representation-changing; separate design decision |
+| Arbitrary type-level inspection, staged dynamic eliminators | Representation-changing; separate design decision |
+| Dependent index needing eliminator application over the bound value | Invariant carrier with an evaluable obligation; generalize through the shared plan (compiled index evaluation, as for defined-function indices) |
+| Dependent index needing stored-callback application | Invariant carrier, but the boundary would run host code; rejected by name pending an explicit trust/cost policy |
+| Generic or other-typed defined-function indices | Missing binder plumbing; one telescope mechanism |
+| Mutual-group nested/higher-order/indirect occurrences, literal child-index IH | Missing plumbing |
+| Automatic structural witness derivation, uniform imported generic descriptor propagation | Missing plumbing |
+| Bare eta return of a dependent Pi | Ergonomics/plumbing (lambda form admits) |
+| Index mentioning an erased (quantity-0) binder | Absent index evidence; intentional rejection, diagnostic names the fix |
+| Array Vec into a seq callback position | Decided exclusion: no O(n) conversion at any boundary |
+| Equality elimination over a generic parameter, body-only type parameter standalone | Absent evidence / specialization policy; fail closed standalone, checked callers specialize |
+| List-of-dependent-callback in one block | Usability, blocked by qualified imports (#898); not a representation question |
+| Vec tail view for tail-inspecting folds | Optimization; follow-up outside core closure acceptance |
+
+Choosing and naming a compositional runtime-v1 milestone, and whether
+representation-changing dependencies enter it or a later design, is the
+maintainer decision Gate 3 of #581 records. Until then this section is
+the finite contract the closure evidence (Gate 2) is measured against,
+and #581's broader checker/runtime parity target remains open.
+
 ## Current boundary and exclusions
 
 - `runtimeType`, `runtimeTypeWitness`, `runtimeCodec`, and postulate bindings
