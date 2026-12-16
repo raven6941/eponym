@@ -1,0 +1,20 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/list.ep"
+
+# Payload-typed defined-function descriptor indices (#581 Gate 3):
+# the callee's value argument is a constructor payload (`xs`), so
+# descriptor evaluation reads the stored payload field at
+# construction, boundary validation, eliminator matching, and the
+# Value codec.
+proc isEmpty (A : Univ) (xs : List A) : Bool =
+  listElim A (lam(u: List A) => Bool) true
+    (lam(x: A) => lam(tl: List A) => lam(ih: Bool) => false) xs
+
+data(PFam, Nat -> Univ) where
+| pLeaf (xs : List Nat) : PFam (length Nat xs)
+| pWrap (xs : List Nat) (child : PFam (length Nat xs)) :
+    PFam (suc (length Nat xs))
+
+data(PFlag, Bool -> Univ) where
+| pfLeaf (xs : List Nat) : PFlag (isEmpty Nat xs)

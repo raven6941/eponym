@@ -372,7 +372,10 @@ parameterized family, so `PFamRuntimeNode[int]` is the
 node needs no `typeof` on a constructor result; redeclaring the
 family in a later block does not collide. Generic
 defined-function indices admit behind Univ binders instantiated
-at Nat/Bool; payload-typed index arguments, non-uniform
+at Nat/Bool, and payload-typed index arguments admit when the
+argument is a direct constructor payload field
+(`PFam (length Nat xs)`; compound payload arguments fail closed
+by name); non-uniform
 parameters (a constructor changing or swapping a parameter
 mid-tree), duplicate parameter names, and
 mutual-family recursive edges are not part of this single-family

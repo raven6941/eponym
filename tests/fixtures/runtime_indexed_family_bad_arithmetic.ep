@@ -1,11 +1,11 @@
 import "../../lib/nat.ep"
 import "../../lib/list.ep"
 
-# A payload-typed defined-function index is outside the
-# descriptor language (#581): generic callees admit behind Univ
-# binders instantiated at Nat/Bool, but `length`'s value argument
-# is a List payload the descriptor does not store as a scalar, so
-# the runtimeIndexedFamily declaration fails closed by name.
+# A compound payload-typed defined-function index is outside the
+# descriptor language (#581): a direct payload field
+# (`length Nat xs`) admits, but no stored field holds the value
+# of `append Nat xs xs`, so the runtimeIndexedFamily declaration
+# fails closed by name.
 data(BadArithmetic, Nat -> Univ) where
 | badArithmetic (xs : List Nat) :
-    BadArithmetic (length Nat xs)
+    BadArithmetic (length Nat (append Nat xs xs))
