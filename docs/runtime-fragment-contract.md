@@ -22,8 +22,9 @@ For any checked type and operation, report these independently:
    descriptor across type substitution and imports, and which host mappings,
    codecs, or callback bodies remain trusted?
 
-Strict `requireCompiled` requires a generated direct-representation path for
-the checked runtime closure. A type may still be checkable without that path.
+Strict compilation (the default for every `eponymBlock`; `requireCompiled()`
+is a redundant compatibility marker) requires a generated
+direct-representation path for the checked runtime closure. A type may still be checkable without that path.
 Interpreter/Value fallback is an explicitly different non-strict backend;
 `compileTimeOnly` is for checked definitions with no runtime role, not a way to
 classify ordinary executable functions as proof-only.
@@ -80,7 +81,7 @@ callback-driven map, captured callbacks, and callback-result validation remain
 covered. Separate generated fixtures map every selected depth-0–3 `List[A]`
 input shape (eight shapes) to `List[Option[Nat]]` through typed and direct
 callbacks, rejecting an invalid nested Nat callback result for each shape.
-`requireCompiled()` rejects evaluator fallback for the generated roots. The checks include negative Nat,
+Strict compilation rejects evaluator fallback for the generated roots. The checks include negative Nat,
 noncanonical direct Bool, and mutation of List inputs after an earlier
 successful call.
 

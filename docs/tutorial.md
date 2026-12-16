@@ -85,7 +85,11 @@ What just happened:
 - For a supported runtime definition, `eponymBlock` checks the term and emits
   its Nim wrapper during macro expansion. A call such as `double(21)` then
   runs that generated wrapper; it does not re-elaborate the block at runtime.
-  `requireCompiled()` can require the direct-representation backend.
+  Strict compilation is the default: a runtime definition with no
+  supported representation is a compile error naming the gap, never a
+  silent interpreter fallback. `requireCompiled()` remains accepted as a
+  redundant compatibility marker, and `compileTimeOnly(name)` is the
+  explicit opt-out for checked definitions with no runtime API.
 - The runtime fragment is broader than the first-order examples, but remains
   explicitly bounded. See the [runtime-fragment contract](runtime-fragment-contract.md),
   [capability manifest](runtime-capabilities.json), and
@@ -100,6 +104,8 @@ use their declared `runtimeType` mappings. For example:
 eponymBlock:
   import "lib/nat.ep"
   postulate(Int, Univ)
+  runtimeType(Int, int)
+  runtimeType(Nat, int)
   proc keepPair(value: Sig(Nat, Int)): Sig(Nat, Int) = value
 
 doAssert keepPair((3, -4)) == (3, -4)
@@ -107,10 +113,12 @@ doAssert keepPair((3, -4)) == (3, -4)
 
 Named non-dependent records can also map to Nim objects with `runtimeType`;
 record fields recursively use the `Int`/`Nat`, opaque, tuple, and record
-codecs. Records with dependent fields require `runtimeRecordTrusted(Name)`;
-earlier field names are substituted into later codecs. A Vec field checks its
-length against a preceding Nat field. Any index relationship the selected
-field codec cannot check remains trusted.
+codecs. Records with dependent fields are validated against earlier
+fields, mirroring dependent Sigma: a Vec field's length is checked
+against a preceding Nat field at typed and direct boundaries, with no
+trust opt-in needed for that shape. Dependence the boundary plan cannot
+evaluate fails closed by name; `runtimeRecordTrusted(Name)` covers the
+remaining relationships explicitly, as a trust opt-in.
 
 The standard length-indexed `Vec` family can map to Nim sequences. Opt in with
 `runtimeVector(Vec)`; a runtime length uses `seq` and a wrapper check that the
@@ -289,42 +297,25 @@ must go to an Int-taking host operation, import the explicit conversion:
 ```nim
 eponymBlock:
   import "lib/nat_to_int.ep"
+  runtimeType(Int, int)
+  runtimeType(Nat, int)
   proc countForHost(n: Nat): Int = natToInt(n)
 ```
 
 The conversion is explicit so a call from `Nat` to `Int` is visible in the
 checked source.
 
-For a runtime trace from a checked definition, import `lib/debug.ep` and bind
-its type-preserving postulate to the raw Value adapter. The trace runs when
-the generated Nim wrapper calls the checked definition:
-
-```nim
-import eponym_mac
-import eponym_embed
-
-eponymBlock:
-  postulate(Int, Univ)
-  import "lib/debug.ep"
-  bindPostulateValue(debugEcho, debugEchoRuntimeValue)
-  proc inspect(value: Int): Int = debugEcho[Int](value)
-
-discard inspect(42) # prints 42, then returns 42
-```
-
-The adapter is trusted Nim code and may perform IO. Eponym checks the
-type-preserving call but does not model that effect.
-
-Because `Int` is statically known at the call site, the macro generates a
-typed adapter for the `debugEcho[Int]` instantiation and the compiled body
-calls the host procedure directly — the `Int` witness is baked into the
-adapter, so there is no per-call bindings-table lookup. A call site whose
-type arguments are not statically known is a compile-time error. When the
-block additionally maps `Int` to Nim `int` with `runtimeType(Int, int)`,
-the macro emits a second, representation-tier adapter `proc (x: int): int`
-for the instantiation — no `RuntimeValue` in its signature — and
-representation-compiled definitions call it directly, with codecs only on
-the adapter's value boundary.
+For a runtime trace from a checked definition, `lib/debug.ep` provides a
+type-preserving `debugEcho` postulate that can be bound to the raw Value
+adapter `debugEchoRuntimeValue` (or a custom `bindPostulateValue`
+adapter). That route is currently exercised through the non-strict
+runtime bridge (`tests/test_debug_echo.nim`,
+`tests/test_postulate_typed_adapter.nim`): in a strict `eponymBlock` the
+representation adapter for a `bindPostulateValue` instantiation is not
+yet emitted correctly (#962), so do not copy that shape into strict
+code until it is fixed. The adapter is trusted Nim code and may perform IO; Eponym
+checks the type-preserving call but does not model that effect. See
+[known limitations](known-limitations.md) for the current boundary.
 
 ## 4. Why bother: a protocol, stated once as a type
 
@@ -351,22 +342,26 @@ eponymBlock:
 
   # A channel indexed by its current session state.
   data(Chan, Session -> Univ):
-    proc mkChan(s: Session): Chan(s)
+    proc mkChan(s: Session): Chan[s]
 
   # Operations as postulates (mock backend). The types enforce the
   # protocol; the linear binders enforce single use of the channel.
-  postulate(sendNat, Pi(x: Nat, ch {.linear.}: Chan(sendS(Nat, endS())), Chan(endS())))
-  postulate(recvNat, Pi(ch {.linear.}: Chan(recvS(Nat, endS())), Sig(x: Nat, Chan(endS()))))
-  postulate(closeOp, Pi(ch {.linear.}: Chan(endS()), Nat))
+  postulate(sendNat, Pi(x: Nat, ch {.linear.}: Chan[sendS(Nat, endS())], Chan[endS()]))
+  postulate(recvNat, Pi(ch {.linear.}: Chan[recvS(Nat, endS())], Sig(x: Nat, Chan[endS()])))
+  postulate(closeOp, Pi(ch {.linear.}: Chan[endS()], Nat))
 
-  # Correct client: the channel starts as `Chan (sendS Nat endS)`;
-  # the body must deliver the declared `Chan endS`.
-  proc client(ch {.linear.}: Chan(sendS(Nat, endS()))): Chan(endS()) =
+  # Correct client: the channel starts as `Chan[sendS(Nat, endS())]`;
+  # the body must deliver the declared `Chan[endS()]`. The roles are
+  # checked models with no runtime API here, hence compileTimeOnly;
+  # the session examples bind real adapters instead.
+  compileTimeOnly(client)
+  proc client(ch {.linear.}: Chan[sendS(Nat, endS())]): Chan[endS()] =
     sendNat(zero(), ch)
 
   # Server side of the dual protocol: receive a Nat, then close.
   # recvNat returns a pair; snd(p) is the continued channel.
-  proc server(ch {.linear.}: Chan(recvS(Nat, endS()))): Nat =
+  compileTimeOnly(server)
+  proc server(ch {.linear.}: Chan[recvS(Nat, endS())]): Nat =
     let p = recvNat(ch)
     closeOp(snd(p))
 ```
@@ -374,7 +369,7 @@ eponymBlock:
 Notes:
 
 - `data(Chan, Session -> Univ)` declares a type *indexed by* a session:
-  `Chan(s)` is a different type for every protocol state `s`. The
+  `Chan[s]` is a different type for every protocol state `s`. The
   protocol is stated once, as data, and every operation's type says
   which state it requires and which it produces.
 - `ch {.linear.}` is a quantity-1 binder: the elaborator rejects using
@@ -408,7 +403,7 @@ Notes:
 Try to receive on a channel whose protocol says "send first":
 
 ```nim
-  proc badClient(ch {.linear.}: Chan(sendS(Nat, endS()))): Chan(endS()) =
+  proc badClient(ch {.linear.}: Chan[sendS(Nat, endS())]): Chan[endS()] =
     let p = recvNat(ch)
     closeOp(snd(p))
 ```
@@ -432,7 +427,7 @@ Eponym-checked definitions used from ordinary Nim.
 - [Trust model](trust-model.md) — what the checker guarantees, what is
   your problem, and the known soundness gaps. Read this before you rely
   on Eponym for anything serious.
-- `examples/embedded/` — twelve complete programs mixing checked
+- `examples/embedded/` — complete programs mixing checked
   definitions with plain Nim: session types, the borrow checker,
   vectors, records, sensor fusion, convex optimization.
 - The sheds walkthrough (`examples/embedded/sheds_walkthrough.nim`)

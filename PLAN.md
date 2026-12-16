@@ -45,11 +45,18 @@ the macro elaborates it at compile time and splices ordinary Nim code
 back. The target is for proof terms and static evidence to have no runtime
 cost, with runtime values crossing an explicit typed boundary. Runtime
 wrappers are generated only for supported representations and checked
-definitions. The strict compiled backend emits representation-level Nim code
-for its supported fragment; other definitions may be compile-time-only or use
-the interpreter-backed path where allowed. `requireCompiled()` can require
-the strict backend. See `docs/known-limitations.md` for current representation
-coverage, fallback behavior, and compile-time-only examples.
+definitions. Strict compilation is the default for every `eponymBlock`:
+the representation backend emits direct Nim code for the admitted
+invariant-carrier fragment, a runtime definition outside it is a compile
+error naming the gap, and `compileTimeOnly(name)` is the explicit opt-out
+for checked definitions with no runtime API. The interpreter and boxed
+`Value` backend remain only through explicit non-strict routes;
+`requireCompiled()` is a redundant compatibility marker. Full
+checker/runtime parity is the open target of #581 (its six child issues
+are closed; representation-changing shapes are named rejections pending a
+separate design decision). See `docs/known-limitations.md`,
+`docs/runtime-fragment-contract.md`, and `docs/boundary-costs.md` for
+current coverage, exclusions, and measured crossing costs.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
