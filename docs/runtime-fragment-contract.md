@@ -76,9 +76,9 @@ eight selected List child shapes, with invalid nested Nat and Bool callback
 results rejected. Generic `List[A]` append is checked at five representative
 nested and product instantiations. The fixed `List[Option[Nat]]`
 callback-driven map, captured callbacks, and callback-result validation remain
-covered. One additional result-type case maps `List[Bool]` to
+covered. Two selected result-type cases map `List[Bool]` and `List[Nat]` to
 `List[Option[Nat]]` through typed and direct callbacks, rejecting an invalid
-nested Nat callback result.
+nested Nat callback result for both input shapes.
 `requireCompiled()` rejects evaluator fallback for the generated roots. The checks include negative Nat,
 noncanonical direct Bool, and mutation of List inputs after an earlier
 successful call.
@@ -86,7 +86,8 @@ successful call.
 This is limited transport, operation, and boundary evidence for the selected
 grammar, not the full R6 closure suite. Append and identity-callback map cross
 the selected List child shapes; other operations still use fixed specimens,
-and map varies its result type in only that one `Bool` to `Option[Nat]` case.
+and map varies its result type in two selected input cases, `Bool` and `Nat`,
+both returning `Option[Nat]`.
 It does not yet cross
 constructors with callbacks, runtime/static Vecs, broad generic or imported
 helper chains, separate producer/consumer modules, or records and indexed
