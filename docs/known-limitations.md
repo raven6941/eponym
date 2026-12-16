@@ -393,15 +393,26 @@ one uniform Univ parameter telescope across members, with
 cross-family fields carrying the parameter variables unchanged.
 Members must come from one
 checked source, and recursive
-fields must be direct first-order group-family applications. Wrappers and Value
-codecs check family tags, constructor layout, and child family/index after host
+fields must be direct group-family applications, optionally under a
+leading Pi telescope with Nat/Bool domains (positive higher-order
+occurrence, #581 -- parity with the single-family form, whose
+higher-order fields likewise admit at runtime). The node layout
+stores a type-erased closure; the method field and induction
+hypothesis wrap it and validate the produced node's family and
+index per invocation, so a wrong-index or wrong-family produced
+node rejects when checked code consumes it through the typed or
+direct entry. The Value codec fails closed for such families --
+there is no Value encoding of a function. Wrappers check family
+tags, constructor layout, and child family/index after host
 mutation. Direct generated mutual folds support bounded
 groups (parameterized and mixed indexed/unindexed groups included) with common-carrier motive results -- index-dependent
 per member, validated per node -- and matching
-constructor methods; nested,
-higher-order, indirect, and constructor-index group occurrences fail closed,
+constructor methods; nested container (Option/List/Sigma of a
+member), indirect, negative higher-order, and constructor-index
+group occurrences fail closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family
-parameter arguments. A constructor payload whose type is another
+parameter arguments
+(`test_indexed_family_mutual_ho_occurrences.nim`). A constructor payload whose type is another
 declared family -- indexed, unindexed, or parameterized either
 way, concretely instantiated (`PTree Nat`) included -- is an
 ordinary payload field whose node both boundary validators and

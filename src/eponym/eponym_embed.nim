@@ -154,6 +154,21 @@ type
     runtimeIndexedFamilyExternalPayloadFamilies*: seq[seq[string]]
     runtimeIndexedFamilyExternalPayloadIndices*:
       seq[seq[RuntimeNatIndexExpr]]
+    ## Higher-order recursive payload fields (#581): a constructor
+    ## field `Pi tele. Target index` where Target is this family or
+    ## a group member. The payload layout stores a type-erased
+    ## closure (`proc(tele carriers): RootRef`) because the layout
+    ## cannot spell its own node type (illegal type recursion);
+    ## generated code wraps it on construction and on read,
+    ## validating the produced node's family and index per
+    ## invocation. Per constructor: payload field indices, target
+    ## family tags (group tag, 0 standalone), child index
+    ## expressions (tele binder i is argument position
+    ## argumentCount + i), and tele domain kinds (true = Bool).
+    runtimeIndexedFamilyHoPayloadFieldIndices*: seq[seq[int]]
+    runtimeIndexedFamilyHoPayloadFamilies*: seq[seq[int]]
+    runtimeIndexedFamilyHoPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
+    runtimeIndexedFamilyHoPayloadTeleIsBool*: seq[seq[seq[bool]]]
     runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
@@ -1467,7 +1482,7 @@ type
       b*: B
 
   RuntimeIndexedFamily*[familyKey: static[string], Layout;
-      maxChildren: static[int]] = ref object
+      maxChildren: static[int]] = ref object of RootObj
     ## Family-neutral direct representation. Constructor payloads use a
     ## structural nested sum-of-products `Layout`; recursive same-index
     ## children occupy a fixed-size array and retain their own indices.
@@ -2195,6 +2210,19 @@ type RuntimeIndexedFamilyConstructorShape* = object
   externalIndexedFamilyIndexExprs*: seq[RuntimeNatIndexExpr]
   externalIndexedFamilyIndexIsBool*: seq[bool]
   externalIndexedFamilyParameterArgs*: seq[seq[Term]]
+  ## Higher-order recursive payloads (#581): constructor argument
+  ## positions whose type is `Pi tele. Target index`, the target
+  ## family name, the child index expression (tele binder i is
+  ## argument position argumentCount + i), whether the target
+  ## index is Bool, the tele domain kinds (true = Bool), and the
+  ## target's parameter arguments (uniformity checked for group
+  ## edges like external payloads).
+  hoPayloadArguments*: seq[int]
+  hoPayloadFamilies*: seq[string]
+  hoPayloadIndices*: seq[RuntimeNatIndexExpr]
+  hoPayloadIndexIsBool*: seq[bool]
+  hoPayloadTeleIsBool*: seq[seq[bool]]
+  hoPayloadParameterArgs*: seq[seq[Term]]
 
 type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
@@ -2493,6 +2521,32 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
         edgePositions.add(position)
         edgeIndices.add(ctor.externalIndexedFamilyIndexExprs[i])
         edgeFamilies.add(familyTags[externalName])
+
+      # Higher-order recursive payloads (#581): the stored closure
+      # produces a node of the shared group layout, so its target
+      # must be a group member carrying the uniform parameters
+      # (parameter variables sit under the telescope binders).
+      for i, hoName in ctor.hoPayloadFamilies:
+        if hoName notin familyTags:
+          raise newException(ValueError,
+            "runtimeIndexedFamilyGroup constructor `" & ctor.name &
+            "` higher-order payload target `" & hoName &
+            "` is not a group member")
+        let position = ctor.hoPayloadArguments[i]
+        let parameterArgs = ctor.hoPayloadParameterArgs[i]
+        var uniform = parameterArgs.len == result.parameterCount
+        if uniform:
+          for parameterIndex, arg in parameterArgs:
+            if arg.isNil or arg.kind != tV or
+                int(arg.idx) != result.parameterCount + position +
+                  ctor.hoPayloadTeleIsBool[i].len - 1 - parameterIndex:
+              uniform = false
+              break
+        if not uniform:
+          raise newException(ValueError,
+            "runtimeIndexedFamilyGroup constructor `" & ctor.name &
+            "` higher-order payload of parameterized family `" &
+            hoName & "` must carry the shared uniform Univ parameters")
 
       # Keep recursive edges in constructor argument order so generated
       # layouts, constructors, and validators share one stable ABI.
@@ -2818,6 +2872,105 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc isBool(term: Term): bool =
     boolId >= 0 and not term.isNil and term.kind == tR and
       term.refId == boolId
+  proc recordHoPayload(ctor: var RuntimeIndexedFamilyConstructorShape,
+      position: int, dom: Term) =
+    ## Record a higher-order recursive payload (#581): a field
+    ## `Pi tele. Target index` with Nat/Bool telescope domains and
+    ## Target a declared family (this family or a group member;
+    ## group derivation / the declaration site rejects a target
+    ## outside the shared layout). The child index may mention
+    ## earlier constructor arguments and telescope binders; binder
+    ## i encodes as argument position `position + i`.
+    if dom.isNil or dom.kind != tPi: return
+    var teleIsBool: seq[bool] = @[]
+    var head = dom
+    while not head.isNil and head.kind == tPi:
+      if head.qty == q0 or head.impl:
+        raise newException(ValueError,
+          "runtimeIndexedFamily higher-order payload telescope " &
+          "binders must be explicit and unerased")
+      if isNat(head.dom): teleIsBool.add(false)
+      elif isBool(head.dom): teleIsBool.add(true)
+      else:
+        raise newException(ValueError,
+          "runtimeIndexedFamily higher-order payload telescope " &
+          "domains must be Nat or Bool")
+      head = head.scope.bdy
+    var payloadHead = head
+    var payloadArgs: seq[Term] = @[]
+    while not payloadHead.isNil and payloadHead.kind == tApp:
+      payloadArgs.add(payloadHead.arg)
+      payloadHead = payloadHead.fn
+    payloadArgs.reverse()
+    if payloadHead.isNil or payloadHead.kind != tR:
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload must return a " &
+        "declared family")
+    let payloadName = globalNameForRef(payloadHead.refId)
+    if payloadName.len == 0 or payloadName notin globals or
+        globals[payloadName].tm.isNil or
+        globals[payloadName].tm.refIsDefn:
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload must return a " &
+        "declared family")
+    var payloadTy = globals[payloadName].ty
+    var payloadParameterCount = 0
+    while not payloadTy.isNil and payloadTy.kind == tPi and
+        not payloadTy.dom.isNil and payloadTy.dom.kind == tType:
+      inc payloadParameterCount
+      payloadTy = payloadTy.scope.bdy
+    let payloadUnindexed = not payloadTy.isNil and
+      payloadTy.kind == tType
+    let payloadIndexedNat = not payloadTy.isNil and
+      payloadTy.kind == tPi and not payloadTy.dom.isNil and
+      payloadTy.dom.kind == tR and payloadTy.dom.refId == natId and
+      not payloadTy.scope.bdy.isNil and
+      payloadTy.scope.bdy.kind == tType
+    let payloadIndexedBool = boolId >= 0 and not payloadTy.isNil and
+      payloadTy.kind == tPi and not payloadTy.dom.isNil and
+      payloadTy.dom.kind == tR and payloadTy.dom.refId == boolId and
+      not payloadTy.scope.bdy.isNil and
+      payloadTy.scope.bdy.kind == tType
+    if not payloadUnindexed and not payloadIndexedNat and
+        not payloadIndexedBool:
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload target must be " &
+        "unindexed or Nat/Bool-indexed")
+    if payloadArgs.len != payloadParameterCount +
+        (if payloadUnindexed: 0 else: 1):
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload target " &
+        "application has the wrong arity")
+    var hasConstructors = false
+    for _, candidate in globals.pairs:
+      if candidate.isDataConstructor and not candidate.ty.isNil:
+        var ret = candidate.ty
+        while not ret.isNil and ret.kind == tPi:
+          ret = ret.scope.bdy
+        if not ret.isNil and
+            opaqueTypeHeadId(ret) == payloadHead.refId:
+          hasConstructors = true
+          break
+    if not hasConstructors:
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload target has no " &
+        "constructors")
+    ctor.hoPayloadArguments.add(position)
+    ctor.hoPayloadFamilies.add(payloadName)
+    ctor.hoPayloadParameterArgs.add(
+      payloadArgs[0 ..< payloadParameterCount])
+    ctor.hoPayloadTeleIsBool.add(teleIsBool)
+    if payloadUnindexed:
+      ctor.hoPayloadIndices.add(RuntimeNatIndexExpr(
+        kind: rnieLiteral, literal: 0))
+      ctor.hoPayloadIndexIsBool.add(false)
+    else:
+      ctor.hoPayloadIndices.add(
+        if payloadIndexedBool:
+          boolIndexExpr(payloadArgs[^1], position + teleIsBool.len)
+        else:
+          indexExpr(payloadArgs[^1], position + teleIsBool.len))
+      ctor.hoPayloadIndexIsBool.add(payloadIndexedBool)
   proc isZero(term: Term): bool =
     "zero" in globals and not globals["zero"].tm.isNil and
       term.kind == tR and term.refId == globals["zero"].tm.refId
@@ -3078,7 +3231,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       else:
         ctor.natArgumentBinderNames.add("")
     proc checkIndexArguments(expr: RuntimeNatIndexExpr,
-        expectBool: bool, scope: int) =
+        expectBool: bool, scope: int, hoFieldPosition = -1,
+        hoTeleIsBool: seq[bool] = @[]) =
       ## Every descriptor leaf must be a constructor argument of the
       ## type its position demands: Nat leaves under arithmetic,
       ## Bool leaves under `not` and in conditional conditions
@@ -3089,12 +3243,22 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       of rnieLiteral:
         discard
       of rnieArgument:
+        # Higher-order payload index (#581): positions at or after
+        # the field position are telescope binders, classified by
+        # the recorded tele kinds instead of constructor binders.
+        let leafIsBool =
+          if hoFieldPosition >= 0 and
+              expr.argumentPosition >= hoFieldPosition:
+            let teleIx = expr.argumentPosition - hoFieldPosition
+            if teleIx < hoTeleIsBool.len: hoTeleIsBool[teleIx]
+            else: not expectBool
+          elif expr.argumentPosition >= 0 and
+              expr.argumentPosition + offset < binders.len:
+            isBool(binders[expr.argumentPosition + offset].dom)
+          else: not expectBool
         if expr.argumentPosition < 0 or
             expr.argumentPosition >= scope or
-            not (if expectBool:
-              isBool(binders[expr.argumentPosition + offset].dom)
-            else:
-              isNat(binders[expr.argumentPosition + offset].dom)):
+            leafIsBool != expectBool:
           raise newException(ValueError,
             "runtimeIndexedFamily index arguments must have type " &
             (if expectBool: "Bool" else: "Nat"))
@@ -3102,33 +3266,34 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         if expr.operand.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete suc index")
-        checkIndexArguments(expr.operand[], false, scope)
+        checkIndexArguments(expr.operand[], false, scope, hoFieldPosition, hoTeleIsBool)
       of rnieNot:
         if expr.operand.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete not index")
-        checkIndexArguments(expr.operand[], true, scope)
+        checkIndexArguments(expr.operand[], true, scope, hoFieldPosition, hoTeleIsBool)
       of rnieAdd, rnieMul, rnieMin:
         if expr.left.isNil or expr.right.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete arithmetic index")
-        checkIndexArguments(expr.left[], false, scope)
-        checkIndexArguments(expr.right[], false, scope)
+        checkIndexArguments(expr.left[], false, scope, hoFieldPosition, hoTeleIsBool)
+        checkIndexArguments(expr.right[], false, scope, hoFieldPosition, hoTeleIsBool)
       of rnieIf:
         if expr.condition.isNil or expr.thenIndex.isNil or
             expr.elseIndex.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete conditional index")
-        checkIndexArguments(expr.condition[], true, scope)
-        checkIndexArguments(expr.thenIndex[], expectBool, scope)
-        checkIndexArguments(expr.elseIndex[], expectBool, scope)
+        checkIndexArguments(expr.condition[], true, scope, hoFieldPosition, hoTeleIsBool)
+        checkIndexArguments(expr.thenIndex[], expectBool, scope, hoFieldPosition, hoTeleIsBool)
+        checkIndexArguments(expr.elseIndex[], expectBool, scope, hoFieldPosition, hoTeleIsBool)
       of rnieCall:
         for i, arg in expr.callArgs:
           if arg.isNil:
             raise newException(ValueError,
               "runtimeIndexedFamily has an incomplete defined-function index")
           checkIndexArguments(arg[],
-            i < expr.callArgIsBool.len and expr.callArgIsBool[i], scope)
+            i < expr.callArgIsBool.len and expr.callArgIsBool[i], scope,
+            hoFieldPosition, hoTeleIsBool)
     proc collectIndexReferenced(expr: RuntimeNatIndexExpr,
         referenced: var seq[int]) =
       ## Constructor argument positions a descriptor index
@@ -3220,6 +3385,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         ctor.payloadArgumentPositions.add(runtimePosition)
         ctor.payloadTypes.add(dom)
         recordExternalIndexedFamily(ctor, runtimePosition, dom)
+        recordHoPayload(ctor, runtimePosition, dom)
       for i, vectorIndex in ctor.vectorPayloadIndices:
         checkIndexArguments(vectorIndex, false,
           ctor.vectorPayloadArguments[i])
@@ -3230,6 +3396,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         checkIndexArguments(externalIndex,
           ctor.externalIndexedFamilyIndexIsBool[i],
           ctor.externalIndexedFamilyArguments[i])
+      for i, hoIndex in ctor.hoPayloadIndices:
+        checkIndexArguments(hoIndex, ctor.hoPayloadIndexIsBool[i],
+          ctor.hoPayloadArguments[i] + ctor.hoPayloadTeleIsBool[i].len,
+          ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i])
       # A Bool binder a descriptor expression references (an
       # external payload index, a Vec/Mat conditional) is stored
       # in the scalar-argument array like an indexed family's,
@@ -3242,6 +3412,13 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         for dim in dims: collectIndexReferenced(dim, referenced)
       for externalIndex in ctor.externalIndexedFamilyIndexExprs:
         collectIndexReferenced(externalIndex, referenced)
+      for i, hoIndex in ctor.hoPayloadIndices:
+        var hoReferenced: seq[int] = @[]
+        collectIndexReferenced(hoIndex, hoReferenced)
+        for position in hoReferenced:
+          if position < ctor.hoPayloadArguments[i] and
+              position notin referenced:
+            referenced.add(position)
       var movedFromPayload: seq[int] = @[]
       for position in referenced:
         if position in ctor.natArgumentPositions: continue
@@ -3279,8 +3456,23 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       # family constructor at a literal index may carry payload and
       # recursive fields (`flagOn (x : Nat) : Flag true`, #867) --
       # the descriptor, guard, and codec already validate payloads
-      # per constructor, so only the nullary restriction lifts.
-      if binders.len != offset and not indexedBool:
+      # per constructor, so only the nullary restriction lifts. A
+      # Nat fixed-index constructor whose fields are scalars and
+      # higher-order recursive payloads (#581, `tDep (k : Pi(m,
+      # Tree m)) : Tree zero`) likewise carries only descriptor-
+      # validated fields.
+      var hoOnlyFields = binders.len > offset
+      for position in offset ..< binders.len:
+        let dom = binders[position].dom
+        if isNat(dom) or isBool(dom): continue
+        # Head must be a declared family (self or group member);
+        # recordHoPayload validates it fully during classification,
+        # and a non-family Pi payload fails there by name.
+        if dom.isNil or dom.kind != tPi:
+          hoOnlyFields = false
+          break
+      if binders.len != offset and not indexedBool and
+          not hoOnlyFields:
         raise newException(ValueError,
           "runtimeIndexedFamily constructor `" & name &
           "` with a fixed index must be nullary")
@@ -3348,6 +3540,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       # Record indexed-family payload metadata without treating a different
       # family's value as a recursive child of this family.
       recordExternalIndexedFamily(ctor, runtimePosition, dom)
+      recordHoPayload(ctor, runtimePosition, dom)
     for i, childIndex in ctor.recursiveArgumentIndices:
       checkIndexArguments(childIndex, indexedBool,
         ctor.recursiveArgumentPositions[i])
@@ -3361,6 +3554,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       checkIndexArguments(externalIndex,
         ctor.externalIndexedFamilyIndexIsBool[i],
         ctor.externalIndexedFamilyArguments[i])
+    for i, hoIndex in ctor.hoPayloadIndices:
+      checkIndexArguments(hoIndex, ctor.hoPayloadIndexIsBool[i],
+        ctor.hoPayloadArguments[i] + ctor.hoPayloadTeleIsBool[i].len,
+        ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i])
     if ctor.boolArgumentPositions.len > 0:
       # A Bool binder the descriptor never references is an ordinary
       # payload field; only index-referenced Bool binders are stored
@@ -3377,6 +3574,13 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         for dim in dims: collectIndexReferenced(dim, referenced)
       for externalIndex in ctor.externalIndexedFamilyIndexExprs:
         collectIndexReferenced(externalIndex, referenced)
+      for i, hoIndex in ctor.hoPayloadIndices:
+        var hoReferenced: seq[int] = @[]
+        collectIndexReferenced(hoIndex, hoReferenced)
+        for position in hoReferenced:
+          if position < ctor.hoPayloadArguments[i] and
+              position notin referenced:
+            referenced.add(position)
       ctor.boolArgumentPositions =
         ctor.boolArgumentPositions.filterIt(it in referenced)
       ctor.natArgumentPositions = ctor.natArgumentPositions.filterIt(

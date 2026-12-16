@@ -1,0 +1,11 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| eFun (n : Nat) (k : Nat -> Pattern n) : Expr n
+| eDep (k : Pi(m: Nat, Pattern m)) : Expr zero
+data(Pattern, Nat -> Univ) where
+| pExpr (n : Nat) (e : Expr n) : Pattern n
+

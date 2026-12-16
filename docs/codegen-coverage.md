@@ -234,6 +234,10 @@ for a grouped conditional cross-family child index and the
 [`test_runtime_scalar_boundary_group.nim`](../tests/test_runtime_scalar_boundary_group.nim),
 dependent mutual-group motives by
 [`test_indexed_family_mutual_dependent_motives.nim`](../tests/test_indexed_family_mutual_dependent_motives.nim),
+higher-order recursive occurrences (mutual and single-family,
+dependent telescope index, parameterized group, wrong-index and
+wrong-family produced-node rejection) by
+[`test_indexed_family_mutual_ho_occurrences.nim`](../tests/test_indexed_family_mutual_ho_occurrences.nim),
 and the negative motive fixtures
 [`test_runtime_mutual_family_group_rejects_bad_motive.sh`](../tests/test_runtime_mutual_family_group_rejects_bad_motive.sh)
 and

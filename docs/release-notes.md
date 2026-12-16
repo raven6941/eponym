@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Higher-order recursive occurrences admit (#581 Gate 3 plumbing).
+  A constructor field `Pi tele. Target index` with Nat/Bool
+  telescope domains -- `eFun (n : Nat) (k : Nat -> Pattern n)`,
+  dependent `Pi(m: Nat, Pattern m)`, parameterized groups carrying
+  the uniform parameters -- previously rejected at elaboration for
+  mutual groups and at the runtime declaration for single
+  families. The eliminator gains the higher-order induction
+  hypothesis `Pi tele. C index (k tele...)`; the node layout
+  stores a type-erased closure and generated read sites wrap it,
+  validating the produced node's family and index per invocation
+  through typed and direct entries. Nested container occurrences
+  (Option/List/Sigma of a member), indirect occurrences, and
+  negative higher-order occurrences still fail closed by name;
+  the Value codec fails closed for higher-order payloads.
+  Evidence: `test_indexed_family_mutual_ho_occurrences.nim`.
+
 - Generic defined-function descriptor indices admit (#581 Gate 3
   plumbing). A constructor index computed by a generic helper --
   `GFam (gDbl Nat n)`, `GFam (idNat Nat n)`, `GFlag (idNat Bool b)`,

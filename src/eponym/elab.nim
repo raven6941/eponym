@@ -2971,6 +2971,11 @@ proc mentionsFam(pre: PreTerm, famName: string): bool =
   of pkAnn: mentionsFam(pre.c1, famName) or mentionsFam(pre.c2, famName)
   else: false
 
+proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
+    ctorName, fieldName: string, loc: Loc):
+    tuple[target: string,
+          hoTele: seq[tuple[name: string, ty: PreTerm]],
+          childIndex: PreTerm]
 proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
     ctorName, fieldName: string, loc: Loc): string
 proc mutualIndexArity(d: SurfDecl): int
@@ -3253,19 +3258,34 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
       var ihCount = 0
       for fieldIx in countdown(ctor.tele.high, 0):
         let field = ctor.tele[fieldIx]
-        let target = mutualRecursiveTarget(field.ty, decls, ctor.name,
-          field.name, ctor.cloc)
+        let (target, hoTele, childIndex) = mutualRecursiveField(
+          field.ty, decls, ctor.name, field.name, ctor.cloc)
         if target.len > 0:
           var targetIx = -1
           for i, member in decls:
             if member.dname == target: targetIx = i
           if targetIx < 0:
             raise elabErr(ctor.cloc, "unknown mutual family '" & target & "'")
+          # Higher-order field (#581): freshen the Pi telescope and
+          # the IH is Pi tele. C_target index (field args), mirroring
+          # the single-family #113 form.
+          var takenSeq: seq[string] = @[]
+          for name in taken: takenSeq.add(name)
+          for f in ctor.tele: takenSeq.add(f.name)
+          let (freshTele, hoNames, hoSubst) =
+            freshenHoTele(hoTele, takenSeq, ctor.cloc)
+          var fresh = 0
           var ihTy = mkVar(motiveNames[targetIx], loc)
           if mutualIndexArity(decls[targetIx]) == 1:
-            let childIndex = flattenAppSpine(field.ty)[^1]
-            ihTy = mkApp(ihTy, childIndex, loc)
-          ihTy = mkApp(ihTy, mkVar(field.name, loc), loc)
+            ihTy = mkApp(ihTy,
+              substPreN(childIndex, hoSubst, fresh), loc)
+          var kApp = mkVar(field.name, loc)
+          for hn in hoNames:
+            kApp = mkApp(kApp, mkVar(hn, ctor.cloc), loc)
+          ihTy = mkApp(ihTy, kApp, loc)
+          for j in countdown(freshTele.high, 0):
+            ihTy = mkPi(freshTele[j].name, freshTele[j].ty, ihTy,
+              ctor.cloc)
           let ihName = freshMutualName("__eponym_mutual_ih_" &
             $familyIx & "_" & $methodIx & "_" & $ihCount, taken)
           inc ihCount
@@ -3351,9 +3371,18 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
     var rhs = mkVar(methodByCtor[ctor.name], loc)
     for field in ctor.tele:
       rhs = mkApp(rhs, mkVar(field.name, loc), loc)
-      let target = mutualRecursiveTarget(field.ty, decls, ctor.name,
-        field.name, ctor.cloc)
+      let (target, hoTele, childIndex) = mutualRecursiveField(
+        field.ty, decls, ctor.name, field.name, ctor.cloc)
       if target.len > 0:
+        # Higher-order field (#581): the IH contractum is
+        # lam tele. targetElim motives methods index (field args),
+        # mirroring the single-family #113 form. Telescope binders
+        # freshen against the red pattern variables.
+        var takenSeq: seq[string] = @[]
+        for name in usedNames: takenSeq.add(name)
+        let (freshTele, hoNames, hoSubst) =
+          freshenHoTele(hoTele, takenSeq, ctor.cloc)
+        var fresh = 0
         let targetElim = mkVar(elimNameFor(target), loc)
         var recursiveCall = targetElim
         for param in decls[0].params:
@@ -3367,10 +3396,17 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
         for member in decls:
           if member.dname == target: targetDecl = member
         if mutualIndexArity(targetDecl) == 1:
-          let childIndex = flattenAppSpine(field.ty)[^1]
-          recursiveCall = mkApp(recursiveCall, childIndex, loc)
-        recursiveCall = mkApp(recursiveCall, mkVar(field.name, loc), loc)
-        rhs = mkApp(rhs, recursiveCall, loc)
+          recursiveCall = mkApp(recursiveCall,
+            substPreN(childIndex, hoSubst, fresh), loc)
+        var kApp = mkVar(field.name, loc)
+        for hn in hoNames:
+          kApp = mkApp(kApp, mkVar(hn, ctor.cloc), loc)
+        recursiveCall = mkApp(recursiveCall, kApp, loc)
+        var ihTerm = recursiveCall
+        for j in countdown(freshTele.high, 0):
+          ihTerm = mkLam(freshTele[j].name, freshTele[j].ty, ihTerm,
+            ctor.cloc)
+        rhs = mkApp(rhs, ihTerm, loc)
     result.add(SurfDecl(kind: dkRed, lhs: lhs, rhs: rhs, rloc: ctor.cloc))
 
 proc genRedDecls(d: SurfDecl, elimName: string, methodNames: seq[string],
@@ -3523,12 +3559,16 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
           var recursivePositions: seq[int] = @[]
           var recursiveSupported = indexTele.len == 0
           for fieldIndex, field in ctor.tele:
-            let groupTarget = if mutualGroup.len > 0:
-              mutualRecursiveTarget(field.ty, mutualGroup, ctor.name,
+            let groupField = if mutualGroup.len > 0:
+              mutualRecursiveField(field.ty, mutualGroup, ctor.name,
                 field.name, ctor.cloc)
-            else: ""
+            else: ("", newSeq[tuple[name: string, ty: PreTerm]](),
+                   PreTerm(nil))
+            let groupTarget = groupField.target
             if groupTarget.len > 0 or mentionsFam(field.ty, d.dname):
               recursivePositions.add(fieldIndex)
+              if groupField.hoTele.len > 0:
+                recursiveSupported = false
               if groupTarget.len == 0:
                 let (hoTele, _) = splitCtorArg(field.ty, d.dname, ctor.name,
                   field.name, d.params.len, ctor.cloc)
@@ -3599,18 +3639,38 @@ proc mutualIndexArity(d: SurfDecl): int =
   ## (#867: a group may mix the two).
   flattenPiPre(d.indexTy)[0].len
 
-proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
-    ctorName, fieldName: string, loc: Loc): string =
-  ## The first #724 slice accepts only a direct first-order occurrence of a
-  ## group family. Nested and higher-order recursive fields are rejected.
-  ## A parameterized group (#867) shares one Univ parameter telescope
-  ## across members, and a recursive field must carry those parameter
-  ## variables unchanged before its index. An unindexed member's
-  ## field carries only the parameters.
+proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
+    ctorName, fieldName: string, loc: Loc):
+    tuple[target: string,
+          hoTele: seq[tuple[name: string, ty: PreTerm]],
+          childIndex: PreTerm] =
+  ## A group-recursive field is a direct occurrence of a group
+  ## family, optionally under a leading Pi telescope whose domains
+  ## do not mention the group (positive higher-order occurrence,
+  ## #581 -- parity with the single-family #113 form). Nested
+  ## container occurrences stay rejected. A parameterized group
+  ## (#867) shares one Univ parameter telescope across members, and
+  ## a recursive field must carry those parameter variables
+  ## unchanged before its index. An unindexed member's field
+  ## carries only the parameters. `childIndex` is the target
+  ## index term (nil for an unindexed target); it may mention the
+  ## telescope binders.
   var names = initHashSet[string]()
   for d in decls: names.incl(d.dname)
-  if not occursInFamilyGroup(fieldTy, names): return ""
-  let spine = flattenAppSpine(fieldTy)
+  if not occursInFamilyGroup(fieldTy, names):
+    return ("", @[], nil)
+  var hoTele: seq[tuple[name: string, ty: PreTerm]] = @[]
+  var head = fieldTy
+  while head.kind == pkPi:
+    hoTele.add((head.name, head.c1))
+    head = head.c2
+  for (bn, bty) in hoTele:
+    if occursInFamilyGroup(bty, names):
+      raise elabErr(loc, "mutual data constructor '" & ctorName &
+        "' field '" & fieldName &
+        "' has a group family in the domain of a higher-order " &
+        "argument (not strictly positive)")
+  let spine = flattenAppSpine(head)
   if spine.len == 0 or spine[0].kind != pkVar or
       spine[0].name notin names:
     raise elabErr(loc, "mutual data constructor '" & ctorName &
@@ -3632,7 +3692,12 @@ proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
       occursInFamilyGroup(spine[^1], names):
     raise elabErr(loc, "mutual data constructor '" & ctorName &
       "' field '" & fieldName & "' uses a group family in its index")
-  spine[0].name
+  (spine[0].name, hoTele,
+   if mutualIndexArity(target) == 1: spine[^1] else: nil)
+
+proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
+    ctorName, fieldName: string, loc: Loc): string =
+  mutualRecursiveField(fieldTy, decls, ctorName, fieldName, loc).target
 
 proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
     globals: var Globals, supply: var Supply, ms: var MetaStore,
