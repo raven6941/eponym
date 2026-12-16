@@ -1331,10 +1331,19 @@ still rejects the definition for having no representation.
 A `runtimeCodec` mapping for an unindexed Eponym type can also supply the
 runtime type witness and encoder/decoder for a generic type parameter. This
 lets generic wrappers and callbacks process mapped values inside containers,
-such as `Vec[Tree, n]` represented as `seq[seq[int]]`. Automatic witness
-inference requires one unambiguous registered mapping for the Nim type; it
-does not derive an Eponym type recursively from an arbitrary Nim tuple,
-Option, or other structural carrier. A raw host value without a generated
+such as `Vec[Tree, n]` represented as `seq[seq[int]]`. Automatic structural witness derivation composes witnesses recursively
+from registered leaves whose Nim carrier is unambiguous: Option, List,
+and Sigma (named-tuple carrier) compositions of such leaves -- including
+record, codec, and unindexed-family leaves -- validate and convert at
+generic boundaries exactly as a manual `runtimeTypeWitness` declaration
+would, with no declaration needed. Derivation is bounded (shape size at
+most 4, at most 96 derived shapes, validation-bearing shapes first) and
+never guesses: a carrier shared by two mappings (such as `int` for both
+Nat and Bool-as-int) derives nothing, a derived carrier colliding with
+an explicit witness or leaf carrier is dropped so explicit declarations
+win, and Vec, indexed/parameterized families, Pi carriers, dependent
+Sigma tails, and shapes past the bound keep opaque pass-through or the
+explicit witness choice. A raw host value without a generated
 codec still has no Eponym type witness.
 
 For a closed structural type with an ambiguous Nim carrier, declare

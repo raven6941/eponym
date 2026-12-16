@@ -19,7 +19,7 @@
     {
       "id": "abstract-universe-parameters",
       "status": "partial",
-      "rule": "A generic A may be transported parametrically; structural inspection requires an explicit Eponym-type-to-host-carrier witness.",
+      "rule": "A generic A may be transported parametrically; structural inspection requires an Eponym-type-to-host-carrier witness, explicit or derived automatically from unambiguous registered leaves for bounded Option/List/Sig compositions.",
       "typeLayout": "The Nim generic parameter can be carried opaquely; a runtimeTypeWitness selects a structural host carrier when one is required.",
       "typedBoundary": "Explicit witnesses enable recursive typed-boundary validation for supported closed structural carriers; no arbitrary Nim-type inference is performed.",
       "directBoundary": "Explicit witnesses enable recursive direct-boundary validation for supported closed structural carriers; opaque pass-through does not acquire inferred invariants.",
@@ -27,8 +27,8 @@
       "genericImportBehavior": "Local generic definitions and selected helper/import cases are tested; descriptor propagation through every imported call chain is not established.",
       "trustDependencies": ["explicit runtimeTypeWitness selection", "Nim generic instantiation and host carrier semantics"],
       "selectedBackend": "Direct representation for tested generic procedures and specializations; unsupported bodies must reject under requireCompiled.",
-      "evidence": ["tests/test_codegen_generic_apply.nim", "tests/test_codegen_generic_list.nim", "tests/test_univ_generic_procs.nim", "tests/test_runtime_indexed_family_generic.nim"],
-      "knownGaps": ["automatic structural witness derivation", "uniform imported generic descriptor propagation", "arbitrary type-level inspection"]
+      "evidence": ["tests/test_codegen_generic_apply.nim", "tests/test_codegen_generic_list.nim", "tests/test_univ_generic_procs.nim", "tests/test_runtime_indexed_family_generic.nim", "tests/test_derived_structural_witness.nim"],
+      "knownGaps": ["structural witness derivation past the bounded shape size/count or over ambiguous carriers", "uniform imported generic descriptor propagation", "arbitrary type-level inspection"]
     },
     {
       "id": "list",

@@ -25,7 +25,7 @@
       "src/eponym/elab.nim": "02250b981f073ce807c48051186aaed65ad37a5b0cbb42b8574eaa0c2835bc53",
       "src/eponym/elab_prof.nim": "04d822eacff23a11c5d8a9d4e8595b676dbfab8770928ef6ab83a951aab83bad",
       "src/eponym/elab_trace.nim": "90854d59f68b9d9c5f637f190f9c751ef59bf176d0f5d76d6083feb77f6af444",
-      "src/eponym/eponym_embed.nim": "8ad5180f42ed1b9873067895e9ceb27fbe81eb215022f24b540b63deab9deae9",
+      "src/eponym/eponym_embed.nim": "0d9e5a09f04bd833621a4a554db4eacda29152ec4b149a938904b209a839035f",
       "src/eponym/eponym_init.nim": "c7b72345be212ea9cb5a4a8981b41b100c813cc99e4c9831d08a071a6d41e6ff",
       "src/eponym/erasure.nim": "871a1e20d3246ccaa9f0ca5427c283ceaff7af5fd2503122c45679f1d7435798",
       "src/eponym/mutual_termination.nim": "93991f63e115ab898413721f1b9ce8eeee5ba7304449a8058a8df0a644582d62",

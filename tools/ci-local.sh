@@ -360,6 +360,8 @@ run_step nim c -r $NC --hints:off $P -d:eponymRuntimeBridgeTests "tests/test_run
 run_step nim c -r $NC --hints:off $P "tests/test_vec_option_composition.nim"
 # Generic List[A] operations and helper composition with structural values (#751/#789)
 run_step nim c -r $NC --hints:off $P "tests/test_codegen_generic_list.nim"
+# Automatic structural witness derivation from unambiguous leaves (#581).
+run_step nim c -r $NC --hints:off $P "tests/test_derived_structural_witness.nim"
 # Callable closure values as List elements compose with direct codegen (#777).
 run_step nim c -r $NC --hints:off $P "tests/test_list_callable_composition.nim"
 # The same nondependent Pi closure values can be stored in Vec elements (#784).

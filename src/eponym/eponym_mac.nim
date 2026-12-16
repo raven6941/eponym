@@ -3172,6 +3172,11 @@ proc trustBoundaryReportLines(bindings: seq[HostPostulateBinding],
 
   for mapping in mappings:
     if mapping.isRuntimeTypeWitness:
+      if mapping.isDerivedTypeWitness:
+        # Derived witnesses compose already-declared mappings; they
+        # are not a host trust boundary of their own and are not
+        # inventoried per shape.
+        continue
       result.add("runtimeTypeWitness(" & mapping.eponymType.repr & ", " &
         mapping.nimType.repr & "): explicit generic carrier correspondence; " &
         "recursive codec behavior is generated from the Eponym type")
@@ -5437,6 +5442,165 @@ proc runtimeGenericCodecConversionExpr(eponymType, nimType, value: NimNode,
   branches.add(newTree(nnkElse, newStmtList(fallback)))
   newTree(nnkBlockExpr, newEmptyNode(), newStmtList(branches))
 
+proc deriveStructuralWitnesses(
+    mappings: seq[HostRuntimeType]): seq[HostRuntimeType] =
+  ## Automatic structural witness derivation (#581 Gate 3): compose
+  ## witness mappings for structural host carriers from registered
+  ## leaves whose Nim carrier is unambiguous, so a generic Univ
+  ## parameter instantiated with e.g. `Option[tuple[first: int,
+  ## second: bool]]` (Nat + native Bool leaves) or
+  ## `seq[Option[float64]]` (List of Option of Float) gets the same
+  ## recursive validation and codec a manual `runtimeTypeWitness`
+  ## declaration would select, without the declaration.
+  ##
+  ## Derivation is deliberately conservative -- it never guesses:
+  ## - a leaf carrier shared by two mappings (`int` for both Nat and
+  ##   Bool-as-int) is ambiguous and derives nothing; the explicit
+  ##   witness remains the way to choose;
+  ## - a derived carrier that collides with an explicit witness, a
+  ##   leaf/codec carrier, or another derived shape is dropped, so
+  ##   explicit declarations always win and ambiguity stays opaque;
+  ## - Vec does not compose: its `seq` carrier cannot carry the
+  ##   length index a witness would have to name, and `array`
+  ##   lengths are not enumerable here;
+  ## - indexed families compose only when unindexed (no index for
+  ##   the witness to name); parameterized/indexed families, Pi
+  ##   carriers, and dependent Sigma tails do not derive;
+  ## - composition is bounded by total shape size (leaf = 1,
+  ##   Option/List add 1, Sig adds both components plus 1) and a
+  ##   total count cap, so dispatch branch generation stays bounded.
+  ##   Shapes past the bound keep the existing opaque pass-through.
+  type Shape = tuple[eponymType, carrier: NimNode, size: int]
+  proc carrierKey(carrier: NimNode): string =
+    ## Repr key with the one alias pair that would otherwise hide
+    ## ambiguity: Nim `float` is `float64`.
+    result = carrier.repr.replace("float]", "float64]")
+      .replace("float,", "float64,").replace("float)", "float64)")
+      .replace(": float", ": float64")
+    if result == "float": result = "float64"
+  var optionFamily = ""
+  var listFamily = ""
+  var optionAmbiguous = false
+  var listAmbiguous = false
+  for mapping in mappings:
+    if mapping.isRuntimeOption:
+      if optionFamily.len > 0 and optionFamily != mapping.eponymName:
+        optionAmbiguous = true
+      optionFamily = mapping.eponymName
+    if mapping.isRuntimeList:
+      if listFamily.len > 0 and listFamily != mapping.eponymName:
+        listAmbiguous = true
+      listFamily = mapping.eponymName
+  if optionAmbiguous: optionFamily = ""
+  if listAmbiguous: listFamily = ""
+  # Carriers already spoken for: explicit witnesses and every
+  # non-container mapping. A derived shape landing on one is dropped.
+  var takenCarriers = initHashSet[string]()
+  for mapping in mappings:
+    if mapping.isRuntimeVector or mapping.isRuntimeList or
+        mapping.isRuntimeOption or mapping.isRuntimeVariant:
+      continue
+    if isSyntheticGenericRuntimeType(mapping): continue
+    if mapping.nimType.isNil: continue
+    let carrier = carrierKey(mapping.nimType)
+    if carrier.len > 0: takenCarriers.incl(carrier)
+  var leaves: seq[Shape] = @[]
+  for mapping in mappings:
+    if mapping.isRuntimeTypeWitness or mapping.isRuntimeVector or
+        mapping.isRuntimeList or mapping.isRuntimeOption or
+        mapping.isRuntimeVariant or mapping.isRuntimeIndexedNat or
+        mapping.isRuntimeCExpr:
+      continue
+    if isSyntheticGenericRuntimeType(mapping): continue
+    if mapping.nimType.isNil or mapping.eponymName.len == 0: continue
+    if mapping.isRuntimeCodec and not mapping.isGenericTypeWitnessable:
+      continue
+    if mapping.isRuntimeIndexedFamily and
+        (mapping.runtimeIndexedFamilyHasIndex or
+         mapping.runtimeIndexedFamilyParameterCount > 0 or
+         mapping.isRuntimeIndexedFamilyGroup):
+      continue
+    let carrier = carrierKey(mapping.nimType)
+    if carrier.len == 0: continue
+    var carrierCount = 0
+    for other in mappings:
+      if other.isRuntimeVector or other.isRuntimeList or
+          other.isRuntimeOption or other.isRuntimeVariant:
+        continue
+      if isSyntheticGenericRuntimeType(other): continue
+      if not other.nimType.isNil and carrierKey(other.nimType) == carrier:
+        inc carrierCount
+    if carrierCount != 1: continue
+    leaves.add((ident(mapping.eponymName),
+      copyNimTree(mapping.nimType), 1))
+  if leaves.len == 0: return @[]
+  const maxShapeSize = 4
+  const maxDerived = 96
+  var shapes = leaves
+  var candidates: seq[Shape] = @[]
+  var derivedByCarrier = initTable[string, string]()
+  var poisonedCarriers = initHashSet[string]()
+  proc offer(shape: Shape, candidates: var seq[Shape],
+      shapes: var seq[Shape]) =
+    let carrier = carrierKey(shape.carrier)
+    let eponym = shape.eponymType.repr
+    if carrier in takenCarriers or carrier in poisonedCarriers: return
+    if carrier in derivedByCarrier:
+      if derivedByCarrier[carrier] != eponym:
+        poisonedCarriers.incl(carrier)
+      return
+    derivedByCarrier[carrier] = eponym
+    shapes.add(shape)
+    candidates.add(shape)
+  for size in 2 .. maxShapeSize:
+    let base = shapes
+    if optionFamily.len > 0 or listFamily.len > 0:
+      for shape in base:
+        if shape.size != size - 1: continue
+        if optionFamily.len > 0:
+          offer((newTree(nnkBracketExpr, ident(optionFamily),
+              copyNimTree(shape.eponymType)),
+            newTree(nnkBracketExpr, ident"Option",
+              copyNimTree(shape.carrier)), size), candidates, shapes)
+        if listFamily.len > 0:
+          offer((newTree(nnkBracketExpr, ident(listFamily),
+              copyNimTree(shape.eponymType)),
+            newTree(nnkBracketExpr, ident"seq",
+              copyNimTree(shape.carrier)), size), candidates, shapes)
+    for first in base:
+      for second in base:
+        if first.size + second.size + 1 != size: continue
+        let eponymType = newCall(ident"Sig",
+          copyNimTree(first.eponymType), copyNimTree(second.eponymType))
+        offer((eponymType,
+          newTree(nnkTupleTy,
+            newTree(nnkIdentDefs, ident"first",
+              copyNimTree(first.carrier), newEmptyNode()),
+            newTree(nnkIdentDefs, ident"second",
+              copyNimTree(second.carrier), newEmptyNode())), size),
+          candidates, shapes)
+  # Emit bounded dispatch branches, smallest shapes first and
+  # validation-bearing shapes (mentioning Nat/Bool leaves, whose
+  # scalar domains are what derivation protects) ahead of pure
+  # transport shapes of the same size. Ambiguous carriers drop out.
+  candidates = candidates.filterIt(
+    carrierKey(it.carrier) notin poisonedCarriers)
+  candidates.sort(proc(a, b: Shape): int =
+    if a.size != b.size: return cmp(a.size, b.size)
+    let aValidates = mentionsName(a.eponymType, "Nat") or
+      mentionsName(a.eponymType, "Bool")
+    let bValidates = mentionsName(b.eponymType, "Nat") or
+      mentionsName(b.eponymType, "Bool")
+    if aValidates != bValidates: return if aValidates: -1 else: 1
+    cmp(a.carrier.repr, b.carrier.repr))
+  for shape in candidates:
+    if result.len >= maxDerived: break
+    result.add(HostRuntimeType(eponymName: "",
+      nimType: copyNimTree(shape.carrier), isRuntimeTypeWitness: true,
+      isDerivedTypeWitness: true,
+      eponymType: copyNimTree(shape.eponymType),
+      isGenericTypeWitnessable: true))
+
 proc indexedFamilyPayloadBranch(node: NimNode, ctorIndex,
     constructorCount: int): NimNode =
   result = newCall(bindSym"runtimeIndexedFamilyPayload", node)
@@ -6796,12 +6960,23 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
     if isGenericTypeParameter:
       var fallback: NimNode
       if toValue:
-        # A generic host value stays opaque unless an exact explicit witness
-        # branch above selected its recursive codec. A speculative type
-        # expression for an unmatched generic could mention an Eponym binder
-        # (for example A) that does not exist as a runtime global.
-        fallback = newCall(newTree(nnkBracketExpr,
-          bindSym"toHostValue", copyNimTree(nimType)), value)
+        # A generic host value stays opaque unless an exact witness
+        # branch above selected its recursive codec, but the opaque
+        # box still carries the witness type when one matches (a leaf
+        # mapping such as Channel): dropping it left runtime type
+        # inference with unitTy for a mapped generic value once any
+        # witness branch existed in the dispatch (#581). A speculative
+        # type expression for an unmatched generic could mention an
+        # Eponym binder (for example A) that does not exist as a
+        # runtime global, so only the witness dispatch -- nil when
+        # unmatched -- is safe here.
+        let witness = runtimeGenericTypeWitnessExpr(eponymType, globals,
+          mappings)
+        fallback = if witness.isNil:
+          newCall(newTree(nnkBracketExpr,
+            bindSym"toHostValue", copyNimTree(nimType)), value)
+        else:
+          newCall(bindSym"toHostValueWithType", value, witness)
       else:
         fallback = newCall(newTree(nnkBracketExpr,
           bindSym"valueToHost", copyNimTree(nimType)), value)
@@ -6928,28 +7103,35 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
   if not sigma.first.isNil:
     if nimType.kind notin {nnkTupleConstr, nnkTupleTy} or nimType.len != 2:
       return nil
+    # Named tuple carriers (`tuple[first: int, second: bool]`, the
+    # manual/derived witness spelling) wrap each field type in an
+    # IdentDefs; the recursive codec needs the field type itself,
+    # or a nested Sigma component reads as no codec (#581).
+    let firstNimType = runtimeHostSigmaFieldType(nimType, 0)
+    let secondNimType = runtimeHostSigmaFieldType(nimType, 1)
+    if firstNimType.isNil or secondNimType.isNil: return nil
     if toValue:
       let firstValue = newTree(nnkBracketExpr, value, newLit(0))
-      let first = runtimeValueConversionExpr(sigma.first, nimType[0],
+      let first = runtimeValueConversionExpr(sigma.first, firstNimType,
         firstValue, true, mappings, records,
         globals, allowDependentSigma, indexOverrides)
       var secondOverrides = indexOverrides
       if sigma.binder.len > 0:
         secondOverrides.add((sigma.binder, firstValue))
-      let second = runtimeValueConversionExpr(sigma.second, nimType[1],
+      let second = runtimeValueConversionExpr(sigma.second, secondNimType,
         newTree(nnkBracketExpr, value, newLit(1)), true, mappings, records,
         globals, allowDependentSigma, secondOverrides)
       if first.isNil or second.isNil: return nil
       return newCall(bindSym"pairValue", first, second)
     let firstValue = newCall(bindSym"runtimePairFirst", value)
     let secondValue = newCall(bindSym"runtimePairSecond", value)
-    let first = runtimeValueConversionExpr(sigma.first, nimType[0],
+    let first = runtimeValueConversionExpr(sigma.first, firstNimType,
       firstValue, false, mappings, records, globals, allowDependentSigma,
       indexOverrides)
     var secondOverrides = indexOverrides
     if sigma.binder.len > 0:
       secondOverrides.add((sigma.binder, first))
-    let second = runtimeValueConversionExpr(sigma.second, nimType[1],
+    let second = runtimeValueConversionExpr(sigma.second, secondNimType,
       secondValue, false, mappings, records, globals, allowDependentSigma,
       secondOverrides)
     if first.isNil or second.isNil: return nil
@@ -7123,6 +7305,10 @@ proc genericRuntimeInfo(decl: NimNode,
         containsEponymPiType(param[^2]):
       hasStructuralValueCodec = true
     for mapping in mappings:
+      # Witness mappings carry no Eponym name; without this skip an
+      # empty binderType (Pi/Sigma binder) matches the first witness
+      # and the binder is misclassified as mapped to its carrier.
+      if mapping.isRuntimeTypeWitness: continue
       if mapping.eponymName == binderType:
         if hasRecordValueCodec:
           hasStructuralValueCodec = true
@@ -10748,6 +10934,12 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   var emittedDerivedCodecs: seq[NimNode] = @[]
   var runtimeTypes = hostRuntimeTypes(body, checkedGlobals,
                                       emittedDerivedCodecs, nimFile)
+  # Issue #581 Gate 3: automatic structural witness derivation --
+  # compose generic-carrier witnesses from unambiguous registered
+  # leaves so structural host instantiations validate and convert
+  # like a manual `runtimeTypeWitness` declaration. Explicit
+  # declarations win; ambiguous carriers derive nothing.
+  runtimeTypes.add(deriveStructuralWitnesses(runtimeTypes))
   let trustedRuntimeRecords = trustedRuntimeRecordNames(body)
   # Issue #401: a `runtimeType` mapping for a trusted record carries a
   # codec with boundary semantics (dependent-index checks); it must not

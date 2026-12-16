@@ -100,6 +100,10 @@ type
     ## Explicit closed Eponym type to Nim carrier mapping used when a generic
     ## Univ parameter is instantiated with a structural host type.
     isRuntimeTypeWitness*: bool
+    ## Synthesized by automatic structural witness derivation (#581):
+    ## a composition of unambiguous registered leaves, not a host
+    ## declaration, so it adds no trust boundary of its own.
+    isDerivedTypeWitness*: bool
     eponymType*: NimNode
     isRuntimeVector*: bool
     isRuntimeList*: bool
