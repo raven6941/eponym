@@ -1,11 +1,11 @@
 import "../../lib/nat.ep"
+import "../../lib/list.ep"
 
-# A generic defined-function index is outside the descriptor
-# language (#867): defined Nat functions classify, but a Univ
-# binder has no host carrier to evaluate through, so the
-# runtimeIndexedFamily declaration fails closed by name.
-proc badGen (A : Univ) (x : A) : Nat = zero
-
+# A payload-typed defined-function index is outside the
+# descriptor language (#581): generic callees admit behind Univ
+# binders instantiated at Nat/Bool, but `length`'s value argument
+# is a List payload the descriptor does not store as a scalar, so
+# the runtimeIndexedFamily declaration fails closed by name.
 data(BadArithmetic, Nat -> Univ) where
-| badArithmetic (leftIndex : Nat) :
-    BadArithmetic (badGen Nat leftIndex)
+| badArithmetic (xs : List Nat) :
+    BadArithmetic (length Nat xs)

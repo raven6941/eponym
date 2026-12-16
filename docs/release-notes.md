@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Generic defined-function descriptor indices admit (#581 Gate 3
+  plumbing). A constructor index computed by a generic helper --
+  `GFam (gDbl Nat n)`, `GFam (idNat Nat n)`, `GFlag (idNat Bool b)`,
+  an erased binder interleaved -- previously rejected at the
+  `runtimeIndexedFamily` declaration. The descriptor records the
+  callee telescope: Univ binders are instantiations, erased
+  binders drop out, and a binder typed by a Univ parameter takes
+  its Nat/Bool kind from the instantiation; construction, typed
+  and direct validation, eliminator child matching, and the Value
+  codec call the compiled representation proc with the value
+  arguments only, including when no signature mentions the callee.
+  Payload-typed index arguments (`length Nat xs`) still fail
+  closed by name. Evidence:
+  `test_indexed_family_generic_defined_indices.nim`.
+
 - Bare eta return of a dependent Pi admits (#581 Gate 3 plumbing).
   A definition returning a dependent Pi bare (`= f`, or a definition
   returned itself where `Pi(n: Nat, Vec[Nat, n])` is expected)

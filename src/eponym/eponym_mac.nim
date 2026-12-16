@@ -70,7 +70,8 @@ var indexHelperReprProcs {.compileTime.} = initTable[string, string]()
 # own language -- a Bool binder through `ord` to the canonical
 # carrier the repr proc takes, a Nat binder as checked arithmetic.
 var indexHelperKinds {.compileTime.} = initTable[string,
-  tuple[argIsBool: seq[bool], resultIsBool: bool]]()
+  tuple[argIsBool: seq[bool], resultIsBool: bool,
+    spineKinds: seq[int]]]()
 var indexHelperNativeBool {.compileTime.} = false
 
 proc hasNativeBoolMapping(mappings: seq[HostRuntimeType]): bool =
@@ -3439,6 +3440,61 @@ proc runtimeNatIndexPlan(n: NimNode,
 proc runtimeBoolFamilyIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode
 
+proc indexHelperSurfaceArgs(headName: string, bracketArgs: seq[NimNode],
+    argNodes: seq[NimNode]):
+    tuple[ok: bool, args: seq[tuple[node: NimNode, isBool: bool]]] =
+  ## Value arguments of a surface defined-function index call
+  ## (#581): Univ instantiations (bracket type arguments, or spine
+  ## entries in the command spelling) and erased arguments drop
+  ## out, leaving what the compiled representation proc takes. A
+  ## binder typed by a Univ parameter takes its Nat/Bool kind from
+  ## the instantiation spelling; anything else is not ok and the
+  ## caller fails closed.
+  result = (ok: false, args: @[])
+  if headName notin indexHelperKinds: return
+  let spineKinds = indexHelperKinds[headName].spineKinds
+  if spineKinds.len == 0: return
+  var nonUniv = 0
+  for code in spineKinds:
+    if code != -2: inc nonUniv
+  let fullSpine = bracketArgs.len == 0 and argNodes.len == spineKinds.len
+  if not fullSpine and argNodes.len != nonUniv: return
+  var instantiations: seq[NimNode] = @[]
+  var valueArgs: seq[tuple[node: NimNode, isBool: bool]] = @[]
+  var argPos = 0
+  var bracketPos = 0
+  for code in spineKinds:
+    if code == -2:
+      if fullSpine:
+        instantiations.add(argNodes[argPos])
+        inc argPos
+      elif bracketPos < bracketArgs.len:
+        instantiations.add(bracketArgs[bracketPos])
+        inc bracketPos
+      else:
+        instantiations.add(nil)
+      continue
+    let node = argNodes[argPos]
+    inc argPos
+    if code == -1: continue
+    var isBool = code == 1
+    if code >= 2:
+      let univPos = block:
+        var seen = -1
+        var found = -1
+        for i, spineCode in spineKinds:
+          if spineCode == -2: inc seen
+          if i == code - 2: found = seen
+        found
+      if univPos < 0 or univPos >= instantiations.len or
+          instantiations[univPos].isNil or
+          instantiations[univPos].kind notin {nnkIdent, nnkSym} or
+          $instantiations[univPos] notin ["Nat", "Bool"]:
+        return (ok: false, args: @[])
+      isBool = $instantiations[univPos] == "Bool"
+    valueArgs.add((node: node, isBool: isBool))
+  result = (ok: true, args: valueArgs)
+
 proc surfaceLamBinderName(n: NimNode): string =
   ## Binder name of a surface `lam(x: T)` node, "" outside it.
   if n.kind == nnkObjConstr and n.len == 2 and $n[0] == "lam" and
@@ -3601,6 +3657,9 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
       for i in 1 ..< n.len:
         appendArg(n[i])
     let headName = if n[0].kind == nnkBracketExpr: $n[0][0] else: $n[0]
+    var bracketArgs: seq[NimNode] = @[]
+    if n[0].kind == nnkBracketExpr:
+      for i in 1 ..< n[0].len: bracketArgs.add(n[0][i])
     case headName
     of "not":
       if argNodes.len != 1: return nil
@@ -3646,20 +3705,21 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
       # argument by its recorded Nat/Bool kind and enforcing the
       # canonical carrier on the result. A nearer binder of the
       # same name shadows the definition.
+      let surfaceArgs = indexHelperSurfaceArgs(headName, bracketArgs,
+        argNodes)
       if headName in indexHelperReprProcs and headName in indexHelperKinds and
-          indexHelperKinds[headName].resultIsBool and
-          argNodes.len == indexHelperKinds[headName].argIsBool.len:
+          indexHelperKinds[headName].resultIsBool and surfaceArgs.ok:
         for i in countdown(overrides.high, 0):
           if headName == overrides[i].name: return nil
         var call = newCall(ident(indexHelperReprProcs[headName]))
-        for i, argNode in argNodes:
-          let lowered = if indexHelperKinds[headName].argIsBool[i]:
-              runtimeBoolFamilyIndexExpr(argNode, overrides)
+        for arg in surfaceArgs.args:
+          let lowered = if arg.isBool:
+              runtimeBoolFamilyIndexExpr(arg.node, overrides)
             else:
-              runtimeNatIndexExpr(argNode, overrides)
+              runtimeNatIndexExpr(arg.node, overrides)
           if lowered.isNil: return nil
           call.add(definedIndexCallArgCode(indexHelperNativeBool,
-            indexHelperKinds[headName].argIsBool[i], lowered))
+            arg.isBool, lowered))
         return definedIndexCallResultCode(indexHelperNativeBool,
           true, call)
       return nil
@@ -3787,6 +3847,9 @@ proc runtimeNatIndexPlan(n: NimNode,
       for i in 1 ..< n.len:
         appendArg(n[i])
     let headName = if n[0].kind == nnkBracketExpr: $n[0][0] else: $n[0]
+    var bracketArgs: seq[NimNode] = @[]
+    if n[0].kind == nnkBracketExpr:
+      for i in 1 ..< n[0].len: bracketArgs.add(n[0][i])
     case headName
     of "natElim":
       # Eliminator-computed length (#581 Gate 3): constant Nat
@@ -3857,20 +3920,29 @@ proc runtimeNatIndexPlan(n: NimNode,
           if headName == overrides[i].name: return nil
         var plan = NatIndexPlan(kind: nipCall,
           callee: indexHelperReprProcs[headName])
-        for i, argNode in argNodes:
-          # Bool-argument defined function (#867, `toNat(b)`): the
-          # argument lowers in the Bool language to the canonical
-          # carrier the repr proc takes. A generic helper's bracket
-          # type arguments are not value arguments; its compiled
-          # proc's retained parameters are inferred from them.
-          if headName in indexHelperKinds and
-              i < indexHelperKinds[headName].argIsBool.len and
-              indexHelperKinds[headName].argIsBool[i]:
-            let lowered = runtimeBoolFamilyIndexExpr(argNode, overrides)
-            if lowered.isNil: return nil
-            plan.args.add(leafNatIndexPlan(definedIndexCallArgCode(
-              indexHelperNativeBool, true, lowered)))
-            continue
+        # Bool-argument defined function (#867, `toNat(b)`): the
+        # argument lowers in the Bool language to the canonical
+        # carrier the repr proc takes. A generic helper's Univ
+        # instantiations and erased arguments are not value
+        # arguments (#581); its compiled proc's retained parameters
+        # are inferred from the value arguments.
+        let surfaceArgs = indexHelperSurfaceArgs(headName, bracketArgs,
+          argNodes)
+        if surfaceArgs.ok:
+          for arg in surfaceArgs.args:
+            if arg.isBool:
+              let lowered = runtimeBoolFamilyIndexExpr(arg.node,
+                overrides)
+              if lowered.isNil: return nil
+              plan.args.add(leafNatIndexPlan(definedIndexCallArgCode(
+                indexHelperNativeBool, true, lowered)))
+              continue
+            let argPlan = runtimeNatIndexPlan(arg.node, overrides)
+            if argPlan.isNil: return nil
+            plan.args.add(argPlan)
+          return plan
+        if headName in indexHelperKinds: return nil
+        for argNode in argNodes:
           let arg = runtimeNatIndexPlan(argNode, overrides)
           if arg.isNil: return nil
           plan.args.add(arg)
@@ -10662,7 +10734,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   # reuse; cross-block reused helpers are in compiledRepr too.
   indexHelperReprProcs = initTable[string, string]()
   indexHelperKinds = initTable[string,
-    tuple[argIsBool: seq[bool], resultIsBool: bool]]()
+    tuple[argIsBool: seq[bool], resultIsBool: bool,
+      spineKinds: seq[int]]]()
   indexHelperNativeBool = hasNativeBoolMapping(runtimeTypes)
   for helperName, reprProc in cgBlock.compiledRepr.pairs:
     indexHelperReprProcs[helperName] = reprProc
@@ -10673,7 +10746,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           checkedGlobals[helperName].tm, allowGeneric = true)
         if callee.name == helperName:
           indexHelperKinds[helperName] = (argIsBool: callee.argIsBool,
-            resultIsBool: callee.resultIsBool)
+            resultIsBool: callee.resultIsBool,
+            spineKinds: callee.spineKinds)
       except ValueError:
         discard
 
