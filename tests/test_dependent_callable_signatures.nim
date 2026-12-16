@@ -11,7 +11,10 @@
 ##   qualified imports, #898 -- the `nil`/`cons` collision)
 ## - dependent Sigma carrying a callable: `Sig(n, Pi(xs: Vec[Nat,n], Nat))`
 ## - dependent record field callable: field `f: Pi(xs: Vec[Nat, length], Nat)`
-## - definition returning a dependent Pi
+## - definition returning a dependent Pi, lambda and bare eta forms
+##   (`= f`, `= replicateZeros`): binders the body does not consume
+##   with a spelled lambda cross at runtime so the invocation
+##   adapter validates per call, as in the lambda form
 ## The invocation adapter validates every dependent index per call
 ## against the actual argument; a host callback returning a
 ## wrong-length Vec rejects on invocation at both boundaries.
@@ -77,6 +80,20 @@ eponymBlock:
   # Definition returning a dependent Pi.
   proc returnDep(f: Pi(n: Nat, Vec[Nat, n])): Pi(n: Nat, Vec[Nat, n]) =
     lam(n: Nat) => f n
+  # Bare eta form: the returned function value itself, no lambda.
+  proc returnDepBare(f: Pi(n: Nat, Vec[Nat, n])): Pi(n: Nat, Vec[Nat, n]) = f
+  proc replicateZeros(n: Nat): Vec[Nat, n] =
+    natElim[lam(k: Nat) => Vec[Nat, k]](
+      vecnil[Nat](),
+      lam(k: Nat) => lam(ih: Vec[Nat, k]) => cons[Nat, k](zero, ih),
+      n)
+  # Bare eta returning a definition itself.
+  proc returnMake(): Pi(n: Nat, Vec[Nat, n]) = replicateZeros
+  # Bare eta with a dependent later domain and a dependent Sigma result.
+  proc returnDepLaterBare(f: Pi(n: Nat, Pi(xs: Vec[Nat, n], Nat))):
+      Pi(n: Nat, Pi(xs: Vec[Nat, n], Nat)) = f
+  proc returnDepPairBare(f: Pi(n: Nat, Sig(Vec[Nat, n], Bool))):
+      Pi(n: Nat, Sig(Vec[Nat, n], Bool)) = f
   requireCompiled()
 
 # Dependent record field callable, separate block (record mapping).
@@ -110,6 +127,16 @@ doAssert applyOptDep(none(MakeFn)) == 0
 doAssert applySigmaPi((make, true)) == 3
 doAssert returnDep(make)(2) == @[1, 2]
 doAssert eponymCompiledRepr_returnDep(make, 2) == @[1, 2]  # flattened ABI
+# Bare eta forms cross the same boundary with the same validation.
+doAssert returnDepBare(make)(2) == @[1, 2]
+doAssert eponymCompiledRepr_returnDepBare(make, 2) == @[1, 2]
+doAssert returnMake()(3) == @[0, 0, 0]
+doAssert eponymCompiledRepr_returnMake(3) == @[0, 0, 0]
+doAssert returnDepLaterBare(dep)(2, @[10, 20]) == 30
+doAssert eponymCompiledRepr_returnDepLaterBare(dep, 2, @[10, 20]) == 30
+let pairFn = proc(n: int): (seq[int], bool) {.closure.} = (makeHost(n), true)
+doAssert returnDepPairBare(pairFn)(2) == (@[1, 2], true)
+doAssert eponymCompiledRepr_returnDepPairBare(pairFn, 2) == (@[1, 2], true)
 
 # Wrong-length dependent result rejects per invocation, both boundaries.
 let wrong: MakeFn = makeWrong
@@ -117,7 +144,15 @@ for invoke in [
     proc() = discard applyMake(wrong),
     proc() = discard eponymCompiledRepr_applyMake(wrong),
     proc() = discard applyOptDep(some(wrong)),
-    proc() = discard returnDep(wrong)(3)]:
+    proc() = discard returnDep(wrong)(3),
+    proc() = discard returnDepBare(wrong)(3),
+    proc() = discard eponymCompiledRepr_returnDepBare(wrong, 3),
+    proc() = discard returnDepLaterBare(dep)(3, @[10, 20]),
+    proc() = discard eponymCompiledRepr_returnDepLaterBare(dep, 3, @[10, 20]),
+    proc() = discard returnDepPairBare(
+      proc(n: int): (seq[int], bool) {.closure.} = (@[1], true))(3),
+    proc() = discard returnMake()(-1),
+    proc() = discard eponymCompiledRepr_returnMake(-1)]:
   var rejected = false
   try:
     invoke()

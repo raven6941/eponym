@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Bare eta return of a dependent Pi admits (#581 Gate 3 plumbing).
+  A definition returning a dependent Pi bare (`= f`, or a definition
+  returned itself where `Pi(n: Nat, Vec[Nat, n])` is expected)
+  previously rejected naming the static binder: pure-length
+  classification saw the eta body never use `n` computationally and
+  marked it a `static[int]` parameter, which a runtime closure
+  cannot pass. Binders at or after the point where the body stops
+  spelling lambdas now cross at runtime, so the eta-expanded
+  closure validates dependent indices per invocation exactly like
+  the lambda form; wrong-length results and negative binders
+  reject at typed and direct boundaries. Evidence:
+  `test_dependent_callable_signatures.nim`.
+
 - Documentation refresh (2026-12-16). README, tutorial, PLAN, and the
   runtime docs now state strict compilation as the default (no silent
   interpreter fallback; `requireCompiled()` is a redundant marker),
