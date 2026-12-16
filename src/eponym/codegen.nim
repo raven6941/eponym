@@ -4264,6 +4264,28 @@ proc pureLengthBinders(ctx: CodegenCtx, ty, body: Term): seq[bool] =
   ## generic def with the same length. Both helpers count enclosing
   ## binders in `depth`, so a binder `i` (outermost-first) is seen at
   ## `target = -i - 1` from outside its telescope.
+  ##
+  ## A binder at or after the point where the body stops spelling
+  ## lambdas is never pure-length: the body is a function value the
+  ## definition returns bare (eta form, e.g. `= f` where
+  ## `Pi(n: Nat, Vec[Nat, n])` is expected), and codegen eta-expands
+  ## it by applying it to the remaining Pi arguments at runtime.
+  ## Those arguments must cross as runtime values so the invocation
+  ## adapter can validate the dependent indices per call, exactly as
+  ## the lambda form (`lam(n: Nat) => f n`, whose body uses `n`)
+  ## already forces. Binders before that point keep the static
+  ## classification: they are consumed by spelled lambdas.
+  var etaStart = high(int)
+  var etaTy = ty
+  var etaBody = body
+  var etaPos = 0
+  while etaTy != nil and etaTy.kind == tPi:
+    if etaBody.isNil or etaBody.kind != tLam:
+      etaStart = etaPos
+      break
+    etaTy = etaTy.scope.bdy
+    etaBody = etaBody.scope.bdy
+    inc etaPos
   var binders: seq[Term] = @[]
   var cur = ty
   while cur != nil and cur.kind == tPi:
@@ -4271,6 +4293,7 @@ proc pureLengthBinders(ctx: CodegenCtx, ty, body: Term): seq[bool] =
     cur = cur.scope.bdy
   result = newSeq[bool](binders.len)
   for i, dom in binders:
+    if i >= etaStart: continue
     if dom.isNil or dom.kind != tR or dom.refId notin ctx.refs or
         ctx.refs[dom.refId].name != "Nat": continue
     if not termHasVecLengthBinder(ctx, ty, -i - 1): continue

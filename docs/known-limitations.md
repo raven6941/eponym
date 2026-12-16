@@ -840,8 +840,12 @@ Nat/Bool binder (or fst/snd leaves of a Sigma binder) -- dependent
 later domains with scalar results (`Pi(n, Pi(xs: Vec[Nat, n], Nat))`),
 dependent results (`Pi(n, Vec[Nat, n])`, Sigma results), and Pi
 payloads in Vec/Option/Sigma, dependent Sigma/record-field callables,
-and definitions returning a dependent Pi (lambda form; the bare
-eta form still rejects naming the static binder). The invocation
+and definitions returning a dependent Pi, in lambda form
+(`lam(n: Nat) => f n`) and bare eta form (`= f`, or a definition
+returned itself): binders the body does not consume with a spelled
+lambda cross at runtime rather than as `static[int]` length
+parameters, so the eta-expanded closure validates like the lambda
+form. The invocation
 adapter validates every dependent index per call against the actual
 argument. List-of-dependent-callback in one block remains blocked by
 qualified imports (#898, the List/Vec `nil`/`cons` collision); plain

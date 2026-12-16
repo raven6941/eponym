@@ -602,7 +602,9 @@ boolElim conditional over a runtime Nat/Bool binder, fst/snd Sigma
 leaves) crosses as an index-independent closure carrier, and the
 invocation adapter evaluates each dependent index against the actual
 argument on every call. Dependent later domains, dependent results,
-and Pi payloads in Vec/Option/Sigma compose; List-of-dependent-callback
+Pi payloads in Vec/Option/Sigma, and definitions returning a
+dependent Pi in lambda or bare eta form (`= f`) compose;
+List-of-dependent-callback
 in one block is blocked by qualified imports (#898). See
 `test_dependent_callable_signatures.nim`.
 
@@ -653,7 +655,6 @@ reclassifies a runtime definition as `compileTimeOnly`.
 | Generic or other-typed defined-function indices | Missing binder plumbing; one telescope mechanism |
 | Mutual-group nested/higher-order/indirect occurrences, literal child-index IH | Missing plumbing |
 | Automatic structural witness derivation, uniform imported generic descriptor propagation | Missing plumbing |
-| Bare eta return of a dependent Pi | Ergonomics/plumbing (lambda form admits) |
 | Index mentioning an erased (quantity-0) binder | Absent index evidence; intentional rejection, diagnostic names the fix |
 | Array Vec into a seq callback position | Decided exclusion: no O(n) conversion at any boundary |
 | Equality elimination over a generic parameter, body-only type parameter standalone | Absent evidence / specialization policy; fail closed standalone, checked callers specialize |
