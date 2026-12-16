@@ -27,6 +27,9 @@ GENERIC_PATHS = {
     "List[Option[List[Nat]]]",
     "Sig(List[Option[Nat]], Option[List[Bool]])",
 }
+MAP_OPTION_NAT_PATHS = {
+    "List[Bool]",
+}
 
 
 @dataclass(frozen=True, order=True)
@@ -209,6 +212,12 @@ def nim_source(cases: list[Ty]) -> str:
             f"      f: Pi(x: {elem.eponym()}, {elem.eponym()})): {ty.eponym()} =",
             f"    map {elem.type_argument()} {elem.type_argument()} f values",
         ]
+        if ty.eponym() in MAP_OPTION_NAT_PATHS:
+            lines += [
+                f"  proc generatedListMapOptionNat_{i}(values: {ty.eponym()},",
+                f"      f: Pi(x: {elem.eponym()}, Option[Nat])): List[Option[Nat]] =",
+                f"    map {elem.type_argument()} (Option Nat) f values",
+            ]
     lines += ["  requireCompiled()", "", "when isMainModule:"]
     for i, ty in enumerate(cases):
         lines += [
@@ -267,6 +276,9 @@ def nim_source(cases: list[Ty]) -> str:
                     if direct else f"generatedListAppend_{i}")
             map_call = (f"eponymCompiledRepr_generatedListMap_{i}"
                         if direct else f"generatedListMap_{i}")
+            map_option_nat_call = (
+                f"eponymCompiledRepr_generatedListMapOptionNat_{i}"
+                if direct else f"generatedListMapOptionNat_{i}")
             host_type = elem.nim_type(direct)
             item = elem.valid(direct)
             lines += [
@@ -281,6 +293,18 @@ def nim_source(cases: list[Ty]) -> str:
                 f"  let map_callback_{i}_{suffix}: proc(x: {host_type}): {host_type} {{.closure.}} = proc(x: {host_type}): {host_type} = x",
                 f"  doAssert {map_call}(map_input_{i}_{suffix}, map_callback_{i}_{suffix}) == map_input_{i}_{suffix}",
             ]
+            if ty.eponym() in MAP_OPTION_NAT_PATHS:
+                lines += [
+                    f"  # seed={SEED} type={ty.eponym()} operation=map(Option[Nat]) boundary={suffix}",
+                    f"  let option_map_callback_{i}_{suffix}: proc(x: {host_type}): Option[int] {{.closure.}} = proc(x: {host_type}): Option[int] = some(2)",
+                    f"  doAssert {map_option_nat_call}(@[{item}], option_map_callback_{i}_{suffix}) == @[some(2)]",
+                    "  block:",
+                    "    var rejected = false",
+                    f"    let invalid_option_map_callback: proc(x: {host_type}): Option[int] {{.closure.}} = proc(x: {host_type}): Option[int] = some(-1)",
+                    f"    try: discard {map_option_nat_call}(@[{item}], invalid_option_map_callback)",
+                    "    except ValueError as err: rejected = err.msg.contains(\"runtime Nat cannot be negative\")",
+                    f"    doAssert rejected, \"seed={SEED} type={ty.eponym()} operation=map(Option[Nat]) boundary={suffix} invalid=result-Nat\"",
+                ]
             if elem.has("Nat"):
                 bad_result = elem.invalid("Nat", direct)
                 lines += [
@@ -390,7 +414,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+5xgeneric-List[A]-append+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+1xList[Bool].map(Option[Nat])+5xgeneric-List[A]-append+List[Nat].length+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
     ]
     return "\n".join(lines) + "\n"
 
