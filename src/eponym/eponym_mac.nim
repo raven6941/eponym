@@ -11040,7 +11040,18 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   for p in cgBlock.procs:
     if not requireCompiled or
         (p.kind == nnkProcDef and p[0].kind == nnkPostfix and
-         ($p[0][1]).startsWith("eponymCompiledRepr_")) or
+         (($p[0][1]).startsWith("eponymCompiledRepr_") or
+          # Issue #962: a representation-compiled body that calls a
+          # `bindPostulateValue` instantiation references its repr
+          # adapter, which in turn calls the Value-tier typed adapter
+          # (the host procedure's own signature is the raw
+          # `(args, globals)` form the user explicitly bound). Both
+          # adapters are part of that body's direct call chain, so
+          # strict emission must keep them alongside the repr procs;
+          # dropping them left the body referencing undeclared
+          # identifiers.
+          ($p[0][1]).startsWith("eponymReprAdapter_") or
+          ($p[0][1]).startsWith("eponymTypedAdapter_"))) or
         # Issue #805: the private body entry of an import-origin
         # definition -- a genSym symbol, unnameable by Nim source,
         # referenced only from generated checked bodies/wrappers.

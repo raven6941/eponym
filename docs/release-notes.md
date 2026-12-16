@@ -39,8 +39,18 @@
   boundary costs. Tutorial snippets were re-verified by compiling
   them: the Sigma-pair, Nat-to-Int, and session snippets gained the
   mappings/bracket syntax/compile-time-only markers strict compilation
-  requires, and the `debugEcho` trace shape is no longer presented as
-  strict-usable (#962).
+  requires.
+
+- Strict `eponymBlock` now emits the `bindPostulateValue` adapters
+  (#962). A representation-compiled body calling e.g.
+  `debugEcho[Int]` (with `runtimeType(Int, int)`) references its
+  representation adapter, which calls the Value typed adapter
+  for the explicitly bound host procedure; strict emission kept
+  only `eponymCompiledRepr_*` procs and dropped both adapters,
+  leaving the body referencing an undeclared identifier. Both
+  adapters are now kept as part of the body's direct call chain.
+  Pinned by a strict-block case in
+  `test_postulate_typed_adapter.nim`.
 
 - Eliminator-computed dependent indices admit (#581/#805 Gate 3
   classification). A Vec length or indexed-family index computed by

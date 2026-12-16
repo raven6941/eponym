@@ -41,6 +41,17 @@ eponymRuntimeBridgeTestBlock:
   proc echoInt(value: Int): Int = debugEcho[Int](value)
   proc echoBool(value: Bool): Bool = debugEcho[Bool](value)
 
+# Issue #962: the same shape in a strict `eponymBlock` (the default).
+# Strict emission keeps only representation procs, and previously
+# dropped both adapters, leaving the representation-compiled body
+# referencing an undeclared `eponymReprAdapter_debugEcho_Int_<n>`.
+eponymBlock:
+  postulate(Int, Univ)
+  runtimeType(Int, int)
+  import "../lib/debug.ep"
+  bindPostulateValue(debugEcho, recordingDebugEcho)
+  proc inspectStrict(value: Int): Int = debugEcho[Int](value)
+
 when isMainModule:
   # 1. Value tier: direct call to the compiled proc with empty bindings —
   #    only the typed adapter can serve this, since the fold path needs
@@ -65,8 +76,8 @@ when isMainModule:
       $adapterPrinted
 
   # 3. The repr adapter itself is a fully typed Nim proc — no
-  #    RuntimeValue in its signature. (`_1` is this file's single
-  #    eponymBlock expansion sequence.)
+  #    RuntimeValue in its signature. (`_1` is the bridge block's
+  #    expansion sequence; the strict block below is `_2`.)
   doAssert eponymReprAdapter_debugEcho_Int_1(43) == 43
   doAssert adapterPrinted == @["41", "42", "43"]
 
@@ -80,4 +91,12 @@ when isMainModule:
   doAssert adapterArgCounts == @[2, 2, 2, 2, 2, 2]
   doAssert adapterPrinted == @["41", "42", "43", "44", "true", "false"],
     "differential printed representations diverged: " & $adapterPrinted
+
+  # 5. Issue #962: strict-block shape — the wrapper returns the value
+  #    unchanged and the host adapter runs exactly once.
+  doAssert inspectStrict(45) == 45
+  doAssert adapterArgCounts == @[2, 2, 2, 2, 2, 2, 2]
+  doAssert adapterPrinted ==
+    @["41", "42", "43", "44", "true", "false", "45"],
+    "strict-block debugEcho diverged: " & $adapterPrinted
   echo "test_postulate_typed_adapter: typed-adapter reroute passed"
