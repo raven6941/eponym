@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Nested container occurrences admit (#581 Gate 3 plumbing). A
+  constructor field one container level over an indexed-family
+  member -- `Option (Pattern n)`, `List (Pattern n)`,
+  `Vec (Pattern n) k`, dependent `Sig(m: Nat, Pattern m)`,
+  member-first `Sig(p: Pattern n, Nat)` -- previously rejected
+  by name for mutual groups and single families. The structural
+  layout cannot spell its own node type, so elements store
+  type-erased as a `seq[RootRef]` (a Sigma field stores the
+  other component beside it); construction extracts, read sites
+  reconstruct, and the typed boundary, direct entry, eliminator
+  fold, and Value codec validate every element's family and
+  index, so a wrong-index or wrong-family element rejects. The
+  induction hypothesis maps the container over existential
+  packages `Sig(p: Target idx, C idx p)`; a Sigma field's
+  hypothesis is the member's fold directly. Deeper nesting and
+  indirect occurrences still fail closed by name. Evidence:
+  `test_indexed_family_nested_containers.nim`.
+
 - Higher-order recursive occurrences admit (#581 Gate 3 plumbing).
   A constructor field `Pi tele. Target index` with Nat/Bool
   telescope domains -- `eFun (n : Nat) (k : Nat -> Pattern n)`,
@@ -12,8 +30,7 @@
   hypothesis `Pi tele. C index (k tele...)`; the node layout
   stores a type-erased closure and generated read sites wrap it,
   validating the produced node's family and index per invocation
-  through typed and direct entries. Nested container occurrences
-  (Option/List/Sigma of a member), indirect occurrences, and
+  through typed and direct entries. Indirect occurrences and
   negative higher-order occurrences still fail closed by name;
   the Value codec fails closed for higher-order payloads.
   Evidence: `test_indexed_family_mutual_ho_occurrences.nim`.
