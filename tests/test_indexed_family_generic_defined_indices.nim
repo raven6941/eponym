@@ -10,8 +10,10 @@
 ## a Univ parameter takes its Nat/Bool kind from the
 ## instantiation -- and every evaluation site calls the compiled
 ## proc with the value arguments only. Payload-typed index
-## arguments (`length Nat xs`) still fail closed by name at the
-## declaration (error-path fixture).
+## arguments (`length Nat xs`) admit in
+## test_indexed_family_payload_indices; a compound payload
+## argument still fails closed by name at the declaration
+## (error-path fixture).
 import eponym_mac
 import eponym_embed
 

@@ -34,8 +34,8 @@ type
 
 type
   RuntimeNatIndexExprKind* = enum
-    rnieArgument, rnieLiteral, rnieSuc, rnieAdd, rnieMul,
-    rnieNot, rnieMin, rnieIf, rnieCall
+    rnieArgument, rniePayloadArgument, rnieLiteral, rnieSuc, rnieAdd,
+    rnieMul, rnieNot, rnieMin, rnieIf, rnieCall
 
   RuntimeNatIndexExpr* = object
     ## Small checked descriptor expression. Argument positions refer to the
@@ -54,11 +54,14 @@ type
     ## callee's binders and result may each be Nat or Bool (`negB b`,
     ## `isZero n`, `toNat b`); the descriptor records each kind so
     ## argument subexpressions classify in their own language and a
-    ## Bool result is enforced canonical at evaluation. Generic,
-    ## postulate, and eliminator heads fail closed by name at the
-    ## declaration.
+    ## Bool result is enforced canonical at evaluation. A callee
+    ## argument may also be payload-typed (`length Nat xs`, #581):
+    ## `rniePayloadArgument` names the constructor payload field
+    ## whose stored carrier feeds the callee at every evaluation
+    ## site. Postulate and eliminator heads fail closed by name at
+    ## the declaration.
     case kind*: RuntimeNatIndexExprKind
-    of rnieArgument:
+    of rnieArgument, rniePayloadArgument:
       argumentPosition*: int
     of rnieLiteral:
       literal*: int
@@ -79,6 +82,10 @@ type
       ## argument subexpression classifies in the Bool language and
       ## a Bool result must evaluate to the canonical 0/1 carrier.
       callArgIsBool*: seq[bool]
+      ## Per-argument payload kind (#581): a payload argument is
+      ## an `rniePayloadArgument` leaf, passed to the callee as
+      ## its stored carrier without scalar conversion.
+      callArgIsPayload*: seq[bool]
       callResultIsBool*: bool
 
   HostRuntimeType* = object
@@ -2501,7 +2508,7 @@ proc substIndexedFamilyParameterNames*(node: NimNode,
       replacements))
 
 proc definedIndexFunction*(globals: Globals, head: Term,
-    allowGeneric = false):
+    allowGeneric = false, allowPayload = false):
     tuple[name: string, refId: int, arity: int,
       argIsBool: seq[bool], resultIsBool: bool,
       spineKinds: seq[int], resultKindCode: int] =
@@ -2519,9 +2526,11 @@ proc definedIndexFunction*(globals: Globals, head: Term,
   ## against the instantiation at the use site. `resultKindCode`
   ## uses the same encoding. Returns an empty name when the head
   ## is not a defined function at all; a defined function of an
-  ## unsupported shape (payload-typed argument/result, implemented
-  ## binder) raises by name so the declaration diagnostic says
-  ## which restriction bit.
+  ## unsupported shape (payload-typed result, implemented binder)
+  ## raises by name so the declaration diagnostic says which
+  ## restriction bit. With `allowPayload`, a non-scalar value
+  ## binder records spine kind -3: the descriptor argument must
+  ## be a direct constructor payload field (#581).
   result = (name: "", refId: -1, arity: 0, argIsBool: @[],
     resultIsBool: false, spineKinds: @[], resultKindCode: -1)
   if head.isNil or head.kind != tR or not head.refIsDefn: return
@@ -2584,6 +2593,16 @@ proc definedIndexFunction*(globals: Globals, head: Term,
       let binderPosition = position - 1 - int(ty.dom.idx)
       if binderPosition in univPositions:
         kind = binderPosition + 2
+    if kind < 0 and allowPayload and not allowGeneric:
+      if ty.impl or ty.qty == q0:
+        raise newException(ValueError,
+          "runtimeIndexedFamily defined-function index `" & calleeName &
+          "` has an implemented or erased payload binder; only plain " &
+          "payload arguments behind Univ binders are supported")
+      spineKinds.add(-3)
+      argIsBool.add(false)
+      ty = ty.scope.bdy
+      continue
     if kind < 0 and allowGeneric:
       # A non-scalar value argument (a container of the generic
       # parameter) crosses as its representation; only Bool scalar
@@ -2597,7 +2616,8 @@ proc definedIndexFunction*(globals: Globals, head: Term,
         "runtimeIndexedFamily defined-function index `" & calleeName &
         "` must take only Nat/Bool arguments and return Nat or " &
         "Bool (behind Univ binders instantiated at Nat/Bool); " &
-        "payload-typed index arguments are not supported")
+        "payload-typed index arguments must be direct constructor " &
+        "payload fields")
     if ty.impl:
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
@@ -2622,7 +2642,7 @@ proc definedIndexFunction*(globals: Globals, head: Term,
       "runtimeIndexedFamily defined-function index `" & calleeName &
       "` must take only Nat/Bool arguments and return Nat or " &
       "Bool (behind Univ binders instantiated at Nat/Bool); " &
-      "payload-typed index arguments are not supported")
+      "a payload-typed index result is not supported")
   result = (name: calleeName, refId: head.refId,
     arity: argIsBool.len, argIsBool: argIsBool,
     resultIsBool: resultKind == 1, spineKinds: spineKinds,
@@ -2844,7 +2864,7 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
           of rnieCall:
             for arg in expr.callArgs:
               if not arg.isNil: collectEdgeReferenced(arg[])
-          of rnieLiteral:
+          of rnieLiteral, rniePayloadArgument:
             discard
         for edgeIndex in ctor.recursiveArgumentIndices:
           collectEdgeReferenced(edgeIndex)
@@ -3412,20 +3432,23 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     result[] = expr
   proc resolveDefinedCall(head: Term, args: seq[Term]):
       tuple[name: string, refId: int, valueArgs: seq[Term],
-        argIsBool: seq[bool], resultIsBool: bool] =
+        argIsBool: seq[bool], argIsPayload: seq[bool],
+        resultIsBool: bool] =
     ## Resolve a defined-function index spine against the callee
     ## telescope (#581): Univ spine arguments are instantiations
     ## and erased spine arguments drop out, leaving the value
     ## arguments the compiled representation proc takes. A binder
     ## typed by a Univ parameter takes its Nat/Bool kind from the
-    ## instantiation; any other instantiation (a family parameter,
-    ## a payload type) fails closed by name, since the argument
-    ## would be a payload the descriptor does not store as a
-    ## scalar. Empty name when the head is not a defined function
-    ## or the spine does not match the telescope.
+    ## instantiation; any other instantiation (a family parameter)
+    ## fails closed by name. A payload-typed binder (#581) keeps
+    ## its argument as a payload leaf, classified by the caller
+    ## against the constructor telescope. Empty name when the head
+    ## is not a defined function or the spine does not match the
+    ## telescope.
     result = (name: "", refId: -1, valueArgs: @[], argIsBool: @[],
-      resultIsBool: false)
-    let callee = definedIndexFunction(globals, head)
+      argIsPayload: @[], resultIsBool: false)
+    let callee = definedIndexFunction(globals, head,
+      allowPayload = true)
     if callee.name.len == 0 or args.len != callee.spineKinds.len:
       return
     proc instantiationKind(code: int): int =
@@ -3440,13 +3463,34 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         "instantiations for their value binders and result")
     var valueArgs: seq[Term] = @[]
     var argIsBool: seq[bool] = @[]
+    var argIsPayload: seq[bool] = @[]
     for i, code in callee.spineKinds:
-      if code < 0: continue
+      if code == -2 or code == -1: continue
       valueArgs.add(args[i])
-      argIsBool.add(instantiationKind(code) == 1)
+      argIsPayload.add(code == -3)
+      argIsBool.add(code != -3 and instantiationKind(code) == 1)
     result = (name: callee.name, refId: callee.refId,
       valueArgs: valueArgs, argIsBool: argIsBool,
+      argIsPayload: argIsPayload,
       resultIsBool: instantiationKind(callee.resultKindCode) == 1)
+  proc payloadIndexArg(term: Term, bindersInScope: int,
+      calleeName: string): RuntimeNatIndexExpr =
+    ## A payload-typed defined-function index argument (#581)
+    ## must be a direct constructor payload field: descriptor
+    ## evaluation reads that stored field, so a compound payload
+    ## term (whose value no field holds) fails closed by name.
+    if term.isNil or term.kind != tV:
+      raise newException(ValueError,
+        "runtimeIndexedFamily defined-function index `" & calleeName &
+        "` payload-typed argument must be a direct constructor " &
+        "payload field")
+    let position = bindersInScope - 1 - int(term.idx)
+    if position < 0 or position >= bindersInScope:
+      raise newException(ValueError,
+        "runtimeIndexedFamily defined-function index `" & calleeName &
+        "` payload-typed argument references a non-constructor field")
+    RuntimeNatIndexExpr(kind: rniePayloadArgument,
+      argumentPosition: position)
   proc boolIndexExpr(term: Term, bindersInScope: int):
       RuntimeNatIndexExpr =
     ## Bool descriptor subexpression (#867): literal constructors, a
@@ -3490,11 +3534,14 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
       for i, arg in callee.valueArgs:
         callArgs.add(boxed(
-          if callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
+          if callee.argIsPayload[i]:
+            payloadIndexArg(arg, bindersInScope, callee.name)
+          elif callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
           else: indexExpr(arg, bindersInScope)))
       return RuntimeNatIndexExpr(kind: rnieCall,
         calleeName: callee.name, calleeRefId: callee.refId,
         callArgs: callArgs, callArgIsBool: callee.argIsBool,
+        callArgIsPayload: callee.argIsPayload,
         callResultIsBool: true)
     raise newException(ValueError,
       "runtimeIndexedFamily Bool index supports only true, false, " &
@@ -3551,11 +3598,14 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
       for i, arg in callee.valueArgs:
         callArgs.add(boxed(
-          if callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
+          if callee.argIsPayload[i]:
+            payloadIndexArg(arg, bindersInScope, callee.name)
+          elif callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
           else: indexExpr(arg, bindersInScope)))
       return RuntimeNatIndexExpr(kind: rnieCall,
         calleeName: callee.name, calleeRefId: callee.refId,
         callArgs: callArgs, callArgIsBool: callee.argIsBool,
+        callArgIsPayload: callee.argIsPayload,
         callResultIsBool: false)
     raise newException(ValueError,
       "runtimeIndexedFamily supports only literal, direct Nat " &
@@ -3683,6 +3733,20 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           raise newException(ValueError,
             "runtimeIndexedFamily index arguments must have type " &
             (if expectBool: "Bool" else: "Nat"))
+      of rniePayloadArgument:
+        # Payload leaf (#581): a direct constructor payload field,
+        # never a scalar binder or a higher-order telescope binder
+        # (the telescope carries only Nat/Bool).
+        if expr.argumentPosition < 0 or
+            expr.argumentPosition >= scope or
+            (hoFieldPosition >= 0 and
+              expr.argumentPosition >= hoFieldPosition) or
+            expr.argumentPosition + offset >= binders.len or
+            isNat(binders[expr.argumentPosition + offset].dom) or
+            isBool(binders[expr.argumentPosition + offset].dom):
+          raise newException(ValueError,
+            "runtimeIndexedFamily payload-typed index argument must " &
+            "be a direct constructor payload field")
       of rnieSuc:
         if expr.operand.isNil:
           raise newException(ValueError,
@@ -3744,8 +3808,52 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         for arg in expr.callArgs:
           if not arg.isNil:
             collectIndexReferenced(arg[], referenced)
-      of rnieLiteral:
+      of rnieLiteral, rniePayloadArgument:
+        # A payload leaf reads the stored payload field, not the
+        # scalar-argument array (#581).
         discard
+    proc checkPayloadIndexFields(ctor: RuntimeIndexedFamilyConstructorShape) =
+      ## Every payload leaf must name an ordinary stored payload
+      ## field (#581): recursive children live in the child array,
+      ## and higher-order / nested-container fields store erased
+      ## carriers the callee's compiled proc does not take, so
+      ## those fail closed by name at the declaration.
+      proc walk(expr: RuntimeNatIndexExpr) =
+        case expr.kind
+        of rniePayloadArgument:
+          let fieldIndex = ctor.payloadArgumentPositions.find(
+            expr.argumentPosition)
+          if fieldIndex < 0 or
+              expr.argumentPosition in ctor.hoPayloadArguments or
+              expr.argumentPosition in ctor.containerPayloadArguments:
+            raise newException(ValueError,
+              "runtimeIndexedFamily payload-typed index argument " &
+              "must be an ordinary constructor payload field (not a " &
+              "recursive child or an erased higher-order/container " &
+              "field)")
+        of rnieSuc, rnieNot:
+          if not expr.operand.isNil: walk(expr.operand[])
+        of rnieAdd, rnieMul, rnieMin:
+          if not expr.left.isNil: walk(expr.left[])
+          if not expr.right.isNil: walk(expr.right[])
+        of rnieIf:
+          if not expr.condition.isNil: walk(expr.condition[])
+          if not expr.thenIndex.isNil: walk(expr.thenIndex[])
+          if not expr.elseIndex.isNil: walk(expr.elseIndex[])
+        of rnieCall:
+          for arg in expr.callArgs:
+            if not arg.isNil: walk(arg[])
+        of rnieArgument, rnieLiteral:
+          discard
+      walk(ctor.resultIndex)
+      for expr in ctor.recursiveArgumentIndices: walk(expr)
+      for expr in ctor.vectorPayloadIndices: walk(expr)
+      for dims in ctor.matrixPayloadIndices:
+        for expr in dims: walk(expr)
+      for expr in ctor.externalIndexedFamilyIndexExprs: walk(expr)
+      for expr in ctor.hoPayloadIndices: walk(expr)
+      for expr in ctor.containerPayloadIndices: walk(expr)
+      for expr in ctor.containerPayloadVecLengths: walk(expr)
     if unindexed:
       # Parameterized unindexed family (#867): descriptor positions
       # exclude the parameter binders exactly as for an indexed
@@ -3888,6 +3996,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           keptTypes.add(ctor.payloadTypes[i])
         ctor.payloadArgumentPositions = keptPositions
         ctor.payloadTypes = keptTypes
+      checkPayloadIndexFields(ctor)
       result.maxChildren = max(result.maxChildren,
         ctor.recursiveArgumentPositions.len)
       result.constructors.add(ctor)
@@ -4056,6 +4165,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         ctor.boolArgumentPositions.filterIt(it in referenced)
       ctor.natArgumentPositions = ctor.natArgumentPositions.filterIt(
         it in referenced or isNat(binders[it + offset].dom))
+    checkPayloadIndexFields(ctor)
     result.maxChildren = max(result.maxChildren,
       ctor.recursiveArgumentPositions.len)
     result.constructors.add(ctor)

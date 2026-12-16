@@ -4171,11 +4171,17 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           result = newDotExpr(result, ident"b")
         if ctorIndex < constructorCount - 1:
           result = newDotExpr(result, ident"a")
+      let storedPayloadPositions =
+        mapping.runtimeIndexedFamilyPayloadArgumentPositions
+      let storedConstructorCount =
+        mapping.runtimeIndexedFamilyConstructorNames.len
       proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr,
-          sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil): NimNode =
+          sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil,
+          ctorIndex = -1): NimNode =
         ## The Sigma binder leaf of a nested container payload
         ## (#581) reads the stored other component instead of a
-        ## scalar argument.
+        ## scalar argument. A payload leaf (#581) reads the stored
+        ## payload field of constructor `ctorIndex`.
         case expr.kind
         of rnieLiteral:
           newLit(expr.literal)
@@ -4185,9 +4191,17 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
             return copyNimTree(sigmaLeafValue)
           newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
             newLit(expr.argumentPosition))
+        of rniePayloadArgument:
+          if ctorIndex < 0: return nil
+          let fieldIndex = storedPayloadPositions[ctorIndex]
+            .find(expr.argumentPosition)
+          if fieldIndex < 0: return nil
+          newDotExpr(payloadBranch(node, ctorIndex,
+            storedConstructorCount),
+            ident("field" & $fieldIndex))
         of rnieSuc, rnieNot:
           if expr.operand.isNil: return nil
-          let operand = storedIndex(node, expr.operand[], sigmaLeafPosition, sigmaLeafValue)
+          let operand = storedIndex(node, expr.operand[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
           if operand.isNil: return nil
           if expr.kind == rnieSuc:
             newCall(bindSym"natIndexSucc", operand)
@@ -4195,8 +4209,8 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
             newCall(bindSym"boolIndexNot", operand)
         of rnieAdd, rnieMul, rnieMin:
           if expr.left.isNil or expr.right.isNil: return nil
-          let left = storedIndex(node, expr.left[], sigmaLeafPosition, sigmaLeafValue)
-          let right = storedIndex(node, expr.right[], sigmaLeafPosition, sigmaLeafValue)
+          let left = storedIndex(node, expr.left[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          let right = storedIndex(node, expr.right[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
           if left.isNil or right.isNil: return nil
           if expr.kind == rnieAdd:
             newCall(bindSym"natIndexAdd", left, right)
@@ -4207,9 +4221,9 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         of rnieIf:
           if expr.condition.isNil or expr.thenIndex.isNil or
               expr.elseIndex.isNil: return nil
-          let condition = storedIndex(node, expr.condition[], sigmaLeafPosition, sigmaLeafValue)
-          let thenIndex = storedIndex(node, expr.thenIndex[], sigmaLeafPosition, sigmaLeafValue)
-          let elseIndex = storedIndex(node, expr.elseIndex[], sigmaLeafPosition, sigmaLeafValue)
+          let condition = storedIndex(node, expr.condition[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          let thenIndex = storedIndex(node, expr.thenIndex[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          let elseIndex = storedIndex(node, expr.elseIndex[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
           if condition.isNil or thenIndex.isNil or elseIndex.isNil:
             return nil
           newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
@@ -4221,7 +4235,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           var call = newCall(ident(indexHelperReprProcs[expr.calleeName]))
           for i, arg in expr.callArgs:
             if arg.isNil: return nil
-            let argCode = storedIndex(node, arg[], sigmaLeafPosition, sigmaLeafValue)
+            let argCode = storedIndex(node, arg[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
             if argCode.isNil: return nil
             call.add(definedIndexCallArgCode(
               hasNativeBoolMapping(mappings),
@@ -4265,7 +4279,8 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
       for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
         var branch = newStmtList()
         let descriptorResultIndex = storedIndex(nodeSym,
-          mapping.runtimeIndexedFamilyResultIndices[ctorIndex])
+          mapping.runtimeIndexedFamilyResultIndices[ctorIndex],
+          ctorIndex = ctorIndex)
         if descriptorResultIndex.isNil: return nil
         let wrongResultIndex = newTree(nnkInfix, ident"!=",
           newCall(bindSym"runtimeIndexedFamilyIndex", nodeSym),
@@ -4344,7 +4359,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
             newDotExpr(field, ident"len"), storedIndex(nodeSym,
               mapping.runtimeIndexedFamilyVectorPayloadIndices[ctorIndex][
                 mapping.runtimeIndexedFamilyVectorPayloadArguments[
-                  ctorIndex].find(position)]))
+                  ctorIndex].find(position)], ctorIndex = ctorIndex))
           branch.add(newTree(nnkIfStmt,
             newTree(nnkElifBranch, wrongLength, newStmtList(
               newTree(nnkRaiseStmt, newCall(bindSym"newException",
@@ -4358,8 +4373,9 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
             ident("field" & $fieldIndex))
           let dims = mapping.runtimeIndexedFamilyMatrixPayloadIndices[
             ctorIndex][matrixIx]
-          let rows = storedIndex(nodeSym, dims[0])
-          let columns = storedIndex(nodeSym, dims[1])
+          let rows = storedIndex(nodeSym, dims[0], ctorIndex = ctorIndex)
+          let columns = storedIndex(nodeSym, dims[1],
+            ctorIndex = ctorIndex)
           let mismatch = newTree(nnkPrefix, ident"not",
             newCall(bindSym"runtimeMatrixDimensionsMatch", field,
               rows, columns))
@@ -4482,7 +4498,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                   newCall(bindSym"natIndexAdd", other, newLit(0))
             let expectedElement = storedIndex(nodeSym, mapping
               .runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
-                containerIx], fieldPosition, sigmaLeafValue)
+                containerIx], fieldPosition, sigmaLeafValue, ctorIndex)
             if expectedElement.isNil: return nil
             let elemSym = genSym(nskForVar,
               "indexedFamilyContainerElement")
@@ -4513,7 +4529,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
           for childIndex in 0 ..< childCounts[ctorIndex]:
             let descriptorChildIndex = storedIndex(nodeSym,
               mapping.runtimeIndexedFamilyRecursiveArgumentIndices[
-                ctorIndex][childIndex])
+                ctorIndex][childIndex], ctorIndex = ctorIndex)
             if descriptorChildIndex.isNil: return nil
             let storedChildIndex = newCall(
               bindSym"runtimeIndexedFamilyChildExpectedIndex", nodeSym,
@@ -5639,6 +5655,13 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             copyNimTree(sigmaOther)
           else:
             nil
+        of rniePayloadArgument:
+          # Payload leaf (#581): the stored payload field feeds
+          # the callee, exactly as at the typed/direct boundaries.
+          let fieldIndex = payloadPositions.find(expr.argumentPosition)
+          if fieldIndex < 0: return nil
+          newDotExpr(copyNimTree(payload),
+            ident("field" & $fieldIndex))
         of rnieSuc, rnieNot:
           if expr.operand.isNil: return nil
           let operand = encodeDescriptorCode(expr.operand[],
@@ -5983,6 +6006,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           newCall(bindSym"valueToNat", spineArg, globalsSym)
       branch.add(newLetStmt(decodedNat, decoded))
       decodedNatArguments[argumentPosition] = decodedNat
+    var decodedPayloadCache: seq[tuple[position: int, sym: NimNode]] = @[]
     proc decodedIndex(expr: RuntimeNatIndexExpr,
         sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil): NimNode =
       ## The Sigma binder leaf of a nested container payload
@@ -6000,6 +6024,48 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             decodedNatArguments[expr.argumentPosition].isNil:
           return nil
         decodedNatArguments[expr.argumentPosition]
+      of rniePayloadArgument:
+        # Payload leaf (#581): decode the spine payload argument
+        # through the same conversion the field itself uses, so
+        # the callee reads the carrier the node will store. The
+        # field is decoded again for storage; conversion is
+        # validating, so a malformed payload rejects here. The
+        # conversion is bound once per field: it may contain a
+        # decoder proc definition, and index expressions are
+        # copied at use sites, which would duplicate that
+        # definition.
+        for entry in decodedPayloadCache:
+          if entry.position == expr.argumentPosition:
+            return copyNimTree(entry.sym)
+        let fieldIndex = payloadPositions.find(expr.argumentPosition)
+        if fieldIndex < 0: return nil
+        if fieldIndex in mapping
+            .runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex]:
+          return nil
+        var overrides = indexOverrides
+        for argumentPosition in
+            mapping.runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+          let binderName =
+            mapping.runtimeIndexedFamilyNatArgumentBinderNames[ctorIndex][
+              argumentPosition]
+          if binderName.len > 0 and
+              not decodedNatArguments[argumentPosition].isNil:
+            overrides.add((binderName,
+              decodedNatArguments[argumentPosition]))
+        let converted = runtimeValueConversionExpr(
+          instantiatedFieldType(mapping
+            .runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex]),
+          instantiatedHostFieldType(mapping
+            .runtimeIndexedFamilyPayloadTypes[ctorIndex][fieldIndex]),
+          newCall(bindSym"whnfSpineArg", valueSym,
+            newLit(expr.argumentPosition + spineOffset)),
+          false, mappings, records, globalsSym, allowDependentSigma,
+          overrides)
+        if converted.isNil: return nil
+        let payloadSym = genSym(nskLet, "indexedFamilyDecodedPayload")
+        branch.add(newLetStmt(payloadSym, converted))
+        decodedPayloadCache.add((expr.argumentPosition, payloadSym))
+        copyNimTree(payloadSym)
       of rnieSuc, rnieNot:
         if expr.operand.isNil: return nil
         let operand = decodedIndex(expr.operand[], sigmaLeafPosition, sigmaLeafValue)
@@ -11060,7 +11126,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           collectDescriptorCallees(expr.thenIndex[])
         if not expr.elseIndex.isNil:
           collectDescriptorCallees(expr.elseIndex[])
-      of rnieArgument, rnieLiteral:
+      of rnieArgument, rniePayloadArgument, rnieLiteral:
         discard
     for mapping in runtimeTypes:
       if not mapping.isRuntimeIndexedFamily: continue

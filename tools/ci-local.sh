@@ -214,6 +214,7 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_postulate_forwarder.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_defined_indices.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_generic_defined_indices.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_payload_indices.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_bool_defined_indices.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_indexed_family_bool_defined_int_indices.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_indexed_family_dependent_motives.nim"

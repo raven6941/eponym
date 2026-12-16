@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Payload-typed defined-function descriptor indices admit
+  (#581 Gate 3 plumbing). A constructor at
+  `PFam (length Nat xs)` previously rejected at the
+  `runtimeIndexedFamily` declaration; the descriptor now records
+  a payload leaf naming the stored field, and construction,
+  typed and direct validation, eliminator matching, and the
+  Value codec evaluate the callee over that carrier, so a
+  wrong-length index rejects at every boundary. Compound
+  payload arguments still fail closed by name. Evidence:
+  `test_indexed_family_payload_indices.nim`.
+
 - Nested container occurrences admit (#581 Gate 3 plumbing). A
   constructor field one container level over an indexed-family
   member -- `Option (Pattern n)`, `List (Pattern n)`,

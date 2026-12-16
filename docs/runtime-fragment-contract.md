@@ -532,10 +532,20 @@ own parameter instantiation. Generic defined-function indices
 admit behind Univ binders instantiated at Nat/Bool (a binder
 typed by the parameter takes its kind from the instantiation;
 erased binders drop out), evaluated through the callee's
-compiled proc with value arguments only; payload-typed index
-arguments (`length Nat xs`), non-uniform parameters, and
-duplicate parameter names fail closed by name
-(`test_indexed_family_generic_defined_indices.nim`). A parameterized unindexed family (`PTree : Univ -> Univ`)
+compiled proc with value arguments only
+(`test_indexed_family_generic_defined_indices.nim`).
+Payload-typed index arguments admit when the argument is a
+direct constructor payload field (`PFam (length Nat xs)`, #581):
+the descriptor records a payload leaf, and construction, typed
+and direct validation, eliminator matching, and the Value codec
+(decode converts the spine payload through the field's own
+conversion, bound once per field) evaluate the callee over the
+stored carrier; wrong-length and wrong-emptiness indices reject
+at every boundary (`test_indexed_family_payload_indices.nim`).
+A compound payload argument, a recursive-child or erased
+higher-order/container field as the payload argument,
+non-uniform parameters, and duplicate parameter names fail
+closed by name at the declaration. A parameterized unindexed family (`PTree : Univ -> Univ`)
 admits the same way, storing the fixed index 0 with payload
 validation against the instantiation, and a mutual group may
 share one uniform Univ parameter telescope across its members,
@@ -656,7 +666,7 @@ reclassifies a runtime definition as `compileTimeOnly`.
 | Arbitrary type-level inspection, staged dynamic eliminators | Representation-changing; separate design decision |
 | Dependent index needing eliminator application over the bound value | Constant-motive `natElim` folds admitted through the shared index plan (dependent Sigma/record/callable and signature-side family indices); dependent-motive eliminators, other eliminator heads, and descriptor constructor indices remain missing plumbing |
 | Dependent index needing stored-callback application | Invariant carrier, but the boundary would run host code; rejected by name pending an explicit trust/cost policy |
-| Payload-typed defined-function index arguments (`length Nat xs`) | Missing plumbing: descriptor must read a stored payload field at every evaluation site, including the Value codec; generic Univ telescopes admit |
+| Payload-typed defined-function index arguments (`length Nat xs`) | Admitted for direct constructor payload fields at construction, typed/direct validation, eliminator, and Value codec; compound payload arguments and erased-field arguments remain named rejections |
 | Indirect occurrences, literal child-index IH | Missing plumbing; positive higher-order occurrences (`Pi tele. Member index`, Nat/Bool telescope) and one-level nested container occurrences (`Option`/`List`/`Vec`/`Sigma` of a member, dependent Sigma included) admitted for mutual groups and single families -- produced node validated per invocation (higher-order; Value codec fails closed), container elements stored type-erased and walked at every boundary including the Value codec |
 | Automatic structural witness derivation, uniform imported generic descriptor propagation | Missing plumbing |
 | Index mentioning an erased (quantity-0) binder | Absent index evidence; intentional rejection, diagnostic names the fix |
