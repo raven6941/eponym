@@ -14,6 +14,19 @@
   requires, and the `debugEcho` trace shape is no longer presented as
   strict-usable (#962).
 
+- Eliminator-computed dependent indices admit (#581/#805 Gate 3
+  classification). A Vec length or indexed-family index computed by
+  a constant-motive `natElim` fold over the bound value -- dependent
+  callable codomains and later domains, dependent Sigma lengths,
+  dependent record fields, and signature-side family indices
+  (Nat- and Bool-result folds) -- is recorded in the shared index
+  plan and evaluated as a compiled loop at typed and direct
+  boundaries, like defined-function indices; wrong-length and
+  wrong-index values reject at both. Dependent-motive eliminators,
+  other eliminator heads, descriptor constructor indices, and
+  stored-callback indices remain fail-closed by name. Evidence:
+  `test_eliminator_computed_indices.nim`.
+
 - Indexed-family validation dispatch cost cut ~5x more (#805
   Gate 4). The remaining ~68 ns/node was not descriptor dispatch:
   the generated validator bound each recursive child to a `let`,
