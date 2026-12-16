@@ -312,7 +312,10 @@ decoder. Neither opt-in proves properties of the host value itself.
 
 `runtimeTypeWitness(EponymType, NimType)` explicitly selects the closed
 Eponym type represented by a host carrier when a generic type parameter is
-instantiated. This correspondence is trusted. Generated recursive codecs
+instantiated. This correspondence is trusted. Automatically derived
+structural witnesses compose only already-declared mappings whose carrier
+is unambiguous, so they add no trust boundary of their own and are not
+inventoried as explicit correspondences. Generated recursive codecs
 then validate the invariants expressed by the selected Eponym type and its
 registered runtime mappings; the witness does not prove any additional host
 semantics.

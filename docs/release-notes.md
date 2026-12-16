@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Automatic structural witness derivation (#581 Gate 3 plumbing).
+  A generic `[A: Univ]` instantiated with a structural host carrier
+  composed of unambiguous registered leaves -- Option/List/Sigma
+  compositions including record, codec, and unindexed-family leaves,
+  bounded by shape size and count -- now validates and converts at
+  typed and direct boundaries exactly as a manual
+  `runtimeTypeWitness` declaration would, with no declaration
+  needed. Ambiguous carriers (`int` shared by Nat and Bool-as-int)
+  derive nothing and keep opaque pass-through or the explicit
+  witness choice; explicit declarations win over derived shapes.
+  Evidence: `test_derived_structural_witness.nim`.
+
 - Payload-typed defined-function descriptor indices admit
   (#581 Gate 3 plumbing). A constructor at
   `PFam (length Nat xs)` previously rejected at the

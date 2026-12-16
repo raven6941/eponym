@@ -468,7 +468,14 @@ scalar validation; a phantom or erased-only type parameter is dropped
 from the direct proc while the typed wrapper keeps the checked
 interface. Generic structural witnesses support closed Eponym types for which the
 selected runtime mappings already provide a recursive representation; they
-do not add a codec for arbitrary host object layouts.
+do not add a codec for arbitrary host object layouts. Witnesses also
+derive automatically for bounded Option/List/Sigma compositions of
+registered leaves whose Nim carrier is unambiguous (shape size at most
+4, at most 96 derived shapes), so structural instantiations such as
+`Option[tuple[first: int, second: bool]]` over Nat and native-Bool
+leaves validate without a declaration; ambiguous carriers such as
+`int` shared by Nat and Bool-as-int derive nothing and still need the
+explicit declaration (`tests/test_derived_structural_witness.nim`).
 The embedded
 `tests/test_checked_nested_vec_matvec.nim` example computes matrix-vector
 products with checked vector folds; its only host bindings are scalar float
