@@ -18,9 +18,10 @@ The independent generated closure baseline in
 samples Nat/Bool leaves composed with List, Option, and nondependent Sigma to
 depth three. It checks strict typed and direct identity calls, plus a generic
 `List[A]` identity at five representative nested and product shapes. Generated
-operations cover `List[Nat]` length, typed and direct `List.append` and
+operations cover typed/direct library `List.length`, `List.append`, and
 identity-callback `List.map` across the eight selected List child shapes,
-including rejection of invalid nested Nat and Bool callback results. Generic
+including rejection of invalid nested Nat and direct Bool inputs and invalid
+callback results. Generic
 append is tested at five representative `List[A]` instantiations. The fixed
 `List[Option[Nat]]` map case also checks callback capture and result validation.
 Separate alternate-result map fixtures cover all eight selected `List[A]`

@@ -70,10 +70,11 @@ Nat and Bool leaves, List, Option, and nondependent Sigma. With seed
 three, generates one strict identity procedure per expression, and calls both
 the typed wrapper and public direct entry. It also instantiates a generic
 `List[A]` identity at five representative nested and product shapes. Generated
-operations include a `List[Nat]` length definition using the library
-eliminator, typed and direct `append` and identity-callback `map` across all
-eight selected List child shapes, with invalid nested Nat and Bool callback
-results rejected. Generic `List[A]` append is checked at five representative
+operations include typed and direct library `length`, `append`, and
+identity-callback `map` across all eight selected List child shapes. The
+generated length fixtures also reject invalid nested Nat and direct Bool
+payloads. Map rejects invalid nested Nat and Bool callback results. Generic
+`List[A]` append is checked at five representative
 nested and product instantiations. The fixed `List[Option[Nat]]`
 callback-driven map, captured callbacks, and callback-result validation remain
 covered. Separate generated fixtures map every selected depth-0–3 `List[A]`
@@ -84,10 +85,10 @@ noncanonical direct Bool, and mutation of List inputs after an earlier
 successful call.
 
 This is limited transport, operation, and boundary evidence for the selected
-grammar, not the full R6 closure suite. Append and identity-callback map cross
-the selected List child shapes; other operations still use fixed specimens,
-and map varies its result type across the eight selected `List[A]` input
-shapes, each returning `List[Option[Nat]]`.
+grammar, not the full R6 closure suite. Length, append, and identity-callback
+map cross the selected List child shapes; other operations still use fixed
+specimens. Map also varies its result type across the eight selected
+`List[A]` input shapes, each returning `List[Option[Nat]]`.
 It does not yet cross
 constructors with callbacks, runtime/static Vecs, broad generic or imported
 helper chains, separate producer/consumer modules, or records and indexed
