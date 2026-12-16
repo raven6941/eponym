@@ -2717,6 +2717,20 @@ proc runtimeTermTypeAst(term: Term, ctx: seq[string],
       if arg.isNil: return nil
       application.add(arg)
     application
+  of tLam:
+    # Eliminator motive/step lambdas inside an index term (#581):
+    # render the surface `lam(x: T) => body` spelling so the
+    # synthetic signature's index plan parses like a written one.
+    let binderName = if term.scope.adv.len > 0 and term.scope.adv != "_":
+      term.scope.adv else: "runtimeLamArg" & $ctx.len
+    let domain = runtimeTermTypeAst(term.dom, ctx, refNames)
+    let body = runtimeTermTypeAst(term.scope.bdy,
+      @[binderName] & ctx, refNames)
+    if domain.isNil or body.isNil: return nil
+    newTree(nnkInfix, ident"=>",
+      newTree(nnkObjConstr, ident"lam",
+        newTree(nnkExprColonExpr, ident(binderName), domain)),
+      body)
   of tInt: newLit(term.intVal)
   of tNatLit: newLit(term.natLitVal)
   of tNatSing: newLit(term.natSingVal)
@@ -3418,6 +3432,89 @@ proc hasExplicitGenericTypeWitness(eponymType: NimNode,
         if witness.isRuntimeTypeWitness: return true
   false
 
+proc runtimeNatIndexPlan(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]] = @[]):
+    NatIndexPlan
+
+proc runtimeBoolFamilyIndexExpr(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode
+
+proc surfaceLamBinderName(n: NimNode): string =
+  ## Binder name of a surface `lam(x: T)` node, "" outside it.
+  if n.kind == nnkObjConstr and n.len == 2 and $n[0] == "lam" and
+      n[1].kind == nnkExprColonExpr and
+      n[1][0].kind in {nnkIdent, nnkSym}:
+    return $n[1][0]
+  ""
+
+proc surfaceLamChain(n: NimNode):
+    tuple[binders: seq[string], body: NimNode] =
+  ## Decompose a surface `lam(k: Nat) => lam(ih: Nat) => body`
+  ## chain (either associativity the parser produced).
+  result = (@[], n)
+  var node = n
+  while node.kind == nnkInfix and node.len == 3 and $node[0] == "=>":
+    let leftName = surfaceLamBinderName(node[1])
+    if leftName != "":
+      result.binders.add(leftName)
+      node = node[2]
+      continue
+    if node[1].kind == nnkInfix and node[1].len == 3 and
+        $node[1][0] == "=>":
+      # `(lam(k) => lam(ih)) => body`: collect the left chain.
+      let inner = surfaceLamChain(node[1])
+      if inner.binders.len == 0: return (@[], n)
+      # inner.body is the last binder node in this spelling.
+      let lastName = surfaceLamBinderName(inner.body)
+      if lastName == "": return (@[], n)
+      result.binders.add(inner.binders)
+      result.binders.add(lastName)
+      node = node[2]
+      continue
+    break
+  result.body = node
+
+proc surfaceNatElimParts(n: NimNode):
+    tuple[resultName: string, zero, stepBody, scrut: NimNode,
+          stepBinders: seq[string]] =
+  ## Decompose a surface `natElim` index application with a
+  ## constant Nat/Bool motive (#581 Gate 3), mirroring the checked
+  ## term decomposition in codegen. resultName "" outside it.
+  result = ("", nil, nil, nil, @[])
+  if n.kind notin {nnkCall, nnkCommand} or n.len < 2: return
+  var motive: NimNode = nil
+  var argNodes: seq[NimNode] = @[]
+  if n[0].kind == nnkBracketExpr and n[0].len == 2 and
+      $n[0][0] == "natElim":
+    motive = n[0][1]
+    for i in 1 ..< n.len: argNodes.add(n[i])
+  elif n[0].kind in {nnkIdent, nnkSym} and $n[0] == "natElim":
+    proc appendArg(a: NimNode) =
+      if a.kind == nnkCommand and a.len > 0:
+        appendArg(a[0])
+        for j in 1 ..< a.len: appendArg(a[j])
+      else:
+        argNodes.add(a)
+    if n.kind == nnkCall:
+      for i in 1 ..< n.len: argNodes.add(n[i])
+    else:
+      for i in 1 ..< n.len: appendArg(n[i])
+    if argNodes.len == 4:
+      motive = argNodes[0]
+      argNodes = argNodes[1 .. ^1]
+  else:
+    return
+  if motive.isNil or argNodes.len != 3: return
+  let motiveChain = surfaceLamChain(motive)
+  if motiveChain.binders.len != 1 or motiveChain.body.isNil or
+      motiveChain.body.kind notin {nnkIdent, nnkSym} or
+      $motiveChain.body notin ["Nat", "Bool"]:
+    return
+  let stepChain = surfaceLamChain(argNodes[1])
+  if stepChain.binders.len != 2: return
+  result = ($motiveChain.body, argNodes[0], stepChain.body,
+    argNodes[2], stepChain.binders)
+
 proc runtimeBoolIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
   ## Lower the Bool subset accepted in runtime conditional Nat indices.
@@ -3439,6 +3536,23 @@ proc runtimeBoolIndexExpr(n: NimNode,
     let right = runtimeBoolIndexExpr(n[2], overrides)
     if left.isNil or right.isNil: return nil
     return newTree(nnkInfix, copyNimTree(n[0]), left, right)
+  let elim = surfaceNatElimParts(n)
+  if elim.resultName == "Bool":
+    # Eliminator-computed Bool condition (#581 Gate 3): fold in
+    # the canonical carrier through the shared plan.
+    let stepOverrides = overrides & @[
+      (name: elim.stepBinders[0], value: ident"eponymNatElimK"),
+      (name: elim.stepBinders[1], value: ident"eponymNatElimIh")]
+    let zero = runtimeBoolFamilyIndexExpr(elim.zero, overrides)
+    let step = runtimeBoolFamilyIndexExpr(elim.stepBody,
+      stepOverrides)
+    let scrut = runtimeNatIndexPlan(elim.scrut, overrides)
+    if zero.isNil or step.isNil or scrut.isNil: return nil
+    return newTree(nnkInfix, ident"!=",
+      lowerNatIndexPlan(NatIndexPlan(kind: nipNatElim,
+        elimZero: leafNatIndexPlan(zero),
+        elimStep: leafNatIndexPlan(step), elimScrut: scrut)),
+      newLit(0))
   nil
 
 proc runtimeNatIndexExpr(n: NimNode,
@@ -3511,6 +3625,21 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
         return nil
       return newCall(bindSym"natIndexCond", condition, thenIndex,
         elseIndex)
+    of "natElim":
+      # Eliminator-computed Bool index (#581 Gate 3).
+      let elim = surfaceNatElimParts(n)
+      if elim.resultName != "Bool": return nil
+      let stepOverrides = overrides & @[
+        (name: elim.stepBinders[0], value: ident"eponymNatElimK"),
+        (name: elim.stepBinders[1], value: ident"eponymNatElimIh")]
+      let zero = runtimeBoolFamilyIndexExpr(elim.zero, overrides)
+      let step = runtimeBoolFamilyIndexExpr(elim.stepBody,
+        stepOverrides)
+      let scrut = runtimeNatIndexPlan(elim.scrut, overrides)
+      if zero.isNil or step.isNil or scrut.isNil: return nil
+      return lowerNatIndexPlan(NatIndexPlan(kind: nipNatElim,
+        elimZero: leafNatIndexPlan(zero),
+        elimStep: leafNatIndexPlan(step), elimScrut: scrut))
     else:
       # Bool-result defined-function index (#867): call the
       # helper's compiled representation proc, lowering each
@@ -3659,6 +3788,21 @@ proc runtimeNatIndexPlan(n: NimNode,
         appendArg(n[i])
     let headName = if n[0].kind == nnkBracketExpr: $n[0][0] else: $n[0]
     case headName
+    of "natElim":
+      # Eliminator-computed length (#581 Gate 3): constant Nat
+      # motive, step classified with predecessor/induction-
+      # hypothesis placeholder overrides.
+      let elim = surfaceNatElimParts(n)
+      if elim.resultName != "Nat": return nil
+      let stepOverrides = overrides & @[
+        (name: elim.stepBinders[0], value: ident"eponymNatElimK"),
+        (name: elim.stepBinders[1], value: ident"eponymNatElimIh")]
+      let zero = runtimeNatIndexPlan(elim.zero, overrides)
+      let step = runtimeNatIndexPlan(elim.stepBody, stepOverrides)
+      let scrut = runtimeNatIndexPlan(elim.scrut, overrides)
+      if zero.isNil or step.isNil or scrut.isNil: return nil
+      return NatIndexPlan(kind: nipNatElim, elimZero: zero,
+        elimStep: step, elimScrut: scrut)
     of "boolElim":
       # Conditional length over a denoted Bool binder (#805):
       # `boolElim(motive, then, else, cond)` classifies as the same
@@ -7055,6 +7199,19 @@ proc resolveIndexPlanTemplate(plan: NatIndexPlan,
     if base.isNil: return nil
     return NatIndexPlan(kind: nipProject, base: base,
       component: plan.component)
+  of nipNatElim:
+    let zero = resolveIndexPlanTemplate(plan.elimZero, overrides)
+    let scrut = resolveIndexPlanTemplate(plan.elimScrut, overrides)
+    # Step placeholder leaves are the fold's own binders, never
+    # adapter overrides of the same spelling.
+    var stepOverrides: seq[tuple[name: string, value: NimNode]] = @[]
+    for entry in overrides:
+      if entry.name notin ["eponymNatElimK", "eponymNatElimIh"]:
+        stepOverrides.add(entry)
+    let step = resolveIndexPlanTemplate(plan.elimStep, stepOverrides)
+    if zero.isNil or step.isNil or scrut.isNil: return nil
+    return NatIndexPlan(kind: nipNatElim, elimZero: zero,
+      elimStep: step, elimScrut: scrut)
   of nipIf:
     let thenPlan = resolveIndexPlanTemplate(plan.thenPlan, overrides)
     let elsePlan = resolveIndexPlanTemplate(plan.elsePlan, overrides)

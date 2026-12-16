@@ -405,10 +405,15 @@ array descriptor fails closed by name, and indexed-family/CExpr/indexed-Nat fold
 closed by name where the descriptor contains a Vec shape they cannot
 select.
 [`tests/test_dependent_sigma_boundary.nim`](../tests/test_dependent_sigma_boundary.nim)
-is the evidence. Dependent Sigma whose length index requires an eliminator
-or stored-callback application over the bound value (a Bool-first
-conditional length) remains a named compile-time rejection, naming the
-admitted shapes, in
+is the evidence. A constant-motive `natElim` fold length index over the
+bound value admits through the shared index plan (compiled-loop
+evaluation at both boundaries), as do the same fold indices in
+dependent callable codomains, dependent record fields, and
+signature-side indexed-family indices
+([`tests/test_eliminator_computed_indices.nim`](../tests/test_eliminator_computed_indices.nim)).
+Dependent Sigma whose length index requires a dependent-motive
+eliminator or stored-callback application over the bound value remains
+a named compile-time rejection, naming the admitted shapes, in
 [`embedded_err_require_compiled_vec_dependent_sigma.nim`](../tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim),
 as do bound values in other structural collection
 elements outside the supported fragment. Bound values in

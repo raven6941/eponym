@@ -416,6 +416,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_adapter_plan_from_plan.nim"
 # Dependent Sigma Vec lengths validate against the first component (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_dependent_sigma_boundary.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_dependent_record_fields.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_eliminator_computed_indices.nim"
 # Signature-only helpers register for boundary index validation (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_signature_closure_registration.nim"
 run_step sh "tests/test_elim_branch_array_seq_mismatch.sh"

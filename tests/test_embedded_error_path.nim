@@ -230,9 +230,10 @@ for (path, expected) in [
      "denoting the length at runtime"),
     ("tests/fixtures/embedded_err_require_compiled_vec_dependent_sigma.nim",
      "dependent Sigma admission covers Vec length and indexed-family " &
-     "indices computed by Nat arithmetic (suc/add/mul/natMin), not, or " &
-     "a boolElim conditional over a runtime Nat/Bool first component, " &
-     "or leaves projected (fst/snd) from a Sigma first component"),
+     "indices computed by Nat arithmetic (suc/add/mul/natMin), not, " &
+     "a boolElim conditional, or a constant-motive natElim fold over " &
+     "a runtime Nat/Bool first component, or leaves projected " &
+     "(fst/snd) from a Sigma first component"),
     ("tests/fixtures/embedded_err_require_compiled_dynamic.nim",
      "eponymBlock requireCompiled does not emit runtimeValue wrappers"),
     ("tests/fixtures/embedded_err_staged_type_staging.nim",
