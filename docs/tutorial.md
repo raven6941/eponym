@@ -305,17 +305,37 @@ eponymBlock:
 The conversion is explicit so a call from `Nat` to `Int` is visible in the
 checked source.
 
-For a runtime trace from a checked definition, `lib/debug.ep` provides a
-type-preserving `debugEcho` postulate that can be bound to the raw Value
-adapter `debugEchoRuntimeValue` (or a custom `bindPostulateValue`
-adapter). That route is currently exercised through the non-strict
-runtime bridge (`tests/test_debug_echo.nim`,
-`tests/test_postulate_typed_adapter.nim`): in a strict `eponymBlock` the
-representation adapter for a `bindPostulateValue` instantiation is not
-yet emitted correctly (#962), so do not copy that shape into strict
-code until it is fixed. The adapter is trusted Nim code and may perform IO; Eponym
-checks the type-preserving call but does not model that effect. See
-[known limitations](known-limitations.md) for the current boundary.
+For a runtime trace from a checked definition, import `lib/debug.ep` and bind
+its type-preserving postulate to the raw Value adapter. The trace runs when
+the generated Nim wrapper calls the checked definition:
+
+```nim
+import eponym_mac
+import eponym_embed
+
+eponymBlock:
+  postulate(Int, Univ)
+  runtimeType(Int, int)
+  import "lib/debug.ep"
+  bindPostulateValue(debugEcho, debugEchoRuntimeValue)
+  proc inspect(value: Int): Int = debugEcho[Int](value)
+
+discard inspect(42) # prints 42, then returns 42
+```
+
+The adapter is trusted Nim code and may perform IO. Eponym checks the
+type-preserving call but does not model that effect.
+
+Because `Int` is statically known at the call site, the macro generates a
+typed adapter for the `debugEcho[Int]` instantiation and the compiled body
+calls the host procedure directly — the `Int` witness is baked into the
+adapter, so there is no per-call bindings-table lookup. A call site whose
+type arguments are not statically known is a compile-time error. When the
+block additionally maps `Int` to Nim `int` with `runtimeType(Int, int)`,
+the macro emits a second, representation adapter `proc (x: int): int`
+for the instantiation — no `RuntimeValue` in its signature — and
+representation-compiled definitions call it directly, with codecs only on
+the adapter's value boundary.
 
 ## 4. Why bother: a protocol, stated once as a type
 

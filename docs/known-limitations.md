@@ -1292,6 +1292,12 @@ and decodes the result, so representation-compiled callers never allocate
 a `Value` and the adapter's signature contains no `RuntimeValue`.
 Instantiations outside the int fragment keep the Value-backend adapter; their
 representation-backend callers fall back to the Value backend as before.
+Both adapters are emitted in strict `eponymBlock`s too (#962): they are
+part of the representation-compiled body's direct call chain to the
+explicitly bound host procedure, whose own signature is the raw
+`(args, globals)` form. Without a representation mapping for the
+instantiated type (e.g. no `runtimeType(Int, int)`), a strict block
+still rejects the definition for having no representation.
 
 A `runtimeCodec` mapping for an unindexed Eponym type can also supply the
 runtime type witness and encoder/decoder for a generic type parameter. This
