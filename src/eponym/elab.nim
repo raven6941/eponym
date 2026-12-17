@@ -2771,10 +2771,15 @@ proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
           # of a constructor field is a direct subterm.
           structOk = true
         if not structOk:
-          # Issue #113: higher-order subterm.
+          # Issue #113: higher-order subterm. Container-of-HO
+          # (#581): the function may be a Sigma projection of a
+          # constructor field.
           let ssp = flattenAppSpine(scrutArg)
-          if ssp.len > 1 and ssp[0].kind == pkVar and
-             ssp[0].name in smallerVars:
+          if ssp.len > 1 and ((ssp[0].kind == pkVar and
+                ssp[0].name in smallerVars) or
+              (ssp[0].kind in {pkFst, pkSnd} and
+                ssp[0].c1.kind == pkVar and
+                ssp[0].c1.name in smallerVars)):
             structOk = true
             for k in 1 ..< ssp.len:
               if ssp[k].kind != pkVar or ssp[k].name notin lamBound:
@@ -3036,6 +3041,10 @@ type ContainerOcc* = object
   target*: string
   params*: seq[PreTerm]
   indices*: seq[PreTerm]
+  ## Higher-order leaf (#581): the leaf is `Pi hoTele. Target
+  ## indices` (`Option (Nat -> Tree n)`), telescope domains not
+  ## mentioning the family. Empty for a direct leaf.
+  hoTele*: seq[tuple[name: string, ty: PreTerm]]
   vecLen*: PreTerm
   sigmaBinder*: string
   sigmaOther*: PreTerm
@@ -3058,8 +3067,18 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
     false
   proc element(t: PreTerm): tuple[ok: bool, occ: ContainerOcc] =
     ## The element of one layer: a direct target application
-    ## (occ.kind == "") or a deeper container occurrence.
-    let spine = flattenAppSpine(t)
+    ## (occ.kind == ""), a higher-order leaf `Pi tele. Target
+    ## indices` with telescope domains not mentioning the
+    ## family (#581 container-of-higher-order), or a deeper
+    ## container occurrence.
+    var hoTele: seq[tuple[name: string, ty: PreTerm]] = @[]
+    var head = t
+    while head.kind == pkPi:
+      if mentionsAny(head.c1):
+        return (false, ContainerOcc())
+      hoTele.add((head.name, head.c1))
+      head = head.c2
+    let spine = flattenAppSpine(head)
     if spine.len > 0 and spine[0].kind == pkVar:
       for target in targets:
         if spine[0].name != target.name: continue
@@ -3070,10 +3089,13 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
           return (false, ContainerOcc())
         var occ = ContainerOcc(target: target.name,
           params: spine[1 ..< 1 + target.nParams],
-          indices: spine[1 + target.nParams .. ^1])
+          indices: spine[1 + target.nParams .. ^1],
+          hoTele: hoTele)
         for idx in occ.indices:
           if mentionsAny(idx): return (false, ContainerOcc())
         return (true, occ)
+    if hoTele.len > 0:
+      return (false, ContainerOcc())
     let inner = classifyContainerOcc(t, targets)
     if inner.kind.len > 0:
       return (true, inner)
@@ -3084,7 +3106,8 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
       result.kind = kind
     else:
       result = ContainerOcc(kind: kind, target: elem.target,
-        params: elem.params, indices: elem.indices)
+        params: elem.params, indices: elem.indices,
+        hoTele: elem.hoTele)
       result.inner = new ContainerOcc
       result.inner[] = elem
   if fieldTy.kind == pkSigma:
@@ -3325,6 +3348,8 @@ proc containerElemTy(occ: ContainerOcc, loc: Loc): PreTerm =
   result = mkVar(occ.target, loc)
   for param in occ.params: result = mkApp(result, param, loc)
   for idx in occ.indices: result = mkApp(result, idx, loc)
+  for j in countdown(occ.hoTele.high, 0):
+    result = mkPi(occ.hoTele[j].name, occ.hoTele[j].ty, result, loc)
 
 proc containerFieldTy(occ: ContainerOcc, loc: Loc): PreTerm =
   ## The field type one occurrence layer denotes, reconstructing
@@ -3353,9 +3378,20 @@ proc substContainerOcc(occ: ContainerOcc, name: string,
   ## mention it.
   var fresh = 0
   result = occ
+  # Higher-order leaf telescope (#581): a telescope binder
+  # shadowing `name` scopes over later domains and the leaf
+  # indices, so substitution stops there.
+  var shadowed = false
+  result.hoTele = @[]
+  for binder in occ.hoTele:
+    result.hoTele.add((binder.name,
+      if shadowed: binder.ty
+      else: substPre(binder.ty, name, repl, fresh)))
+    if binder.name == name: shadowed = true
   result.indices = @[]
   for idx in occ.indices:
-    result.indices.add(substPre(idx, name, repl, fresh))
+    result.indices.add(
+      if shadowed: idx else: substPre(idx, name, repl, fresh))
   if not occ.vecLen.isNil:
     result.vecLen = substPre(occ.vecLen, name, repl, fresh)
   if not occ.sigmaOther.isNil:
@@ -3364,11 +3400,40 @@ proc substContainerOcc(occ: ContainerOcc, name: string,
     result.inner = new ContainerOcc
     result.inner[] = substContainerOcc(occ.inner[], name, repl)
 
-proc containerMotiveApp(occ: ContainerOcc, motiveName: string,
-    elem: PreTerm, loc: Loc): PreTerm =
+proc containerLeafIhTy(occ: ContainerOcc, motiveName: string,
+    elem: PreTerm, taken: var seq[string], loc: Loc): PreTerm =
+  ## Leaf induction-hypothesis type (#581): the motive at the
+  ## element, or for a higher-order leaf `Pi tele. C indices
+  ## (elem tele...)` with the telescope freshened.
+  let (freshTele, hoNames, hoSubst) =
+    freshenHoTele(occ.hoTele, taken, loc)
+  var fresh = 0
   result = mkVar(motiveName, loc)
-  for idx in occ.indices: result = mkApp(result, idx, loc)
-  result = mkApp(result, elem, loc)
+  for idx in substPreSeq(occ.indices, hoSubst, fresh):
+    result = mkApp(result, idx, loc)
+  var elemApp = elem
+  for hn in hoNames:
+    elemApp = mkApp(elemApp, mkVar(hn, loc), loc)
+  result = mkApp(result, elemApp, loc)
+  for j in countdown(freshTele.high, 0):
+    result = mkPi(freshTele[j].name, freshTele[j].ty, result, loc)
+
+proc containerLeafIhTerm(occ: ContainerOcc, elem: PreTerm,
+    elimCall: proc(indices: seq[PreTerm], scrut: PreTerm): PreTerm,
+    taken: var seq[string], loc: Loc): PreTerm =
+  ## Leaf IH contractum (#581): the eliminator at the element,
+  ## or for a higher-order leaf `lam tele. elim indices
+  ## (elem tele...)`.
+  let (freshTele, hoNames, hoSubst) =
+    freshenHoTele(occ.hoTele, taken, loc)
+  var fresh = 0
+  var elemApp = elem
+  for hn in hoNames:
+    elemApp = mkApp(elemApp, mkVar(hn, loc), loc)
+  result = elimCall(substPreSeq(occ.indices, hoSubst, fresh),
+    elemApp)
+  for j in countdown(freshTele.high, 0):
+    result = mkLam(freshTele[j].name, freshTele[j].ty, result, loc)
 
 proc containerIhTy(occ: ContainerOcc, motiveName: string,
     field: PreTerm, taken: var seq[string], loc: Loc): PreTerm =
@@ -3388,7 +3453,8 @@ proc containerIhTy(occ: ContainerOcc, motiveName: string,
     let elemTy = if occ.inner.isNil: containerElemTy(occ, loc)
       else: containerFieldTy(occ.inner[], loc)
     let elemIh = if occ.inner.isNil:
-        containerMotiveApp(occ, motiveName, mkVar(pName, loc), loc)
+        containerLeafIhTy(occ, motiveName, mkVar(pName, loc),
+          taken, loc)
       else:
         containerIhTy(occ.inner[], motiveName, mkVar(pName, loc),
           taken, loc)
@@ -3403,15 +3469,11 @@ proc containerIhTy(occ: ContainerOcc, motiveName: string,
     let member = if occ.sigmaMemberFirst: mkFst(field, loc)
       else: mkSnd(field, loc)
     if occ.inner.isNil:
-      var fresh = 0
-      var indices: seq[PreTerm] = @[]
-      for idx in occ.indices:
-        indices.add(if occ.sigmaMemberFirst: idx
-          else: substPre(idx, occ.sigmaBinder,
-            mkFst(field, loc), fresh))
-      result = mkVar(motiveName, loc)
-      for idx in indices: result = mkApp(result, idx, loc)
-      result = mkApp(result, member, loc)
+      let leaf = if occ.sigmaMemberFirst: occ
+        else: substContainerOcc(occ, occ.sigmaBinder,
+          mkFst(field, loc))
+      result = containerLeafIhTy(leaf, motiveName, member,
+        taken, loc)
     else:
       let inner = if occ.sigmaMemberFirst: occ.inner[]
         else: substContainerOcc(occ.inner[], occ.sigmaBinder,
@@ -3444,14 +3506,16 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
     while pName in packageTaken: pName &= "_"
     packageTaken.add(pName)
     let elemIhTy = if occ.inner.isNil:
-        containerMotiveApp(occ, motiveName, mkVar(pName, loc), loc)
+        containerLeafIhTy(occ, motiveName, mkVar(pName, loc),
+          packageTaken, loc)
       else:
         containerIhTy(occ.inner[], motiveName, mkVar(pName, loc),
           packageTaken, loc)
     let packageTy = mkSigma(pName, elemTy, elemIhTy, loc)
     proc elemIh(elemName: string, taken: var seq[string]): PreTerm =
       if occ.inner.isNil:
-        elimCall(occ.indices, mkVar(elemName, loc))
+        containerLeafIhTerm(occ, mkVar(elemName, loc),
+          elimCall, taken, loc)
       else:
         containerIhTerm(occ.inner[], motiveName,
           mkVar(elemName, loc), elimCall, taken, loc)
@@ -3522,13 +3586,11 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
     let member = if occ.sigmaMemberFirst: mkFst(field, loc)
       else: mkSnd(field, loc)
     if occ.inner.isNil:
-      var fresh = 0
-      var indices: seq[PreTerm] = @[]
-      for idx in occ.indices:
-        indices.add(if occ.sigmaMemberFirst: idx
-          else: substPre(idx, occ.sigmaBinder,
-            mkFst(field, loc), fresh))
-      result = elimCall(indices, member)
+      let leaf = if occ.sigmaMemberFirst: occ
+        else: substContainerOcc(occ, occ.sigmaBinder,
+          mkFst(field, loc))
+      result = containerLeafIhTerm(leaf, member, elimCall,
+        taken, loc)
     else:
       let inner = if occ.sigmaMemberFirst: occ.inner[]
         else: substContainerOcc(occ.inner[], occ.sigmaBinder,

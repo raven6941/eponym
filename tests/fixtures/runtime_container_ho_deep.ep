@@ -1,0 +1,8 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+data(DTree, Nat -> Univ) where
+| dLeaf : DTree zero
+| dDeepFun (n : Nat) (o : Option (List (Nat -> DTree n))) : DTree n
+| dSigDeepFun (s : Sig(m: Nat, Option (Nat -> DTree m))) : DTree zero

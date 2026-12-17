@@ -242,6 +242,11 @@ type
     ## other-component kinds (-1 other, 0 Nat, 1 Bool).
     runtimeIndexedFamilyContainerPayloadFieldIndices*: seq[seq[int]]
     runtimeIndexedFamilyContainerPayloadKinds*: seq[seq[int]]
+    ## Higher-order leaf telescope (#581 container-of-HO): per
+    ## constructor, per container payload, whether each leaf
+    ## telescope binder is Bool. Empty for a direct leaf.
+    runtimeIndexedFamilyContainerPayloadHoTeleIsBool*:
+      seq[seq[seq[bool]]]
     runtimeIndexedFamilyContainerPayloadFamilies*: seq[seq[int]]
     runtimeIndexedFamilyContainerPayloadIndices*:
       seq[seq[RuntimeNatIndexExpr]]
@@ -2395,6 +2400,9 @@ type RuntimeIndexedFamilyConstructorShape* = object
   containerPayloadVecLengths*: seq[RuntimeNatIndexExpr]
   containerPayloadSigmaOtherKinds*: seq[int]
   containerPayloadParameterArgs*: seq[seq[Term]]
+  ## Higher-order leaf telescope binder kinds (#581
+  ## container-of-HO); empty for a direct leaf.
+  containerPayloadHoTeleIsBool*: seq[seq[bool]]
   containerPayloadChains*: seq[seq[int]]
   containerPayloadChainVecLengths*: seq[seq[RuntimeNatIndexExpr]]
   containerPayloadChainSigmaOtherKinds*: seq[seq[int]]
@@ -2634,6 +2642,20 @@ proc containerPayloadChainOtherKindsOf*(mapping: HostRuntimeType,
   else:
     @[]
 
+proc containerPayloadHoTeleOf*(mapping: HostRuntimeType,
+    ctorIndex, containerIx: int): seq[bool] =
+  ## Higher-order leaf telescope kinds of one container payload
+  ## (#581 container-of-HO); empty for a direct leaf.
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyContainerPayloadHoTeleIsBool.len and
+      containerIx < mapping
+        .runtimeIndexedFamilyContainerPayloadHoTeleIsBool[
+          ctorIndex].len:
+    mapping.runtimeIndexedFamilyContainerPayloadHoTeleIsBool[
+      ctorIndex][containerIx]
+  else:
+    @[]
+
 proc containerPayloadChainVecLengthsOf*(mapping: HostRuntimeType,
     ctorIndex, containerIx: int): seq[RuntimeNatIndexExpr] =
   if ctorIndex < mapping
@@ -2665,17 +2687,99 @@ proc containerSigmaPlaceholder*(layer: int): string =
   ## or Vec length expression is evaluated.
   "eponymContainerSigma" & $layer
 
+proc containerHoTelePlaceholder*(index: int): string =
+  ## Placeholder name binding a container-of-higher-order leaf
+  ## telescope argument (canonical int) wherever a deep
+  ## container's element index expression is evaluated (#581).
+  "eponymContainerHoTele" & $index
+
+type EponymHoBox*[T] = ref object of RootObj
+  ## Type-erased stored closure (#581 container-of-higher-order):
+  ## a container element that is a function cannot spell its
+  ## closure type in the shared layout, so the erased closure
+  ## (`proc (tele carriers): RootRef {.closure.}`) boxes here.
+  fn*: T
+
+
+proc containerHoTeleCarrier*(teleIsBool, nativeBool: bool): NimNode =
+  if teleIsBool and nativeBool: ident"bool" else: ident"int"
+
+proc containerHoLeafType*(hoTeleIsBool: seq[bool],
+    nodeType: NimNode, nativeBool: bool): NimNode =
+  ## Checked host type of a container-of-higher-order leaf
+  ## (#581): a closure over the telescope carriers producing a
+  ## node (or, with `nodeType` = RootRef, the erased stored
+  ## form).
+  var formal = newNimNode(nnkFormalParams)
+  formal.add(copyNimTree(nodeType))
+  for teleIx, teleIsBool in hoTeleIsBool:
+    formal.add(newIdentDefs(ident("hoArg" & $teleIx),
+      containerHoTeleCarrier(teleIsBool, nativeBool),
+      newEmptyNode()))
+  newTree(nnkProcTy, formal, newTree(nnkPragma, ident"closure"))
+
+proc containerHoBoxType*(hoTeleIsBool: seq[bool],
+    nativeBool: bool): NimNode =
+  newTree(nnkBracketExpr, bindSym"EponymHoBox",
+    containerHoLeafType(hoTeleIsBool, ident"RootRef", nativeBool))
+
+proc containerHoBoxCheckCode*(hoTeleIsBool: seq[bool],
+    nativeBool: bool, erasedExpr: NimNode): NimNode =
+  ## Reject a forged container-of-HO leaf: nil, not the erased
+  ## closure box, or a nil stored closure. The produced node
+  ## cannot be validated without telescope arguments; read
+  ## sites validate it per invocation.
+  let boxType = containerHoBoxType(hoTeleIsBool, nativeBool)
+  newTree(nnkIfStmt, newTree(nnkElifBranch,
+    newTree(nnkInfix, ident"or",
+      newCall(ident"isNil", copyNimTree(erasedExpr)),
+      newTree(nnkInfix, ident"or",
+        newTree(nnkPrefix, ident"not",
+          newTree(nnkInfix, ident"of", copyNimTree(erasedExpr),
+            copyNimTree(boxType))),
+        newCall(ident"isNil",
+          newDotExpr(newTree(nnkCast, boxType,
+            copyNimTree(erasedExpr)), ident"fn")))),
+    newStmtList(newTree(nnkRaiseStmt,
+      newCall(bindSym"newException", ident"ValueError",
+        newLit("runtime indexed-family nested container " &
+          "higher-order payload element is not a stored " &
+          "closure"))))))
+
+proc containerHoTeleBindings*(hoTeleIsBool: seq[bool],
+    teleSyms: seq[NimNode], nativeBool: bool): NimNode =
+  ## Bind the deep-chain telescope placeholders (canonical int)
+  ## for an expected-index expression evaluation (#581).
+  result = newStmtList()
+  for teleIx, teleIsBool in hoTeleIsBool:
+    var canonical: NimNode
+    if teleIsBool and nativeBool:
+      canonical = newCall(ident"ord", copyNimTree(teleSyms[teleIx]))
+    elif teleIsBool:
+      canonical = newCall(bindSym"runtimeBoolIndexValue",
+        copyNimTree(teleSyms[teleIx]))
+    else:
+      canonical = newCall(bindSym"natIndexAdd",
+        copyNimTree(teleSyms[teleIx]), newLit(0))
+    result.add(newLetStmt(
+      ident(containerHoTelePlaceholder(teleIx)), canonical))
+
 proc containerOtherCarrier*(otherKind: int, nativeBool: bool): NimNode =
   if otherKind == 1 and nativeBool: ident"bool" else: ident"int"
 
 proc containerChainLayerType*(chain, otherKinds: seq[int],
-    layer: int, nodeType: NimNode, nativeBool: bool): NimNode =
+    layer: int, nodeType: NimNode, nativeBool: bool,
+    hoTeleIsBool: seq[bool] = @[]): NimNode =
   ## Checked host type of the value at `layer` of a container
-  ## chain (layer == chain.len is the leaf node type).
+  ## chain (layer == chain.len is the leaf node type, or the
+  ## higher-order leaf closure type).
   if layer >= chain.len:
+    if hoTeleIsBool.len > 0:
+      return containerHoLeafType(hoTeleIsBool, nodeType,
+        nativeBool)
     return copyNimTree(nodeType)
   let inner = containerChainLayerType(chain, otherKinds,
-    layer + 1, nodeType, nativeBool)
+    layer + 1, nodeType, nativeBool, hoTeleIsBool)
   case chain[layer]
   of containerPayloadOption:
     newTree(nnkBracketExpr, bindSym"Option", inner)
@@ -2699,11 +2803,16 @@ proc containerChainLayerType*(chain, otherKinds: seq[int],
 
 proc containerChainIhType*(chain, otherKinds: seq[int],
     layer: int, nodeType, resultType: NimNode,
-    nativeBool: bool): NimNode =
+    nativeBool: bool, hoTeleIsBool: seq[bool] = @[]): NimNode =
   ## Induction-hypothesis host type at `layer`: Option/List/Vec
   ## layers map over packages of the inner value and its
-  ## hypothesis; a Sigma layer is the inner hypothesis.
+  ## hypothesis; a Sigma layer is the inner hypothesis; a
+  ## higher-order leaf's hypothesis is a closure over the
+  ## telescope producing the motive result.
   if layer >= chain.len:
+    if hoTeleIsBool.len > 0:
+      return containerHoLeafType(hoTeleIsBool, resultType,
+        nativeBool)
     return copyNimTree(resultType)
   case chain[layer]
   of containerPayloadOption, containerPayloadList,
@@ -2711,17 +2820,18 @@ proc containerChainIhType*(chain, otherKinds: seq[int],
     let packageType = newTree(nnkTupleTy,
       newIdentDefs(ident"field0",
         containerChainLayerType(chain, otherKinds, layer + 1,
-          nodeType, nativeBool), newEmptyNode()),
+          nodeType, nativeBool, hoTeleIsBool), newEmptyNode()),
       newIdentDefs(ident"field1",
         containerChainIhType(chain, otherKinds, layer + 1,
-          nodeType, resultType, nativeBool), newEmptyNode()))
+          nodeType, resultType, nativeBool, hoTeleIsBool),
+        newEmptyNode()))
     if chain[layer] == containerPayloadOption:
       newTree(nnkBracketExpr, bindSym"Option", packageType)
     else:
       newTree(nnkBracketExpr, ident"seq", packageType)
   of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
     containerChainIhType(chain, otherKinds, layer + 1,
-      nodeType, resultType, nativeBool)
+      nodeType, resultType, nativeBool, hoTeleIsBool)
   else:
     raise newException(ValueError,
       "unknown nested container payload kind " & $chain[layer])
@@ -2761,7 +2871,8 @@ proc containerOtherFromCanonicalCode(otherKind: int,
   newTree(nnkBlockExpr, newEmptyNode(), body)
 
 proc containerPayloadExtractChainCode*(chain, otherKinds: seq[int],
-    raw: NimNode, nativeBool: bool): NimNode =
+    raw: NimNode, nativeBool: bool,
+    hoTeleIsBool: seq[bool] = @[]): NimNode =
   ## Erase a checked deep container value into layout storage
   ## (#581): the outermost layer as `seq[RootRef]` (Sigma: a
   ## tuple of the other component and that seq), deeper layers
@@ -2770,7 +2881,34 @@ proc containerPayloadExtractChainCode*(chain, otherKinds: seq[int],
   proc erased(layer: int, value: NimNode): NimNode =
     ## One element below the outermost layer, as RootRef.
     if layer >= chain.len:
-      return newTree(nnkCast, ident"RootRef", value)
+      if hoTeleIsBool.len == 0:
+        return newTree(nnkCast, ident"RootRef", value)
+      # Higher-order leaf (#581): erase the produced node type
+      # and box the closure for the shared layout.
+      let rawSym = genSym(nskLet, "containerHoRaw")
+      var teleSyms: seq[NimNode] = @[]
+      var formal = newNimNode(nnkFormalParams)
+      formal.add(ident"RootRef")
+      for teleIsBool in hoTeleIsBool:
+        let teleSym = genSym(nskParam, "containerHoArg")
+        teleSyms.add(teleSym)
+        formal.add(newIdentDefs(teleSym,
+          containerHoTeleCarrier(teleIsBool, nativeBool),
+          newEmptyNode()))
+      var call = newCall(copyNimTree(rawSym))
+      for teleSym in teleSyms: call.add(copyNimTree(teleSym))
+      let boxType = containerHoBoxType(hoTeleIsBool, nativeBool)
+      let boxSym = genSym(nskVar, "containerHoBox")
+      return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+        newLetStmt(rawSym, value),
+        newTree(nnkVarSection, newIdentDefs(boxSym,
+          copyNimTree(boxType), newCall(copyNimTree(boxType)))),
+        newAssignment(newDotExpr(boxSym, ident"fn"),
+          newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
+            newEmptyNode(), formal,
+            newTree(nnkPragma, ident"closure"), newEmptyNode(),
+            newStmtList(newTree(nnkCast, ident"RootRef", call)))),
+        newTree(nnkCast, ident"RootRef", boxSym)))
     let rawSym = genSym(nskLet, "containerChainRaw")
     var body = newStmtList(newLetStmt(rawSym, value))
     let boxSym = genSym(nskVar, "containerChainBox")
@@ -2860,7 +2998,9 @@ proc containerWrongCountRaise(): NimNode =
 
 proc containerPayloadReconstructChainCode*(chain,
     otherKinds: seq[int], stored, nodeType: NimNode,
-    nativeBool: bool): NimNode =
+    nativeBool: bool, hoTeleIsBool: seq[bool] = @[],
+    wrapLeaf: proc(produced: NimNode,
+      teleSyms: seq[NimNode]): NimNode = nil): NimNode =
   ## Rebuild the checked deep container value from layout
   ## storage (#581), rejecting forged counts and noncanonical
   ## Sigma other components. Element family/index validation
@@ -2885,7 +3025,40 @@ proc containerPayloadReconstructChainCode*(chain,
     (sym, body)
   proc rebuilt(layer: int, erasedExpr: NimNode): NimNode =
     if layer >= chain.len:
-      return newTree(nnkCast, copyNimTree(nodeType), erasedExpr)
+      if hoTeleIsBool.len == 0:
+        return newTree(nnkCast, copyNimTree(nodeType), erasedExpr)
+      # Higher-order leaf (#581): unbox the erased closure and
+      # wrap it so each invocation's produced node passes
+      # through `wrapLeaf` (family/index validation).
+      let erasedSym = genSym(nskLet, "containerHoErased")
+      let boxType = containerHoBoxType(hoTeleIsBool, nativeBool)
+      let fnSym = genSym(nskLet, "containerHoFn")
+      var teleSyms: seq[NimNode] = @[]
+      var formal = newNimNode(nnkFormalParams)
+      formal.add(copyNimTree(nodeType))
+      for teleIsBool in hoTeleIsBool:
+        let teleSym = genSym(nskParam, "containerHoArg")
+        teleSyms.add(teleSym)
+        formal.add(newIdentDefs(teleSym,
+          containerHoTeleCarrier(teleIsBool, nativeBool),
+          newEmptyNode()))
+      var call = newCall(copyNimTree(fnSym))
+      for teleSym in teleSyms: call.add(copyNimTree(teleSym))
+      let produced = newTree(nnkCast, copyNimTree(nodeType), call)
+      let body = if wrapLeaf.isNil: produced
+        else: wrapLeaf(produced, teleSyms)
+      return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+        newLetStmt(erasedSym, erasedExpr),
+        containerHoBoxCheckCode(hoTeleIsBool, nativeBool,
+          erasedSym),
+        newLetStmt(fnSym, newDotExpr(
+          newTree(nnkCast, boxType, copyNimTree(erasedSym)),
+          ident"fn")),
+        newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
+          newEmptyNode(), formal,
+          newTree(nnkPragma, ident"closure"), newEmptyNode(),
+          if body.kind == nnkStmtList: body
+          else: newStmtList(body))))
     let (boxSym, boxBody) = boxOf(erasedExpr)
     var body = boxBody
     let items = newDotExpr(copyNimTree(boxSym), ident"items")
@@ -2901,7 +3074,7 @@ proc containerPayloadReconstructChainCode*(chain,
             newDotExpr(copyNimTree(items), ident"len"), newLit(0)),
           newCall(newTree(nnkBracketExpr, ident"none",
             containerChainLayerType(chain, otherKinds, layer + 1,
-              nodeType, nativeBool)))),
+              nodeType, nativeBool, hoTeleIsBool)))),
         newTree(nnkElse, newCall(ident"some",
           rebuilt(layer + 1, newTree(nnkBracketExpr,
             copyNimTree(items), newLit(0)))))))
@@ -2910,7 +3083,7 @@ proc containerPayloadReconstructChainCode*(chain,
       let elemSym = genSym(nskForVar, "containerChainElement")
       body.add(newTree(nnkVarSection, newIdentDefs(accSym,
         containerChainLayerType(chain, otherKinds, layer,
-          nodeType, nativeBool),
+          nodeType, nativeBool, hoTeleIsBool),
         newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
       body.add(newTree(nnkForStmt, elemSym, copyNimTree(items),
         newStmtList(newCall(newDotExpr(accSym, ident"add"),
@@ -2921,8 +3094,19 @@ proc containerPayloadReconstructChainCode*(chain,
         newTree(nnkInfix, ident"!=",
           newDotExpr(copyNimTree(items), ident"len"), newLit(1)),
         newStmtList(containerWrongCountRaise()))))
-      let member = rebuilt(layer + 1, newTree(nnkBracketExpr,
+      var member = rebuilt(layer + 1, newTree(nnkBracketExpr,
         copyNimTree(items), newLit(0)))
+      if chain[layer] == containerPayloadSigmaSecond and
+          otherKinds[layer] >= 0:
+        # Bind the placeholder so a higher-order leaf's
+        # expected-index code can read it per invocation
+        # (captured by the leaf closure).
+        member = newTree(nnkBlockExpr, newEmptyNode(),
+          newStmtList(newLetStmt(
+            ident(containerSigmaPlaceholder(layer)),
+            containerOtherCanonicalCode(otherKinds[layer], false,
+              newDotExpr(copyNimTree(boxSym), ident"other"))),
+            member))
       let other = containerOtherFromCanonicalCode(
         otherKinds[layer], nativeBool,
         newDotExpr(copyNimTree(boxSym), ident"other"))
@@ -2952,7 +3136,7 @@ proc containerPayloadReconstructChainCode*(chain,
           newDotExpr(copyNimTree(storedSym), ident"len"), newLit(0)),
         newCall(newTree(nnkBracketExpr, ident"none",
           containerChainLayerType(chain, otherKinds, 1,
-            nodeType, nativeBool)))),
+            nodeType, nativeBool, hoTeleIsBool)))),
       newTree(nnkElse, newCall(ident"some",
         rebuilt(1, newTree(nnkBracketExpr, copyNimTree(storedSym),
           newLit(0)))))))
@@ -2961,7 +3145,7 @@ proc containerPayloadReconstructChainCode*(chain,
     let elemSym = genSym(nskForVar, "containerChainElement")
     body.add(newTree(nnkVarSection, newIdentDefs(accSym,
       containerChainLayerType(chain, otherKinds, 0,
-        nodeType, nativeBool),
+        nodeType, nativeBool, hoTeleIsBool),
       newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
     body.add(newTree(nnkForStmt, elemSym, copyNimTree(storedSym),
       newStmtList(newCall(newDotExpr(accSym, ident"add"),
@@ -2976,8 +3160,17 @@ proc containerPayloadReconstructChainCode*(chain,
       newTree(nnkInfix, ident"!=",
         newDotExpr(copyNimTree(elements), ident"len"), newLit(1)),
       newStmtList(containerWrongCountRaise()))))
-    let member = rebuilt(1, newTree(nnkBracketExpr,
+    var member = rebuilt(1, newTree(nnkBracketExpr,
       copyNimTree(elements), newLit(0)))
+    if chain[0] == containerPayloadSigmaSecond and
+        otherKinds[0] >= 0:
+      member = newTree(nnkBlockExpr, newEmptyNode(),
+        newStmtList(newLetStmt(
+          ident(containerSigmaPlaceholder(0)),
+          containerOtherCanonicalCode(otherKinds[0], nativeBool,
+            newTree(nnkBracketExpr, copyNimTree(storedSym),
+              newLit(0)))),
+          member))
     let other = newTree(nnkBracketExpr, copyNimTree(storedSym),
       newLit(1 - memberIx))
     var tupleExpr = newNimNode(nnkTupleConstr)
@@ -2995,7 +3188,10 @@ proc containerPayloadReconstructChainCode*(chain,
 
 proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
     field, nodeType, resultType: NimNode, nativeBool: bool,
-    foldLeaf: proc(elem: NimNode): NimNode): NimNode =
+    foldLeaf: proc(elem: NimNode): NimNode,
+    hoTeleIsBool: seq[bool] = @[],
+    foldHoLeaf: proc(elem: NimNode,
+      teleSyms: seq[NimNode]): NimNode = nil): NimNode =
   ## Induction hypothesis for a deep container payload (#581):
   ## each Option/List/Vec layer maps over packages of the inner
   ## value and its hypothesis; a Sigma layer binds its other
@@ -3006,7 +3202,28 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
   ## wrong-family element before the method consumes the field.
   proc ih(layer: int, value: NimNode): NimNode =
     if layer >= chain.len:
-      return foldLeaf(value)
+      if hoTeleIsBool.len == 0:
+        return foldLeaf(value)
+      # Higher-order leaf (#581): the hypothesis is a closure
+      # folding each produced node at its expected index.
+      let elemSym = genSym(nskLet, "containerHoIhElem")
+      var teleSyms: seq[NimNode] = @[]
+      var formal = newNimNode(nnkFormalParams)
+      formal.add(copyNimTree(resultType))
+      for teleIsBool in hoTeleIsBool:
+        let teleSym = genSym(nskParam, "containerHoIhArg")
+        teleSyms.add(teleSym)
+        formal.add(newIdentDefs(teleSym,
+          containerHoTeleCarrier(teleIsBool, nativeBool),
+          newEmptyNode()))
+      let body = foldHoLeaf(elemSym, teleSyms)
+      return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+        newLetStmt(elemSym, value),
+        newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
+          newEmptyNode(), formal,
+          newTree(nnkPragma, ident"closure"), newEmptyNode(),
+          if body.kind == nnkStmtList: body
+          else: newStmtList(body))))
     let fieldSym = genSym(nskLet, "containerChainIhField")
     var body = newStmtList(newLetStmt(fieldSym, value))
     case chain[layer]
@@ -3026,17 +3243,18 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
             newTree(nnkTupleTy,
               newIdentDefs(ident"field0",
                 containerChainLayerType(chain, otherKinds,
-                  layer + 1, nodeType, nativeBool), newEmptyNode()),
+                  layer + 1, nodeType, nativeBool, hoTeleIsBool),
+                newEmptyNode()),
               newIdentDefs(ident"field1",
                 containerChainIhType(chain, otherKinds, layer + 1,
-                  nodeType, resultType, nativeBool),
+                  nodeType, resultType, nativeBool, hoTeleIsBool),
                 newEmptyNode())))))))
     of containerPayloadList, containerPayloadVec:
       let accSym = genSym(nskVar, "containerChainIhPackages")
       let elemSym = genSym(nskForVar, "containerChainIhElement")
       body.add(newTree(nnkVarSection, newIdentDefs(accSym,
         containerChainIhType(chain, otherKinds, layer,
-          nodeType, resultType, nativeBool),
+          nodeType, resultType, nativeBool, hoTeleIsBool),
         newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
       body.add(newTree(nnkForStmt, elemSym, copyNimTree(fieldSym),
         newStmtList(newCall(newDotExpr(accSym, ident"add"),
@@ -3046,7 +3264,8 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
     of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
       let memberIx = if chain[layer] == containerPayloadSigmaSecond:
           1 else: 0
-      if chain[layer] == containerPayloadSigmaSecond:
+      if chain[layer] == containerPayloadSigmaSecond and
+          otherKinds[layer] >= 0:
         body.add(newLetStmt(
           ident(containerSigmaPlaceholder(layer)),
           containerOtherCanonicalCode(otherKinds[layer],
@@ -3063,7 +3282,8 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
 proc containerPayloadValidateChainCode*(chain,
     otherKinds: seq[int], stored: NimNode, nativeBool: bool,
     vecLengthCode: proc(layer: int): NimNode,
-    validateLeaf: proc(elem: NimNode): NimNode): NimNode =
+    validateLeaf: proc(elem: NimNode): NimNode,
+    hoTeleIsBool: seq[bool] = @[]): NimNode =
   ## Boundary walk of a deep container payload's erased storage
   ## (#581): forged counts, nil or non-box elements, Vec length
   ## mismatches, and noncanonical Sigma other components reject;
@@ -3095,6 +3315,12 @@ proc containerPayloadValidateChainCode*(chain,
             "payload length does not match its index"))))))
   proc walk(layer: int, erasedExpr: NimNode): NimNode =
     if layer >= chain.len:
+      if hoTeleIsBool.len > 0:
+        # Higher-order leaf (#581): only the stored closure's
+        # shape validates here; the produced node validates
+        # per invocation at read sites.
+        return newStmtList(containerHoBoxCheckCode(hoTeleIsBool,
+          nativeBool, erasedExpr))
       return newStmtList(
         newTree(nnkIfStmt, newTree(nnkElifBranch,
           newCall(ident"isNil", copyNimTree(erasedExpr)),
@@ -3520,7 +3746,8 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
             if arg.isNil or arg.kind != tV or
                 int(arg.idx) != result.parameterCount + position +
                   ctor.containerPayloadChains[i].count(
-                    containerPayloadSigmaSecond) -
+                    containerPayloadSigmaSecond) +
+                  ctor.containerPayloadHoTeleIsBool[i].len -
                   1 - parameterIndex:
               uniform = false
               break
@@ -4034,8 +4261,33 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     var chain: seq[int] = @[]
     var chainVecLens: seq[Term] = @[]
     var chainSigmaOthers: seq[Term] = @[]
+    var hoTeleIsBool: seq[bool] = @[]
     var elem = dom
     while true:
+      if elem.kind == tPi and chain.len > 0:
+        # Higher-order leaf (#581 container-of-HO): strip the
+        # Pi telescope; domains must be Nat/Bool (mirroring
+        # recordHoPayload) and the body a family application.
+        var head = elem
+        while not head.isNil and head.kind == tPi:
+          if head.qty == q0 or head.impl:
+            raise newException(ValueError,
+              "runtimeIndexedFamily container higher-order leaf " &
+              "telescope must not be erased or implemented")
+          if isNat(head.dom):
+            hoTeleIsBool.add(false)
+          elif isBool(head.dom):
+            hoTeleIsBool.add(true)
+          else:
+            raise newException(ValueError,
+              "runtimeIndexedFamily container higher-order leaf " &
+              "telescope domains must be Nat or Bool")
+          head = head.scope.bdy
+        elem = head
+        let (leafName, _) = familyHead(elem)
+        if isFamilyName(leafName):
+          break
+        return
       let (headName, headArgs) = familyHead(elem)
       if isFamilyName(headName):
         break
@@ -4045,6 +4297,12 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           ## family application (a Sigma other component that is
           ## itself a Sigma of scalars does not continue).
           if t.isNil: return false
+          if t.kind == tPi:
+            var head = t
+            while not head.isNil and head.kind == tPi:
+              head = head.scope.bdy
+            let (headName, _) = familyHead(head)
+            return isFamilyName(headName)
           if t.kind == tSi:
             return continuesChain(t.dom) xor
               continuesChain(t.scope.bdy)
@@ -4150,6 +4408,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ctor.containerPayloadParameterArgs.add(
       payloadArgs[0 ..< payloadParameterCount])
     ctor.containerPayloadSigmaOtherKinds.add(chainSigmaOtherKinds[0])
+    ctor.containerPayloadHoTeleIsBool.add(hoTeleIsBool)
     ctor.containerPayloadChains.add(chain)
     ctor.containerPayloadChainSigmaOtherKinds.add(
       chainSigmaOtherKinds)
@@ -4173,15 +4432,19 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     else:
       let indexDescriptor =
         if deep:
+          var placeholders: seq[DescriptorPlaceholder] = @[]
+          for i in countdown(hoTeleIsBool.high, 0):
+            placeholders.add((name: containerHoTelePlaceholder(i),
+              isBool: hoTeleIsBool[i], forbiddenReason: ""))
+          placeholders.add(sigmaPlaceholders(chain.len))
           if payloadIndexedBool:
-            boolIndexExpr(payloadArgs[^1], position,
-              sigmaPlaceholders(chain.len))
+            boolIndexExpr(payloadArgs[^1], position, placeholders)
           else:
-            indexExpr(payloadArgs[^1], position,
-              sigmaPlaceholders(chain.len))
+            indexExpr(payloadArgs[^1], position, placeholders)
         else:
           let bindersInScope = position +
-            (if chain[0] == containerPayloadSigmaSecond: 1 else: 0)
+            (if chain[0] == containerPayloadSigmaSecond: 1 else: 0) +
+            hoTeleIsBool.len
           if payloadIndexedBool:
             boolIndexExpr(payloadArgs[^1], bindersInScope)
           else:
@@ -4973,9 +5236,13 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             ctor.containerPayloadIndexIsBool[i],
             ctor.containerPayloadArguments[i] +
               (if ctor.containerPayloadKinds[i] ==
-                  containerPayloadSigmaSecond: 1 else: 0),
+                  containerPayloadSigmaSecond: 1 else: 0) +
+              ctor.containerPayloadHoTeleIsBool[i].len,
             ctor.containerPayloadArguments[i],
-            if otherKind >= 0: @[otherKind == 1] else: @[])
+            (if ctor.containerPayloadKinds[i] ==
+                containerPayloadSigmaSecond and otherKind >= 0:
+              @[otherKind == 1] else: @[]) &
+              ctor.containerPayloadHoTeleIsBool[i])
           checkIndexArguments(ctor.containerPayloadVecLengths[i],
             false, ctor.containerPayloadArguments[i])
       # A Bool binder a descriptor expression references (an
@@ -5167,9 +5434,13 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           ctor.containerPayloadIndexIsBool[i],
           ctor.containerPayloadArguments[i] +
             (if ctor.containerPayloadKinds[i] ==
-                containerPayloadSigmaSecond: 1 else: 0),
+                containerPayloadSigmaSecond: 1 else: 0) +
+            ctor.containerPayloadHoTeleIsBool[i].len,
           ctor.containerPayloadArguments[i],
-          if otherKind >= 0: @[otherKind == 1] else: @[])
+          (if ctor.containerPayloadKinds[i] ==
+              containerPayloadSigmaSecond and otherKind >= 0:
+            @[otherKind == 1] else: @[]) &
+            ctor.containerPayloadHoTeleIsBool[i])
         checkIndexArguments(ctor.containerPayloadVecLengths[i],
           false, ctor.containerPayloadArguments[i])
     if ctor.boolArgumentPositions.len > 0:
