@@ -203,6 +203,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_indexed_family_arithmetic_indic
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_bool_indices.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_containers.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_parameterized.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_imported_generic_descriptor_propagation.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_multi_parameterized.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_parameterized_unindexed.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_computed_indices.nim"

@@ -53,6 +53,23 @@ var scopedNatNames {.compileTime.} = initHashSet[string]()
 # compilation, and macro expansions run in source order.
 var crossBlockExports {.compileTime.} = initTable[string, CrossBlockExport]()
 
+# Issue #581: imported generic descriptor propagation. Maps
+# `normalizedPath(definingSource) & "#" & familyName` to the member
+# names of the `runtimeIndexedFamily` / `runtimeIndexedFamilyGroup`
+# declaration an earlier eponymBlock in this compilation made for an
+# import-origin family. A later block importing the same source
+# re-derives the descriptor from its own checked globals and payload
+# mappings instead of rejecting the family as unmapped, so the
+# declaration is written once per module. Only the declaration form
+# propagates -- the layout is rebuilt per block, so a differing
+# payload mapping in the later block spells its own carrier. An
+# explicit mapping for the family in the later block (structural or
+# opaque) wins and suppresses propagation. Compile-time state, same
+# lifetime as crossBlockExports.
+var crossBlockFamilyDescriptors {.compileTime.} =
+  initTable[string, tuple[members: seq[string],
+    triggers: seq[string]]]()
+
 # Issue #805: defined helpers with a compiled representation proc in
 # the block currently being expanded, name -> repr proc name. The
 # typed wrapper's index lowering consults it so a Vec length index
@@ -1802,7 +1819,71 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
   # `deriveSpec` resolves leaves against (issue #402). A `runtimeDerive`
   # only sees the manual declarations preceding it in the block.
   var reps = initTable[int, HostRuntimeType]()
+  # Issue #581: append propagated family declarations (see
+  # crossBlockFamilyDescriptors) after the block's explicit
+  # statements, so payload mappings declared anywhere in the block
+  # are in `reps` when the descriptor re-derives. A family the block
+  # maps explicitly -- structurally or opaquely -- is not propagated.
+  var statements: seq[NimNode] = @[]
+  var explicitNames = initHashSet[string]()
   for st in body:
+    statements.add(st)
+    if st.kind == nnkCall and st.len > 1 and st[0].kind == nnkIdent and
+        $st[0] in ["runtimeType", "runtimeVector", "runtimeList",
+                   "runtimeOption", "runtimeVariant", "runtimeIndexedNat",
+                   "runtimeIndexedNatRecursive", "runtimeIndexedFamily",
+                   "runtimeIndexedFamilyGroup", "runtimeCodec",
+                   "runtimeDerive"]:
+      if $st[0] == "runtimeIndexedFamilyGroup":
+        for arg in st[1 .. ^1]:
+          if arg.kind == nnkIdent:
+            explicitNames.incl($arg)
+      elif st[1].kind == nnkIdent:
+        explicitNames.incl($st[1])
+  # Only families the block actually references propagate: deriving
+  # an unused family's descriptor could fail on payload mappings
+  # this block never declared (e.g. a Vec payload without
+  # runtimeVector), which must not break an unrelated block.
+  var referencedNames = initHashSet[string]()
+  proc collectIdents(node: NimNode) =
+    if node.kind in {nnkIdent, nnkSym}:
+      referencedNames.incl($node)
+    for child in node:
+      collectIdents(child)
+  for st in body:
+    collectIdents(st)
+  var propagatedGroups: seq[seq[string]] = @[]
+  for familyName, entry in checkedGlobals.pairs:
+    if familyName in explicitNames or entry.loc.source.len == 0:
+      continue
+    let key = normalizedPath(entry.loc.source) & "#" & familyName
+    if key notin crossBlockFamilyDescriptors:
+      continue
+    let descriptor = crossBlockFamilyDescriptors[key]
+    let members = descriptor.members
+    if members in propagatedGroups:
+      continue
+    if not descriptor.triggers.anyIt(it in referencedNames):
+      continue
+    var allPresent = true
+    for member in members:
+      if member in explicitNames or member notin checkedGlobals or
+          checkedGlobals[member].loc.source.len == 0 or
+          normalizedPath(checkedGlobals[member].loc.source) !=
+            normalizedPath(entry.loc.source):
+        allPresent = false
+    if not allPresent:
+      continue
+    propagatedGroups.add(members)
+    var decl = newCall(ident(if members.len > 1:
+      "runtimeIndexedFamilyGroup" else: "runtimeIndexedFamily"))
+    for member in members:
+      decl.add(ident(member))
+    if body.len > 0:
+      decl.copyLineInfo(body[0])
+    statements.add(decl)
+  for statementIndex in 0 ..< statements.len:
+    let st = statements[statementIndex]
     if st.kind == nnkCall and st.len > 0 and st[0].kind == nnkIdent and
       $st[0] in ["runtimeType", "runtimeTypeWitness", "runtimeVector", "runtimeList",
                    "runtimeOption", "runtimeVariant", "runtimeIndexedNat",
@@ -2751,6 +2832,24 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               newTree(nnkPrefix, ident"not",
                 newCall(ident"declared", copyNimTree(aliasName))),
               newStmtList(aliasDef))))
+      if isIndexedFamily:
+        # Record the declaration for cross-block propagation (#581):
+        # import-origin families only, keyed by defining source so a
+        # same-named family from another source never inherits it.
+        for familyName in indexedFamilyNames:
+          if familyName in checkedGlobals and
+              checkedGlobals[familyName].loc.source.len > 0:
+            let key = normalizedPath(
+              checkedGlobals[familyName].loc.source) & "#" & familyName
+            var triggers = indexedFamilyNames &
+              indexedFamilyConstructorNames
+            for member in indexedFamilyNames:
+              if member.len > 0:
+                var elimName = member
+                elimName[0] = elimName[0].toLowerAscii()
+                triggers.add(elimName & "Elim")
+            crossBlockFamilyDescriptors[key] =
+              (members: indexedFamilyNames, triggers: triggers)
       if isIndexedFamilyGroup:
         for familyTag, familyName in indexedFamilyNames:
           var memberMapping = manual

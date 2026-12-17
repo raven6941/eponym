@@ -24,11 +24,11 @@
       "typedBoundary": "Explicit witnesses enable recursive typed-boundary validation for supported closed structural carriers; no arbitrary Nim-type inference is performed.",
       "directBoundary": "Explicit witnesses enable recursive direct-boundary validation for supported closed structural carriers; opaque pass-through does not acquire inferred invariants.",
       "operationCapabilities": ["generic identity", "generic List length/append/map slices", "probe-decided generic proc emission for abstractly lowerable bodies (pair swap/construction, Option map, composition)", "generic checked helper specialization in tested bodies"],
-      "genericImportBehavior": "Local generic definitions and selected helper/import cases are tested; descriptor propagation through every imported call chain is not established.",
+      "genericImportBehavior": "Local generic definitions and selected helper/import cases are tested; an imported generic indexed-family descriptor declaration propagates to later blocks in the same module importing the same source, re-derived per block. Descriptor propagation through every imported call chain is not established.",
       "trustDependencies": ["explicit runtimeTypeWitness selection", "Nim generic instantiation and host carrier semantics"],
       "selectedBackend": "Direct representation for tested generic procedures and specializations; unsupported bodies must reject under requireCompiled.",
       "evidence": ["tests/test_codegen_generic_apply.nim", "tests/test_codegen_generic_list.nim", "tests/test_univ_generic_procs.nim", "tests/test_runtime_indexed_family_generic.nim", "tests/test_derived_structural_witness.nim"],
-      "knownGaps": ["structural witness derivation past the bounded shape size/count or over ambiguous carriers", "uniform imported generic descriptor propagation", "arbitrary type-level inspection"]
+      "knownGaps": ["structural witness derivation past the bounded shape size/count or over ambiguous carriers", "arbitrary type-level inspection"]
     },
     {
       "id": "list",

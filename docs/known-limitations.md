@@ -264,7 +264,13 @@ validates the host tree, then the generated fold uses local node checks while
 visiting it so it does not recursively recheck every descendant at each fold
 step. Other constructors remain unsupported.
 `runtimeIndexedFamily(F)` adds a declaration-derived typed constructor
-representation for a parameter-free `F : Nat -> Univ` family. It supports
+representation for a parameter-free `F : Nat -> Univ` family. For an
+import-origin family the declaration propagates to later blocks in the
+same module importing the same source (likewise
+`runtimeIndexedFamilyGroup`): the later block re-derives the descriptor
+from its own checked globals and payload mappings, so construction,
+eliminators, and typed/direct wrong-index rejection compose without
+redeclaring; an explicit mapping in the later block wins. It supports
 nullary literal-index constructors and constructors with Nat arguments,
 scalar or opaque mapped payloads, `Vec A n` payloads, and same-family
 recursive fields. Result, child, Vec, and Mat indices may refer directly to a
