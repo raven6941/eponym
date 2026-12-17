@@ -543,6 +543,209 @@ def imported_consumer_source() -> str:
     ])
 
 
+def dependent_source() -> str:
+    """Vec/record/dependent-callable shapes landed after the base grammar.
+
+    Crosses runtime-length and static Vec, dependent Sigma, a dependent
+    record, a dependent callable result, helper-calling-helper, a checked
+    closure return (invalid host argument rejected), and an accumulator-
+    changing vecElim fold, at typed and direct boundaries with wrong-length
+    and noncanonical rejection.  List is absent: list.ep + vec.ep in one
+    block is the qualified-import collision (#898), covered separately.
+    """
+    return "\n".join([
+        "import std/options",
+        "import eponym_mac",
+        "",
+        "type Sized = object",
+        "  length: int",
+        "  values: seq[int]",
+        "",
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/bool.ep"',
+        '  import "../../lib/option.ep"',
+        '  import "../../lib/vec.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeType(Bool, int)",
+        "  runtimeOption(Option)",
+        "  runtimeVector(Vec)",
+        "  record(SizedRec):",
+        "    field(length, Nat)",
+        "    field(values, Vec[Nat, length])",
+        "  runtimeType(SizedRec, Sized)",
+        "  proc vecPair(n: Nat, xs: Vec[Nat, n]): Sig(Nat, Vec[Nat, n]) = (n, xs)",
+        "  proc staticVec(xs: Vec[Bool, 2]): Vec[Bool, 2] = xs",
+        "  proc depSigma(s: Sig(n: Nat, Vec[Nat, n])): Nat = fst s",
+        "  proc recLen(r: SizedRec): Nat = r.length",
+        "  proc makeRec(n: Nat, xs: Vec[Nat, n]): SizedRec = mkSizedRec(n, xs)",
+        "  proc applyMake(f: Pi(n: Nat, Vec[Nat, n])): Nat =",
+        "    vecElim[Nat, lam(i: Nat) => lam(ys: Vec[Nat, i]) => Nat](zero,",
+        "      lam(i: Nat) => lam(y: Nat) => lam(t: Vec[Nat, i]) =>",
+        "        lam(ih: Nat) => add y ih, 3, f 3)",
+        "  proc helper1(n: Nat): Nat = suc n",
+        "  proc helper2(n: Nat): Nat = helper1 (helper1 n)",
+        "  proc makeAdder(n: Nat): Pi(x: Nat, Nat) = lam(x: Nat) => add x n",
+        "  proc foldWeighted(n: Nat, xs: Vec[Nat, n]): Nat =",
+        "    vecElim[Nat, lam(i: Nat) => lam(ys: Vec[Nat, i]) => Nat](zero,",
+        "      lam(i: Nat) => lam(x: Nat) => lam(tail: Vec[Nat, i]) =>",
+        "        lam(ih: Nat) => add x (add ih ih), n, xs)",
+        "  proc sigmaSwap(s: Sig(Nat, Bool)): Sig(Bool, Nat) = (snd s, fst s)",
+        "  proc optOr(o: Option[Nat], d: Nat): Nat =",
+        "    optionElim[Nat, lam(x: Option[Nat]) => Nat](d, lam(v: Nat) => v, o)",
+        "  requireCompiled()",
+        "",
+        "when isMainModule:",
+        "  doAssert vecPair(2, @[1, 2]) == (2, @[1, 2])",
+        "  doAssert eponymCompiledRepr_vecPair(2, @[1, 2]) == (2, @[1, 2])",
+        "  doAssert staticVec([true, false]) == [true, false]",
+        "  doAssert eponymCompiledRepr_staticVec([1, 0]) == [1, 0]",
+        "  doAssert depSigma((2, @[1, 2])) == 2",
+        "  doAssert eponymCompiledRepr_depSigma((2, @[1, 2])) == 2",
+        "  doAssert recLen(Sized(length: 2, values: @[1, 2])) == 2",
+        "  doAssert eponymCompiledRepr_recLen(Sized(length: 2, values: @[1, 2])) == 2",
+        "  doAssert makeRec(2, @[1, 2]) == Sized(length: 2, values: @[1, 2])",
+        "  doAssert applyMake(proc(n: int): seq[int] = @[1, 2, 3]) == 6",
+        "  doAssert eponymCompiledRepr_applyMake(proc(n: int): seq[int] = @[1, 2, 3]) == 6",
+        "  doAssert helper2(1) == 3",
+        "  doAssert eponymCompiledRepr_helper2(1) == 3",
+        "  let adder = makeAdder(4)",
+        "  doAssert adder(3) == 7",
+        "  doAssert foldWeighted(3, @[1, 2, 3]) == 17",
+        "  doAssert eponymCompiledRepr_foldWeighted(3, @[1, 2, 3]) == 17",
+        "  doAssert sigmaSwap((3, true)) == (true, 3)",
+        "  doAssert eponymCompiledRepr_sigmaSwap((3, 1)) == (1, 3)",
+        "  doAssert optOr(some(5), 9) == 5",
+        "  doAssert optOr(none(int), 9) == 9",
+        "  var mutated = @[1, 2]",
+        "  discard vecPair(2, mutated)",
+        "  mutated[0] = -1",
+        "  for attempt in 0 .. 9:",
+        "    var rejected = false",
+        "    try:",
+        "      case attempt",
+        "      of 0: discard vecPair(3, @[1, 2])",
+        "      of 1: discard eponymCompiledRepr_vecPair(3, @[1, 2])",
+        "      of 2: discard eponymCompiledRepr_staticVec([2, 0])",
+        "      of 3: discard depSigma((3, @[1, 2]))",
+        "      of 4: discard eponymCompiledRepr_depSigma((3, @[1, 2]))",
+        "      of 5: discard recLen(Sized(length: 3, values: @[1, 2]))",
+        "      of 6: discard eponymCompiledRepr_recLen(Sized(length: 3, values: @[1, 2]))",
+        "      of 7: discard applyMake(proc(n: int): seq[int] = @[1])",
+        "      of 8: discard adder(-1)",
+        "      else: discard vecPair(2, mutated)",
+        "    except ValueError:",
+        "      rejected = true",
+        "    doAssert rejected, \"dependent closure rejection attempt \" & $attempt",
+        '  echo "dependent closure shapes passed"',
+        "",
+    ])
+
+
+def indexed_fixture_source() -> str:
+    """Indexed family with container and higher-order occurrences."""
+    return "\n".join([
+        'import "../../lib/nat.ep"',
+        'import "../../lib/option.ep"',
+        "data(Fam, Nat -> Univ) where",
+        "| famEmpty : Fam zero",
+        "| famNode (n : Nat) (x : Nat) (child : Fam n) : Fam (suc n)",
+        "| famOpt (n : Nat) (o : Option[Fam[n]]) : Fam n",
+        "| famFun (n : Nat) (k : Nat -> Fam n) : Fam n",
+        "",
+    ])
+
+
+def indexed_source() -> str:
+    """Construction/transport of an indexed family; wrong index rejects.
+
+    The direct entry drops the static index binder, so direct wrong-index
+    evidence is the typed entry plus the eliminator-computed index shape
+    in the dependent module; node payload validation runs at both.
+    """
+    return "\n".join([
+        "import std/options",
+        "import eponym_mac",
+        "",
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/option.ep"',
+        '  import "generated_fam.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeOption(Option)",
+        "  runtimeIndexedFamily(Fam)",
+        "  proc mkEmpty(): Fam[zero] = famEmpty",
+        "  proc mkNode(n: Nat, x: Nat, c: Fam[n]): Fam[suc(n)] = famNode(n, x, c)",
+        "  proc mkOpt(n: Nat, o: Option[Fam[n]]): Fam[n] = famOpt(n, o)",
+"  proc mkFun(n: Nat, k: Nat -> Fam[n]): Fam[n] = famFun(n, k)",
+        "  proc passFam(n: Nat, c: Fam[n]): Fam[n] = c",
+        "  proc passElimFam(n: Nat, c: Fam (natElim[lam(k: Nat) => Nat](",
+        "      suc zero, lam(k: Nat) => lam(ih: Nat) => suc ih, n))): Nat = n",
+        "  requireCompiled()",
+        "",
+        "when isMainModule:",
+        "  let node = mkNode(0, 7, mkEmpty())",
+        "  discard passFam(1, node)",
+        "  discard eponymCompiledRepr_passFam(node)",
+        "  discard passFam(1, mkOpt(1, some(node)))",
+        "  discard passFam(1, mkFun(1, proc(k: int): typeof(node) = node))",
+        "  doAssert passElimFam(0, node) == 0",
+        "  for attempt in 0 .. 2:",
+        "    var rejected = false",
+        "    try:",
+        "      case attempt",
+        "      of 0: discard passFam(2, node)",
+        "      of 1: discard passFam(2, mkOpt(2, some(node)))",
+        "      else: discard passElimFam(1, node)",
+        "    except ValueError:",
+        "      rejected = true",
+        "    doAssert rejected, \"indexed closure rejection attempt \" & $attempt",
+        '  echo "indexed closure shapes passed"',
+        "",
+    ])
+
+
+def rejected_source() -> str:
+    """Known rejected form: array Vec into a seq callback (no O(n) copy)."""
+    return "\n".join([
+        "import eponym_mac",
+        "",
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/vec.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeVector(Vec)",
+        "  proc applyArr(f: Pi(xs: Vec[Nat, 2], Nat), xs: Vec[Nat, 2]): Nat =",
+        "    f xs",
+        "  requireCompiled()",
+        "",
+    ])
+
+
+# Evaluator/Value-backend symbols that must not appear in the generated
+# main-module C of a strict fixture.  Macro-time checker machinery lives
+# in other translation units and is excluded by construction.
+FORBIDDEN_STRICT_SYMBOLS = (
+    "evalWithBindings", "evalWhnf", "tyObject_Value__", "runtimeValue",
+)
+
+
+def run_generated(nim: str, work: Path, name: str, source: str) -> int:
+    path = work / f"{name}.nim"
+    path.write_text(source)
+    command = [
+        nim, "c", "-r", "--hints:off", "--path:src", "--path:src/eponym",
+        f"--nimcache:{work / (name + '-nimcache')}", str(path),
+    ]
+    result = subprocess.run(command, cwd=ROOT, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.returncode:
+        print(f"generated fixture: {path}")
+    return result.returncode
+
+
 def main() -> int:
     cases = selected_types()
     nim = shutil.which("nim")
@@ -620,6 +823,58 @@ def main() -> int:
         if imported_result.returncode:
             print(f"generated imported fixture: {producer}, {consumer}")
             return imported_result.returncode
+
+        # Shapes landed after the base grammar: dependent Vec/Sigma/record/
+        # callable, helper chains, checked closures, accumulator folds.
+        dep_rc = run_generated(nim, work, "generated_dependent",
+                               dependent_source())
+        if dep_rc:
+            return dep_rc
+        # Strict artifact check: no evaluator/Value fallback symbols in the
+        # generated main-module C (macro-time checker units excluded).
+        dep_cache = work / "generated_dependent-nimcache"
+        main_c = sorted(dep_cache.glob("@mgenerated_dependent.nim.c"))
+        if not main_c:
+            print("strict artifact check: generated main C not found")
+            return 1
+        c_text = main_c[0].read_text(errors="replace")
+        leaked = [sym for sym in FORBIDDEN_STRICT_SYMBOLS if sym in c_text]
+        if leaked:
+            print(f"strict artifact check: evaluator symbols leaked: {leaked}")
+            return 1
+        print("strict artifact check passed: no evaluator/Value symbols "
+              "in generated main-module C")
+
+        (work / "generated_fam.ep").write_text(indexed_fixture_source())
+        idx_rc = run_generated(nim, work, "generated_indexed",
+                               indexed_source())
+        if idx_rc:
+            return idx_rc
+
+        # Known rejected form must fail with its specific diagnostic and
+        # plan path, outside the promised subfragment.
+        rej_path = work / "generated_rejected.nim"
+        rej_path.write_text(rejected_source())
+        rej = subprocess.run(
+            [nim, "c", "--hints:off", "--path:src", "--path:src/eponym",
+             f"--nimcache:{work / 'rejected-nimcache'}", str(rej_path)],
+            cwd=ROOT, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT)
+        if rej.returncode == 0:
+            print("rejected-form fixture unexpectedly compiled")
+            return 1
+        for needle in ("no O(n) array/sequence conversion is inserted",
+                       "[runtime path:"):
+            if needle not in rej.stdout:
+                print(rej.stdout)
+                print(f"rejected-form diagnostic missing: {needle}")
+                return 1
+        print("rejected-form diagnostic check passed: array Vec into seq "
+              "callback names the no-O(n)-conversion rule and plan path")
+    print("closure coverage: base grammar depth<=3 identity/append/map/"
+          "length/generic/imported + dependent Vec/Sigma/record/callable/"
+          "closure/fold + indexed family container/HO/eliminator-index + "
+          "strict-artifact + rejected-form diagnostic")
     return 0
 
 

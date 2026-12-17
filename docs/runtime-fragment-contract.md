@@ -63,7 +63,7 @@ These are contracts to make compositional, not a statement that every current
 backend path already satisfies the laws. `runtime-capabilities.json` records
 the implemented fragment and its evidence separately from gaps.
 
-### Generated closure evidence (R6 first slice)
+### Generated closure evidence (Gate 2 / R6)
 
 `tools/test_runtime_closure_generator.py` uses a frozen independent grammar of
 Nat and Bool leaves, List, Option, and nondependent Sigma. With seed
@@ -85,15 +85,24 @@ Strict compilation rejects evaluator fallback for the generated roots. The check
 noncanonical direct Bool, and mutation of List inputs after an earlier
 successful call.
 
-This is limited transport, operation, and boundary evidence for the selected
-grammar, not the full R6 closure suite. Length, append, and identity-callback
-map cross the selected List child shapes; other operations still use fixed
-specimens. Map also varies its result type across the eight selected
-`List[A]` input shapes, each returning `List[Option[Nat]]`.
-It does not yet cross
-constructors with callbacks, runtime/static Vecs, broad generic or imported
-helper chains, separate producer/consumer modules, or records and indexed
-families.
+Gate 2 coverage matrix (seed `58120261214`, deterministic, bounded):
+
+| Grammar / shapes | Operations | Boundaries | Negative evidence |
+|---|---|---|---|
+| Nat/Bool leaves, List/Option/nondependent Sigma, depth 0-3 sampled | identity transport; List length/append/map (identity and `Option[Nat]` result) across eight selected List child shapes | typed + direct | negative Nat, noncanonical direct Bool, invalid callback results, mutation after success |
+| Generic `List[A]` at five nested/product instantiations; imported generic map producer/consumer modules | identity, append, callback map | typed + direct, separate modules | invalid nested payload, mutation revalidation |
+| Runtime-length Vec, static Vec, dependent Sigma, dependent record, dependent callable result | construction/projection, Sigma swap, Option elimination, accumulator-changing vecElim fold, helper-calling-helper, checked closure return | typed + direct | wrong Vec/record/Sigma length, noncanonical static Bool, wrong-length callback result, invalid closure argument, mutation revalidation |
+| Indexed family with container (`Option[Fam[n]]`) and higher-order (`Nat -> Fam[n]`) occurrences, eliminator-computed index | construction, transport | typed (wrong index) + direct (node validation; static index binder dropped) | wrong index, wrong container-element index, wrong eliminator-index |
+| Strict artifact | generated main-module C inspected | -- | no evaluator/Value-backend symbols (`evalWithBindings`, `evalWhnf`, Value type, `runtimeValue`); macro-time checker units excluded |
+| Known rejected form | array Vec into seq callback | compile-fail fixture | diagnostic names the no-O(n)-conversion rule and the `[runtime path: ...]` plan path |
+
+Expected support comes from this published grammar, not the production
+admission function; failures print seed/type/operation/boundary. Remaining
+Gate 2 gaps: full shape-by-operation/context cross-product (operations
+outside List still cross fixed specimens), List-of-dependent-callback in one
+block (qualified imports, #898), and broad imported helper chains beyond the
+generic map producer/consumer pair. Dependent/indexed families beyond the
+generated specimen keep their explicitly specified suites.
 
 The generated record plan is shared with the runtime representation backend:
 field order and checked child types come from `runtimeDerive`, and collection
