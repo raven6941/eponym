@@ -745,8 +745,11 @@ compiled signature position (phantom, or its only argument erased) is
 dropped from the direct proc -- Nim cannot instantiate a parameter no call
 mentions -- while the typed wrapper keeps the checked interface; a
 parameter mentioned only in the body keeps call-site specialization for
-checked callers and fails closed by name standalone, as does equality
-elimination over a generic type parameter. Checked call sites inside
+checked callers and fails closed by name standalone. Equality
+elimination over a generic type parameter admits standalone: the proof
+is erased and the base value passes through at the abstract carrier,
+including dependent motive results such as `Vec[A, i]`
+(`tests/test_generic_eqelim.nim`). Checked call sites inside
 Eponym still specialize the generic body, preserving concrete scalar
 validation at the caller's boundary. A definition explicitly requested
 through `runtimeValue(name)` keeps its typed wrapper on the existing

@@ -271,9 +271,11 @@ over abstract types instantiate from ordinary Nim at two types
 (`test_univ_generic_procs.nim`, `examples/embedded/generic_procs.nim`).
 A type parameter absent from the compiled signature is dropped from the
 direct proc (the wrapper keeps the checked interface); one mentioned
-only in the body, and equality elimination over a generic type
-parameter, keep call-site specialization for checked callers and fail
-closed by name standalone. Checked call sites still specialize, so
+only in the body keeps call-site specialization for checked callers and
+fails closed by name standalone. Equality elimination over a generic
+type parameter admits: the erased proof passes the base value through
+at the abstract carrier, dependent motive results included
+(`tests/test_generic_eqelim.nim`). Checked call sites still specialize, so
 concrete scalar validation is preserved where the generic body is
 representation-abstract.
 
