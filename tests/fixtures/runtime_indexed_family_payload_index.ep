@@ -18,3 +18,28 @@ data(PFam, Nat -> Univ) where
 
 data(PFlag, Bool -> Univ) where
 | pfLeaf (xs : List Nat) : PFlag (isEmpty Nat xs)
+
+# Compound payload arguments (#581): no stored field holds
+# `append Nat xs ys`, so descriptor evaluation builds it through
+# the callee's compiled representation proc over the stored
+# fields, at construction, boundary validation, eliminator
+# matching, and the Value codec. Nested compounds and a scalar
+# argument inside the compound (`replicateNat n x`) classify
+# recursively.
+proc replicateNat (n : Nat) (x : Nat) : List Nat =
+  natElim (lam(u: Nat) => List Nat) (nil Nat)
+    (lam(k: Nat) => lam(ih: List Nat) => cons Nat x ih) n
+
+data(CFam, Nat -> Univ) where
+| cLeaf (xs : List Nat) (ys : List Nat) :
+    CFam (length Nat (append Nat xs ys))
+| cWrap (xs : List Nat)
+    (child : CFam (length Nat (append Nat xs xs))) :
+    CFam (suc (length Nat (append Nat xs xs)))
+| cNest (xs : List Nat) (ys : List Nat) :
+    CFam (length Nat (append Nat (append Nat xs ys) xs))
+| cRep (n : Nat) (x : Nat) : CFam (length Nat (replicateNat n x))
+
+data(CFlag, Bool -> Univ) where
+| cfLeaf (xs : List Nat) (ys : List Nat) :
+    CFlag (isEmpty Nat (append Nat xs ys))

@@ -59,7 +59,12 @@ type
     ## argument may also be payload-typed (`length Nat xs`, #581):
     ## `rniePayloadArgument` names the constructor payload field
     ## whose stored carrier feeds the callee at every evaluation
-    ## site. `rnieElim` is an eliminator fold computing the index
+    ## site, and a compound payload argument
+    ## (`length Nat (append Nat xs xs)`) is a nested `rnieCall`
+    ## whose result is payload-typed (`callResultIsPayload`): its
+    ## carrier feeds the outer callee unchanged, with no scalar
+    ## conversion, at every evaluation site. `rnieElim` is an
+    ## eliminator fold computing the index
     ## (#581 Gate 3): `natElim` over a Nat descriptor expression,
     ## `optionElim`/`listElim`/`vecElim` over a direct constructor
     ## payload field, or `eqElim` (whose value is its base branch;
@@ -99,6 +104,11 @@ type
       ## its stored carrier without scalar conversion.
       callArgIsPayload*: seq[bool]
       callResultIsBool*: bool
+      ## Payload-typed result (#581): a compound payload argument
+      ## built by a defined function over constructor payload
+      ## fields; the result carrier passes to the outer callee
+      ## without the Nat/Bool index conversion.
+      callResultIsPayload*: bool
     of rnieElim:
       elimHead*: string
       elimZero*: ref RuntimeNatIndexExpr
@@ -801,11 +811,15 @@ proc definedIndexCallArgCode*(nativeBool, argIsBool: bool,
     checked
 
 proc definedIndexCallResultCode*(nativeBool, resultIsBool: bool,
-    call: NimNode): NimNode =
+    call: NimNode, resultIsPayload = false): NimNode =
   ## A defined-function index call's result (#867) back to the int
   ## index carrier: native Bool through `ord`, Bool-as-int through
   ## the canonicality check, Nat through the nonnegativity check.
-  if resultIsBool:
+  ## A payload-typed result (#581, compound payload argument)
+  ## keeps its carrier unchanged for the outer callee.
+  if resultIsPayload:
+    call
+  elif resultIsBool:
     if nativeBool:
       newCall(ident"ord", call)
     else:
@@ -3145,7 +3159,8 @@ proc substIndexedFamilyParameterNames*(node: NimNode,
       replacements))
 
 proc definedIndexFunction*(globals: Globals, head: Term,
-    allowGeneric = false, allowPayload = false):
+    allowGeneric = false, allowPayload = false,
+    allowPayloadResult = false):
     tuple[name: string, refId: int, arity: int,
       argIsBool: seq[bool], resultIsBool: bool,
       spineKinds: seq[int], resultKindCode: int] =
@@ -3167,7 +3182,10 @@ proc definedIndexFunction*(globals: Globals, head: Term,
   ## raises by name so the declaration diagnostic says which
   ## restriction bit. With `allowPayload`, a non-scalar value
   ## binder records spine kind -3: the descriptor argument must
-  ## be a direct constructor payload field (#581).
+  ## be a direct constructor payload field or a compound
+  ## defined-function application over payload fields (#581).
+  ## With `allowPayloadResult`, a non-scalar result records
+  ## result kind -3 (the compound payload argument's callee).
   result = (name: "", refId: -1, arity: 0, argIsBool: @[],
     resultIsBool: false, spineKinds: @[], resultKindCode: -1)
   if head.isNil or head.kind != tR or not head.refIsDefn: return
@@ -3274,7 +3292,9 @@ proc definedIndexFunction*(globals: Globals, head: Term,
     let binderPosition = spineKinds.len - 1 - int(ty.idx)
     if binderPosition in univPositions:
       resultKind = binderPosition + 2
-  if resultKind < 0:
+  if resultKind < 0 and allowPayloadResult:
+    resultKind = 0 - 3
+  elif resultKind < 0:
     raise newException(ValueError,
       "runtimeIndexedFamily defined-function index `" & calleeName &
       "` must take only Nat/Bool arguments and return Nat or " &
@@ -4131,10 +4151,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     result = new RuntimeNatIndexExpr
     result[] = expr
   var descriptorElimCounter = 0
-  proc resolveDefinedCall(head: Term, args: seq[Term]):
+  proc resolveDefinedCall(head: Term, args: seq[Term],
+      allowPayloadResult = false):
       tuple[name: string, refId: int, valueArgs: seq[Term],
         argIsBool: seq[bool], argIsPayload: seq[bool],
-        resultIsBool: bool] =
+        resultIsBool: bool, resultIsPayload: bool] =
     ## Resolve a defined-function index spine against the callee
     ## telescope (#581): Univ spine arguments are instantiations
     ## and erased spine arguments drop out, leaving the value
@@ -4147,16 +4168,19 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ## is not a defined function or the spine does not match the
     ## telescope.
     result = (name: "", refId: -1, valueArgs: @[], argIsBool: @[],
-      argIsPayload: @[], resultIsBool: false)
+      argIsPayload: @[], resultIsBool: false, resultIsPayload: false)
     let callee = definedIndexFunction(globals, head,
-      allowPayload = true)
+      allowPayload = true, allowPayloadResult = allowPayloadResult)
     if callee.name.len == 0 or args.len != callee.spineKinds.len:
       return
+    let payloadKind = 0 - 3
     proc instantiationKind(code: int): int =
-      if code in {0, 1}: return code
+      if code == 0 or code == 1: return code
+      if code == payloadKind: return payloadKind
       let instantiation = args[code - 2]
       if isNat(instantiation): return 0
       if isBool(instantiation): return 1
+      if allowPayloadResult: return payloadKind
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" &
         callee.name & "` is instantiated at a non-Nat/Bool type; " &
@@ -4168,39 +4192,68 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     for i, code in callee.spineKinds:
       if code == -2 or code == -1: continue
       valueArgs.add(args[i])
-      argIsPayload.add(code == -3)
-      argIsBool.add(code != -3 and instantiationKind(code) == 1)
+      let kind = instantiationKind(code)
+      argIsPayload.add(kind == -3)
+      argIsBool.add(kind == 1)
+    let resultKind = instantiationKind(callee.resultKindCode)
     result = (name: callee.name, refId: callee.refId,
       valueArgs: valueArgs, argIsBool: argIsBool,
       argIsPayload: argIsPayload,
-      resultIsBool: instantiationKind(callee.resultKindCode) == 1)
+      resultIsBool: resultKind == 1,
+      resultIsPayload: resultKind == -3)
   proc payloadIndexArg(term: Term, bindersInScope: int,
       calleeName: string,
       placeholders: seq[DescriptorPlaceholder] = @[]):
       RuntimeNatIndexExpr =
-    ## A payload-typed defined-function index argument (#581)
-    ## must be a direct constructor payload field: descriptor
-    ## evaluation reads that stored field, so a compound payload
-    ## term (whose value no field holds) fails closed by name.
+    ## A payload-typed defined-function index argument (#581):
+    ## a direct constructor payload field (descriptor evaluation
+    ## reads that stored field), or a compound defined-function
+    ## application built from payload fields
+    ## (`append Nat xs xs`), recorded as a nested payload-result
+    ## call and evaluated through the callee's compiled
+    ## representation proc over the stored carriers at every
+    ## site. Anything else -- a constructor application, a
+    ## lambda, an eliminator step binder whose carrier is not
+    ## materialized -- fails closed by name.
     if not term.isNil and term.kind == tV and
         int(term.idx) < placeholders.len and
         placeholders[int(term.idx)].forbiddenReason.len > 0:
       raise newException(ValueError,
         placeholders[int(term.idx)].forbiddenReason)
-    if term.isNil or term.kind != tV or
-        int(term.idx) < placeholders.len:
-      raise newException(ValueError,
-        "runtimeIndexedFamily defined-function index `" & calleeName &
-        "` payload-typed argument must be a direct constructor " &
-        "payload field")
-    let position = bindersInScope - 1 -
-      (int(term.idx) - placeholders.len)
-    if position < 0 or position >= bindersInScope:
-      raise newException(ValueError,
-        "runtimeIndexedFamily defined-function index `" & calleeName &
-        "` payload-typed argument references a non-constructor field")
-    RuntimeNatIndexExpr(kind: rniePayloadArgument,
-      argumentPosition: position)
+    if not term.isNil and term.kind == tV and
+        int(term.idx) >= placeholders.len:
+      let position = bindersInScope - 1 -
+        (int(term.idx) - placeholders.len)
+      if position < 0 or position >= bindersInScope:
+        raise newException(ValueError,
+          "runtimeIndexedFamily defined-function index `" & calleeName &
+          "` payload-typed argument references a non-constructor field")
+      return RuntimeNatIndexExpr(kind: rniePayloadArgument,
+        argumentPosition: position)
+    if not term.isNil and term.kind == tApp:
+      let (head, args) = spineOf(term)
+      let callee = resolveDefinedCall(head, args,
+        allowPayloadResult = true)
+      if callee.name.len > 0 and callee.resultIsPayload:
+        var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
+        for i, arg in callee.valueArgs:
+          callArgs.add(boxed(
+            if callee.argIsPayload[i]:
+              payloadIndexArg(arg, bindersInScope, callee.name,
+                placeholders)
+            elif callee.argIsBool[i]:
+              boolIndexExpr(arg, bindersInScope, placeholders)
+            else: indexExpr(arg, bindersInScope, placeholders)))
+        return RuntimeNatIndexExpr(kind: rnieCall,
+          calleeName: callee.name, calleeRefId: callee.refId,
+          callArgs: callArgs, callArgIsBool: callee.argIsBool,
+          callArgIsPayload: callee.argIsPayload,
+          callResultIsBool: false, callResultIsPayload: true)
+    raise newException(ValueError,
+      "runtimeIndexedFamily defined-function index `" & calleeName &
+      "` payload-typed argument must be a direct constructor " &
+      "payload field or a defined-function application over " &
+      "constructor payload fields")
   proc placeholderLeaf(term: Term,
       placeholders: seq[DescriptorPlaceholder]):
       RuntimeNatIndexExpr =

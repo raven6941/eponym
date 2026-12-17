@@ -4536,7 +4536,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
               i < expr.callArgIsBool.len and expr.callArgIsBool[i],
               argCode))
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
-            expr.callResultIsBool, call)
+            expr.callResultIsBool, call, expr.callResultIsPayload)
         of rniePlaceholder:
           ident(expr.placeholderName)
         of rnieElim:
@@ -6217,7 +6217,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
               i < expr.callArgIsBool.len and expr.callArgIsBool[i],
               argCode))
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
-            expr.callResultIsBool, call)
+            expr.callResultIsBool, call, expr.callResultIsPayload)
         of rniePlaceholder:
           ident(expr.placeholderName)
         of rnieElim:
@@ -6905,7 +6905,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             i < expr.callArgIsBool.len and expr.callArgIsBool[i],
             argCode))
         definedIndexCallResultCode(hasNativeBoolMapping(mappings),
-          expr.callResultIsBool, call)
+          expr.callResultIsBool, call, expr.callResultIsPayload)
       of rniePlaceholder:
         ident(expr.placeholderName)
       of rnieElim:

@@ -380,7 +380,10 @@ family in a later block does not collide. Generic
 defined-function indices admit behind Univ binders instantiated
 at Nat/Bool, and payload-typed index arguments admit when the
 argument is a direct constructor payload field
-(`PFam (length Nat xs)`; compound payload arguments fail closed
+(`PFam (length Nat xs)`) or a compound defined-function
+application over payload fields
+(`CFam (length Nat (append Nat xs ys))`; a constructor
+application such as `length Nat (cons Nat 1 xs)` fails closed
 by name), and descriptor constructor indices computed by an
 eliminator fold over a constructor argument admit
 (`EFam (natElim ... n)`, `listElim`/`optionElim`/`vecElim` over

@@ -3111,6 +3111,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     ## validation walk (Gate 4: ~280 ns/node, mostly this).
     result = newNimNode(nnkBracket)
     for item in values: result.add(newLit(item))
+  let nativeBool = ctx.hasNativeBoolMapping
   proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr,
       sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil,
       ctorIndex = -1): NimNode =
@@ -3178,10 +3179,10 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         if arg.isNil: return nil
         let argCode = storedIndex(node, arg[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
         if argCode.isNil: return nil
-        call.add(definedIndexCallArgCode(ctx.hasNativeBoolMapping,
+        call.add(definedIndexCallArgCode(nativeBool,
           i < expr.callArgIsBool.len and expr.callArgIsBool[i], argCode))
-      definedIndexCallResultCode(ctx.hasNativeBoolMapping,
-        expr.callResultIsBool, call)
+      definedIndexCallResultCode(nativeBool,
+        expr.callResultIsBool, call, expr.callResultIsPayload)
     of rniePlaceholder:
       ident(expr.placeholderName)
     of rnieElim:
@@ -6260,7 +6261,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           hoIndexCode(nativeBool, reprProcs, node, arg[], fieldPosition, teleSyms,
             teleIsBool)))
       definedIndexCallResultCode(nativeBool,
-        expr.callResultIsBool, call)
+        expr.callResultIsBool, call, expr.callResultIsPayload)
     of rniePlaceholder:
       ident(expr.placeholderName)
     of rnieElim:
@@ -9504,7 +9505,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           i < expr.callArgIsBool.len and expr.callArgIsBool[i],
           hoIndexCode(nativeBool, reprProcs, node, arg[], fieldPosition,
             teleSyms, teleIsBool, ordinal)))
-      definedIndexCallResultCode(nativeBool, expr.callResultIsBool, call)
+      definedIndexCallResultCode(nativeBool, expr.callResultIsBool,
+        call, expr.callResultIsPayload)
     of rniePlaceholder:
       ident(expr.placeholderName)
     of rnieElim:
@@ -10444,6 +10446,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       ctorIndex].mapIt(genSym(nskLet, "indexedFamilyPayload"))
     let childSyms = m.runtimeIndexedFamilyRecursiveArgumentPositions[
       ctorIndex].mapIt(genSym(nskLet, "indexedFamilyChild"))
+    let nativeBool = ctx.hasNativeBoolMapping
     proc indexExprCode(context: var CodegenCtx,
         expr: RuntimeNatIndexExpr): NimNode =
       case expr.kind
@@ -10519,11 +10522,11 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
             raise newException(CgUnsupported,
               "runtimeIndexedFamily defined-function descriptor is incomplete")
           call.add(definedIndexCallArgCode(
-            context.hasNativeBoolMapping,
+            nativeBool,
             i < expr.callArgIsBool.len and expr.callArgIsBool[i],
             indexExprCode(context, arg[])))
-        definedIndexCallResultCode(context.hasNativeBoolMapping,
-          expr.callResultIsBool, call)
+        definedIndexCallResultCode(nativeBool,
+          expr.callResultIsBool, call, expr.callResultIsPayload)
       of rniePlaceholder:
         ident(expr.placeholderName)
       of rnieElim:

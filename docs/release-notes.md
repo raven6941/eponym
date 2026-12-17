@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Compound payload index arguments admit (#581 Gate 3
+  plumbing). A constructor index whose defined-function callee
+  takes a compound payload argument --
+  `CFam (length Nat (append Nat xs ys))`, where no stored field
+  holds the argument's value -- previously rejected at the
+  `runtimeIndexedFamily` declaration; the descriptor now records
+  a nested payload-result call and construction, typed and
+  direct validation, eliminator matching, and the Value codec
+  evaluate it through the callee's compiled representation proc
+  over the stored carriers, so a wrong index rejects at every
+  boundary. Nested compounds and scalar arguments inside the
+  compound classify recursively; a constructor application
+  (`length Nat (cons Nat 1 xs)`) and erased higher-order/
+  container fields inside the compound still fail closed by
+  name. Evidence:
+  `test_indexed_family_compound_payload_indices.nim`.
+
 - Deeper nested container occurrences admit at arbitrary depth
   (#581 Gate 3 plumbing). A constructor field built from
   `Option`/`List`/`Vec`/`Sigma` layers around an indexed-family
