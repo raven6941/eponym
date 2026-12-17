@@ -4673,6 +4673,108 @@ proc termUsesBinder(t: Term, target: int, depth = 0): bool =
   of tPrim: termUsesBinder(t.primTy, target, depth)
   else: false
 
+
+proc tailOnlyElimScrutinee(ctx: CodegenCtx, t: Term, target: int,
+                           depth = 0): bool =
+  ## True when every computational occurrence of binder `target` in `t`
+  ## is the scrutinee of a saturated `vecElim`/`listElim` (#581 Gate 4
+  ## tail view). Such a tail can bind to a zero-copy suffix window
+  ## (`EponymSeqView`) instead of a sliced copy: the nested fold reads
+  ## length/elements through the view helpers and its own tail is a
+  ## narrower window. Any other use (returning the tail, passing it to
+  ## a defined function or callback, consing onto it) needs the `seq`
+  ## carrier and keeps materializing. A lambda capturing the tail
+  ## disqualifies: the borrowed window must not escape the fold step.
+  ## Occurrences in type positions (lambda/Pi domains, eliminator type
+  ## and motive arguments) are not compiled and do not disqualify.
+  if t.isNil: return true
+  case t.kind
+  of tV: t.idx != target + depth
+  of tPi, tSi:
+    tailOnlyElimScrutinee(ctx, t.scope.bdy, target, depth + 1)
+  of tLam:
+    # A lambda capturing the tail could escape the step; eliminator
+    # branch lambdas are stripped at the application site below and
+    # never reach this case with the tail in scope.
+    not termUsesBinder(t.scope.bdy, target, depth + 1)
+  of tPair:
+    tailOnlyElimScrutinee(ctx, t.pFst, target, depth) and
+      tailOnlyElimScrutinee(ctx, t.pSnd, target, depth) and
+      tailOnlyElimScrutinee(ctx, t.pScope.bdy, target, depth + 1)
+  of tApp:
+    var argTerms: seq[Term] = @[]
+    var head = t
+    while head.kind == tApp:
+      argTerms.add(head.arg)
+      head = head.fn
+    var appArgs: seq[Term] = @[]
+    for i in countdown(argTerms.high, 0):
+      appArgs.add(argTerms[i])
+    if head.kind == tR and head.refId in ctx.refs and
+        ctx.refs[head.refId].kind == cgkElim:
+      let rh = ctx.refs[head.refId]
+      let scrutineeIdx =
+        if rh.name == "vecElim": 5
+        elif rh.name == "listElim": 4
+        else: -1
+      for i, arg in appArgs:
+        if i == 0 or i == 1:
+          continue  # element type and motive: type positions
+        if i == scrutineeIdx and arg.kind == tV and
+            arg.idx == target + depth:
+          continue  # the one admitted computational use
+        if (i == 2 or i == 3) and scrutineeIdx >= 0:
+          # Eliminator branch: strip its lambdas (executed inside the
+          # nested fold, so the window cannot escape through them) and
+          # walk the body at the deeper binder depth.
+          var branch = arg
+          var branchDepth = depth
+          while branch.kind == tLam:
+            branch = branch.scope.bdy
+            inc branchDepth
+          if not tailOnlyElimScrutinee(ctx, branch, target, branchDepth):
+            return false
+          continue
+        if not tailOnlyElimScrutinee(ctx, arg, target, depth):
+          return false
+      return true
+    tailOnlyElimScrutinee(ctx, t.fn, target, depth) and
+      tailOnlyElimScrutinee(ctx, t.arg, target, depth)
+  of tFst, tSnd, tAbsurd: tailOnlyElimScrutinee(ctx, t.sub, target, depth)
+  of tLet:
+    tailOnlyElimScrutinee(ctx, t.letVal, target, depth) and
+      tailOnlyElimScrutinee(ctx, t.letScope.bdy, target, depth + 1)
+  of tMeta: t.metaSpine.allIt(tailOnlyElimScrutinee(ctx, it, target, depth))
+  else: true
+
+proc elimBodyPure(ctx: CodegenCtx, t: Term): bool =
+  ## Conservative purity for the head-only eliminator shortcut: no
+  ## defined/postulate/eliminator references and no variable-headed
+  ## application (callback invocation), so skipping the inner fold
+  ## steps is unobservable. Constructors, primitive ops, variables,
+  ## pairs, and projections are pure.
+  if t.isNil: return true
+  case t.kind
+  of tR:
+    t.refId in ctx.refs and ctx.refs[t.refId].kind == cgkCtor
+  of tApp:
+    var head = t
+    while head.kind == tApp:
+      if not elimBodyPure(ctx, head.arg): return false
+      head = head.fn
+    head.kind == tPrim or
+      (head.kind == tR and head.refId in ctx.refs and
+        ctx.refs[head.refId].kind == cgkCtor)
+  of tPi, tSi, tLam: elimBodyPure(ctx, t.scope.bdy)
+  of tPair:
+    elimBodyPure(ctx, t.pFst) and elimBodyPure(ctx, t.pSnd) and
+      elimBodyPure(ctx, t.pScope.bdy)
+  of tFst, tSnd, tAbsurd: elimBodyPure(ctx, t.sub)
+  of tLet:
+    elimBodyPure(ctx, t.letVal) and elimBodyPure(ctx, t.letScope.bdy)
+  of tMeta: false
+  else: true
+
 proc termHasVecLengthBinder(ctx: CodegenCtx, t: Term,
                             target: int, depth = 0): bool =
   if t.isNil: return false
@@ -7772,7 +7874,7 @@ proc cgDpsFoldBlock(xsCode, nilCode, headCode, resultElemType: NimNode,
   var stmts = newStmtList()
   stmts.add(newLetStmt(xsSym, xsCode))
   stmts.add(newLetStmt(acc0Sym, nilCode))
-  stmts.add(newLetStmt(mSym, newCall(bindSym"len", xsSym)))
+  stmts.add(newLetStmt(mSym, newCall(bindSym"eponymSeqLen", xsSym)))
   stmts.add(newVarStmt(dstSym,
       newTree(nnkCall,
       newTree(nnkBracketExpr, ident"newSeq", resultElemType),
@@ -7794,7 +7896,7 @@ proc cgDpsFoldBlock(xsCode, nilCode, headCode, resultElemType: NimNode,
         newTree(nnkInfix, ident"-", mSym, kSym),
         newLit(1))))
   loopBody.add(newLetStmt(xSym,
-    newTree(nnkBracketExpr, xsSym, kSym)))
+    newCall(bindSym"eponymSeqAt", xsSym, kSym)))
   loopBody.add(newTree(nnkAsgn,
     newTree(nnkBracketExpr, dstSym, kSym), headCode))
   stmts.add(newTree(nnkForStmt, kSym,
@@ -7836,7 +7938,7 @@ proc cgDpsFilterBlock(xsCode, nilCode, condCode, headCode, elemType: NimNode,
   var stmts = newStmtList()
   stmts.add(newLetStmt(xsSym, xsCode))
   stmts.add(newLetStmt(acc0Sym, nilCode))
-  stmts.add(newLetStmt(mSym, newCall(bindSym"len", xsSym)))
+  stmts.add(newLetStmt(mSym, newCall(bindSym"eponymSeqLen", xsSym)))
   stmts.add(newVarStmt(dstSym,
       newTree(nnkCall,
       newTree(nnkBracketExpr, ident"newSeq", elemType),
@@ -7850,7 +7952,7 @@ proc cgDpsFilterBlock(xsCode, nilCode, condCode, headCode, elemType: NimNode,
         newTree(nnkInfix, ident"-", mSym, kSym),
         newLit(1))))
   loopBody.add(newLetStmt(xSym,
-    newTree(nnkBracketExpr, xsSym, kSym)))
+    newCall(bindSym"eponymSeqAt", xsSym, kSym)))
   var thenBody = newStmtList()
   thenBody.add(newTree(nnkAsgn,
     newTree(nnkBracketExpr, dstSym, wSym), headCode))
@@ -7906,13 +8008,13 @@ proc cgDpsPiFoldBlock(xsCode, nilCode, headCode, elemType: NimNode,
   var stmts = newStmtList()
   stmts.add(newLetStmt(xsSym, xsCode))
   stmts.add(newLetStmt(f0Sym, nilCode))
-  stmts.add(newLetStmt(mSym, newCall(bindSym"len", xsSym)))
+  stmts.add(newLetStmt(mSym, newCall(bindSym"eponymSeqLen", xsSym)))
   stmts.add(newVarStmt(dstSym,
     newTree(nnkCall,
       newTree(nnkBracketExpr, ident"newSeq", elemType), mSym)))
   var loopBody = newStmtList()
   loopBody.add(newLetStmt(xSym,
-    newTree(nnkBracketExpr, xsSym, kSym)))
+    newCall(bindSym"eponymSeqAt", xsSym, kSym)))
   loopBody.add(newTree(nnkAsgn,
     newTree(nnkBracketExpr, dstSym,
       newTree(nnkInfix, ident"-",
@@ -7939,6 +8041,46 @@ proc cgDpsPiFoldBlock(xsCode, nilCode, headCode, elemType: NimNode,
   let resSym = genSym(nskLet, "cgDpsPiRes")
   stmts.add(newLetStmt(resSym, closureNode))
   stmts.add(resSym)
+  var blk = newNimNode(nnkBlockStmt)
+  blk.add(newEmptyNode())
+  blk.add(stmts)
+  blk
+
+
+proc cgSeqTailCode(xsSym, kSym: NimNode, tailView: bool): NimNode =
+  ## Tail binder value at fold step `k`: a zero-copy suffix window when
+  ## every tail use is an eliminator scrutinee, else the materialized
+  ## suffix copy the `seq` carrier requires (#581 Gate 4).
+  let fromIdx = newTree(nnkInfix, ident"+", kSym, newLit(1))
+  if tailView:
+    newCall(bindSym"eponymSeqViewTail", xsSym, fromIdx)
+  else:
+    newCall(bindSym"eponymSeqMaterializeTail", xsSym, fromIdx)
+
+proc cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym,
+                         iSym: NimNode): NimNode =
+  ## Head-only eliminator shortcut (#581 Gate 4): the cons body uses
+  ## neither the accumulator nor the tail and is pure, so the fold
+  ## result is the outermost step alone -- O(1) instead of a full loop
+  ## whose inner steps are unobservable. `iSym` (tail length) is nil
+  ## for List.
+  let xsSym = genSym(nskLet, "cgHeadXs")
+  var stmts = newStmtList()
+  stmts.add(newLetStmt(xsSym, xsCode))
+  var elseBody = newStmtList()
+  if not iSym.isNil:
+    elseBody.add(newLetStmt(iSym,
+      newTree(nnkInfix, ident"-",
+        newCall(bindSym"eponymSeqLen", xsSym), newLit(1))))
+  elseBody.add(newLetStmt(xSym,
+    newCall(bindSym"eponymSeqAt", xsSym, newLit(0))))
+  elseBody.add(bodyCode)
+  stmts.add(newTree(nnkIfStmt,
+    newTree(nnkElifBranch,
+      newTree(nnkInfix, ident"==",
+        newCall(bindSym"eponymSeqLen", xsSym), newLit(0)),
+      newStmtList(nilCode)),
+    newTree(nnkElse, elseBody)))
   var blk = newNimNode(nnkBlockStmt)
   blk.add(newEmptyNode())
   blk.add(stmts)
@@ -8011,6 +8153,16 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let xSym = genSym(nskLet, "cgListX")
   ctx.registerBinderReprType(xSym, elemRt)
   let tlSym = genSym(nskLet, "cgListTl")
+  # Tail binder: skip the suffix copy when unused, bind a zero-copy
+  # window when every use is an eliminator scrutinee (#581 Gate 4).
+  # Function-valued folds keep the seq carrier: the step closure
+  # captures the tail and can outlive the borrowed buffer.
+  let tailUsed = termUsesBinder(ihLam.scope.bdy, 1)
+  let tailView = tailUsed and branchRt.kind != repFunc and
+    tailOnlyElimScrutinee(ctx, ihLam.scope.bdy, 1)
+  let headOnly = branchRt.kind != repFunc and
+    not termUsesBinder(ihLam.scope.bdy, 0) and not tailUsed and
+    elimBodyPure(ctx, ihLam.scope.bdy) and elimBodyPure(ctx, appArgs[2])
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
   if not dpsHead.isNil and branchRt.kind == repSeq:
     # #331 destination-passing fold: de Bruijn V0 = ih, V1 = tl are absent
@@ -8048,15 +8200,19 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
             @[newEmptyNode(), newEmptyNode(), newEmptyNode(), xSym] & env)
           return cgDpsPiFoldBlock(xsCode, nilCode, headCode, elemType,
             kSym, xSym, branchRt)
+      if headOnly:
+        let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
+          @[newEmptyNode(), newEmptyNode(), xSym] & env, branchRt,
+          "listElim")
+        return cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym, nil)
       var stmts = newStmtList()
       stmts.add(newLetStmt(xsSym, xsCode))
       var loopBody = newStmtList()
       loopBody.add(newLetStmt(xSym,
-        newTree(nnkBracketExpr, xsSym, kSym)))
-      loopBody.add(newLetStmt(tlSym,
-        newTree(nnkBracketExpr, xsSym,
-          newTree(nnkInfix, ident"..^", newTree(nnkInfix, ident"+", kSym,
-            newLit(1)), newLit(1)))))
+        newCall(bindSym"eponymSeqAt", xsSym, kSym)))
+      if tailUsed:
+        loopBody.add(newLetStmt(tlSym,
+          cgSeqTailCode(xsSym, kSym, tailView)))
       if branchRt.kind == repFunc:
         # Function-valued fold: each step wraps the previous accumulator
         # in a closure. A closure literal created in the loop body is
@@ -8093,8 +8249,14 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         stepProc.add(newStmtList(newTree(nnkReturnStmt, stepClosure)))
         stmts.add(stepProc)
         stmts.add(newVarStmt(accSym, nilCode))
+        var tailArg = tlSym
+        if not tailUsed:
+          let emptyTailSym = genSym(nskLet, "cgUnusedListTail")
+          stmts.add(newLetStmt(emptyTailSym,
+            newCall(newTree(nnkBracketExpr, bindSym"newSeq", elemType))))
+          tailArg = emptyTailSym
         loopBody.add(newTree(nnkAsgn, accSym,
-          newCall(stepSym, accSym, xSym, tlSym)))
+          newCall(stepSym, accSym, xSym, tailArg)))
       else:
         let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
           @[accSym, tlSym, xSym] & env, branchRt, "listElim")
@@ -8102,7 +8264,7 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
       stmts.add(newTree(nnkForStmt, kSym,
         newCall(ident"countdown",
-          newTree(nnkInfix, ident"-", newCall(bindSym"len", xsSym), newLit(1)),
+          newTree(nnkInfix, ident"-", newCall(bindSym"eponymSeqLen", xsSym), newLit(1)),
           newLit(0)),
         loopBody))
       stmts.add(accSym)
@@ -8191,8 +8353,17 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let tlSym = genSym(nskLet, "cgVecTl")
   # V1 is the tail binder in the four-lambda cons case. Slicing a Nim seq
   # copies it, so materializing every suffix turns an otherwise linear fold
-  # into quadratic work when the body does not inspect that binder.
+  # into quadratic work when the body does not inspect that binder; a
+  # tail inspected only as an eliminator scrutinee binds a zero-copy
+  # window instead (#581 Gate 4). Indexed-callback folds keep the seq
+  # carrier: the step closure captures the tail and can outlive the
+  # borrowed buffer.
   let tailUsed = termUsesBinder(ihLam.scope.bdy, 1)
+  let tailView = tailUsed and not hasIndexedVecCallback and
+    tailOnlyElimScrutinee(ctx, ihLam.scope.bdy, 1)
+  let headOnly = not hasIndexedVecCallback and branchRt.kind != repFunc and
+    not termUsesBinder(ihLam.scope.bdy, 0) and not tailUsed and
+    elimBodyPure(ctx, ihLam.scope.bdy) and elimBodyPure(ctx, appArgs[2])
   let dpsHead = dpsRebuildHead(ctx, ihLam.scope.bdy)
   if not dpsHead.isNil and branchRt.kind == repSeq:
     # #331 destination-passing fold: de Bruijn V0 = ih, V1 = xs2 are
@@ -8219,20 +8390,23 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         nimReprType(branchRt.elem[]), kSym, xSym, iSym)
     else:
       # de Bruijn: V0 = ih, V1 = xs2, V2 = x, V3 = i; env innermost-first.
+      if headOnly:
+        let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
+          @[newEmptyNode(), newEmptyNode(), xSym, iSym] & env, branchRt,
+          "vecElim")
+        return cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym, iSym)
       var stmts = newStmtList()
       stmts.add(newLetStmt(xsSym, xsCode))
       var loopBody = newStmtList()
       loopBody.add(newLetStmt(iSym,
         newTree(nnkInfix, ident"-",
-          newTree(nnkInfix, ident"-", newCall(bindSym"len", xsSym), kSym),
+          newTree(nnkInfix, ident"-", newCall(bindSym"eponymSeqLen", xsSym), kSym),
           newLit(1))))
       loopBody.add(newLetStmt(xSym,
-        newTree(nnkBracketExpr, xsSym, kSym)))
+        newCall(bindSym"eponymSeqAt", xsSym, kSym)))
       if tailUsed:
         loopBody.add(newLetStmt(tlSym,
-          newTree(nnkBracketExpr, xsSym,
-            newTree(nnkInfix, ident"..^", newTree(nnkInfix, ident"+", kSym,
-              newLit(1)), newLit(1)))))
+          cgSeqTailCode(xsSym, kSym, tailView)))
       if hasIndexedVecCallback:
         # The fold accumulator is a checked callback. Each step gets a fresh
         # helper frame so its returned closure captures that step's index,
@@ -8285,7 +8459,7 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
       stmts.add(newTree(nnkForStmt, kSym,
         newCall(ident"countdown",
-          newTree(nnkInfix, ident"-", newCall(bindSym"len", xsSym), newLit(1)),
+          newTree(nnkInfix, ident"-", newCall(bindSym"eponymSeqLen", xsSym), newLit(1)),
           newLit(0)),
         loopBody))
       stmts.add(accSym)
@@ -13455,7 +13629,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
           newTree(nnkIfStmt,
             newTree(nnkElifBranch,
               newTree(nnkInfix, ident"!=",
-                newCall(bindSym"len", xsSym), nSym),
+                newCall(bindSym"eponymSeqLen", xsSym), nSym),
               newStmtList(newTree(nnkRaiseStmt,
                 newCall(ident"newException", ident"ValueError",
                   newLit("runtime callback Vec input length does not match n")))))),

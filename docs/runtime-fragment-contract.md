@@ -727,7 +727,7 @@ reclassifies a runtime definition as `compileTimeOnly`.
 | Array Vec into a seq callback position | Decided exclusion: no O(n) conversion at any boundary |
 | Equality elimination over a generic parameter, body-only type parameter standalone | Equality elimination admitted standalone for a block-local generic definition: the erased proof passes the base value through at the abstract carrier, dependent motive results included (`tests/test_generic_eqelim.nim`); imported generic helpers keep call-site specialization, and a type parameter mentioned only in the body still fails closed by name standalone (checked callers specialize) |
 | List-of-dependent-callback in one block | Usability, blocked by qualified imports (#898); not a representation question |
-| Vec tail view for tail-inspecting folds | Optimization; follow-up outside core closure acceptance |
+| Vec tail view for tail-inspecting folds | Admitted for scrutinee-only tail uses: `vecElim`/`listElim` cons bodies inspecting the tail only as an eliminator scrutinee bind a zero-copy borrowed suffix window (`EponymSeqView`); pure head-only cons bodies compile to the outermost step. Tail uses needing the `seq` carrier (escape, defined-function/callback argument, lambda capture, function-valued folds) still materialize per step. Evidence: `tests/test_vec_tail_view.nim` |
 
 Choosing and naming a compositional runtime-v1 milestone, and whether
 representation-changing dependencies enter it or a later design, is the

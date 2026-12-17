@@ -125,10 +125,29 @@ tail binder unused; the Nat case also validates its input in one
 linear scan. This comparison is one run per revision, so use it as
 shape and scale evidence rather than a stable performance claim.
 
-When a body actually inspects the tail vector, the current seq-based
-representation still materializes suffixes and can remain quadratic.
-A zero-copy tail view would require a broader runtime representation
-change and remains a separate opportunity.
+When a body inspects the tail only as an eliminator scrutinee, the
+tail binder now binds a zero-copy borrowed suffix window
+(`EponymSeqView`: pointer + offset + total; a seq-carrying view would
+copy the payload under Nim value semantics, which is why the window
+borrows) instead of slicing per step, and a pure cons body using
+neither accumulator nor tail compiles to the outermost step alone.
+Same-session probe (release, median shape as above; values checked
+identical before/after):
+
+| Shape | n=100 before | n=400 before | n=1600 before | n=100 after | n=400 after | n=1600 after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Adjacent-head fold | 12.1 us | 166 us | 2.42 ms | 0.37 us | 1.5 us | 6.6 us |
+| Nested tail fold | 13.6 us | 192 us | 2.87 ms | 7.7 us | 117 us | 1.79 ms |
+
+The adjacent-head fold is now linear (~4 ns/element at n=1600, the
+boundary plus one head read per step). The nested tail fold remains
+quadratic -- that is its algorithm (it folds every suffix) -- but the
+suffix-copy term is gone: the quadratic coefficient drops from
+~1.12 to ~0.70 ns/element^2. Tail uses that need the `seq` carrier
+(escape, defined-function/callback argument, lambda capture,
+function-valued folds) still materialize per step. Both shapes are
+in the bench driver (`adjHeads`, `tailSums`); semantics and
+wrong-length rejection pinned in `tests/test_vec_tail_view.nim`.
 
 ## Compile time and code size
 
@@ -152,8 +171,8 @@ material describes representation and checking only.
   allocator.
 - The Vec-callback adapter slope: measure again after any fix,
   same driver. (The record double scan candidate is fixed and
-  re-measured above.) Tail-inspecting `vecElim` bodies still copy
-  suffixes.
+  re-measured above; scrutinee-only tail inspection no longer
+  copies suffixes, above.)
 - A stable-machine baseline before any of these numbers become
   a gate; structural emitted-code tests remain the enforced
   layer.

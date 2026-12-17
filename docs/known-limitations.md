@@ -713,12 +713,19 @@ dynamic `Vec` or `List`; nested `Vec` fields inside the `Vec` case are also
 supported. `Bool -> int` fields are adapted through both aggregate boundaries,
 with an O(n) conversion when crossing a dynamic `List` wrapper.
 
-The `vecElim` repr lowering skips construction of each `seq` suffix when the
-cons-case body does not use its tail-vector binder; this keeps ordinary sum,
-length, and similar folds linear. If the body does inspect that tail, the
-current `seq` representation still copies the suffix per step and can make
-the fold quadratic. A zero-copy tail view is not yet part of the runtime
-representation.
+The `vecElim`/`listElim` repr lowering skips construction of each `seq`
+suffix when the cons-case body does not use its tail binder; this keeps
+ordinary sum, length, and similar folds linear. A body that inspects the
+tail only as an eliminator scrutinee binds a zero-copy suffix window
+(`EponymSeqView`, a borrowed pointer window that never crosses a host
+boundary or escapes the fold step) instead of copying the suffix per
+step, and a pure cons body using neither accumulator nor tail compiles
+to the outermost step alone, so adjacent-head inspection is linear.
+Tail uses that need the `seq` carrier -- escaping in a result, passing
+to a defined function or callback, capture by a lambda, function-valued
+folds -- still materialize the suffix per step and can make such folds
+quadratic. Evidence: `tests/test_vec_tail_view.nim`; costs in
+`docs/boundary-costs.md`.
 
 Variable-length `Vec` construction inside a compiled body (cons chains,
 `vecElim` cons branches, and folds that produce a variable-length result) is

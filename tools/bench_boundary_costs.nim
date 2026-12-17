@@ -60,6 +60,23 @@ eponymBlock:
         lam(ih: Nat) => boolElim(lam(u: Bool) => Nat) (suc ih) ih y,
       n, xs)
   proc idVecBool(n: Nat, xs: Vec[Bool, n]): Sig(Nat, Vec[Bool, n]) = (n, xs)
+  # Tail-inspecting folds: adjacent-head (linear with tail view +
+  # head-only shortcut) and nested tail fold (quadratic algorithm,
+  # no suffix-copy term).
+  proc adjHeads(n: Nat, xs: Vec[Int, n]): Int =
+    vecElim[Int, lam(i: Nat) => lam(ys: Vec[Int, i]) => Int](
+      0, lam(i: Nat) => lam(y: Int) => lam(tail: Vec[Int, i]) =>
+        lam(ih: Int) => addInt(ih, addInt(y,
+          vecElim[Int, lam(j: Nat) => lam(zs: Vec[Int, j]) => Int](
+            0, lam(j: Nat) => lam(z: Int) => lam(t2: Vec[Int, j]) =>
+              lam(ih2: Int) => z, i, tail))), n, xs)
+  proc tailSums(n: Nat, xs: Vec[Int, n]): Int =
+    vecElim[Int, lam(i: Nat) => lam(ys: Vec[Int, i]) => Int](
+      0, lam(i: Nat) => lam(y: Int) => lam(tail: Vec[Int, i]) =>
+        lam(ih: Int) => addInt(ih,
+          vecElim[Int, lam(j: Nat) => lam(zs: Vec[Int, j]) => Int](
+            0, lam(j: Nat) => lam(z: Int) => lam(t2: Vec[Int, j]) =>
+              lam(ih2: Int) => addInt(z, ih2), i, tail)), n, xs)
   # Identity nested data: Vec[Option[Vec[Int, 3]], m] transport.
   # (List would be the same shape; list.ep + vec.ep in one block
   # collide on nil/cons -- qualified imports, #898.)
@@ -102,6 +119,9 @@ eponymBlock:
 proc plainIdVecInt(n: int, xs: seq[int]): (int, seq[int]) = (n, xs)
 proc plainVecSum(n: int, xs: seq[int]): int =
   for x in xs: result += x
+proc plainAdjHeads(n: int, xs: seq[int]): int =
+  for k in 0 ..< xs.len:
+    result += xs[k] + (if k + 1 < xs.len: xs[k + 1] else: 0)
 proc plainVecBoolCount(n: int, xs: seq[bool]): int =
   for b in xs: result += ord(b)
 proc plainIdVecBool(n: int, xs: seq[bool]): (int, seq[bool]) = (n, xs)
@@ -188,6 +208,16 @@ when isMainModule:
     bench("vecBoolCount direct (canon scan)", size, iters,
       proc(): int = plainVecSum(size, bints),
       proc(): int = eponymCompiledRepr_vecBoolCount(size, bints))
+  echo "== tail-inspecting folds (tail view) =="
+  for size in [100, 400, 1600]:
+    let xs = newSeqWith(size, 1)
+    let iters = max(200, 2_000_000 div max(size, 1))
+    bench("adjHeads (tail view)", size, iters,
+      proc(): int = plainAdjHeads(size, xs),
+      proc(): int = adjHeads(size, xs))
+    bench("tailSums (nested tail fold)", size, max(20, iters div 50),
+      proc(): int = plainVecSum(size, xs),
+      proc(): int = tailSums(size, xs))
   echo "== identity return (seq copy on both sides) =="
   for size in [10, 100, 1000]:
     let xs = newSeqWith(size, 1)

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Vec/List tail view (#581 Gate 4 follow-up). `vecElim`/`listElim`
+  cons bodies that inspect the tail only as an eliminator scrutinee
+  now bind a zero-copy borrowed suffix window instead of slicing
+  (copying) the suffix at every step, and pure head-only cons bodies
+  compile to the outermost step alone: an adjacent-head fold goes
+  from quadratic (2.42 ms at n=1600) to linear (6.6 us), and a
+  nested tail fold loses its suffix-copy term. Tail uses needing
+  the `seq` carrier still materialize. Evidence:
+  `tests/test_vec_tail_view.nim`; costs in `docs/boundary-costs.md`.
+
 - Gate 2 closure cross-product (#581). The independent bounded
   generator now crosses eight specimen shapes with identity,
   construction, projection, fold, callback, and helper-chain
