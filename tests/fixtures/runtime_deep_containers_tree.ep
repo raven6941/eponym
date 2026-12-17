@@ -1,0 +1,10 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tOptList (n : Nat) (p : Option (List (Tree n))) : Tree n
+| tSigList (s : Sig(m: Nat, List (Tree m))) : Tree zero
+| tListSig (p : List (Sig(m: Nat, Tree m))) : Tree zero

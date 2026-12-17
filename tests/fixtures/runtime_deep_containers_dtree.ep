@@ -1,0 +1,8 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+data(DTree, Nat -> Univ) where
+| dLeaf : DTree zero
+| dOptOptList (n : Nat) (p : Option (Option (List (DTree n)))) : DTree n

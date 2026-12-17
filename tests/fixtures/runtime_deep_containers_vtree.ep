@@ -1,0 +1,7 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/vec.ep"
+
+data(VTree, Nat -> Univ) where
+| vtLeaf : VTree zero
+| vtVecSig (k : Nat) (p : Vec (Sig(m: Nat, VTree m)) k) : VTree zero

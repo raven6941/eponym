@@ -2099,6 +2099,12 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         seq[seq[RuntimeNatIndexExpr]] = @[]
       var indexedFamilyContainerPayloadSigmaOtherKinds:
         seq[seq[int]] = @[]
+      var indexedFamilyContainerPayloadChains:
+        seq[seq[seq[int]]] = @[]
+      var indexedFamilyContainerPayloadChainVecLengths:
+        seq[seq[seq[RuntimeNatIndexExpr]]] = @[]
+      var indexedFamilyContainerPayloadChainSigmaOtherKinds:
+        seq[seq[seq[int]]] = @[]
       var indexedFamilyMaxChildren = 0
       var indexedFamilyHasIndex = false
       var indexedFamilyIndexIsBool = false
@@ -2392,6 +2398,12 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               ctor.containerPayloadVecLengths)
             indexedFamilyContainerPayloadSigmaOtherKinds.add(
               ctor.containerPayloadSigmaOtherKinds)
+            indexedFamilyContainerPayloadChains.add(
+              ctor.containerPayloadChains)
+            indexedFamilyContainerPayloadChainVecLengths.add(
+              ctor.containerPayloadChainVecLengths)
+            indexedFamilyContainerPayloadChainSigmaOtherKinds.add(
+              ctor.containerPayloadChainSigmaOtherKinds)
             var product = newNimNode(nnkTupleTy)
             var payloadHostTypes: seq[NimNode] = @[]
             var payloadEponymTypes: seq[NimNode] = @[]
@@ -2781,6 +2793,12 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyContainerPayloadVecLengths,
         runtimeIndexedFamilyContainerPayloadSigmaOtherKinds:
           indexedFamilyContainerPayloadSigmaOtherKinds,
+        runtimeIndexedFamilyContainerPayloadChains:
+          indexedFamilyContainerPayloadChains,
+        runtimeIndexedFamilyContainerPayloadChainVecLengths:
+          indexedFamilyContainerPayloadChainVecLengths,
+        runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds:
+          indexedFamilyContainerPayloadChainSigmaOtherKinds,
         runtimeIndexedFamilyMaxChildren: indexedFamilyMaxChildren,
         runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
@@ -4745,6 +4763,46 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                 containerIx]
             let field = newDotExpr(copyNimTree(payload),
               ident("field" & $fieldIndex))
+            let chain = containerPayloadChainOf(mapping, ctorIndex,
+              containerIx)
+            if chain.len > 1:
+              # Deep container chain (#581): walk the boxed
+              # layers, validating each leaf at the descriptor
+              # expected index (Sigma placeholders bound along
+              # the path).
+              let expectedElement = storedIndex(nodeSym, mapping
+                .runtimeIndexedFamilyContainerPayloadIndices[
+                  ctorIndex][containerIx], ctorIndex = ctorIndex)
+              if expectedElement.isNil: return nil
+              let chainVecLengths =
+                containerPayloadChainVecLengthsOf(mapping,
+                  ctorIndex, containerIx)
+              let isGroup = mapping.isRuntimeIndexedFamilyGroup
+              let familyTag = mapping
+                .runtimeIndexedFamilyContainerPayloadFamilies[
+                  ctorIndex][containerIx]
+              branch.add(containerPayloadValidateChainCode(chain,
+                containerPayloadChainOtherKindsOf(mapping,
+                  ctorIndex, containerIx), field,
+                hasNativeBoolMapping(mappings),
+                proc(layer: int): NimNode =
+                  if layer < chainVecLengths.len:
+                    storedIndex(nodeSym, chainVecLengths[layer],
+                      ctorIndex = ctorIndex)
+                  else: nil,
+                proc(elem: NimNode): NimNode =
+                  if isGroup:
+                    newCall(validateName,
+                      newTree(nnkCast,
+                        copyNimTree(guardNodeType), elem),
+                      newLit(familyTag),
+                      copyNimTree(expectedElement))
+                  else:
+                    newCall(validateName,
+                      newTree(nnkCast,
+                        copyNimTree(guardNodeType), elem),
+                      copyNimTree(expectedElement))))
+              continue
             let elements = case containerKind
               of containerPayloadSigmaSecond:
                 newTree(nnkBracketExpr, copyNimTree(field), newLit(1))
@@ -6200,6 +6258,282 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
           let targetName = if mapping.isRuntimeIndexedFamilyGroup:
               mapping.runtimeIndexedFamilyMemberNames[targetTag]
             else: mapping.eponymName
+          let chain = containerPayloadChainOf(mapping, ctorIndex,
+            containerIx)
+          if chain.len > 1:
+            # Deep container chain (#581): reconstruct the
+            # checked container, then encode layer by layer;
+            # leaves encode through this same recursive encoder
+            # at the descriptor expected index (Sigma binder
+            # placeholders bound per element).
+            let chainOtherKinds =
+              containerPayloadChainOtherKindsOf(mapping, ctorIndex,
+                containerIx)
+            let chainVecLengths =
+              containerPayloadChainVecLengthsOf(mapping, ctorIndex,
+                containerIx)
+            let nativeBool = hasNativeBoolMapping(mappings)
+            let expectedCode = encodeDescriptorCode(mapping.
+              runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
+                containerIx], argPosition, nil)
+            if expectedCode.isNil: return nil
+            let parameterValues = parameterTypeValues(globalsSym)
+            if parameterValues.len != parameterAsts.len: return nil
+            proc innerAstOf(layer: int, ast: NimNode): NimNode =
+              case chain[layer]
+              of containerPayloadOption:
+                runtimeOptionElementType(ast, "Option")
+              of containerPayloadList:
+                runtimeListElementType(ast, "List")
+              of containerPayloadVec:
+                runtimeVectorComponents(ast, "Vec").elementType
+              of containerPayloadSigmaSecond:
+                runtimeSigmaComponents(ast,
+                  allowDependent = true).second
+              of containerPayloadSigmaFirst:
+                runtimeSigmaComponents(ast,
+                  allowDependent = true).first
+              else: nil
+            proc otherAstOf(layer: int, ast: NimNode): NimNode =
+              let sigma = runtimeSigmaComponents(ast,
+                allowDependent = true)
+              if chain[layer] == containerPayloadSigmaSecond:
+                sigma.first
+              else:
+                sigma.second
+            proc otherHostOf(layer: int): NimNode =
+              if layer == 0 and hostFieldType.kind == nnkTupleTy and
+                  hostFieldType.len == 2:
+                hostFieldType[if chain[0] ==
+                    containerPayloadSigmaFirst: 1 else: 0][1]
+              else:
+                containerOtherCarrier(chainOtherKinds[layer],
+                  nativeBool)
+            proc exactPlaceholderName(code: NimNode): string =
+              ## The Sigma placeholder name when `code` is exactly
+              ## that placeholder ident, else "".
+              if code.kind in {nnkIdent, nnkSym} and
+                  ($code).startsWith("eponymContainerSigma"):
+                $code
+              else:
+                ""
+            proc mentionsPlaceholder(code: NimNode): bool =
+              if exactPlaceholderName(code).len > 0: return true
+              for child in code:
+                if mentionsPlaceholder(child): return true
+              false
+            proc indexValueCode(code, globalsNode: NimNode): NimNode =
+              ## Index as a runtime Value: an exact Sigma
+              ## placeholder reads the dependent-Sigma callback's
+              ## argument Value (a neutral, not a Nat literal, so
+              ## `valueToNat` on it would fail); arithmetic over a
+              ## placeholder has no represented type here and
+              ## returns nil (the caller omits the element type).
+              let placeholder = exactPlaceholderName(code)
+              if placeholder.len > 0:
+                return ident(placeholder & "Value")
+              if mentionsPlaceholder(code): return nil
+              newCall(bindSym"natToValue", copyNimTree(code),
+                globalsNode)
+            proc typeValueOf(layer: int, ast: NimNode,
+                globalsNode: NimNode): NimNode =
+              ## Represented type of the value at `layer`, for
+              ## container constructor type arguments.
+              if layer >= chain.len:
+                let placeholder = exactPlaceholderName(expectedCode)
+                if placeholder.len > 0 and
+                    memberHasIndex(targetName):
+                  var typeArgs = newNimNode(nnkBracket)
+                  for parameterValue in parameterValues:
+                    typeArgs.add(parameterValue)
+                  typeArgs.add(ident(placeholder & "Value"))
+                  return newCall(bindSym"callRuntimeValue",
+                    newCall(bindSym"runtimeGlobalValue",
+                      globalsNode, newLit(targetName)), typeArgs)
+                if mentionsPlaceholder(expectedCode): return nil
+                return indexedFamilyAppliedType(globalsNode,
+                  newLit(targetName), copyNimTree(expectedCode),
+                  memberHasIndex(targetName),
+                  memberIndexIsBool(targetName), parameterValues)
+              case chain[layer]
+              of containerPayloadOption, containerPayloadList:
+                let inner = typeValueOf(layer + 1,
+                  innerAstOf(layer, ast), globalsNode)
+                if inner.isNil: return nil
+                newCall(bindSym"callRuntimeValue",
+                  newCall(bindSym"runtimeGlobalValue", globalsNode,
+                    newLit(if chain[layer] ==
+                        containerPayloadOption: "Option"
+                      else: "List")),
+                  newTree(nnkBracket, inner))
+              of containerPayloadVec:
+                let inner = typeValueOf(layer + 1,
+                  innerAstOf(layer, ast), globalsNode)
+                let lengthCode = encodeDescriptorCode(
+                  chainVecLengths[layer], argPosition, nil)
+                if inner.isNil or lengthCode.isNil: return nil
+                let lengthValue = indexValueCode(lengthCode,
+                  globalsNode)
+                if lengthValue.isNil: return nil
+                newCall(bindSym"callRuntimeValue",
+                  newCall(bindSym"runtimeGlobalValue", globalsNode,
+                    newLit("Vec")),
+                  newTree(nnkBracket, inner, lengthValue))
+              of containerPayloadSigmaSecond:
+                let otherAst = otherAstOf(layer, ast)
+                let domain = if chainOtherKinds[layer] == 0:
+                    newCall(bindSym"runtimeGlobalValue",
+                      globalsNode, newLit("Nat"))
+                  elif chainOtherKinds[layer] == 1:
+                    newCall(bindSym"runtimeGlobalValue",
+                      globalsNode, newLit("Bool"))
+                  else:
+                    runtimeRepresentedTypeValueExpr(otherAst,
+                      globalsNode, mappings, fieldOverrides)
+                if domain.isNil: return nil
+                let argumentSym = genSym(nskParam,
+                  "containerSigmaArgument")
+                let codomain = typeValueOf(layer + 1,
+                  innerAstOf(layer, ast), globalsNode)
+                if codomain.isNil: return nil
+                let callback = newProc(params = @[bindSym"Value",
+                  newIdentDefs(argumentSym, bindSym"Value",
+                    newEmptyNode())],
+                  body = newStmtList(
+                    newLetStmt(
+                      ident(containerSigmaPlaceholder(layer) &
+                        "Value"),
+                      copyNimTree(argumentSym)),
+                    codomain))
+                newCall(bindSym"runtimeDependentSigmaType", domain,
+                  globalsNode, callback)
+              of containerPayloadSigmaFirst:
+                let domain = typeValueOf(layer + 1,
+                  innerAstOf(layer, ast), globalsNode)
+                let codomain = runtimeRepresentedTypeValueExpr(
+                  otherAstOf(layer, ast), globalsNode, mappings,
+                  fieldOverrides)
+                if domain.isNil or codomain.isNil: return nil
+                newCall(bindSym"runtimeSigmaType", domain, codomain)
+              else:
+                nil
+            proc encodeLayer(layer: int, value, ast,
+                globalsNode: NimNode): NimNode =
+              if layer >= chain.len:
+                if mapping.isRuntimeIndexedFamilyGroup:
+                  return newCall(encodeName, value, newLit(targetTag),
+                    copyNimTree(expectedCode), globalsNode)
+                return newCall(encodeName, value,
+                  copyNimTree(expectedCode), globalsNode)
+              case chain[layer]
+              of containerPayloadOption, containerPayloadList,
+                  containerPayloadVec:
+                let innerAst = innerAstOf(layer, ast)
+                if innerAst.isNil: return nil
+                let itemSym = genSym(nskParam, "containerCodecItem")
+                let itemGlobalsSym = genSym(nskParam,
+                  "containerCodecGlobals")
+                let encodedItem = encodeLayer(layer + 1, itemSym,
+                  innerAst, itemGlobalsSym)
+                if encodedItem.isNil: return nil
+                let encoder = newProc(params = @[
+                  bindSym"RuntimeValue",
+                  newIdentDefs(itemSym,
+                    containerChainLayerType(chain, chainOtherKinds,
+                      layer + 1, nodeType, nativeBool),
+                    newEmptyNode()),
+                  newIdentDefs(itemGlobalsSym, bindSym"Globals",
+                    newEmptyNode())],
+                  body = newStmtList(encodedItem))
+                let elementTypeValue = typeValueOf(layer + 1,
+                  innerAst, globalsNode)
+                case chain[layer]
+                of containerPayloadOption:
+                  if elementTypeValue.isNil:
+                    newCall(bindSym"optionToValue", value,
+                      globalsNode, newLit("Option"), encoder)
+                  else:
+                    newCall(bindSym"optionToValue", value,
+                      globalsNode, newLit("Option"), encoder,
+                      elementTypeValue)
+                of containerPayloadList:
+                  if elementTypeValue.isNil:
+                    newCall(bindSym"seqToListValue", value,
+                      globalsNode, newLit("List"), encoder)
+                  else:
+                    newCall(bindSym"seqToListValue", value,
+                      globalsNode, newLit("List"), encoder,
+                      elementTypeValue)
+                else:
+                  let lengthCode = encodeDescriptorCode(
+                    chainVecLengths[layer], argPosition, nil)
+                  if lengthCode.isNil: return nil
+                  if elementTypeValue.isNil:
+                    newCall(bindSym"seqToVecValue", value,
+                      lengthCode, globalsNode, newLit("Vec"),
+                      encoder)
+                  else:
+                    newCall(bindSym"seqToVecValue", value,
+                      lengthCode, globalsNode, newLit("Vec"),
+                      encoder, elementTypeValue)
+              of containerPayloadSigmaSecond,
+                  containerPayloadSigmaFirst:
+                let memberFirst = chain[layer] ==
+                  containerPayloadSigmaFirst
+                let otherValue = newTree(nnkBracketExpr,
+                  copyNimTree(value), newLit(if memberFirst: 1
+                    else: 0))
+                let otherConverted = runtimeValueConversionExpr(
+                  otherAstOf(layer, ast), otherHostOf(layer),
+                  otherValue, true, mappings, records, globalsNode,
+                  allowDependentSigma, fieldOverrides)
+                if otherConverted.isNil: return nil
+                let memberConverted = encodeLayer(layer + 1,
+                  newTree(nnkBracketExpr, copyNimTree(value),
+                    newLit(if memberFirst: 0 else: 1)),
+                  innerAstOf(layer, ast), globalsNode)
+                if memberConverted.isNil: return nil
+                let pair = if memberFirst:
+                    newCall(bindSym"pairValue", memberConverted,
+                      otherConverted)
+                  else:
+                    newCall(bindSym"pairValue", otherConverted,
+                      memberConverted)
+                if memberFirst:
+                  pair
+                else:
+                  let canonicalOther = containerOtherCanonicalCode(
+                    chainOtherKinds[layer], nativeBool,
+                    copyNimTree(otherValue))
+                  let placeholderValue =
+                    if chainOtherKinds[layer] == 1:
+                      newCall(bindSym"boolToValue",
+                        newTree(nnkInfix, ident"!=",
+                          copyNimTree(canonicalOther), newLit(0)),
+                        globalsNode)
+                    else:
+                      newCall(bindSym"natToValue",
+                        copyNimTree(canonicalOther), globalsNode)
+                  newTree(nnkBlockExpr, newEmptyNode(),
+                    newStmtList(
+                      newLetStmt(
+                        ident(containerSigmaPlaceholder(layer)),
+                        canonicalOther),
+                      newLetStmt(
+                        ident(containerSigmaPlaceholder(layer) &
+                          "Value"),
+                        placeholderValue),
+                      pair))
+              else:
+                nil
+            let reconstructed = containerPayloadReconstructChainCode(
+              chain, chainOtherKinds, fieldValue, nodeType,
+              nativeBool)
+            converted = encodeLayer(0, reconstructed, fieldType,
+              globalsSym)
+            if converted.isNil: return nil
+            convertedPayloads.add(converted)
+            continue
           let sigmaOtherValue = if containerKind ==
               containerPayloadSigmaSecond:
               newDotExpr(copyNimTree(fieldValue), ident"field0")
@@ -6644,7 +6978,135 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
         let targetTag = mapping.
           runtimeIndexedFamilyContainerPayloadFamilies[ctorIndex][
             containerIx]
-        if containerKind in {containerPayloadSigmaSecond,
+        let chain = containerPayloadChainOf(mapping, ctorIndex,
+          containerIx)
+        if chain.len > 1:
+          # Deep container chain (#581): decode layer by layer
+          # to the checked container (leaves through this same
+          # recursive decoder at the descriptor expected index,
+          # Sigma placeholders bound per element), then erase
+          # to boxed storage.
+          let chainOtherKinds =
+            containerPayloadChainOtherKindsOf(mapping, ctorIndex,
+              containerIx)
+          let chainVecLengths =
+            containerPayloadChainVecLengthsOf(mapping, ctorIndex,
+              containerIx)
+          let nativeBool = hasNativeBoolMapping(mappings)
+          let expectedCode = decodedIndex(mapping.
+            runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
+              containerIx])
+          if expectedCode.isNil: return nil
+          proc innerAstOf(layer: int, ast: NimNode): NimNode =
+            case chain[layer]
+            of containerPayloadOption:
+              runtimeOptionElementType(ast, "Option")
+            of containerPayloadList:
+              runtimeListElementType(ast, "List")
+            of containerPayloadVec:
+              runtimeVectorComponents(ast, "Vec").elementType
+            of containerPayloadSigmaSecond:
+              runtimeSigmaComponents(ast,
+                allowDependent = true).second
+            of containerPayloadSigmaFirst:
+              runtimeSigmaComponents(ast,
+                allowDependent = true).first
+            else: nil
+          proc otherAstOf(layer: int, ast: NimNode): NimNode =
+            let sigma = runtimeSigmaComponents(ast,
+              allowDependent = true)
+            if chain[layer] == containerPayloadSigmaSecond:
+              sigma.first
+            else:
+              sigma.second
+          proc otherHostOf(layer: int): NimNode =
+            if layer == 0 and hostFieldType.kind == nnkTupleTy and
+                hostFieldType.len == 2:
+              hostFieldType[if chain[0] ==
+                  containerPayloadSigmaFirst: 1 else: 0][1]
+            else:
+              containerOtherCarrier(chainOtherKinds[layer],
+                nativeBool)
+          proc decodeLayer(layer: int, value, ast,
+              globalsNode: NimNode): NimNode =
+            if layer >= chain.len:
+              if mapping.isRuntimeIndexedFamilyGroup:
+                return newCall(decodeName, value, newLit(targetTag),
+                  copyNimTree(expectedCode), globalsNode)
+              return newCall(decodeName, value,
+                copyNimTree(expectedCode), globalsNode)
+            case chain[layer]
+            of containerPayloadOption, containerPayloadList,
+                containerPayloadVec:
+              let innerAst = innerAstOf(layer, ast)
+              if innerAst.isNil: return nil
+              let itemSym = genSym(nskParam, "containerCodecItem")
+              let itemGlobalsSym = genSym(nskParam,
+                "containerCodecGlobals")
+              let decodedItem = decodeLayer(layer + 1, itemSym,
+                innerAst, itemGlobalsSym)
+              if decodedItem.isNil: return nil
+              let decoder = newProc(params = @[
+                containerChainLayerType(chain, chainOtherKinds,
+                  layer + 1, nodeType, nativeBool),
+                newIdentDefs(itemSym, bindSym"RuntimeValue",
+                  newEmptyNode()),
+                newIdentDefs(itemGlobalsSym, bindSym"Globals",
+                  newEmptyNode())],
+                body = newStmtList(decodedItem))
+              case chain[layer]
+              of containerPayloadOption:
+                newCall(bindSym"valueToOption", value, globalsNode,
+                  newLit("Option"), decoder)
+              of containerPayloadList:
+                newCall(bindSym"listValueToSeq", value, globalsNode,
+                  newLit("List"), decoder)
+              else:
+                let lengthCode = decodedIndex(
+                  chainVecLengths[layer])
+                if lengthCode.isNil: return nil
+                newCall(bindSym"vecValueToSeq", value, lengthCode,
+                  globalsNode, newLit("Vec"), decoder)
+            of containerPayloadSigmaSecond,
+                containerPayloadSigmaFirst:
+              let memberFirst = chain[layer] ==
+                containerPayloadSigmaFirst
+              let otherValue = newCall(
+                if memberFirst: bindSym"runtimePairSecond"
+                else: bindSym"runtimePairFirst", copyNimTree(value))
+              let otherConverted = runtimeValueConversionExpr(
+                otherAstOf(layer, ast), otherHostOf(layer),
+                otherValue, false, mappings, records, globalsNode,
+                allowDependentSigma, fieldOverrides)
+              if otherConverted.isNil: return nil
+              let memberValue = newCall(
+                if memberFirst: bindSym"runtimePairFirst"
+                else: bindSym"runtimePairSecond", copyNimTree(value))
+              let memberDecoded = decodeLayer(layer + 1,
+                memberValue, innerAstOf(layer, ast), globalsNode)
+              if memberDecoded.isNil: return nil
+              let otherSym = genSym(nskLet, "containerCodecOther")
+              var body = newStmtList(
+                newLetStmt(otherSym, otherConverted))
+              if not memberFirst:
+                body.add(newLetStmt(
+                  ident(containerSigmaPlaceholder(layer)),
+                  containerOtherCanonicalCode(
+                    chainOtherKinds[layer], nativeBool,
+                    copyNimTree(otherSym))))
+              body.add(if memberFirst:
+                  newTree(nnkTupleConstr, memberDecoded, otherSym)
+                else:
+                  newTree(nnkTupleConstr, otherSym, memberDecoded))
+              newTree(nnkBlockExpr, newEmptyNode(), body)
+            else:
+              nil
+          let decoded = decodeLayer(0, spineValue, fieldType,
+            globalsSym)
+          if decoded.isNil: return nil
+          converted = containerPayloadExtractChainCode(chain,
+            chainOtherKinds, decoded, nativeBool)
+        elif containerKind in {containerPayloadSigmaSecond,
             containerPayloadSigmaFirst}:
           let sigma = runtimeSigmaComponents(fieldType,
             allowDependent = true)
@@ -11683,6 +12145,10 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       for indices in
           mapping.runtimeIndexedFamilyContainerPayloadVecLengths:
         for expr in indices: collectDescriptorCallees(expr)
+      for payloads in
+          mapping.runtimeIndexedFamilyContainerPayloadChainVecLengths:
+        for vecLengths in payloads:
+          for expr in vecLengths: collectDescriptorCallees(expr)
     if descriptorCallees.len > 0:
       var defsByName = initTable[string, ElabDef]()
       var defNameByRefId = initTable[int, string]()

@@ -11,8 +11,9 @@
 ## codec. The induction hypothesis maps the container over
 ## existential packages `Sig(p: Target idx, C idx p)` (Sigma: the
 ## member's fold directly), so a method can consume each element
-## with its fold. Deeper nesting, indirect occurrences, and
-## negative occurrences stay rejected by name.
+## with its fold. Deeper nesting admits at arbitrary depth
+## (tests/test_indexed_family_deep_containers.nim); indirect
+## and negative occurrences stay rejected by name.
 import std/options
 import std/strutils
 import ../src/eponym/elab
@@ -311,8 +312,8 @@ doAssert treeCount(0, passTreeV(mkTreeSigFirst(0,
 expectReject("codec wrong-index List element",
   proc() = discard passTreeV(wrongTree))
 
-# Elaborator: deeper nesting and indirect occurrences stay
-# rejected by name; one container level admits.
+# Elaborator: indirect and negative occurrences stay rejected
+# by name; deeper nesting admits (deep containers test).
 let prelude = """
 data(Nat, Univ) where
 | zero : Nat
@@ -331,17 +332,6 @@ proc rejects(src, fragment: string): bool =
   except ElabError as e:
     fragment in e.msg
 
-doAssert rejects("""
-mutual
-data(Expr, Nat -> Univ) where
-| eDeep (n : Nat) (p : Option (List (Pattern n))) : Expr n
-data(Pattern, Nat -> Univ) where
-| pExpr (n : Nat) (e : Expr n) : Pattern n
-""", "nested, higher-order, or unsupported family occurrence")
-doAssert rejects("""
-data(Tree, Nat -> Univ) where
-| tDeep (n : Nat) (p : Option (List (Tree n))) : Tree n
-""", "deeper nested occurrences are not supported")
 doAssert rejects("""
 mutual
 data(Expr, Nat -> Univ) where

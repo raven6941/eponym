@@ -633,13 +633,15 @@ distinct cases:
   mutation. Direct generated mutual folds support bounded
   groups with a common mapped result carrier
   (index-dependent per member, validated per node) and matching
-  constructor methods. Nested container occurrences (one
-  `Option`/`List`/`Vec`/`Sigma` level over a member, dependent
-  Sigma included) admit for groups and single families: elements
-  store type-erased in the layout and every boundary walk
-  validates each element's family and index; the induction
-  hypothesis maps the container over existential packages
-  `Sig(p: Target idx, C idx p)`. Deeper nesting, indirect, or
+  constructor methods. Nested container occurrences
+  (`Option`/`List`/`Vec`/`Sigma` layers over a member at
+  arbitrary depth, dependent Sigma included; a Sigma other
+  component below the outermost layer must be Nat or Bool)
+  admit for groups and single families: leaves store
+  type-erased in the layout (deeper layers boxed) and every
+  boundary walk validates each leaf's family and index; the
+  induction hypothesis packages each layer's element with
+  its hypothesis recursively. Indirect or
   constructor-index group occurrences remain rejected. Direct `Nat` and `Bool` payload fields mapped to `int` are
   also checked at the external boundary after host mutation (`Nat >= 0`,
   Bool is `0` or `1`) during that same traversal. Nested container and
