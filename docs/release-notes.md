@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Generic equality elimination admits standalone (#581 Gate 3).
-  A generic definition eliminating an equality over its type
+  A block-local generic definition eliminating an equality over its type
   parameter (`transportA[A: Univ](x: A): A` via `eqElim`) previously
   kept call-site specialization and failed closed standalone; it now
   emits one Nim generic proc, the erased proof passing the base value

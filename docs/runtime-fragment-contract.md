@@ -273,7 +273,8 @@ A type parameter absent from the compiled signature is dropped from the
 direct proc (the wrapper keeps the checked interface); one mentioned
 only in the body keeps call-site specialization for checked callers and
 fails closed by name standalone. Equality elimination over a generic
-type parameter admits: the erased proof passes the base value through
+type parameter admits for a block-local definition (imported generic
+helpers keep call-site specialization): the erased proof passes the base value through
 at the abstract carrier, dependent motive results included
 (`tests/test_generic_eqelim.nim`). Checked call sites still specialize, so
 concrete scalar validation is preserved where the generic body is
