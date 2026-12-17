@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Gate 2 closure cross-product (#581). The independent bounded
+  generator now crosses eight specimen shapes with identity,
+  construction, projection, fold, callback, and helper-chain
+  operations in plain, nested-container, Sigma, and record-field
+  contexts at typed and direct boundaries, with invalid-leaf
+  rejection in every context; imported helper chains compose
+  List/Option and Vec library helpers across producer/consumer
+  modules. With this, the Gate 2 exit criterion is met for the
+  declared grammar; coverage matrix in
+  `docs/runtime-fragment-contract.md`.
 - Generic equality elimination admits standalone (#581 Gate 3).
   A block-local generic definition eliminating an equality over its type
   parameter (`transportA[A: Univ](x: A): A` via `eqElim`) previously

@@ -36,11 +36,17 @@ noncanonical rejection), plus an indexed family with container and
 higher-order occurrences and an eliminator-computed index (wrong-index
 rejection). It asserts no evaluator/Value-backend symbols in the generated
 strict main-module C, and that the known rejected array-Vec-into-seq-callback
-form fails with the no-O(n)-conversion diagnostic and plan path. The full
-coverage matrix and remaining gaps are in
-[`runtime-fragment-contract.md`](runtime-fragment-contract.md#generated-closure-evidence-gate-2--r6):
-the full shape-by-operation/context cross-product and broad imported helper
-chains remain future closure-suite work.
+form fails with the no-O(n)-conversion diagnostic and plan path. A
+shape-by-operation/context cross-product crosses eight specimen shapes
+with identity, construction, projection, fold, callback, and helper-chain
+operations in plain, nested-container, Sigma, and record-field contexts
+at both boundaries, and imported helper chains compose List/Option and
+Vec library helpers across producer/consumer modules. The full coverage
+matrix is in
+[`runtime-fragment-contract.md`](runtime-fragment-contract.md#generated-closure-evidence-gate-2--r6);
+with the cross-product and helper chains in place the Gate 2 exit
+criterion is met for the declared grammar (List-of-dependent-callback in
+one block remains the separate qualified-imports issue #898).
 
 ## Current pipeline
 
