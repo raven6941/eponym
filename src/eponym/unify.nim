@@ -175,6 +175,12 @@ type
     # before positivity classification. Populated by elabDecl as
     # definitions elaborate (imports included, same MetaStore).
     typeAliases*: Table[string, SurfDef]
+    # Joint mutual clause compilation (#581): mutual data group
+    # membership, family name -> member names in declaration
+    # order, so a `mutual` block of clause defs can find every
+    # member it must supply clauses for. Populated by
+    # elabMutualDataDecl (imports included, same MetaStore).
+    mutualGroups*: Table[string, seq[string]]
     # Issue #139: surface name of every registered global (refId -> name),
     # for the name-resolving pretty-printer (elab.prettyTerm) used by LSP
     # hover and shed goal display. Populated by the elaborator at global
@@ -318,6 +324,7 @@ proc initMetaStore*(): MetaStore =
             qvarPending: initTable[string, seq[tuple[varName: string, loc: Loc]]](),
             ctorTable: initCtorTable(),
             typeAliases: initTable[string, SurfDef](),
+            mutualGroups: initTable[string, seq[string]](),
             refNames: initTable[int, string](),
             abNext: 0,
             deferred: @[])

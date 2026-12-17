@@ -9,8 +9,9 @@
 ## for a Sigma field. A wrong-index node produced by a higher-order
 ## field rejects at the typed and direct boundaries, as through the
 ## eliminator form. Clause definitions over mutual-group families
-## reject by name (the group eliminator needs every member's
-## clauses jointly; pinned in test_embedded_error_path).
+## compile jointly from a `mutual` block with one def per member
+## (test_clause_mutual_joint); a lone def over one member rejects
+## by name (pinned in test_embedded_error_path).
 import std/options
 import eponym_mac
 import eponym_embed

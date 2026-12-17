@@ -490,10 +490,19 @@ calls on a higher-order application (`f (k a...)`) or a Sigma
 projection (`f (snd s)`) rewrite to IH applications, and a
 wrong-index produced node rejects at the typed and direct
 boundaries. Clause definitions over a mutual-group family
-reject by name -- the group eliminator needs every member's
-clauses jointly -- as do nested pattern splits over a
-mutual-group family
-(`test_clause_ho_container_occurrences.nim`). Negative
+compile jointly from a `mutual` block with exactly one clause
+def per member: each member's motive is its def's clause
+motive (index-dependent motives and rest arguments included),
+cross-family recursive calls -- direct, higher-order
+application (`g (k a...)`), Sigma projection (`g (snd s)`) --
+rewrite to the target member's induction hypothesis, and a
+wrong-index produced node rejects at the typed and direct
+boundaries. Every joint def must instantiate the shared group
+parameters identically. A lone clause def over one member, an
+incomplete or duplicated member coverage in the block, and
+nested pattern splits over a mutual-group family reject by
+name (`test_clause_ho_container_occurrences.nim`,
+`test_clause_mutual_joint.nim`). Negative
 higher-order and constructor-index group
 occurrences fail closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family

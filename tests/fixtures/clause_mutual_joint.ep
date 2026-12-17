@@ -1,0 +1,15 @@
+import "../../lib/nat.ep"
+
+mutual
+data(JExpr, Univ) where
+| jLeaf : JExpr
+| jPat (p : JPattern) : JExpr
+data(JPattern, Univ) where
+| jExpr (e : JExpr) : JPattern
+
+mutual
+def(jExprSize, JExpr -> Nat):
+  clause([jLeaf], suc(zero))
+  clause([jPat(p)], suc(jPatternSize(p)))
+def(jPatternSize, JPattern -> Nat):
+  clause([jExpr(e)], suc(jExprSize(e)))

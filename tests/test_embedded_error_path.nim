@@ -166,8 +166,11 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_unmapped_clause_wrapper.nim",
      "checked successfully, but checking is not code generation"),
     ("tests/fixtures/embedded_err_clause_mutual_family.nim",
-     "clause-style definitions over mutual-group families are " &
-     "not yet supported"),
+     "clause-style definitions over mutual-group families " &
+     "need every member's clauses jointly"),
+    ("tests/fixtures/embedded_err_clause_mutual_incomplete.nim",
+     "joint clause compilation over the mutual group " &
+     "(Expr, Pattern) needs one clause def per member"),
     ("tests/fixtures/embedded_err_dependent_sigma_runtime.nim",
      "checked successfully, but checking is not code generation"),
     ("tests/fixtures/embedded_err_generic_dependent_record_untrusted.nim",
