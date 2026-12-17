@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+proc OptOf (A : Univ) : Univ = Option A
+proc ListOf (A : Univ) : Univ = List A
+proc FromNat (A : Univ) : Univ = Nat -> A
+proc IdOf (A : Univ) : Univ = A
+proc WrapOpt (A : Univ) : Univ = OptOf A

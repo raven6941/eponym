@@ -3147,6 +3147,74 @@ proc substPre*(t: PreTerm, name: string, repl: PreTerm,
 proc substPreSeq(ts: seq[PreTerm], subs: seq[(string, PreTerm)],
                  fresh: var int): seq[PreTerm]
 
+proc unfoldTypeAliases(t: PreTerm, targets: seq[string],
+    aliases: Table[string, SurfDef], depth: int,
+    bound: seq[string] = @[]): PreTerm =
+  ## Indirect occurrences (#581): unfold a defined type alias
+  ## (`proc OptOf (A: Univ): Univ = Option A`) heading a
+  ## constructor field type that mentions a family being
+  ## declared, so positivity classification, the generated
+  ## eliminator, and the runtime descriptor all see the direct /
+  ## container / higher-order occurrence the alias denotes.
+  ## Only alias applications whose arguments or body mention a
+  ## target unfold (an unrelated alias payload keeps its name);
+  ## unfolding recurses into subterms (`Option (OptOf (Tree n))`)
+  ## and through alias chains, bounded by `depth`. A negative
+  ## alias (`NegOf A = A -> Nat`) unfolds to a Pi domain
+  ## mentioning the family and is rejected by name downstream.
+  ## An alias whose telescope arity does not match the
+  ## application (implicit arguments omitted at the surface)
+  ## does not unfold and keeps the named indirect rejection.
+  if t.isNil or depth <= 0: return t
+  proc mentionsTarget(u: PreTerm): bool =
+    for target in targets:
+      if mentionsFam(u, target): return true
+    false
+  let spine = flattenAppSpine(t)
+  if spine.len > 0 and spine[0].kind == pkVar and
+      spine[0].name in aliases and spine[0].name notin bound:
+    let alias = aliases[spine[0].name]
+    let args = spine[1 .. ^1]
+    if args.len == alias.tele.len and
+        (mentionsTarget(t) or mentionsTarget(alias.body)):
+      var subs: seq[(string, PreTerm)] = @[]
+      for i, binder in alias.tele:
+        subs.add((binder.name,
+          unfoldTypeAliases(args[i], targets, aliases, depth - 1,
+            bound)))
+      var fresh = 0
+      let unfolded = substPreN(alias.body, subs, fresh)
+      return unfoldTypeAliases(unfolded, targets, aliases, depth - 1,
+        bound)
+  result = PreTerm(loc: t.loc, kind: t.kind, name: t.name,
+    holeName: t.holeName, impl: t.impl, erased: t.erased,
+    qty: t.qty, intVal: t.intVal)
+  if not t.c1.isNil:
+    result.c1 = unfoldTypeAliases(t.c1, targets, aliases, depth, bound)
+  if not t.c2.isNil:
+    let innerBound = if t.kind in {pkPi, pkSigma, pkLam} and
+        t.name.len > 0: bound & t.name else: bound
+    result.c2 = unfoldTypeAliases(t.c2, targets, aliases, depth,
+      innerBound)
+  if not t.c3.isNil:
+    let innerBound = if t.kind == pkLet and t.name.len > 0:
+        bound & t.name else: bound
+    result.c3 = unfoldTypeAliases(t.c3, targets, aliases, depth,
+      innerBound)
+
+proc normalizeDataDeclAliases(d: SurfDecl, targets: seq[string],
+    ms: MetaStore): SurfDecl =
+  ## Rewrite constructor field types through
+  ## `unfoldTypeAliases` before any classification or code
+  ## generation reads them. The constructor's checked type is
+  ## definitionally unchanged (alias unfolding is delta).
+  result = d
+  if ms.typeAliases.len == 0: return
+  for ci in 0 ..< result.ctors.len:
+    for fi in 0 ..< result.ctors[ci].tele.len:
+      result.ctors[ci].tele[fi].ty = unfoldTypeAliases(
+        result.ctors[ci].tele[fi].ty, targets, ms.typeAliases, 32)
+
 proc checkFamIndices(idxs: seq[PreTerm], famName, ctorName, where: string,
                      loc: Loc) =
   ## Issue #33: the family may not occur inside its own index terms —
@@ -3926,6 +3994,13 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
   profilePhase(epData):
       ## Experiment 5: desugar `data` to postulate/elim/red.
       ## Records the SurfDecl in dataInfos for coverage checking (issue #32).
+      # Indirect occurrences (#581): unfold alias-headed field
+      # types mentioning this family before classification. A
+      # mutual group arrives already normalized by
+      # elabMutualDataDecl (targets = every member).
+      let d = if mutualGroup.len == 0:
+          normalizeDataDeclAliases(d, @[d.dname], ms)
+        else: d
       let loc = d.daloc
       # name clash check for the generated binders
       # Issue #213: the family name itself must be checked too, not just
@@ -4185,6 +4260,15 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
     if d.kind != dkData:
       raise elabErr(blocLoc, "mutual data contains a non-data declaration")
     names.incl(d.dname)
+  # Indirect occurrences (#581): unfold alias-headed field types
+  # mentioning any member before validation (see
+  # normalizeDataDeclAliases).
+  var decls = decls
+  block:
+    var targets: seq[string] = @[]
+    for name in names: targets.add(name)
+    for i in 0 ..< decls.len:
+      decls[i] = normalizeDataDeclAliases(decls[i], targets, ms)
   for d in decls:
     # One shared parameter telescope (#867): the eliminators bind
     # it once and cross-family fields carry its variables, so
@@ -5854,6 +5938,10 @@ proc elabDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
   case d.kind
   of dkDef:
     result.add(elabDefDecl(d.def, globals, supply, ms))
+    # Indirect occurrences (#581): remember universe-returning
+    # definitions as type aliases for later data declarations.
+    if d.def.retTy.kind in {pkUniv, pkUnivN}:
+      ms.typeAliases[d.def.name] = d.def
   of dkPostulate:
     elabPostulateDecl(d.name, d.ty, d.dloc, globals, supply, ms, false)
   of dkElim:

@@ -1,0 +1,17 @@
+import "runtime_indirect_aliases.ep"
+
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tOpt (n : Nat) (p : OptOf (Tree n)) : Tree (suc n)
+| tChain (n : Nat) (p : WrapOpt (Tree n)) : Tree (suc n)
+| tNested (n : Nat) (p : Option (ListOf (Tree n))) : Tree (suc n)
+| tFun (n : Nat) (k : FromNat (Tree n)) : Tree (suc n)
+| tId (n : Nat) (p : IdOf (Tree n)) : Tree (suc n)
+
+mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| eOpt (n : Nat) (p : OptOf (Pattern n)) : Expr (suc n)
+data(Pattern, Nat -> Univ) where
+| pLeaf : Pattern zero
+| pExpr (n : Nat) (e : Expr n) : Pattern (suc n)
