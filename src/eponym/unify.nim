@@ -167,6 +167,14 @@ type
     # not identify them after delta-unfolding; the name is checked
     # against the un-unfolded head of the scrutinee's type).
     recordFields*: Table[string, seq[string]]
+    # Indirect occurrences (#581): surface definitions returning a
+    # universe (`proc OptOf (A: Univ): Univ = Option A`), keyed by
+    # name, so a data declaration can unfold an alias-headed
+    # constructor field mentioning the family being declared into
+    # the direct/container/higher-order occurrence it denotes
+    # before positivity classification. Populated by elabDecl as
+    # definitions elaborate (imports included, same MetaStore).
+    typeAliases*: Table[string, SurfDef]
     # Issue #139: surface name of every registered global (refId -> name),
     # for the name-resolving pretty-printer (elab.prettyTerm) used by LSP
     # hover and shed goal display. Populated by the elaborator at global
@@ -309,6 +317,7 @@ proc initMetaStore*(): MetaStore =
             qvarNames: initTable[string, int](), qvarSols: @[],
             qvarPending: initTable[string, seq[tuple[varName: string, loc: Loc]]](),
             ctorTable: initCtorTable(),
+            typeAliases: initTable[string, SurfDef](),
             refNames: initTable[int, string](),
             abNext: 0,
             deferred: @[])

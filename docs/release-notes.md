@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Indirect (alias) occurrences of indexed family members admit
+  (#581 Gate 3). A constructor field headed by a defined type
+  alias -- parameterized (`OptOf (Tree n)`), higher-order
+  (`FromNat (Tree n)`), identity, chained, imported, or nested
+  in a container -- unfolds at data-declaration time to the
+  direct/container/higher-order occurrence it denotes, for
+  single families and mutual groups, with wrong-index
+  rejection at typed and direct boundaries. A negative alias
+  rejects as not strictly positive; nested-inductive
+  (`Wrap (Tree n)`) and container-of-higher-order occurrences
+  stay rejected by name. Evidence:
+  `tests/test_indexed_family_indirect_occurrences.nim`.
+
 - Vec/List tail view (#581 Gate 4 follow-up). `vecElim`/`listElim`
   cons bodies that inspect the tail only as an eliminator scrutinee
   now bind a zero-copy borrowed suffix window instead of slicing

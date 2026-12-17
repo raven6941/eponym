@@ -448,14 +448,22 @@ component may be any mapped carrier. The induction
 hypothesis packages each layer's element with its
 hypothesis recursively (`Sig(p: Target idx, C idx p)` per
 Option/List/Vec layer; a Sigma layer's hypothesis is the
-inner hypothesis at the member projection). Indirect,
-negative higher-order, and constructor-index group
+inner hypothesis at the member projection). A field headed by a defined type alias
+(`OptOf (Pattern n)`, `FromNat (Tree n)`, identity, chained,
+or imported aliases, an alias nested in a container) unfolds
+at data-declaration time to the occurrence it denotes and
+admits the same way (#581); a negative alias rejects as not
+strictly positive. Nested-inductive occurrences through a
+user datatype (`Wrap (Tree n)`), a container of a
+higher-order occurrence (`Option (Nat -> Tree n)`), negative
+higher-order, and constructor-index group
 occurrences fail closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family
 parameter arguments
 (`test_indexed_family_mutual_ho_occurrences.nim`,
 `test_indexed_family_nested_containers.nim`,
-`test_indexed_family_deep_containers.nim`). A constructor payload whose type is another
+`test_indexed_family_deep_containers.nim`,
+`test_indexed_family_indirect_occurrences.nim`). A constructor payload whose type is another
 declared family -- indexed, unindexed, or parameterized either
 way, concretely instantiated (`PTree Nat`) included -- is an
 ordinary payload field whose node both boundary validators and
