@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Clause-style definitions over higher-order/container/wrapper
+  datatypes admit (#581 Gate 3). A `def` clause definition over
+  a single indexed family whose constructors carry
+  higher-order (`Nat -> Tree n`), container
+  (`Option`/`List`/`Sigma` of a member), or nested-inductive
+  wrapper (`Wrap (Tree n)`) recursive fields compiles through
+  the eliminator under strict codegen: method induction
+  hypotheses take the eliminator's IH types at the clause
+  motive, recursive calls `f (k a...)` and `f (snd s)` rewrite
+  to IH applications, and a wrong-index produced node rejects
+  at typed and direct boundaries. Clause definitions over a
+  mutual-group family now reject by name instead of a
+  conversion error. Evidence:
+  `tests/test_clause_ho_container_occurrences.nim`.
+
 - Indirect (alias) occurrences of indexed family members admit
   (#581 Gate 3). A constructor field headed by a defined type
   alias -- parameterized (`OptOf (Tree n)`), higher-order

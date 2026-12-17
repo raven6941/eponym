@@ -481,7 +481,19 @@ higher-order/Vec/Mat payload, a parameter under a container or
 in a Pi domain inside the wrapper, and multi-parameter
 wrappers fail closed by name
 (`test_indexed_family_nested_inductive_occurrences.nim`,
-`test_indexed_family_nested_inductive_fold.nim`). Negative
+`test_indexed_family_nested_inductive_fold.nim`).
+Clause-style definitions over a single family with
+higher-order, container, or wrapper recursive fields compile
+through the eliminator (#581): the method induction hypotheses
+take the eliminator's IH types at the clause motive, recursive
+calls on a higher-order application (`f (k a...)`) or a Sigma
+projection (`f (snd s)`) rewrite to IH applications, and a
+wrong-index produced node rejects at the typed and direct
+boundaries. Clause definitions over a mutual-group family
+reject by name -- the group eliminator needs every member's
+clauses jointly -- as do nested pattern splits over a
+mutual-group family
+(`test_clause_ho_container_occurrences.nim`). Negative
 higher-order and constructor-index group
 occurrences fail closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family

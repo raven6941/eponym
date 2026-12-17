@@ -3137,8 +3137,12 @@ proc importedRuntimeProcDecl(definition: ElabDef,
   var argumentIndex = 0
   var genericIndex = 0
   while not current.isNil and current.kind == tPi:
-    if current.impl or current.dom.isNil:
+    if current.dom.isNil:
       return nil
+    # Implicit non-Univ binders (e.g. a clause definition's implicit
+    # index `Pi({n: Nat}, Tree[n] -> Nat)`) become explicit Nim
+    # formals: the host wrapper takes the index as an argument, as
+    # the equivalent written proc would.
     var name = if current.scope.adv.len > 0 and
         current.scope.adv != "_": current.scope.adv
       else: (if current.dom.kind == tType: "RuntimeType" & $genericIndex
@@ -8756,7 +8760,8 @@ proc runtimePiValueSlots(globals: Globals, defName: string,
   var ty = globals[defName].ty
   var i = 0
   while not ty.isNil and ty.kind == tPi:
-    if i < wrapperNames.len and
+    if i < wrapperNames.len and ty.scope.adv.len > 0 and
+        ty.scope.adv != "_" and
         cmpIgnoreStyle(ty.scope.adv, wrapperNames[i]) != 0:
       result.prefixAligned = false
       result.aligned = false

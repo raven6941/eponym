@@ -3510,6 +3510,10 @@ proc substContainerOcc(occ: ContainerOcc, name: string,
       if shadowed: binder.ty
       else: substPre(binder.ty, name, repl, fresh)))
     if binder.name == name: shadowed = true
+  result.params = @[]
+  for param in occ.params:
+    result.params.add(
+      if shadowed: param else: substPre(param, name, repl, fresh))
   result.indices = @[]
   for idx in occ.indices:
     result.indices.add(
@@ -3530,7 +3534,20 @@ proc substContainerOcc(occ: ContainerOcc, name: string,
     result.inner = new ContainerOcc
     result.inner[] = substContainerOcc(occ.inner[], name, repl)
 
-proc containerLeafIhTy(occ: ContainerOcc, motiveName: string,
+type MotiveFn = proc(indices: seq[PreTerm], elem: PreTerm): PreTerm {.closure.}
+  ## A motive as a function of indices and element: eliminator
+  ## generation passes `C indices elem`; clause compilation passes
+  ## its motive body with the index binders substituted (the body
+  ## does not mention the element).
+
+proc namedMotiveFn(motiveName: string, loc: Loc): MotiveFn =
+  result = proc(indices: seq[PreTerm], elem: PreTerm): PreTerm =
+    result = mkVar(motiveName, loc)
+    for idx in indices:
+      result = mkApp(result, idx, loc)
+    result = mkApp(result, elem, loc)
+
+proc containerLeafIhTyM(occ: ContainerOcc, motiveFn: MotiveFn,
     elem: PreTerm, taken: var seq[string], loc: Loc): PreTerm =
   ## Leaf induction-hypothesis type (#581): the motive at the
   ## element, or for a higher-order leaf `Pi tele. C indices
@@ -3538,15 +3555,16 @@ proc containerLeafIhTy(occ: ContainerOcc, motiveName: string,
   let (freshTele, hoNames, hoSubst) =
     freshenHoTele(occ.hoTele, taken, loc)
   var fresh = 0
-  result = mkVar(motiveName, loc)
-  for idx in substPreSeq(occ.indices, hoSubst, fresh):
-    result = mkApp(result, idx, loc)
   var elemApp = elem
   for hn in hoNames:
     elemApp = mkApp(elemApp, mkVar(hn, loc), loc)
-  result = mkApp(result, elemApp, loc)
+  result = motiveFn(substPreSeq(occ.indices, hoSubst, fresh), elemApp)
   for j in countdown(freshTele.high, 0):
     result = mkPi(freshTele[j].name, freshTele[j].ty, result, loc)
+
+proc containerLeafIhTy(occ: ContainerOcc, motiveName: string,
+    elem: PreTerm, taken: var seq[string], loc: Loc): PreTerm =
+  containerLeafIhTyM(occ, namedMotiveFn(motiveName, loc), elem, taken, loc)
 
 proc containerLeafIhTerm(occ: ContainerOcc, elem: PreTerm,
     elimCall: proc(indices: seq[PreTerm], scrut: PreTerm): PreTerm,
@@ -3565,7 +3583,7 @@ proc containerLeafIhTerm(occ: ContainerOcc, elem: PreTerm,
   for j in countdown(freshTele.high, 0):
     result = mkLam(freshTele[j].name, freshTele[j].ty, result, loc)
 
-proc containerIhTy(occ: ContainerOcc, motiveName: string,
+proc containerIhTyM(occ: ContainerOcc, motiveFn: MotiveFn,
     field: PreTerm, taken: var seq[string], loc: Loc): PreTerm =
   ## Induction-hypothesis type for a container field (#581):
   ## each Option/List/Vec layer maps over existential packages
@@ -3583,11 +3601,11 @@ proc containerIhTy(occ: ContainerOcc, motiveName: string,
     let elemTy = if occ.inner.isNil: containerElemTy(occ, loc)
       else: containerFieldTy(occ.inner[], loc)
     let elemIh = if occ.inner.isNil or occ.inner[].kind.len == 0:
-        containerLeafIhTy(
+        containerLeafIhTyM(
           if occ.inner.isNil: occ else: occ.inner[],
-          motiveName, mkVar(pName, loc), taken, loc)
+          motiveFn, mkVar(pName, loc), taken, loc)
       else:
-        containerIhTy(occ.inner[], motiveName, mkVar(pName, loc),
+        containerIhTyM(occ.inner[], motiveFn, mkVar(pName, loc),
           taken, loc)
     let packageTy = mkSigma(pName, elemTy, elemIh, loc)
     case occ.kind
@@ -3605,15 +3623,20 @@ proc containerIhTy(occ: ContainerOcc, motiveName: string,
       let leaf = if occ.sigmaMemberFirst: occ
         else: substContainerOcc(occ, occ.sigmaBinder,
           mkFst(field, loc))
-      result = containerLeafIhTy(leaf, motiveName, member,
+      result = containerLeafIhTyM(leaf, motiveFn, member,
         taken, loc)
     else:
       let inner = if occ.sigmaMemberFirst: occ.inner[]
         else: substContainerOcc(occ.inner[], occ.sigmaBinder,
           mkFst(field, loc))
-      result = containerIhTy(inner, motiveName, member, taken, loc)
+      result = containerIhTyM(inner, motiveFn, member, taken, loc)
   else:
     raise elabErr(loc, "internal: container IH for kind '" & occ.kind & "'")
+
+
+proc containerIhTy(occ: ContainerOcc, motiveName: string,
+    field: PreTerm, taken: var seq[string], loc: Loc): PreTerm =
+  containerIhTyM(occ, namedMotiveFn(motiveName, loc), field, taken, loc)
 
 proc containerIhTerm(occ: ContainerOcc, motiveName: string,
     field: PreTerm,
@@ -4853,7 +4876,9 @@ proc isIhName(nm: string): bool =
   false
 
 proc replaceRecCalls(rhs: PreTerm, fname: string, recVar: string,
-                    ihName: string, dropRest: bool = false): PreTerm =
+                    ihName: string, dropRest: bool = false,
+                    hoArity: int = 0, proj: string = "",
+                    prefix: int = 0): PreTerm =
   ## Replace `fname recVar rest...` (recursive call on recVar in the
   ## scrutinee position) with `ihName rest...` (IH application).
   ## When `dropRest` (nested induction hypothesis, whose type is the
@@ -4865,7 +4890,11 @@ proc replaceRecCalls(rhs: PreTerm, fname: string, recVar: string,
   ## programs are rare and this path did not exist before #78.)
   ## MVP: only handles the case where recVar is the first (scrutinee)
   ## argument. Calls with recVar elsewhere are left alone for the
-  ## termination checker (issue #36) to reject.
+  ## termination checker (issue #36) to reject. Higher-order fields
+  ## (#581): `fname (recVar a1 ... an) rest...` with `hoArity = n`
+  ## rewrites to `ihName a1 ... an rest...` (the IH is the Pi-telescope
+  ## motive). Sigma container fields: `fname (snd recVar) rest...`
+  ## (proj = "snd", or "fst" member-first) rewrites to `ihName rest...`.
   case rhs.kind
   of pkApp:
     # Check if this is `f recVar ...` — flatten the spine
@@ -4877,33 +4906,68 @@ proc replaceRecCalls(rhs: PreTerm, fname: string, recVar: string,
     var rspine: seq[PreTerm] = @[]
     for i in countdown(spine.high, 0): rspine.add(spine[i])
     spine = rspine
-    if h.kind == pkVar and h.name == fname and spine.len > 0:
-      let a0 = spine[0]
-      if a0.kind == pkVar and a0.name == recVar:
-        # Build `ihName` applied to args after the scrutinee
+    if h.kind == pkVar and h.name == fname and spine.len > prefix:
+      let a0 = spine[prefix]
+      var ihArgs: seq[PreTerm] = @[]
+      var matched = false
+      if a0.kind == pkVar and a0.name == recVar and hoArity == 0 and
+          proj.len == 0:
+        matched = true
+      elif proj.len > 0 and a0.c1 != nil and a0.c1.kind == pkVar and
+          a0.c1.name == recVar and
+          ((proj == "snd" and a0.kind == pkSnd) or
+           (proj == "fst" and a0.kind == pkFst)):
+        matched = true
+      elif hoArity > 0:
+        var aSpine: seq[PreTerm] = @[]
+        var ah = a0
+        while ah.kind == pkApp:
+          aSpine.add(ah.c2)
+          ah = ah.c1
+        if ah.kind == pkVar and ah.name == recVar and
+            aSpine.len == hoArity:
+          matched = true
+          for i in countdown(aSpine.high, 0):
+            ihArgs.add(aSpine[i])
+      if matched:
+        # Build `ihName` applied to the telescope args (higher-order
+        # shape) and then the args after the scrutinee
         var res = mkVar(ihName, rhs.loc)
+        for a in ihArgs:
+          res = mkApp(res, replaceRecCalls(a, fname, recVar, ihName,
+                                           dropRest, hoArity, proj, prefix),
+                      rhs.loc)
         if not dropRest:
-          for j in 1 ..< spine.len:
+          for j in prefix + 1 ..< spine.len:
             res = mkApp(res, replaceRecCalls(spine[j], fname, recVar, ihName,
-                                             dropRest), rhs.loc)
+                                             dropRest, hoArity, proj, prefix),
+                        rhs.loc)
         return res
     # Not a structural recursive call; recurse into children
     result = rhs
-    result.c1 = replaceRecCalls(rhs.c1, fname, recVar, ihName, dropRest)
-    result.c2 = replaceRecCalls(rhs.c2, fname, recVar, ihName, dropRest)
+    result.c1 = replaceRecCalls(rhs.c1, fname, recVar, ihName, dropRest,
+                              hoArity, proj, prefix)
+    result.c2 = replaceRecCalls(rhs.c2, fname, recVar, ihName, dropRest,
+                              hoArity, proj, prefix)
   of pkLam:
     result = rhs
-    result.c2 = replaceRecCalls(rhs.c2, fname, recVar, ihName, dropRest)
+    result.c2 = replaceRecCalls(rhs.c2, fname, recVar, ihName, dropRest,
+                              hoArity, proj, prefix)
     if rhs.c1 != nil:
-      result.c1 = replaceRecCalls(rhs.c1, fname, recVar, ihName, dropRest)
+      result.c1 = replaceRecCalls(rhs.c1, fname, recVar, ihName, dropRest,
+                              hoArity, proj, prefix)
   of pkPi:
     result = rhs
-    result.c1 = replaceRecCalls(rhs.c1, fname, recVar, ihName, dropRest)
-    result.c2 = replaceRecCalls(rhs.c2, fname, recVar, ihName, dropRest)
+    result.c1 = replaceRecCalls(rhs.c1, fname, recVar, ihName, dropRest,
+                              hoArity, proj, prefix)
+    result.c2 = replaceRecCalls(rhs.c2, fname, recVar, ihName, dropRest,
+                              hoArity, proj, prefix)
   of pkPair:
     result = rhs
-    result.c1 = replaceRecCalls(rhs.c1, fname, recVar, ihName, dropRest)
-    result.c2 = replaceRecCalls(rhs.c2, fname, recVar, ihName, dropRest)
+    result.c1 = replaceRecCalls(rhs.c1, fname, recVar, ihName, dropRest,
+                              hoArity, proj, prefix)
+    result.c2 = replaceRecCalls(rhs.c2, fname, recVar, ihName, dropRest,
+                              hoArity, proj, prefix)
   else:
     result = rhs
 
@@ -5023,6 +5087,8 @@ type
     isData: bool
     matchCol: bool    # a post-scrutinee explicit-argument column (vs the
                       # scrutinee or a constructor-argument column)
+    explicitPos: int        # explicit-argument position this column's
+                            # subterms occupy in a recursive call
     params: seq[PreTerm]    # actual parameter terms for the eliminator
     idxTerms: seq[PreTerm]  # scrutinee index terms (variables)
     argTy: PreTerm          # the scrutinee's type (for nested columns)
@@ -5066,7 +5132,18 @@ type
     allPatVars: HashSet[string]
     fresh: int
     ihFresh: int
-    recPairs: seq[tuple[rv: string, ihn: string, nested: bool]]
+    recPairs: seq[tuple[rv: string, ihn: string, nested: bool,
+                        hoArity: int, proj: string, prefix: int]]
+    argBinderNames: HashSet[string]
+      # constructor-argument binder names already used in this def:
+      # sibling constructors reusing a pattern name (e.g. `k` in
+      # three higher-order constructors) must freshen, or IH
+      # rewriting by name crosses into the wrong method
+    mutualFamilies: HashSet[string]
+      # families whose eliminator is a mutual-group eliminator
+      # (more motives/methods than the single-family shape):
+      # clause compilation over them needs every member's clauses
+      # jointly, so it rejects by name instead of miscompiling
       # (pattern var, IH name, nested?) per method. A nested IH has the
       # stripped tail type `Ret` (the rest binders are already bound by an
       # enclosing method), so a recursive call `f v rest...` on it rewrites
@@ -5394,8 +5471,10 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
         elif agreeName != p.name: ok = false
       else: ok = false
     var nm: string
-    if ok and agreeName != "" and agreeName notin chosen:
+    if ok and agreeName != "" and agreeName notin chosen and
+        agreeName notin ctx.argBinderNames:
       nm = agreeName
+      ctx.argBinderNames.incl(nm)
     else:
       let base = if te.name.len > 0: te.name else: "carg"
       nm = base
@@ -5404,6 +5483,7 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
         nm = base & "'" & $k
         inc k
       ctx.usedNames.incl(nm)
+      ctx.argBinderNames.incl(nm)
     chosen.incl(nm)
     argNames.add(nm)
   # Name substitution: constructor tele names := argument binders.
@@ -5494,9 +5574,13 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
         var h = restTys[ri]
         while h.kind == pkApp: h = h.c1
         let isD = h.kind == pkVar and ctx.dataInfos.hasKey(h.name)
+        var expPos = 0
+        for tj in 0 ..< ti:
+          if not ctx.tele[tj].impl: inc expPos
         matchCols.add(MatrixCol(term: mkVar(restNames[ri], ctx.loc),
                                 dataName: (if isD: h.name else: ""),
                                 isData: isD, matchCol: true,
+                                explicitPos: expPos,
                                 argTy: restTys[ri]))
         inc ep_i
       inc ri
@@ -5527,42 +5611,76 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
       if p.kind == pkVar and p.name != argNames[i]:
         r.rhs = substPre(r.rhs, p.name, mkVar(argNames[i], ctx.loc),
                          ctx.fresh)
-  # Induction hypotheses for recursive arguments (Issue #113: reject
-  # higher-order recursive arguments here as before).
+  # Induction hypotheses for recursive arguments. Direct, higher-order
+  # (Pi telescope), and container/wrapper occurrences (#581) all take
+  # the eliminator's IH type, with the clause motive in place of the
+  # eliminator's named motive: at the top split the motive body with
+  # its index binders substituted; at a nested split the constant
+  # stripped tail `Ret` (the rest binders are bound by the enclosing
+  # method). Recursive calls rewrite to IH applications in
+  # replaceRecCalls: direct subterm, higher-order application
+  # `f (k a...)`, and Sigma projection `f (snd s)` / `f (fst s)`.
+  let clauseMotive: MotiveFn =
+    proc(indices: seq[PreTerm], elem: PreTerm): PreTerm =
+      if hasTail:
+        result = copyPre(tailOut.retTy)
+      else:
+        result = ctx.cBody
+        for j, mn in ctx.motiveIdxNames:
+          if j < indices.len:
+            result = substPre(result, mn, indices[j], ctx.fresh)
   var ihTys = newSeq[PreTerm](ctor.tele.len)
   var ihNames = newSeq[string](ctor.tele.len)
   for ti, te in ctor.tele:
     if mentionsFam(te.ty, dd.dname):
-      let (hoTele, _, container) = splitCtorArg(te.ty, dd.dname,
+      let (hoTele, argIndices, container) = splitCtorArg(te.ty, dd.dname,
         ctor.name, te.name, dd.params.len, ctor.cloc, unsafeAddr ctx.dataInfos)
-      if hoTele.len > 0 or container.kind.len > 0:
-        raise elabErr(sub0[0].cloc, "constructor '" & ctor.name &
-          "' has a " &
-          (if container.kind.len > 0: "nested container"
-           else: "higher-order") &
-          " recursive argument '" & te.name &
-          "'; clause-style definitions over such datatypes are not yet " &
-          "supported (use the '" & elimNameFor(dd.dname) &
-          "' eliminator directly)" & ctxMsg)
       let ihN = freshIhName(ctx, sub0[0].cloc)
+      var taken: seq[string] = @[]
+      for nm in ctx.usedNames: taken.add(nm)
+      for nm in argNames: taken.add(nm)
       var ihTy: PreTerm
-      if hasTail:
-        # The nested motive is constant in its indices and the rest
-        # binders are bound by the enclosing method: the IH type is the
-        # stripped inherited tail `Ret` (the nested eliminator applied to
-        # this argument computes exactly it).
-        ihTy = tailOut.retTy
-      else:
-        var argIdx = substPreSeq(extractIndices(te.ty, dd.dname,
-                                                dd.params.len, ctor.cloc),
-                                 paramSubstI, ctx.fresh)
+      var hoArity = 0
+      var proj = ""
+      if container.kind.len > 0:
+        # Container/wrapper occurrence: substitute parameters and
+        # earlier constructor binders into the occurrence, then take
+        # the eliminator's container IH type at the clause motive.
+        var occ = container
+        for (nm, repl) in paramSubstI & nameSubst:
+          if repl.kind != pkVar or repl.name != nm:
+            occ = substContainerOcc(occ, nm, repl)
+        ihTy = containerIhTyM(occ, clauseMotive,
+                              mkVar(argNames[ti], ctx.loc), taken, ctx.loc)
+        if occ.kind == "Sigma" and occ.inner.isNil and
+            occ.hoTele.len == 0:
+          proj = if occ.sigmaMemberFirst: "fst" else: "snd"
+      elif hoTele.len > 0:
+        hoArity = hoTele.len
+        let (freshTele, hoNames, hoSubst) =
+          freshenHoTele(hoTele, taken, ctor.cloc)
+        var argIdx = substPreSeq(argIndices, paramSubstI, ctx.fresh)
         argIdx = substPreSeq(argIdx, nameSubst, ctx.fresh)
-        ihTy = ctx.cBody
-        for j, mn in ctx.motiveIdxNames:
-          ihTy = substPre(ihTy, mn, argIdx[j], ctx.fresh)
+        argIdx = substPreSeq(argIdx, hoSubst, ctx.fresh)
+        var kApp = mkVar(argNames[ti], ctx.loc)
+        for hn in hoNames:
+          kApp = mkApp(kApp, mkVar(hn, ctor.cloc), ctx.loc)
+        ihTy = clauseMotive(argIdx, kApp)
+        for j in countdown(freshTele.high, 0):
+          ihTy = mkPi(freshTele[j].name,
+                      substPreN(substPreN(freshTele[j].ty, paramSubstI,
+                                          ctx.fresh),
+                                nameSubst, ctx.fresh),
+                      ihTy, ctor.cloc)
+      else:
+        var argIdx = substPreSeq(argIndices, paramSubstI, ctx.fresh)
+        argIdx = substPreSeq(argIdx, nameSubst, ctx.fresh)
+        ihTy = clauseMotive(argIdx, mkVar(argNames[ti], ctx.loc))
       ihTys[ti] = ihTy
       ihNames[ti] = ihN
-      ctx.recPairs.add((rv: argNames[ti], ihn: ihN, nested: hasTail))
+      ctx.recPairs.add((rv: argNames[ti], ihn: ihN, nested: hasTail,
+                        hoArity: hoArity, proj: proj,
+                        prefix: cols[0].explicitPos))
   # Columns for the constructor arguments; recurse into nested patterns.
   var newCols: seq[MatrixCol] = @[]
   for i, te in ctor.tele:
@@ -5575,7 +5693,8 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
       isD = true
       dn = h.name
     newCols.add(MatrixCol(term: mkVar(argNames[i], ctx.loc), dataName: dn,
-                          isData: isD, argTy: aty))
+                          isData: isD, explicitPos: cols[0].explicitPos,
+                          argTy: aty))
   let restCols = if hasTail: cols[1 .. ^1] else: matchCols
   let inner = compileMatrixNode(ctx, newCols & restCols, sub0, tailOut,
                                 ctxMsg & " (under '" & ctor.name & "')")
@@ -5624,6 +5743,11 @@ proc compileMatrixNode(ctx: ClauseCtx, cols: seq[MatrixCol],
       r.pats[0] = r.pats[j]
       r.pats[j] = t
   let dd = ctx.dataInfos[cols2[0].dataName]
+  if cols2[0].dataName in ctx.mutualFamilies:
+    raise elabErr(rows2[0].cloc, "'def' clauses: nested pattern split " &
+      "over mutual-group family '" & cols2[0].dataName &
+      "' is not yet supported (use the '" &
+      elimNameFor(cols2[0].dataName) & "' eliminator directly)" & ctxMsg)
   # Analyze the column type once for this split.
   let (paramsI, idxTermsI) = analyzeColType(ctx, cols2[0])
   cols2[0].params = paramsI
@@ -5674,6 +5798,29 @@ proc compileClausesToSurfDef(cd: ClausesDef, globals: var Globals,
       if not globals.hasKey(elimName):
         raise elabErr(loc, "eliminator '" & elimName & "' not found for data '" &
           dataName & "'")
+      # Mutual-group families: their eliminator takes every member's
+      # motive and methods, so clause compilation over one member
+      # would need every member's clauses jointly. Detect by binder
+      # count against the single-family eliminator shape and reject
+      # by name (previously a garbage conversion error).
+      var mutualFamilies = initHashSet[string]()
+      for dn, dd in dataInfos:
+        let en = elimNameFor(dn)
+        if globals.hasKey(en):
+          var nBinders = 0
+          var ety = globals[en].ty
+          while ety != nil and ety.kind == tPi:
+            inc nBinders
+            ety = ety.scope.bdy
+          let (idxTele, _) = flattenPiPre(dd.indexTy)
+          if nBinders != dd.params.len + 1 + dd.ctors.len + idxTele.len + 1:
+            mutualFamilies.incl(dn)
+      if dataName in mutualFamilies:
+        raise elabErr(loc, "'def' clauses over '" & dataName &
+          "': clause-style definitions over mutual-group families are " &
+          "not yet supported (the group eliminator needs every " &
+          "member's clauses jointly; use the '" & elimName &
+          "' eliminator directly)")
       # 2. Count explicit Pis in the type to validate clause arity.
       var nExplicit = 0
       var cur = cd.ty
@@ -5870,11 +6017,15 @@ proc compileClausesToSurfDef(cd: ClausesDef, globals: var Globals,
         motiveIdxNames: motiveIdxNames, cBody: cBody, cBodyRet: cBodyRet,
         scrIdxVars: scrIdxVars,
         usedNames: usedNames, allPatVars: allPatVars, fresh: fresh, ihFresh: 0,
-        recPairs: @[])
+        recPairs: @[], mutualFamilies: mutualFamilies)
       let scrutBinder = if tele[sPos].name.len > 0: tele[sPos].name
                         else: "x" & $sPos
+      var topExpPos = 0
+      for tj in 0 ..< sPos:
+        if not tele[tj].impl: inc topExpPos
       let topCol = MatrixCol(term: mkVar(scrutBinder, loc), dataName: dataName,
-                             isData: true, params: paramTerms,
+                             isData: true, explicitPos: topExpPos,
+                             params: paramTerms,
                              idxTerms: scrIdxTerms, argTy: domS)
       var methods: seq[PreTerm] = @[]
       for ci, ctor in dataDecl.ctors:
@@ -5884,7 +6035,8 @@ proc compileClausesToSurfDef(cd: ClausesDef, globals: var Globals,
         # Rewrite structural recursive calls on pattern binders (at any
         # nesting depth) to IH applications.
         for rp in ctx.recPairs:
-          body = replaceRecCalls(body, cd.name, rp.rv, rp.ihn, rp.nested)
+          body = replaceRecCalls(body, cd.name, rp.rv, rp.ihn, rp.nested,
+                                 rp.hoArity, rp.proj, rp.prefix)
         # Issue #36: any self-reference surviving IH-rewriting is a
         # non-structural recursive call — reject with a termination error.
         let fc = if perCtorTop[ci].len > 0: perCtorTop[ci][0].cloc else: loc
