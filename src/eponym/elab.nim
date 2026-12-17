@@ -4628,6 +4628,11 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
           globals[ctor.name].tm.refId, positions, true)
     except ValueError as e:
       raise elabErr(d.daloc, sanitizeKernelMsg(e.msg))
+  # Joint mutual clause compilation (#581): record group
+  # membership for clause-def compilation (see MetaStore).
+  var memberNames: seq[string] = @[]
+  for d in decls: memberNames.add(d.dname)
+  for d in decls: ms.mutualGroups[d.dname] = memberNames
 
 proc elabRecordDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
                     ms: var MetaStore): seq[ElabDef] =
@@ -5132,8 +5137,21 @@ type
     allPatVars: HashSet[string]
     fresh: int
     ihFresh: int
-    recPairs: seq[tuple[rv: string, ihn: string, nested: bool,
-                        hoArity: int, proj: string, prefix: int]]
+    recPairs: seq[tuple[fname: string, rv: string, ihn: string,
+                        nested: bool, hoArity: int, proj: string,
+                        prefix: int]]
+      # (def name whose call rewrites, pattern var, IH name, nested?)
+    jointGroup: seq[SurfDecl]
+      # Joint mutual clause compilation (#581): the mutual data
+      # group being compiled jointly (empty for a single def).
+      # Fields targeting any member take that member's clause
+      # motive for their IH type, and recursive calls to that
+      # member's def rewrite to the IH.
+    jointDefs: Table[string, tuple[defName: string,
+                                   motiveIdxNames: seq[string],
+                                   cBody: PreTerm, scrPrefix: int]]
+      # family name -> its clause def's name, motive index
+      # binders, motive body, and scrutinee explicit position
     argBinderNames: HashSet[string]
       # constructor-argument binder names already used in this def:
       # sibling constructors reusing a pattern name (e.g. `k` in
@@ -5142,8 +5160,10 @@ type
     mutualFamilies: HashSet[string]
       # families whose eliminator is a mutual-group eliminator
       # (more motives/methods than the single-family shape):
-      # clause compilation over them needs every member's clauses
-      # jointly, so it rejects by name instead of miscompiling
+      # a nested pattern split over one rejects by name (the
+      # nested group application would need methods for every
+      # member at the nested motive); top-level joint compilation
+      # goes through jointGroup/jointDefs instead
       # (pattern var, IH name, nested?) per method. A nested IH has the
       # stripped tail type `Ret` (the rest binders are already bound by an
       # enclosing method), so a recursive call `f v rest...` on it rewrites
@@ -5632,9 +5652,39 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
   var ihTys = newSeq[PreTerm](ctor.tele.len)
   var ihNames = newSeq[string](ctor.tele.len)
   for ti, te in ctor.tele:
-    if mentionsFam(te.ty, dd.dname):
-      let (hoTele, argIndices, container) = splitCtorArg(te.ty, dd.dname,
+    # Joint mutual compilation (#581): a field targeting any group
+    # member takes that member's clause motive and rewrites calls
+    # to that member's def. Single-def compilation (and a nested
+    # split's own-family fields) keep the splitCtorArg path.
+    var jointTarget = ""
+    var hoTele: seq[tuple[name: string, ty: PreTerm]] = @[]
+    var argIndices: seq[PreTerm] = @[]
+    var container = ContainerOcc()
+    var isRecField = false
+    if ctx.jointGroup.len > 0:
+      let (target, jHoTele, childIndex, jContainer) =
+        mutualRecursiveField(te.ty, ctx.jointGroup, ctor.name, te.name,
+          ctor.cloc, unsafeAddr ctx.dataInfos)
+      if target.len > 0:
+        jointTarget = target
+        hoTele = jHoTele
+        container = jContainer
+        if not childIndex.isNil: argIndices = @[childIndex]
+        isRecField = true
+    if not isRecField and mentionsFam(te.ty, dd.dname):
+      (hoTele, argIndices, container) = splitCtorArg(te.ty, dd.dname,
         ctor.name, te.name, dd.params.len, ctor.cloc, unsafeAddr ctx.dataInfos)
+      isRecField = true
+    if isRecField:
+      let fieldMotive: MotiveFn =
+        if jointTarget.len == 0 or hasTail: clauseMotive
+        else:
+          let jd = ctx.jointDefs[jointTarget]
+          proc(indices: seq[PreTerm], elem: PreTerm): PreTerm =
+            result = copyPre(jd.cBody)
+            for j, mn in jd.motiveIdxNames:
+              if j < indices.len:
+                result = substPre(result, mn, indices[j], ctx.fresh)
       let ihN = freshIhName(ctx, sub0[0].cloc)
       var taken: seq[string] = @[]
       for nm in ctx.usedNames: taken.add(nm)
@@ -5650,7 +5700,7 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
         for (nm, repl) in paramSubstI & nameSubst:
           if repl.kind != pkVar or repl.name != nm:
             occ = substContainerOcc(occ, nm, repl)
-        ihTy = containerIhTyM(occ, clauseMotive,
+        ihTy = containerIhTyM(occ, fieldMotive,
                               mkVar(argNames[ti], ctx.loc), taken, ctx.loc)
         if occ.kind == "Sigma" and occ.inner.isNil and
             occ.hoTele.len == 0:
@@ -5665,7 +5715,7 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
         var kApp = mkVar(argNames[ti], ctx.loc)
         for hn in hoNames:
           kApp = mkApp(kApp, mkVar(hn, ctor.cloc), ctx.loc)
-        ihTy = clauseMotive(argIdx, kApp)
+        ihTy = fieldMotive(argIdx, kApp)
         for j in countdown(freshTele.high, 0):
           ihTy = mkPi(freshTele[j].name,
                       substPreN(substPreN(freshTele[j].ty, paramSubstI,
@@ -5675,12 +5725,17 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
       else:
         var argIdx = substPreSeq(argIndices, paramSubstI, ctx.fresh)
         argIdx = substPreSeq(argIdx, nameSubst, ctx.fresh)
-        ihTy = clauseMotive(argIdx, mkVar(argNames[ti], ctx.loc))
+        ihTy = fieldMotive(argIdx, mkVar(argNames[ti], ctx.loc))
       ihTys[ti] = ihTy
       ihNames[ti] = ihN
-      ctx.recPairs.add((rv: argNames[ti], ihn: ihN, nested: hasTail,
-                        hoArity: hoArity, proj: proj,
-                        prefix: cols[0].explicitPos))
+      ctx.recPairs.add((
+        fname: if jointTarget.len > 0: ctx.jointDefs[jointTarget].defName
+               else: ctx.cdName,
+        rv: argNames[ti], ihn: ihN, nested: hasTail,
+        hoArity: hoArity, proj: proj,
+        prefix: if jointTarget.len > 0:
+                  ctx.jointDefs[jointTarget].scrPrefix
+                else: cols[0].explicitPos))
   # Columns for the constructor arguments; recurse into nested patterns.
   var newCols: seq[MatrixCol] = @[]
   for i, te in ctor.tele:
@@ -5773,14 +5828,45 @@ proc compileMatrixNode(ctx: ClauseCtx, cols: seq[MatrixCol],
 
 
 
-proc compileClausesToSurfDef(cd: ClausesDef, globals: var Globals,
-                             supply: var Supply, ms: var MetaStore,
-                             dataInfos: var Table[string, SurfDecl]): SurfDef =
-  ## Issue #42: the clause-matrix compilation half of elabClausesDecl:
-  ## compile `def name : Ty` + `|` clauses to the eliminator-application
-  ## SurfDef, without elaborating or registering it. The caller elaborates
-  ## the SurfDef (single: elabDefDecl; mutual: elabMutualDecl's knot-tying
-  ## finalization).
+type ClausePrep = object
+  ## Per-def clause-compilation preparation (#581 joint mutual):
+  ## everything compileBranch and the eliminator-application
+  ## assembly need from one clause def, so a mutual block can
+  ## prepare every member's def first and then compile methods
+  ## jointly against all members' motives.
+  cd: ClausesDef
+  loc: Loc
+  dataName: string
+  dataDecl: SurfDecl
+  ctorToData: Table[string, string]
+  mutualFamilies: HashSet[string]
+  perCtorTop: seq[seq[MatrixRow]]
+  tele: seq[tuple[name: string, ty: PreTerm, impl: bool]]
+  teleNames: HashSet[string]
+  sPos: int
+  scrPrefix: int  # explicit-argument position of the scrutinee
+  retTy: PreTerm
+  paramTerms: seq[PreTerm]
+  scrIdxTerms: seq[PreTerm]
+  scrIdxVars: seq[string]
+  paramSubst: seq[(string, PreTerm)]
+  motive: PreTerm
+  motiveIdxNames: seq[string]
+  cBody: PreTerm
+  cBodyRet: PreTerm
+  usedNames: HashSet[string]
+  allPatVars: HashSet[string]
+  fresh: int
+  domS: PreTerm
+
+proc prepClauseDef(cd: ClausesDef, globals: var Globals,
+                   ms: var MetaStore,
+                   dataInfos: var Table[string, SurfDecl],
+                   allowMutualFamily: bool): ClausePrep =
+  ## Validate one clause def (coverage, patterns, scrutinee
+  ## analysis) and build its clause motive. A def over a
+  ## mutual-group family is admitted only when the caller is
+  ## compiling the whole group jointly (`allowMutualFamily`).
   profilePhase(epClause):
       let loc = cd.loc
       resetQVars(ms)  # Issue #66: fresh quantity-variable scope per declaration
@@ -5815,12 +5901,12 @@ proc compileClausesToSurfDef(cd: ClausesDef, globals: var Globals,
           let (idxTele, _) = flattenPiPre(dd.indexTy)
           if nBinders != dd.params.len + 1 + dd.ctors.len + idxTele.len + 1:
             mutualFamilies.incl(dn)
-      if dataName in mutualFamilies:
+      if dataName in mutualFamilies and not allowMutualFamily:
         raise elabErr(loc, "'def' clauses over '" & dataName &
-          "': clause-style definitions over mutual-group families are " &
-          "not yet supported (the group eliminator needs every " &
-          "member's clauses jointly; use the '" & elimName &
-          "' eliminator directly)")
+          "': clause-style definitions over mutual-group families " &
+          "need every member's clauses jointly (define one clause " &
+          "def per member in a 'mutual' block, or use the '" &
+          elimName & "' eliminator directly)")
       # 2. Count explicit Pis in the type to validate clause arity.
       var nExplicit = 0
       var cur = cd.ty
@@ -6008,72 +6094,199 @@ proc compileClausesToSurfDef(cd: ClausesDef, globals: var Globals,
         idxSubst.add((indexTele[j].name, mkVar(motiveIdxNames[j], loc)))
       for j in countdown(motiveIdxNames.high, 0):
         motive = mkLam(motiveIdxNames[j], indexTysSub[j], motive, loc)
-      # Build methods, one per constructor (in dataDecl order), via the
-      # recursive clause-matrix compiler (issue #78). Nested constructor
-      # patterns become nested eliminator applications inside method bodies.
-      let ctx = ClauseCtx(
-        cdName: cd.name, loc: loc, dataInfos: dataInfos, ctorToData: ctorToData,
-        tele: tele, teleNames: teleNames, sPos: sPos, paramSubst: paramSubst,
-        motiveIdxNames: motiveIdxNames, cBody: cBody, cBodyRet: cBodyRet,
-        scrIdxVars: scrIdxVars,
-        usedNames: usedNames, allPatVars: allPatVars, fresh: fresh, ihFresh: 0,
-        recPairs: @[], mutualFamilies: mutualFamilies)
-      let scrutBinder = if tele[sPos].name.len > 0: tele[sPos].name
-                        else: "x" & $sPos
-      var topExpPos = 0
+      var scrPrefix = 0
       for tj in 0 ..< sPos:
-        if not tele[tj].impl: inc topExpPos
-      let topCol = MatrixCol(term: mkVar(scrutBinder, loc), dataName: dataName,
-                             isData: true, explicitPos: topExpPos,
-                             params: paramTerms,
-                             idxTerms: scrIdxTerms, argTy: domS)
-      var methods: seq[PreTerm] = @[]
-      for ci, ctor in dataDecl.ctors:
-        ctx.recPairs = @[]
-        var body = compileBranch(ctx, dataDecl, ci, @[topCol], perCtorTop[ci],
-                                 TailCtx(), false, "")
-        # Rewrite structural recursive calls on pattern binders (at any
-        # nesting depth) to IH applications.
-        for rp in ctx.recPairs:
-          body = replaceRecCalls(body, cd.name, rp.rv, rp.ihn, rp.nested,
-                                 rp.hoArity, rp.proj, rp.prefix)
-        # Issue #36: any self-reference surviving IH-rewriting is a
-        # non-structural recursive call — reject with a termination error.
-        let fc = if perCtorTop[ci].len > 0: perCtorTop[ci][0].cloc else: loc
-        checkClauseTermination(body, cd.name, fc)
-        methods.add(body)
-      # Write back the consumed fresh-name state.
-      fresh = ctx.fresh
-      usedNames = ctx.usedNames
+        if not tele[tj].impl: inc scrPrefix
+      result = ClausePrep(cd: cd, loc: loc, dataName: dataName,
+        dataDecl: dataDecl, ctorToData: ctorToData,
+        mutualFamilies: mutualFamilies, perCtorTop: perCtorTop,
+        tele: tele, teleNames: teleNames, sPos: sPos,
+        scrPrefix: scrPrefix, retTy: retTy, paramTerms: paramTerms,
+        scrIdxTerms: scrIdxTerms, scrIdxVars: scrIdxVars,
+        paramSubst: paramSubst, motive: motive,
+        motiveIdxNames: motiveIdxNames, cBody: cBody,
+        cBodyRet: cBodyRet, usedNames: usedNames,
+        allPatVars: allPatVars, fresh: fresh, domS: domS)
 
-      # Build the full application:
-      #   elimD params... C m_0 ... m_(k-1) idxs... x_s rest...
-      var app = mkVar(elimName, loc)
-      for i, p in dataDecl.params:
-        if not p.impl:
-          app = mkApp(app, paramTerms[i], loc)
-        # implicit params: the elaborator inserts metas, solved by unification
-        # against the motive/method types below
-      app = mkApp(app, motive, loc)
-      for m in methods: app = mkApp(app, m, loc)
-      for it in scrIdxTerms: app = mkApp(app, it, loc)
-      var procTele: seq[tuple[name: string, ty: PreTerm, impl: bool, erased: bool, qty: Qty]] = @[]
-      var restVars: seq[string] = @[]
-      for i, b in tele:
-        let bn = if b.name.len > 0: b.name else: "x" & $i
-        # The proc syntax supports implicits; keep them.
-        # Note: data tele doesn't carry qty yet; default to qOmega
-        procTele.add((bn, b.ty, b.impl, false, Qty(isVar: false, q: qOmega)))
-        if i > sPos:
-          restVars.add(bn)
-      # scrutinee first, then the remaining telescope in order
-      # (implicit rest args applied explicitly: the motive tail is all-explicit)
-      app = mkApp(app, mkVar(procTele[sPos].name, loc), loc)
-      for rv in restVars:
-        app = mkApp(app, mkVar(rv, loc), loc)
-      # Build the SurfDef and elaborate
-      result = SurfDef(name: cd.name, tele: procTele, retTy: retTy, body: app,
-                       loc: loc)
+proc clauseCtxFor(prep: ClausePrep,
+                  dataInfos: Table[string, SurfDecl],
+                  usedNames: HashSet[string],
+                  allPatVars: HashSet[string],
+                  jointGroup: seq[SurfDecl] = @[],
+                  jointDefs: Table[string, tuple[defName: string,
+                    motiveIdxNames: seq[string], cBody: PreTerm,
+                    scrPrefix: int]] =
+                    initTable[string, tuple[defName: string,
+                      motiveIdxNames: seq[string], cBody: PreTerm,
+                      scrPrefix: int]]()): ClauseCtx =
+  ClauseCtx(cdName: prep.cd.name, loc: prep.loc, dataInfos: dataInfos,
+    ctorToData: prep.ctorToData, tele: prep.tele,
+    teleNames: prep.teleNames, sPos: prep.sPos,
+    paramSubst: prep.paramSubst, motiveIdxNames: prep.motiveIdxNames,
+    cBody: prep.cBody, cBodyRet: prep.cBodyRet,
+    scrIdxVars: prep.scrIdxVars, usedNames: usedNames,
+    allPatVars: allPatVars, fresh: prep.fresh, ihFresh: 0,
+    recPairs: @[], mutualFamilies: prep.mutualFamilies,
+    jointGroup: jointGroup, jointDefs: jointDefs)
+
+proc compileClauseMethods(prep: ClausePrep, ctx: ClauseCtx,
+                          termNames: seq[string]): seq[PreTerm] =
+  ## Methods for prep's family constructors via the clause-matrix
+  ## compiler (issue #78). Structural recursive calls rewrite to
+  ## IH applications; any surviving reference to a name in
+  ## `termNames` (the def itself, or every joint def) is a
+  ## non-structural recursive call and rejects (issue #36).
+  let scrutBinder = if prep.tele[prep.sPos].name.len > 0:
+                      prep.tele[prep.sPos].name
+                    else: "x" & $prep.sPos
+  let topCol = MatrixCol(term: mkVar(scrutBinder, prep.loc),
+                         dataName: prep.dataName, isData: true,
+                         explicitPos: prep.scrPrefix,
+                         params: prep.paramTerms,
+                         idxTerms: prep.scrIdxTerms, argTy: prep.domS)
+  for ci, ctor in prep.dataDecl.ctors:
+    ctx.recPairs = @[]
+    var body = compileBranch(ctx, prep.dataDecl, ci, @[topCol],
+                             prep.perCtorTop[ci], TailCtx(), false, "")
+    for rp in ctx.recPairs:
+      body = replaceRecCalls(body, rp.fname, rp.rv, rp.ihn, rp.nested,
+                             rp.hoArity, rp.proj, rp.prefix)
+    let fc = if prep.perCtorTop[ci].len > 0:
+               prep.perCtorTop[ci][0].cloc else: prep.loc
+    for tn in termNames:
+      checkClauseTermination(body, tn, fc)
+    result.add(body)
+
+proc finishClauseSurfDef(prep: ClausePrep, app0: PreTerm): SurfDef =
+  ## Append the scrutinee and rest arguments to an eliminator
+  ## application and wrap it as the def's SurfDef.
+  var app = app0
+  var procTele: seq[tuple[name: string, ty: PreTerm, impl: bool,
+                          erased: bool, qty: Qty]] = @[]
+  var restVars: seq[string] = @[]
+  for i, b in prep.tele:
+    let bn = if b.name.len > 0: b.name else: "x" & $i
+    procTele.add((bn, b.ty, b.impl, false,
+                  Qty(isVar: false, q: qOmega)))
+    if i > prep.sPos:
+      restVars.add(bn)
+  app = mkApp(app, mkVar(procTele[prep.sPos].name, prep.loc), prep.loc)
+  for rv in restVars:
+    app = mkApp(app, mkVar(rv, prep.loc), prep.loc)
+  SurfDef(name: prep.cd.name, tele: procTele, retTy: prep.retTy,
+          body: app, loc: prep.loc)
+
+proc compileClausesToSurfDef(cd: ClausesDef, globals: var Globals,
+                             supply: var Supply, ms: var MetaStore,
+                             dataInfos: var Table[string, SurfDecl]): SurfDef =
+  ## Issue #42: the clause-matrix compilation half of elabClausesDecl:
+  ## compile `def name : Ty` + `|` clauses to the eliminator-application
+  ## SurfDef, without elaborating or registering it. The caller elaborates
+  ## the SurfDef (single: elabDefDecl; mutual: elabMutualDecl's knot-tying
+  ## finalization).
+  let prep = prepClauseDef(cd, globals, ms, dataInfos, false)
+  let ctx = clauseCtxFor(prep, dataInfos, prep.usedNames,
+                         prep.allPatVars)
+  let methods = compileClauseMethods(prep, ctx, @[cd.name])
+  # elimD params... C m_0 ... m_(k-1) idxs... x_s rest...
+  var app = mkVar(elimNameFor(prep.dataName), prep.loc)
+  for i, p in prep.dataDecl.params:
+    if not p.impl:
+      app = mkApp(app, prep.paramTerms[i], prep.loc)
+    # implicit params: the elaborator inserts metas, solved by
+    # unification against the motive/method types below
+  app = mkApp(app, prep.motive, prep.loc)
+  for m in methods: app = mkApp(app, m, prep.loc)
+  for it in prep.scrIdxTerms: app = mkApp(app, it, prep.loc)
+  finishClauseSurfDef(prep, app)
+
+proc eqPreTerm(a, b: PreTerm): bool =
+  ## Structural PreTerm equality (locations ignored), for checking
+  ## that joint clause defs instantiate the group parameters
+  ## identically.
+  if a.isNil or b.isNil: return a.isNil and b.isNil
+  a.kind == b.kind and a.name == b.name and a.impl == b.impl and
+    a.intVal == b.intVal and eqPreTerm(a.c1, b.c1) and
+    eqPreTerm(a.c2, b.c2) and eqPreTerm(a.c3, b.c3)
+
+proc compileJointMutualClauseDefs(cds: seq[ClausesDef],
+    groupNames: seq[string], globals: var Globals,
+    ms: var MetaStore,
+    dataInfos: var Table[string, SurfDecl]): Table[string, SurfDef] =
+  ## Joint mutual clause compilation (#581 Gate 3 remainder):
+  ## `cds` holds exactly one clause def per member of the mutual
+  ## data group `groupNames` (declaration order). Each member's
+  ## motive is its def's clause motive; methods for every
+  ## member's constructors compile against all members' motives,
+  ## so cross-family recursive calls (direct, higher-order
+  ## application, Sigma projection, container package) rewrite to
+  ## the target member's induction hypothesis. Each def's body is
+  ## its family eliminator applied to the shared motives (in
+  ## mutualMotiveOrder) and methods.
+  result = initTable[string, SurfDef]()
+  var groupDecls: seq[SurfDecl] = @[]
+  for gn in groupNames: groupDecls.add(dataInfos[gn])
+  var prepByFamily = initTable[string, ClausePrep]()
+  for cd in cds:
+    let prep = prepClauseDef(cd, globals, ms, dataInfos, true)
+    prepByFamily[prep.dataName] = prep
+  # The shared motives/methods mention the group parameter
+  # instantiation, so every joint def must instantiate the
+  # shared parameters identically (same terms, same binder
+  # names); anything else fails closed by name rather than
+  # miscompiling under a sibling's instantiation.
+  let canonPrep = prepByFamily[groupNames[0]]
+  for gn in groupNames:
+    let prep = prepByFamily[gn]
+    var identical = prep.paramTerms.len == canonPrep.paramTerms.len
+    if identical:
+      for i in 0 ..< prep.paramTerms.len:
+        if not eqPreTerm(canonPrep.paramTerms[i], prep.paramTerms[i]):
+          identical = false
+    if not identical:
+      raise elabErr(prep.loc, "'def' clauses over '" & gn &
+        "': joint clause defs must instantiate the group " &
+        "parameters identically (same parameter terms and binder " &
+        "names in every member's def)")
+  # Name hygiene across the joint compilation: a method body may
+  # mention sibling defs' telescope names through their motive
+  # bodies, so every ctx starts from the union of all names.
+  var usedNames = initHashSet[string]()
+  var allPatVars = initHashSet[string]()
+  for gn in groupNames:
+    usedNames = usedNames + prepByFamily[gn].usedNames
+    allPatVars = allPatVars + prepByFamily[gn].allPatVars
+  var jointDefs = initTable[string, tuple[defName: string,
+    motiveIdxNames: seq[string], cBody: PreTerm, scrPrefix: int]]()
+  var termNames: seq[string] = @[]
+  for gn in groupNames:
+    let prep = prepByFamily[gn]
+    jointDefs[gn] = (defName: prep.cd.name,
+                     motiveIdxNames: prep.motiveIdxNames,
+                     cBody: prep.cBody, scrPrefix: prep.scrPrefix)
+    termNames.add(prep.cd.name)
+  # Methods in declaration constructor order across the group,
+  # matching the group eliminator's method telescope.
+  var methods: seq[PreTerm] = @[]
+  for gn in groupNames:
+    let prep = prepByFamily[gn]
+    let ctx = clauseCtxFor(prep, dataInfos, usedNames, allPatVars,
+                           groupDecls, jointDefs)
+    methods.add(compileClauseMethods(prep, ctx, termNames))
+  let motiveOrder = mutualMotiveOrder(groupDecls)
+  for gn in groupNames:
+    let prep = prepByFamily[gn]
+    var app = mkVar(elimNameFor(gn), prep.loc)
+    for i, p in groupDecls[0].params:
+      if not p.impl:
+        app = mkApp(app, prep.paramTerms[i], prep.loc)
+    for oi in motiveOrder:
+      app = mkApp(app,
+        copyPre(prepByFamily[groupNames[oi]].motive), prep.loc)
+    for m in methods:
+      app = mkApp(app, copyPre(m), prep.loc)
+    for it in prep.scrIdxTerms: app = mkApp(app, it, prep.loc)
+    result[prep.cd.name] = finishClauseSurfDef(prep, app)
 
 proc elabClausesDecl(cd: ClausesDef, globals: var Globals, supply: var Supply,
                      ms: var MetaStore,
@@ -6183,10 +6396,51 @@ proc elabMutualDecl(cds: seq[ClausesDef], blocLoc: Loc, globals: var Globals,
   for cd in cds:
     if cd.name in globals:
       raise elabErr(cd.loc, "duplicate definition '" & cd.name & "'")
-  # 1. compile clauses
+  # 1. compile clauses. Joint mutual clause compilation (#581):
+  # defs whose scrutinee family belongs to a mutual data group
+  # compile jointly through the group eliminator, which needs
+  # exactly one def per member; other defs compile singly.
+  var jointByDef = initTable[string, SurfDef]()
+  var jointDefNames = initHashSet[string]()
+  block:
+    var cdsByGroup = initTable[string, seq[ClausesDef]]()
+    var groupOrder: seq[seq[string]] = @[]
+    for cd in cds:
+      let dn = scrutineeDataName(cd.ty, dataInfos)
+      if dn.len > 0 and ms.mutualGroups.hasKey(dn):
+        let members = ms.mutualGroups[dn]
+        let key = members.join("\x00")
+        if not cdsByGroup.hasKey(key):
+          cdsByGroup[key] = @[]
+          groupOrder.add(members)
+        cdsByGroup[key].add(cd)
+    for members in groupOrder:
+      let groupCds = cdsByGroup[members.join("\x00")]
+      var covered = initHashSet[string]()
+      for cd in groupCds:
+        let dn = scrutineeDataName(cd.ty, dataInfos)
+        if dn in covered:
+          raise elabErr(cd.loc, "'def' clauses over '" & dn &
+            "': joint clause compilation takes exactly one def " &
+            "per mutual-group member; '" & dn & "' already has one")
+        covered.incl(dn)
+      for member in members:
+        if member notin covered:
+          raise elabErr(blocLoc, "joint clause compilation over " &
+            "the mutual group (" & members.join(", ") & ") needs " &
+            "one clause def per member; no def over '" & member &
+            "' in this 'mutual' block")
+      for name, sdef in compileJointMutualClauseDefs(groupCds, members,
+          globals, ms, dataInfos):
+        jointByDef[name] = sdef
+        jointDefNames.incl(name)
   var sdefs: seq[SurfDef] = @[]
   for cd in cds:
-    sdefs.add(compileClausesToSurfDef(cd, globals, supply, ms, dataInfos))
+    if jointByDef.hasKey(cd.name):
+      sdefs.add(jointByDef[cd.name])
+    else:
+      sdefs.add(compileClausesToSurfDef(cd, globals, supply, ms,
+                                        dataInfos))
   # 2. size-change termination check
   var ctorToData = initTable[string, string]()
   for dn, dd in dataInfos:
@@ -6214,6 +6468,13 @@ proc elabMutualDecl(cds: seq[ClausesDef], blocLoc: Loc, globals: var Globals,
         leVars.add(le)
       collectSctCalls(cl.rhs, cd.name, group, ltVars, leVars, nTgtOf, @[],
                       sctCalls)
+  # Calls between jointly compiled defs (#581) are exempt from
+  # size-change checking: they rewrite to induction hypotheses
+  # (or reject as non-structural), so termination is by
+  # construction -- and higher-order/container recursive calls
+  # (`g (k zero)`, `g (snd s)`) carry no size-change arc.
+  sctCalls = sctCalls.filterIt(
+    not (it.caller in jointDefNames and it.callee in jointDefNames))
   try:
     checkSct(sctCalls)
   except SctError as e:

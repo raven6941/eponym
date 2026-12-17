@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Joint mutual clause compilation admits (#581 Gate 3). A
+  `mutual` block with exactly one clause def per member of a
+  mutual data group compiles jointly through the group
+  eliminator under strict codegen: each member's motive is its
+  def's clause motive (index-dependent motives, rest arguments,
+  and identically instantiated shared parameters included),
+  methods come from every member's clauses, and cross-family
+  recursive calls -- direct field, higher-order application
+  (`g (k a...)`), Sigma projection (`g (snd s)`), container
+  package -- rewrite to the target member's induction
+  hypothesis. A wrong-index node produced by a higher-order
+  field rejects at typed and direct boundaries. A lone clause
+  def over one member, incomplete or duplicated member
+  coverage, and nested pattern splits over a mutual-group
+  family reject by name. Evidence:
+  `tests/test_clause_mutual_joint.nim`.
+
 - Clause-style definitions over higher-order/container/wrapper
   datatypes admit (#581 Gate 3). A `def` clause definition over
   a single indexed family whose constructors carry
@@ -12,8 +29,8 @@
   hypotheses take the eliminator's IH types at the clause
   motive, recursive calls `f (k a...)` and `f (snd s)` rewrite
   to IH applications, and a wrong-index produced node rejects
-  at typed and direct boundaries. Clause definitions over a
-  mutual-group family now reject by name instead of a
+  at typed and direct boundaries. A lone clause definition
+  over a mutual-group family rejects by name instead of a
   conversion error. Evidence:
   `tests/test_clause_ho_container_occurrences.nim`.
 

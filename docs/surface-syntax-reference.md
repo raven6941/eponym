@@ -468,9 +468,13 @@ Clause definitions compile through the scrutinee family's
 eliminator, including over higher-order, container, and wrapper
 recursive fields of a single family: recursive calls on a
 higher-order application (`f (k a...)`) or a Sigma projection
-(`f (snd s)`) become induction-hypothesis applications. Clause
-definitions over a mutual-group family reject by name (the group
-eliminator needs every member's clauses jointly).
+(`f (snd s)`) become induction-hypothesis applications. Over a
+mutual-group family, clause definitions compile jointly from a
+`mutual` block holding exactly one clause def per member; each
+member's motive is its def's clause motive, and cross-family
+recursive calls become the target member's induction-hypothesis
+applications. A lone clause def over one member rejects by
+name.
 
 ### `proc` — function definitions
 
