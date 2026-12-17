@@ -314,6 +314,62 @@ type
     argCount*: int  ## host-procedure value arguments (excluding the result)
     forwarderName*: string  ## emitted forwarder proc name (issue #522)
 
+type
+  EponymSeqView*[T] = object
+    ## Zero-copy suffix window over a `seq` carrier (#581 Gate 4):
+    ## generated `vecElim`/`listElim` folds bind the tail binder to a
+    ## view instead of slicing (copying) the suffix at every step,
+    ## when every use of that binder in the cons-case body is as an
+    ## eliminator scrutinee. A pointer window, not a seq field: Nim
+    ## seq assignment copies the payload, so a seq-carrying view
+    ## would copy per step anyway. The view never crosses a host
+    ## boundary and never escapes the fold step (codegen admits it
+    ## only when no lambda captures the tail), so the borrowed
+    ## buffer outlives every use; a tail use that needs the `seq`
+    ## carrier materializes as before.
+    data*: ptr UncheckedArray[T]
+    start*: int
+    total*: int
+
+proc eponymSeqLen*[T](xs: seq[T]): int {.inline.} = xs.len
+proc eponymSeqLen*[T](xs: EponymSeqView[T]): int {.inline.} =
+  xs.total - xs.start
+proc eponymSeqAt*[T](xs: seq[T], k: int): T {.inline.} = xs[k]
+proc eponymSeqAt*[T](xs: EponymSeqView[T], k: int): T {.inline.} =
+  xs.data[xs.start + k]
+template eponymSeqViewTail*(xs, fromIdx: untyped): untyped =
+  ## A template, not a proc: an array scrutinee passed by value would
+  ## leave the window pointing at the parameter copy. Expanding at
+  ## the call site borrows the caller's buffer directly.
+  when xs is EponymSeqView:
+    EponymSeqView[typeof(xs.data[0])](data: xs.data,
+      start: xs.start + fromIdx, total: xs.total)
+  else:
+    EponymSeqView[typeof(xs[0])](
+      data: if eponymSeqLen(xs) == 0: nil
+            else: cast[ptr UncheckedArray[typeof(xs[0])]](
+              unsafeAddr xs[0]),
+      start: fromIdx, total: eponymSeqLen(xs))
+proc eponymSeqMaterializeTail*[T](xs: seq[T], fromIdx: int): seq[T] {.
+    inline.} =
+  xs[fromIdx .. ^1]
+proc eponymSeqMaterializeTail*[T](xs: EponymSeqView[T],
+                                  fromIdx: int): seq[T] {.inline.} =
+  let n = xs.total - xs.start - fromIdx
+  result = newSeq[T](n)
+  for i in 0 ..< n:
+    result[i] = xs.data[xs.start + fromIdx + i]
+# Literal-length Vec scrutinees cross as Nim arrays; folds over them
+# read through the same helpers.
+proc eponymSeqLen*[I, T](xs: array[I, T]): int {.inline.} = xs.len
+proc eponymSeqAt*[I, T](xs: array[I, T], k: int): T {.inline.} =
+  xs[cast[I](k)]
+proc eponymSeqMaterializeTail*[I, T](xs: array[I, T],
+                                     fromIdx: int): seq[T] {.inline.} =
+  result = newSeq[T](xs.len - fromIdx)
+  for i in fromIdx ..< xs.len:
+    result[i - fromIdx] = xs[cast[I](i)]
+
 proc hostIntUnary*(implementation: proc(x: int): int): Value
 proc hostIntToNat*(implementation: proc(x: int): int,
                    globals: Globals): Value
