@@ -503,15 +503,30 @@ def list_length_source(ty: Ty) -> str:
 def imported_producer_source() -> str:
     """A producer module exporting a generic callback helper."""
     return "\n".join([
+        "import std/options",
         "import eponym_mac",
         "",
         "eponymBlock:",
         '  import "../../lib/nat.ep"',
         '  import "../../lib/bool.ep"',
         '  import "../../lib/list.ep"',
+        '  import "../../lib/option.ep"',
         "  runtimeType(Nat, int)",
         "  runtimeType(Bool, int)",
         "  runtimeList(List)",
+        "  runtimeOption(Option)",
+        "  proc importedListChain(xs: List[Nat]): Nat =",
+        "    length Nat (append Nat (map Nat Nat (lam(x: Nat) => suc x) xs) xs)",
+        "  proc importedOptChain(o: Option[Nat]): Option[Nat] =",
+        "    optionElim[Nat, lam(v: Option[Nat]) => Option[Nat]]"
+        "(none[Nat](), lam(v: Nat) => some[Nat](suc v), o)",
+        "  proc importedListOptChain(xs: List[Option[Nat]]): List[Nat] =",
+        "    map (Option Nat) Nat (lam(o: Option[Nat]) => "
+        "optionElim[Nat, lam(v: Option[Nat]) => Nat]"
+        "(zero, lam(v: Nat) => v, o)) (append (Option Nat) xs xs)",
+        "  proc importedGenericChain[A: Univ](f: Pi(x: A, A),",
+        "      xs: List[A]): List[A] =",
+        "    append A (map A A f xs) xs",
         "  proc importedGenericListMap[A: Univ, B: Univ](f: Pi(x: A, B),",
         "      xs: List[A]): List[B] =",
         "    listElim[A, lam(ys: List[A]) => List[B]](",
@@ -522,7 +537,11 @@ def imported_producer_source() -> str:
         "  requireCompiled()",
         "",
         "export importedGenericListMap,",
-        "  eponymCompiledRepr_importedGenericListMap",
+        "  eponymCompiledRepr_importedGenericListMap,",
+        "  importedListChain, eponymCompiledRepr_importedListChain,",
+        "  importedOptChain, eponymCompiledRepr_importedOptChain,",
+        "  importedListOptChain, eponymCompiledRepr_importedListOptChain,",
+        "  importedGenericChain, eponymCompiledRepr_importedGenericChain",
         "",
     ])
 
@@ -530,6 +549,7 @@ def imported_producer_source() -> str:
 def imported_consumer_source() -> str:
     """Exercise typed and direct generic callback exports from another module."""
     return "\n".join([
+        "import std/options",
         "import imported_producer",
         "",
         'let pairs = @[(1, "one"), (2, "two")]',
@@ -538,7 +558,288 @@ def imported_consumer_source() -> str:
         '  @["one", "two"]',
         "doAssert eponymCompiledRepr_importedGenericListMap[(int, string), string](",
         "  labels, pairs) == @[\"one\", \"two\"]",
+        "doAssert importedListChain(@[1, 2]) == 4",
+        "doAssert eponymCompiledRepr_importedListChain(@[1, 2]) == 4",
+        "doAssert importedOptChain(some(5)) == some(6)",
+        "doAssert importedOptChain(none(int)) == none(int)",
+        "doAssert eponymCompiledRepr_importedOptChain(some(5)) == some(6)",
+        "doAssert importedListOptChain(@[some(5), none(int)])"
+        " == @[5, 0, 5, 0]",
+        "doAssert eponymCompiledRepr_importedListOptChain("
+        "@[some(5), none(int)]) == @[5, 0, 5, 0]",
+        "let bump = proc(x: int): int = x + 1",
+        "doAssert importedGenericChain[int](bump, @[1, 2]) == @[2, 3, 1, 2]",
+        "doAssert eponymCompiledRepr_importedGenericChain[int](bump, @[1, 2])"
+        " == @[2, 3, 1, 2]",
+        "# Chain producer exports across modules in the consumer.",
+        "doAssert importedListChain("
+        "importedGenericChain[int](bump, @[1])) == 4",
+        "for attempt in 0 .. 3:",
+        "  var rejected = false",
+        "  try:",
+        "    case attempt",
+        "    of 0: discard importedListChain(@[-1])",
+        "    of 1: discard eponymCompiledRepr_importedListChain(@[-1])",
+        "    of 2: discard importedOptChain(some(-1))",
+        "    else: discard importedListOptChain(@[some(-1)])",
+        "  except ValueError:",
+        "    rejected = true",
+        '  doAssert rejected, "imported list/option chain rejection " & $attempt',
         'echo "imported generic callback boundaries passed"',
+        "",
+    ])
+
+
+CROSS_SPECIMENS = [
+    Ty("Nat"),
+    Ty("Bool"),
+    Ty("List", (Ty("Nat"),)),
+    Ty("Option", (Ty("Bool"),)),
+    Ty("Sigma", (Ty("Nat"), Ty("Bool"))),
+    Ty("List", (Ty("Option", (Ty("Nat"),)),)),
+    Ty("Option", (Ty("List", (Ty("Bool"),)),)),
+    Ty("Sigma", (Ty("List", (Ty("Nat"),)), Ty("Option", (Ty("Bool"),)))),
+]
+CROSS_OPERATIONS = (
+    "identity", "construction", "projection", "fold", "callback",
+    "helper-chain",
+)
+CROSS_CONTEXTS = ("plain", "nested-container", "sigma", "record-field")
+
+
+def cross_product_source(chunk: list[tuple[int, Ty]]) -> str:
+    """Cross operations x contexts over fixed specimen shapes.
+
+    For every specimen: identity, construction (Option/List/Sigma/
+    record/nested), projection (Option/Sigma/record/nested head),
+    List fold, callback application, and a helper chain composing
+    construction with projection -- each called at the typed and the
+    direct boundary, with invalid-leaf rejection in every context.
+    Specimens are chunked two per module to bound macro work.
+    """
+    lines = [
+        "import std/options",
+        "import eponym_mac",
+        "",
+    ]
+    for i, ty in chunk:
+        lines += [
+            f"type GenHost{i} = object",
+            "  tag: int",
+            f"  payload: {ty.nim_type(direct=True)}",
+            "",
+        ]
+    lines += [
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/bool.ep"',
+        '  import "../../lib/list.ep"',
+        '  import "../../lib/option.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeType(Bool, int)",
+        "  runtimeList(List)",
+        "  runtimeOption(Option)",
+    ]
+    for i, ty in chunk:
+        s = ty.eponym()
+        opt_s = Ty("Option", (ty,))
+        list_s = Ty("List", (ty,))
+        nested = Ty("List", (opt_s,))
+        lines += [
+            f"  record(GenRec{i}):",
+            "    field(tag, Nat)",
+            f"    field(payload, {s})",
+            f"  runtimeType(GenRec{i}, GenHost{i})",
+            f"  proc crossId{i}(x: {s}): {s} = x",
+            f"  proc crossMkOpt{i}(x: {s}): Option[{s}] = some[{s}](x)",
+            f"  proc crossFromOpt{i}(o: Option[{s}], d: {s}): {s} =",
+            f"    optionElim[{s}, lam(v: Option[{s}]) => {s}]"
+            f"(d, lam(v: {s}) => v, o)",
+            f"  proc crossEmpty{i}(): List[{s}] = nil",
+            f"  proc crossMkList{i}(x: {s}): List[{s}] =",
+            f"    cons[{s}](x, crossEmpty{i}())",
+            f"  proc crossFold{i}(xs: List[{s}]): Nat =",
+            f"    length {ty.type_argument()} xs",
+            f"  proc crossApply{i}(f: Pi(x: {s}, {s}), x: {s}): {s} = f x",
+            f"  proc crossChain{i}(x: {s}): {s} =",
+            f"    crossFromOpt{i} (crossMkOpt{i} (crossId{i} x)) x",
+            f"  proc crossEmptyNested{i}(): {nested.eponym()} = nil",
+            f"  proc crossNestedMk{i}(x: {s}): {nested.eponym()} =",
+            f"    cons[{opt_s.eponym()}](some[{s}](x), crossEmptyNested{i}())",
+            f"  proc crossNestedId{i}(v: {nested.eponym()}): "
+            f"{nested.eponym()} = v",
+            f"  proc crossNestedProj{i}(v: {nested.eponym()}, d: {s}): {s} =",
+            f"    listElim {opt_s.type_argument()} "
+            f"(lam(u: {nested.eponym()}) => {s}) d "
+            f"(lam(h: {opt_s.eponym()}) => lam(t: {nested.eponym()}) => "
+            f"lam(ih: {s}) => optionElim[{s}, lam(v: Option[{s}]) => {s}]"
+            f"(d, lam(v: {s}) => v, h)) v",
+            f"  proc crossMkSigma{i}(x: {s}): Sig({s}, Nat) = "
+            f"(x, suc (suc zero))",
+            f"  proc crossSigmaProj{i}(p: Sig({s}, Nat)): {s} = fst p",
+            f"  proc crossSigmaSwap{i}(p: Sig({s}, Nat)): Sig(Nat, {s}) = "
+            f"(snd p, fst p)",
+            f"  proc crossMkRec{i}(x: {s}): GenRec{i} = "
+            f"mkGenRec{i}(suc (suc zero), x)",
+            f"  proc crossRecProj{i}(r: GenRec{i}): {s} = r.payload",
+            f"  proc crossRecId{i}(r: GenRec{i}): GenRec{i} = r",
+        ]
+    lines += ["  requireCompiled()", "", "when isMainModule:"]
+    reject_counter = 0
+
+    def reject(call: str, label: str) -> None:
+        nonlocal reject_counter
+        reject_counter += 1
+        lines.extend([
+            "  block:",
+            "    var rejected = false",
+            f"    try: discard {call}",
+            "    except ValueError: rejected = true",
+            f"    doAssert rejected, \"{label}\"",
+        ])
+
+    for i, ty in chunk:
+        for direct in (False, True):
+            boundary = "direct" if direct else "typed"
+            prefix = "eponymCompiledRepr_" if direct else ""
+            valid = ty.valid(direct)
+            valid_direct = ty.valid(direct=True)
+            host = ty.nim_type(direct)
+            tag = (f"seed={SEED} specimen={ty.eponym()} "
+                   f"boundary={boundary}")
+            lines += [
+                f"  # {tag} operations={','.join(CROSS_OPERATIONS)} "
+                f"contexts={','.join(CROSS_CONTEXTS)}",
+                f"  doAssert {prefix}crossId{i}({valid}) == {valid}",
+                f"  doAssert {prefix}crossMkOpt{i}({valid}) == some({valid})",
+                f"  doAssert {prefix}crossFromOpt{i}(some({valid}), {valid})"
+                f" == {valid}",
+                f"  doAssert {prefix}crossFromOpt{i}(none[{host}](), {valid})"
+                f" == {valid}",
+                f"  doAssert {prefix}crossMkList{i}({valid}) == @[{valid}]",
+                f"  doAssert {prefix}crossFold{i}(@[{valid}, {valid}]) == 2",
+                f"  doAssert {prefix}crossApply{i}("
+                f"proc(x: {host}): {host} = x, {valid}) == {valid}",
+                f"  doAssert {prefix}crossChain{i}({valid}) == {valid}",
+                f"  doAssert {prefix}crossNestedMk{i}({valid})"
+                f" == @[some({valid})]",
+                f"  doAssert {prefix}crossNestedId{i}(@[some({valid})])"
+                f" == @[some({valid})]",
+                f"  doAssert {prefix}crossNestedProj{i}(@[some({valid})],"
+                f" {valid}) == {valid}",
+                f"  doAssert {prefix}crossMkSigma{i}({valid}) == ({valid}, 2)",
+                f"  doAssert {prefix}crossSigmaProj{i}(({valid}, 2))"
+                f" == {valid}",
+                f"  doAssert {prefix}crossSigmaSwap{i}(({valid}, 2))"
+                f" == (2, {valid})",
+                f"  doAssert {prefix}crossMkRec{i}({valid}) == "
+                f"GenHost{i}(tag: 2, payload: {valid_direct})",
+                f"  doAssert {prefix}crossRecProj{i}("
+                f"GenHost{i}(tag: 2, payload: {valid_direct})) == {valid}",
+                f"  doAssert {prefix}crossRecId{i}("
+                f"GenHost{i}(tag: 2, payload: {valid_direct})) == "
+                f"GenHost{i}(tag: 2, payload: {valid_direct})",
+            ]
+            for leaf in ("Nat", "Bool"):
+                if not ty.has(leaf):
+                    continue
+                if leaf == "Bool" and not direct:
+                    continue
+                bad = ty.invalid(leaf, direct)
+                bad_direct = ty.invalid(leaf, True)
+                reject(f"{prefix}crossId{i}({bad})",
+                       f"{tag} context=plain invalid={leaf}")
+                reject(f"{prefix}crossNestedId{i}(@[some({bad})])",
+                       f"{tag} context=nested-container invalid={leaf}")
+                reject(f"{prefix}crossSigmaProj{i}(({bad}, 2))",
+                       f"{tag} context=sigma invalid={leaf}")
+                reject(f"{prefix}crossRecProj{i}("
+                       f"GenHost{i}(tag: 2, payload: {bad_direct}))",
+                       f"{tag} context=record-field invalid={leaf}")
+                reject(f"{prefix}crossApply{i}("
+                       f"proc(x: {host}): {host} = {bad}, {valid})",
+                       f"{tag} operation=callback invalid=result-{leaf}")
+    lines += [
+        '  echo "cross-product specimens passed: '
+        + ", ".join(ty.eponym() for _, ty in chunk) + '"',
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def imported_vec_producer_source() -> str:
+    """Producer exporting composed Vec/Option helper chains."""
+    return "\n".join([
+        "import std/options",
+        "import eponym_mac",
+        "",
+        "eponymBlock:",
+        '  import "../../lib/nat.ep"',
+        '  import "../../lib/bool.ep"',
+        '  import "../../lib/option.ep"',
+        '  import "../../lib/vec.ep"',
+        "  runtimeType(Nat, int)",
+        "  runtimeType(Bool, int)",
+        "  runtimeOption(Option)",
+        "  runtimeVector(Vec)",
+        "  proc importedVecChain(n: Nat, xs: Vec[Nat, n]): "
+        "Vec[Nat, add(n, n)] =",
+        "    vappend (vmap (lam(x: Nat) => suc x) xs) xs",
+        "  proc importedVecBoolChain(n: Nat, xs: Vec[Bool, n]): "
+        "Vec[Bool, n] =",
+        "    vmap (lam(b: Bool) => boolElim (lam(v: Bool) => Bool) "
+        "false true b) (vmap (lam(b: Bool) => "
+        "boolElim (lam(v: Bool) => Bool) false true b) xs)",
+        "  proc importedVecFoldChain(n: Nat, xs: Vec[Nat, n]): Nat =",
+        "    vecElim[Nat, lam(i: Nat) => lam(ys: Vec[Nat, i]) => Nat](zero,",
+        "      lam(i: Nat) => lam(y: Nat) => lam(t: Vec[Nat, i]) =>",
+        "        lam(ih: Nat) => add y ih, n, "
+        "vmap (lam(x: Nat) => suc x) xs)",
+        "  proc importedVecOptChain(n: Nat, xs: Vec[Option[Nat], n]): "
+        "Vec[Nat, n] =",
+        "    vmap (lam(o: Option[Nat]) => "
+        "optionElim[Nat, lam(v: Option[Nat]) => Nat]"
+        "(zero, lam(v: Nat) => v, o)) xs",
+        "  requireCompiled()",
+        "",
+        "export importedVecChain, eponymCompiledRepr_importedVecChain,",
+        "  importedVecBoolChain, eponymCompiledRepr_importedVecBoolChain,",
+        "  importedVecFoldChain, eponymCompiledRepr_importedVecFoldChain,",
+        "  importedVecOptChain, eponymCompiledRepr_importedVecOptChain",
+        "",
+    ])
+
+
+def imported_vec_consumer_source() -> str:
+    return "\n".join([
+        "import std/options",
+        "import imported_vec_producer",
+        "",
+        "doAssert importedVecChain(2, @[1, 2]) == @[2, 3, 1, 2]",
+        "doAssert eponymCompiledRepr_importedVecChain(2, @[1, 2])"
+        " == @[2, 3, 1, 2]",
+        "doAssert importedVecBoolChain(2, @[true, false])"
+        " == @[true, false]",
+        "doAssert eponymCompiledRepr_importedVecBoolChain(2, @[1, 0])"
+        " == @[1, 0]",
+        "doAssert importedVecFoldChain(3, @[1, 2, 3]) == 9",
+        "doAssert eponymCompiledRepr_importedVecFoldChain(3, @[1, 2, 3])"
+        " == 9",
+        "doAssert importedVecOptChain(2, @[some(5), none(int)]) == @[5, 0]",
+        "doAssert eponymCompiledRepr_importedVecOptChain(2, "
+        "@[some(5), none(int)]) == @[5, 0]",
+        "for attempt in 0 .. 3:",
+        "  var rejected = false",
+        "  try:",
+        "    case attempt",
+        "    of 0: discard importedVecChain(3, @[1, 2])",
+        "    of 1: discard eponymCompiledRepr_importedVecChain(3, @[1, 2])",
+        "    of 2: discard eponymCompiledRepr_importedVecBoolChain(2, @[2, 0])",
+        "    else: discard importedVecOptChain(2, @[some(-1), none(int)])",
+        "  except ValueError:",
+        "    rejected = true",
+        '  doAssert rejected, "imported vec chain rejection " & $attempt',
+        'echo "imported vec/option helper chains passed"',
         "",
     ])
 
@@ -824,6 +1125,30 @@ def main() -> int:
             print(f"generated imported fixture: {producer}, {consumer}")
             return imported_result.returncode
 
+        # Shape-by-operation/context cross-product over specimen shapes,
+        # two specimens per module to bound macro work.
+        specimens = list(enumerate(CROSS_SPECIMENS))
+        for chunk_start in range(0, len(specimens), 2):
+            chunk = specimens[chunk_start:chunk_start + 2]
+            cross_rc = run_generated(
+                nim, work, f"generated_cross_{chunk_start // 2}",
+                cross_product_source(chunk))
+            if cross_rc:
+                return cross_rc
+        print("cross-product coverage: "
+              f"{len(CROSS_SPECIMENS)} specimens x "
+              f"{len(CROSS_OPERATIONS)} operations "
+              f"({','.join(CROSS_OPERATIONS)}) x "
+              f"{len(CROSS_CONTEXTS)} contexts "
+              f"({','.join(CROSS_CONTEXTS)}) x typed/direct")
+
+        (work / "imported_vec_producer.nim").write_text(
+            imported_vec_producer_source())
+        vec_rc = run_generated(nim, work, "imported_vec_consumer",
+                               imported_vec_consumer_source())
+        if vec_rc:
+            return vec_rc
+
         # Shapes landed after the base grammar: dependent Vec/Sigma/record/
         # callable, helper chains, checked closures, accumulator folds.
         dep_rc = run_generated(nim, work, "generated_dependent",
@@ -872,7 +1197,9 @@ def main() -> int:
         print("rejected-form diagnostic check passed: array Vec into seq "
               "callback names the no-O(n)-conversion rule and plan path")
     print("closure coverage: base grammar depth<=3 identity/append/map/"
-          "length/generic/imported + dependent Vec/Sigma/record/callable/"
+          "length/generic/imported + cross-product specimens x operations "
+          "x contexts x typed/direct + imported list/option/vec helper "
+          "chains + dependent Vec/Sigma/record/callable/"
           "closure/fold + indexed family container/HO/eliminator-index + "
           "strict-artifact + rejected-form diagnostic")
     return 0

@@ -83,7 +83,16 @@ input shape (eight shapes) to `List[Option[Nat]]` through typed and direct
 callbacks, rejecting an invalid nested Nat callback result for each shape.
 Strict compilation rejects evaluator fallback for the generated roots. The checks include negative Nat,
 noncanonical direct Bool, and mutation of List inputs after an earlier
-successful call.
+successful call. A shape-by-operation/context cross-product then crosses
+eight specimen shapes (Nat, Bool, `List[Nat]`, `Option[Bool]`,
+`Sig(Nat, Bool)`, `List[Option[Nat]]`, `Option[List[Bool]]`,
+`Sig(List[Nat], Option[Bool])`) with six operation classes (identity,
+construction, projection, fold, callback, helper chain) in four contexts
+(plain, nested container `List[Option[S]]`, Sigma, record field), at both
+boundaries, with invalid-leaf rejection in every context. Imported helper
+chains compose the library helpers across producer/consumer modules:
+List `length`/`append`/`map`, Option elimination inside List map, a generic
+append-after-map chain, and Vec `vappend`/`vmap`/fold/Option chains.
 
 Gate 2 coverage matrix (seed `58120261214`, deterministic, bounded):
 
@@ -91,18 +100,22 @@ Gate 2 coverage matrix (seed `58120261214`, deterministic, bounded):
 |---|---|---|---|
 | Nat/Bool leaves, List/Option/nondependent Sigma, depth 0-3 sampled | identity transport; List length/append/map (identity and `Option[Nat]` result) across eight selected List child shapes | typed + direct | negative Nat, noncanonical direct Bool, invalid callback results, mutation after success |
 | Generic `List[A]` at five nested/product instantiations; imported generic map producer/consumer modules | identity, append, callback map | typed + direct, separate modules | invalid nested payload, mutation revalidation |
+| Cross-product: eight specimen shapes (leaves, List, Option, Sigma, nested/product) | identity, construction, projection, fold, callback, helper chain × plain / nested-container / Sigma / record-field contexts | typed + direct | invalid Nat/Bool leaf rejected in every context and as callback result |
+| Imported helper chains (List/Option and Vec producer/consumer module pairs) | `length (append (map f xs) xs)`, Option-elim in List map, generic append-after-map, `vappend (vmap f xs) xs`, Bool vmap∘vmap, vec fold after vmap, Vec[Option] projection | typed + direct, separate modules, producer exports chained in consumer | invalid payload, wrong Vec length, noncanonical Bool |
 | Runtime-length Vec, static Vec, dependent Sigma, dependent record, dependent callable result | construction/projection, Sigma swap, Option elimination, accumulator-changing vecElim fold, helper-calling-helper, checked closure return | typed + direct | wrong Vec/record/Sigma length, noncanonical static Bool, wrong-length callback result, invalid closure argument, mutation revalidation |
 | Indexed family with container (`Option[Fam[n]]`) and higher-order (`Nat -> Fam[n]`) occurrences, eliminator-computed index | construction, transport | typed (wrong index) + direct (node validation; static index binder dropped) | wrong index, wrong container-element index, wrong eliminator-index |
 | Strict artifact | generated main-module C inspected | -- | no evaluator/Value-backend symbols (`evalWithBindings`, `evalWhnf`, Value type, `runtimeValue`); macro-time checker units excluded |
 | Known rejected form | array Vec into seq callback | compile-fail fixture | diagnostic names the no-O(n)-conversion rule and the `[runtime path: ...]` plan path |
 
 Expected support comes from this published grammar, not the production
-admission function; failures print seed/type/operation/boundary. Remaining
-Gate 2 gaps: full shape-by-operation/context cross-product (operations
-outside List still cross fixed specimens), List-of-dependent-callback in one
-block (qualified imports, #898), and broad imported helper chains beyond the
-generic map producer/consumer pair. Dependent/indexed families beyond the
-generated specimen keep their explicitly specified suites.
+admission function; failures print seed/type/operation/boundary. With the
+cross-product and imported helper chains in place, the Gate 2 exit
+criterion is met for the declared grammar: the frozen suite passes without
+per-generated-type production exceptions, and the known rejected form has
+a specific diagnostic outside the promised subfragment. Remaining outside
+Gate 2: List-of-dependent-callback in one block (qualified imports, #898,
+a separate usability issue), and dependent/indexed families beyond the
+generated specimen, which keep their explicitly specified suites.
 
 The generated record plan is shared with the runtime representation backend:
 field order and checked child types come from `runtimeDerive`, and collection
