@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Generic equality elimination admits standalone (#581 Gate 3).
+  A block-local generic definition eliminating an equality over its type
+  parameter (`transportA[A: Univ](x: A): A` via `eqElim`) previously
+  kept call-site specialization and failed closed standalone; it now
+  emits one Nim generic proc, the erased proof passing the base value
+  through at the abstract carrier, including dependent motive results
+  (`Vec[A, i]`) with boundary validation intact. Evidence:
+  `test_generic_eqelim.nim`.
+
 - Compound payload index arguments admit (#581 Gate 3
   plumbing). A constructor index whose defined-function callee
   takes a compound payload argument --

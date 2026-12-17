@@ -8467,7 +8467,8 @@ proc cgReprEqElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
   let resultTy = motiveCodomain(motive)
   if resultTy.isNil:
     raise newException(CgUnsupported, "eqElim motive has no result type")
-  let resultRt = ctx.reprTypeOf(resultTy, typeVars = ctx.reprTypeVars)
+  let resultRt = ctx.reprTypeOf(resultTy,
+    typeVars = ctx.motiveTypeVars(motive, env))
   let branchRt = ctx.elimBranchRepr(resultRt, "eqElim", true)
   cgReprElimBranch(ctx, appArgs[3], env, branchRt, "eqElim")
 
@@ -13788,15 +13789,21 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
   # lower keep call-site specialization, and a standalone definition
   # with no specializing caller fails closed by name under strict
   # compilation -- never silent boxing.
-  # Generic type binders passed through equality elimination need their
-  # established specialization path for now: the representation-tier J
-  # compiler cannot safely normalize every dependent equality motive.
-  if hasRelevantGenericType and refs.anyIt(
+  # Equality elimination over a generic parameter admits for a
+  # block-local definition (the erased proof passes the base value
+  # through at the abstract carrier). An imported generic helper
+  # keeps call-site specialization: probing every imported eqElim
+  # helper in a large block (lib/vec.ep's cast in logistic_lbfgs)
+  # recompiles bodies the specialization path already handles and
+  # pushed that block past the Nim VM iteration limit.
+  if hasRelevantGenericType and
+      d.loc.source.len > 0 and
+      not d.loc.source.startsWith("<eponymBlock>") and refs.anyIt(
       it in ctx.refs and ctx.refs[it].name == "eqElim"):
     reasonPath = "body"
     reasonSelfExplaining = true
     reason = runtimePathDiagnostic(
-      "generic definition '" & d.name &
+      "imported generic definition '" & d.name &
       "' eliminates an equality over a generic type parameter; it " &
       "keeps call-site specialization", reasonPath)
     return false
