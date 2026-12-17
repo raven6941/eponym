@@ -464,6 +464,13 @@ def(isZeroD, NatD -> NatD):
 
 (from `tests/test_embedded_macro_forms.nim`). Each `clause([patterns], rhs)` becomes one defining equation. Coverage and
 termination of clause definitions are checked (issues #78, #36).
+Clause definitions compile through the scrutinee family's
+eliminator, including over higher-order, container, and wrapper
+recursive fields of a single family: recursive calls on a
+higher-order application (`f (k a...)`) or a Sigma projection
+(`f (snd s)`) become induction-hypothesis applications. Clause
+definitions over a mutual-group family reject by name (the group
+eliminator needs every member's clauses jointly).
 
 ### `proc` — function definitions
 
