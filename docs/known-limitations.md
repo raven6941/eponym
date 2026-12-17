@@ -375,7 +375,16 @@ defined-function indices admit behind Univ binders instantiated
 at Nat/Bool, and payload-typed index arguments admit when the
 argument is a direct constructor payload field
 (`PFam (length Nat xs)`; compound payload arguments fail closed
-by name); non-uniform
+by name), and descriptor constructor indices computed by an
+eliminator fold over a constructor argument admit
+(`EFam (natElim ... n)`, `listElim`/`optionElim`/`vecElim` over
+a direct payload field, `eqElim` base; nested folds and defined
+calls in a step compose), evaluated through the shared index
+plan at construction, typed/direct validation, eliminator
+matching, and the Value codec with wrong-index rejection; a seq
+step mentioning the tail value, a compound container scrutinee,
+and a non-Nat/Bool element mentioned by the step fail closed by
+name (`test_indexed_family_elim_indices.nim`); non-uniform
 parameters (a constructor changing or swapping a parameter
 mid-tree), duplicate parameter names, and
 mutual-family recursive edges are not part of this single-family

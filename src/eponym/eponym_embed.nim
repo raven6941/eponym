@@ -35,7 +35,8 @@ type
 type
   RuntimeNatIndexExprKind* = enum
     rnieArgument, rniePayloadArgument, rnieLiteral, rnieSuc, rnieAdd,
-    rnieMul, rnieNot, rnieMin, rnieIf, rnieCall
+    rnieMul, rnieNot, rnieMin, rnieIf, rnieCall, rnieElim,
+    rniePlaceholder
 
   RuntimeNatIndexExpr* = object
     ## Small checked descriptor expression. Argument positions refer to the
@@ -58,8 +59,19 @@ type
     ## argument may also be payload-typed (`length Nat xs`, #581):
     ## `rniePayloadArgument` names the constructor payload field
     ## whose stored carrier feeds the callee at every evaluation
-    ## site. Postulate and eliminator heads fail closed by name at
-    ## the declaration.
+    ## site. `rnieElim` is an eliminator fold computing the index
+    ## (#581 Gate 3): `natElim` over a Nat descriptor expression,
+    ## `optionElim`/`listElim`/`vecElim` over a direct constructor
+    ## payload field, or `eqElim` (whose value is its base branch;
+    ## only the base is recorded). The motive is never evaluated.
+    ## Step branches classify in this same language with the
+    ## predecessor/element/tail-length/induction-hypothesis binders
+    ## as `rniePlaceholder` leaves carrying unique placeholder
+    ## names, so every evaluation site lowers the fold through the
+    ## shared index plan (`lowerNatIndexPlan`) exactly as a
+    ## signature-side eliminator index does. A step mentioning the
+    ## tail value, a non-direct container scrutinee, and postulate
+    ## heads fail closed by name at the declaration.
     case kind*: RuntimeNatIndexExprKind
     of rnieArgument, rniePayloadArgument:
       argumentPosition*: int
@@ -87,6 +99,32 @@ type
       ## its stored carrier without scalar conversion.
       callArgIsPayload*: seq[bool]
       callResultIsBool*: bool
+    of rnieElim:
+      elimHead*: string
+      elimZero*: ref RuntimeNatIndexExpr
+      elimStep*: ref RuntimeNatIndexExpr
+      elimScrut*: ref RuntimeNatIndexExpr
+      ## `vecElim` length argument, recorded for referenced-scalar
+      ## retention and eliminator-term matching; evaluation folds
+      ## over the stored seq, whose length the Vec payload
+      ## descriptor already validates.
+      elimLength*: ref RuntimeNatIndexExpr
+      elimElemIsBool*: bool
+      ## Placeholder names in plan role order: natElim [k, ih],
+      ## optionElim [x], listElim/vecElim [x, ih, i] (i empty for
+      ## listElim). Unique per eliminator node so a nested fold's
+      ## step can still reference an outer fold's placeholders.
+      elimPlaceholderNames*: seq[string]
+    of rniePlaceholder:
+      placeholderName*: string
+      placeholderIsBool*: bool
+
+  DescriptorPlaceholder* = tuple[name: string, isBool: bool,
+    forbiddenReason: string]
+    ## One eliminator-step binder in descriptor classification
+    ## (#581): de Bruijn order (innermost first), its Nat/Bool
+    ## kind, and why mentioning it fails closed when non-empty
+    ## (tail value, non-Nat/Bool element).
 
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeTypeWitness`/`runtimeVector`/`runtimeList`/`runtimeOption`/
@@ -2868,7 +2906,16 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
           of rnieCall:
             for arg in expr.callArgs:
               if not arg.isNil: collectEdgeReferenced(arg[])
-          of rnieLiteral, rniePayloadArgument:
+          of rnieElim:
+            if not expr.elimZero.isNil:
+              collectEdgeReferenced(expr.elimZero[])
+            if not expr.elimStep.isNil:
+              collectEdgeReferenced(expr.elimStep[])
+            if not expr.elimScrut.isNil:
+              collectEdgeReferenced(expr.elimScrut[])
+            if not expr.elimLength.isNil:
+              collectEdgeReferenced(expr.elimLength[])
+          of rnieLiteral, rniePayloadArgument, rniePlaceholder:
             discard
         for edgeIndex in ctor.recursiveArgumentIndices:
           collectEdgeReferenced(edgeIndex)
@@ -3041,8 +3088,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       if not candidateEntry.tm.isNil and candidateEntry.tm.kind == tR and
           candidateEntry.tm.refId == refId:
         return candidateName
-  proc indexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr
-  proc boolIndexExpr(term: Term, bindersInScope: int):
+  proc indexExpr(term: Term, bindersInScope: int,
+      placeholders: seq[DescriptorPlaceholder] = @[]):
+      RuntimeNatIndexExpr
+  proc boolIndexExpr(term: Term, bindersInScope: int,
+      placeholders: seq[DescriptorPlaceholder] = @[]):
       RuntimeNatIndexExpr
   proc recordExternalIndexedFamily(ctor: var RuntimeIndexedFamilyConstructorShape,
       position: int, dom: Term) =
@@ -3434,6 +3484,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc boxed(expr: RuntimeNatIndexExpr): ref RuntimeNatIndexExpr =
     result = new RuntimeNatIndexExpr
     result[] = expr
+  var descriptorElimCounter = 0
   proc resolveDefinedCall(head: Term, args: seq[Term]):
       tuple[name: string, refId: int, valueArgs: seq[Term],
         argIsBool: seq[bool], argIsPayload: seq[bool],
@@ -3478,24 +3529,181 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       argIsPayload: argIsPayload,
       resultIsBool: instantiationKind(callee.resultKindCode) == 1)
   proc payloadIndexArg(term: Term, bindersInScope: int,
-      calleeName: string): RuntimeNatIndexExpr =
+      calleeName: string,
+      placeholders: seq[DescriptorPlaceholder] = @[]):
+      RuntimeNatIndexExpr =
     ## A payload-typed defined-function index argument (#581)
     ## must be a direct constructor payload field: descriptor
     ## evaluation reads that stored field, so a compound payload
     ## term (whose value no field holds) fails closed by name.
-    if term.isNil or term.kind != tV:
+    if not term.isNil and term.kind == tV and
+        int(term.idx) < placeholders.len and
+        placeholders[int(term.idx)].forbiddenReason.len > 0:
+      raise newException(ValueError,
+        placeholders[int(term.idx)].forbiddenReason)
+    if term.isNil or term.kind != tV or
+        int(term.idx) < placeholders.len:
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
         "` payload-typed argument must be a direct constructor " &
         "payload field")
-    let position = bindersInScope - 1 - int(term.idx)
+    let position = bindersInScope - 1 -
+      (int(term.idx) - placeholders.len)
     if position < 0 or position >= bindersInScope:
       raise newException(ValueError,
         "runtimeIndexedFamily defined-function index `" & calleeName &
         "` payload-typed argument references a non-constructor field")
     RuntimeNatIndexExpr(kind: rniePayloadArgument,
       argumentPosition: position)
-  proc boolIndexExpr(term: Term, bindersInScope: int):
+  proc placeholderLeaf(term: Term,
+      placeholders: seq[DescriptorPlaceholder]):
+      RuntimeNatIndexExpr =
+    ## An eliminator-step binder leaf (#581), or a named rejection
+    ## for the tail value / a non-Nat/Bool element, whose host
+    ## carrier the fold does not materialize.
+    let placeholder = placeholders[int(term.idx)]
+    if placeholder.forbiddenReason.len > 0:
+      raise newException(ValueError, placeholder.forbiddenReason)
+    RuntimeNatIndexExpr(kind: rniePlaceholder,
+      placeholderName: placeholder.name,
+      placeholderIsBool: placeholder.isBool)
+  proc elimIndexExpr(head: Term, args: seq[Term],
+      bindersInScope: int,
+      placeholders: seq[DescriptorPlaceholder],
+      resultIsBool: bool): RuntimeNatIndexExpr =
+    ## Descriptor eliminator index (#581 Gate 3): a fold computing
+    ## the constructor index from a constructor argument. The
+    ## motive is never evaluated (dependent/defined motives admit
+    ## as constant ones); zero/step branches classify in the
+    ## result kind's descriptor language with the step binders as
+    ## uniquely named placeholders, and evaluation lowers through
+    ## the shared index plan at every site. Container scrutinees
+    ## must be direct constructor payload fields (the stored
+    ## carrier is what every site holds); `eqElim` records only
+    ## its base branch. Returns a literal -1 sentinel kind via
+    ## `rnieLiteral` with literal -1 when the head is not an
+    ## admitted eliminator shape; callers check `elimHead` on
+    ## `rnieElim` only, so the sentinel is distinguished by kind.
+    proc classifyResult(term: Term,
+        env: seq[DescriptorPlaceholder]): RuntimeNatIndexExpr =
+      if resultIsBool: boolIndexExpr(term, bindersInScope, env)
+      else: indexExpr(term, bindersInScope, env)
+    proc stepBodyOf(step: Term, binderCount: int,
+        headName: string): Term =
+      result = step
+      for _ in 0 ..< binderCount:
+        if result.isNil or result.kind != tLam:
+          raise newException(ValueError,
+            "runtimeIndexedFamily " & headName &
+            " index step must be a lambda over its telescope")
+        result = result.scope.bdy
+    proc scrutPayload(term: Term,
+        headName: string): RuntimeNatIndexExpr =
+      if not term.isNil and term.kind == tV and
+          int(term.idx) < placeholders.len and
+          placeholders[int(term.idx)].forbiddenReason.len > 0:
+        raise newException(ValueError,
+          placeholders[int(term.idx)].forbiddenReason)
+      if term.isNil or term.kind != tV or
+          int(term.idx) < placeholders.len:
+        raise newException(ValueError,
+          "runtimeIndexedFamily " & headName &
+          " index scrutinee must be a direct constructor " &
+          "payload field")
+      let position = bindersInScope - 1 -
+        (int(term.idx) - placeholders.len)
+      if position < 0 or position >= bindersInScope:
+        raise newException(ValueError,
+          "runtimeIndexedFamily " & headName &
+          " index scrutinee references a non-constructor field")
+      RuntimeNatIndexExpr(kind: rniePayloadArgument,
+        argumentPosition: position)
+    proc elemPlaceholder(elemTy: Term, name, headName: string):
+        DescriptorPlaceholder =
+      if isNat(elemTy):
+        (name: name, isBool: false, forbiddenReason: "")
+      elif isBool(elemTy):
+        (name: name, isBool: true, forbiddenReason: "")
+      else:
+        (name: name, isBool: false, forbiddenReason:
+          "runtimeIndexedFamily " & headName &
+          " index step mentions an element whose type is not " &
+          "Nat or Bool; its host carrier is not known")
+    let elimId = descriptorElimCounter
+    inc descriptorElimCounter
+    proc placeholderName(role: string): string =
+      "eponymDescriptorElim" & $elimId & role
+    if headIs(head, "natElim") and args.len == 4:
+      let kName = placeholderName("K")
+      let ihName = placeholderName("Ih")
+      let stepEnv = @[(name: ihName, isBool: resultIsBool,
+          forbiddenReason: ""),
+        (name: kName, isBool: false, forbiddenReason: "")] &
+        placeholders
+      return RuntimeNatIndexExpr(kind: rnieElim, elimHead: "natElim",
+        elimZero: boxed(classifyResult(args[1], placeholders)),
+        elimStep: boxed(classifyResult(
+          stepBodyOf(args[2], 2, "natElim"), stepEnv)),
+        elimScrut: boxed(indexExpr(args[3], bindersInScope,
+          placeholders)),
+        elimPlaceholderNames: @[kName, ihName])
+    if headIs(head, "optionElim") and args.len == 5:
+      let xName = placeholderName("X")
+      let stepEnv = @[elemPlaceholder(args[0], xName,
+        "optionElim")] & placeholders
+      return RuntimeNatIndexExpr(kind: rnieElim,
+        elimHead: "optionElim",
+        elimZero: boxed(classifyResult(args[2], placeholders)),
+        elimStep: boxed(classifyResult(
+          stepBodyOf(args[3], 1, "optionElim"), stepEnv)),
+        elimScrut: boxed(scrutPayload(args[4], "optionElim")),
+        elimElemIsBool: isBool(args[0]),
+        elimPlaceholderNames: @[xName])
+    if headIs(head, "listElim") and args.len == 5:
+      let xName = placeholderName("X")
+      let ihName = placeholderName("Ih")
+      let stepEnv = @[(name: ihName, isBool: resultIsBool,
+            forbiddenReason: ""),
+          (name: "", isBool: false, forbiddenReason:
+            "runtimeIndexedFamily listElim index step mentions " &
+            "the tail value; no tail view is materialized"),
+          elemPlaceholder(args[0], xName, "listElim")] & placeholders
+      return RuntimeNatIndexExpr(kind: rnieElim,
+        elimHead: "listElim",
+        elimZero: boxed(classifyResult(args[2], placeholders)),
+        elimStep: boxed(classifyResult(
+          stepBodyOf(args[3], 3, "listElim"), stepEnv)),
+        elimScrut: boxed(scrutPayload(args[4], "listElim")),
+        elimElemIsBool: isBool(args[0]),
+        elimPlaceholderNames: @[xName, ihName, ""])
+    if headIs(head, "vecElim") and args.len == 6:
+      let xName = placeholderName("X")
+      let ihName = placeholderName("Ih")
+      let iName = placeholderName("I")
+      let stepEnv = @[(name: ihName, isBool: resultIsBool,
+            forbiddenReason: ""),
+          (name: "", isBool: false, forbiddenReason:
+            "runtimeIndexedFamily vecElim index step mentions " &
+            "the tail value; no tail view is materialized"),
+          elemPlaceholder(args[0], xName, "vecElim"),
+          (name: iName, isBool: false, forbiddenReason: "")] &
+        placeholders
+      return RuntimeNatIndexExpr(kind: rnieElim,
+        elimHead: "vecElim",
+        elimZero: boxed(classifyResult(args[2], placeholders)),
+        elimStep: boxed(classifyResult(
+          stepBodyOf(args[3], 4, "vecElim"), stepEnv)),
+        elimScrut: boxed(scrutPayload(args[5], "vecElim")),
+        elimLength: boxed(indexExpr(args[4], bindersInScope,
+          placeholders)),
+        elimElemIsBool: isBool(args[0]),
+        elimPlaceholderNames: @[xName, ihName, iName])
+    if headIs(head, "eqElim") and args.len == 6:
+      return RuntimeNatIndexExpr(kind: rnieElim, elimHead: "eqElim",
+        elimZero: boxed(classifyResult(args[3], placeholders)))
+    RuntimeNatIndexExpr(kind: rnieLiteral, literal: -1)
+  proc boolIndexExpr(term: Term, bindersInScope: int,
+      placeholders: seq[DescriptorPlaceholder] = @[]):
       RuntimeNatIndexExpr =
     ## Bool descriptor subexpression (#867): literal constructors, a
     ## direct Bool constructor argument, `not`, `boolElim` /
@@ -3507,7 +3715,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       raise newException(ValueError,
         "runtimeIndexedFamily has a missing Bool index")
     if term.kind == tV:
-      let position = bindersInScope - 1 - int(term.idx)
+      if int(term.idx) < placeholders.len:
+        return placeholderLeaf(term, placeholders)
+      let position = bindersInScope - 1 -
+        (int(term.idx) - placeholders.len)
       if position < 0 or position >= bindersInScope:
         raise newException(ValueError,
           "runtimeIndexedFamily Bool index references a non-constructor argument")
@@ -3520,28 +3731,32 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     let (head, args) = spineOf(term)
     if headIs(head, "not") and args.len == 1:
       return RuntimeNatIndexExpr(kind: rnieNot,
-        operand: boxed(boolIndexExpr(args[0], bindersInScope)))
+        operand: boxed(boolIndexExpr(args[0], bindersInScope, placeholders)))
     if headIs(head, "boolElim") and args.len == 4:
       return RuntimeNatIndexExpr(kind: rnieIf,
-        condition: boxed(boolIndexExpr(args[3], bindersInScope)),
-        thenIndex: boxed(boolIndexExpr(args[1], bindersInScope)),
-        elseIndex: boxed(boolIndexExpr(args[2], bindersInScope)))
+        condition: boxed(boolIndexExpr(args[3], bindersInScope, placeholders)),
+        thenIndex: boxed(boolIndexExpr(args[1], bindersInScope, placeholders)),
+        elseIndex: boxed(boolIndexExpr(args[2], bindersInScope, placeholders)))
     if headIs(head, "ifThenElse") and args.len in {3, 4}:
       # The implicit type argument may or may not survive in the
       # checked spine; the last three arguments are condition/then/else.
       return RuntimeNatIndexExpr(kind: rnieIf,
-        condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
-        thenIndex: boxed(boolIndexExpr(args[^2], bindersInScope)),
-        elseIndex: boxed(boolIndexExpr(args[^1], bindersInScope)))
+        condition: boxed(boolIndexExpr(args[^3], bindersInScope, placeholders)),
+        thenIndex: boxed(boolIndexExpr(args[^2], bindersInScope, placeholders)),
+        elseIndex: boxed(boolIndexExpr(args[^1], bindersInScope, placeholders)))
+    let elim = elimIndexExpr(head, args, bindersInScope,
+      placeholders, true)
+    if elim.kind == rnieElim:
+      return elim
     let callee = resolveDefinedCall(head, args)
     if callee.name.len > 0 and callee.resultIsBool:
       var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
       for i, arg in callee.valueArgs:
         callArgs.add(boxed(
           if callee.argIsPayload[i]:
-            payloadIndexArg(arg, bindersInScope, callee.name)
-          elif callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
-          else: indexExpr(arg, bindersInScope)))
+            payloadIndexArg(arg, bindersInScope, callee.name, placeholders)
+          elif callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope, placeholders)
+          else: indexExpr(arg, bindersInScope, placeholders)))
       return RuntimeNatIndexExpr(kind: rnieCall,
         calleeName: callee.name, calleeRefId: callee.refId,
         callArgs: callArgs, callArgIsBool: callee.argIsBool,
@@ -3550,8 +3765,12 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     raise newException(ValueError,
       "runtimeIndexedFamily Bool index supports only true, false, " &
       "a direct Bool argument, not, a boolElim conditional, or a " &
-      "Bool-result defined function")
-  proc indexExpr(term: Term, bindersInScope: int): RuntimeNatIndexExpr =
+      "Bool-result defined function, or an eliminator fold " &
+      "(natElim/optionElim/listElim/vecElim/eqElim) over a " &
+      "constructor argument")
+  proc indexExpr(term: Term, bindersInScope: int,
+      placeholders: seq[DescriptorPlaceholder] = @[]):
+      RuntimeNatIndexExpr =
     ## Nat descriptor index (#867): literals, direct Nat arguments,
     ## suc/add/mul/natMin arithmetic, and `boolElim`/`ifThenElse`
     ## conditionals over a Bool constructor argument -- the same
@@ -3560,7 +3779,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     if term.isNil:
       raise newException(ValueError, "runtimeIndexedFamily has a missing Nat index")
     if term.kind == tV:
-      let position = bindersInScope - 1 - int(term.idx)
+      if int(term.idx) < placeholders.len:
+        return placeholderLeaf(term, placeholders)
+      let position = bindersInScope - 1 -
+        (int(term.idx) - placeholders.len)
       if position < 0 or position >= bindersInScope:
         raise newException(ValueError,
           "runtimeIndexedFamily Nat index references a non-constructor argument")
@@ -3574,11 +3796,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     let (head, args) = spineOf(term)
     if headIs(head, "suc") and args.len == 1:
       return RuntimeNatIndexExpr(kind: rnieSuc,
-        operand: boxed(indexExpr(args[0], bindersInScope)))
+        operand: boxed(indexExpr(args[0], bindersInScope, placeholders)))
     if (headIs(head, "add") or headIs(head, "mul") or
         headIs(head, "natMin")) and args.len == 2:
-      let leftRef = boxed(indexExpr(args[0], bindersInScope))
-      let rightRef = boxed(indexExpr(args[1], bindersInScope))
+      let leftRef = boxed(indexExpr(args[0], bindersInScope, placeholders))
+      let rightRef = boxed(indexExpr(args[1], bindersInScope, placeholders))
       if headIs(head, "add"):
         return RuntimeNatIndexExpr(kind: rnieAdd,
           left: leftRef, right: rightRef)
@@ -3589,23 +3811,27 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         left: leftRef, right: rightRef)
     if headIs(head, "boolElim") and args.len == 4:
       return RuntimeNatIndexExpr(kind: rnieIf,
-        condition: boxed(boolIndexExpr(args[3], bindersInScope)),
-        thenIndex: boxed(indexExpr(args[1], bindersInScope)),
-        elseIndex: boxed(indexExpr(args[2], bindersInScope)))
+        condition: boxed(boolIndexExpr(args[3], bindersInScope, placeholders)),
+        thenIndex: boxed(indexExpr(args[1], bindersInScope, placeholders)),
+        elseIndex: boxed(indexExpr(args[2], bindersInScope, placeholders)))
     if headIs(head, "ifThenElse") and args.len in {3, 4}:
       return RuntimeNatIndexExpr(kind: rnieIf,
-        condition: boxed(boolIndexExpr(args[^3], bindersInScope)),
-        thenIndex: boxed(indexExpr(args[^2], bindersInScope)),
-        elseIndex: boxed(indexExpr(args[^1], bindersInScope)))
+        condition: boxed(boolIndexExpr(args[^3], bindersInScope, placeholders)),
+        thenIndex: boxed(indexExpr(args[^2], bindersInScope, placeholders)),
+        elseIndex: boxed(indexExpr(args[^1], bindersInScope, placeholders)))
+    let elim = elimIndexExpr(head, args, bindersInScope,
+      placeholders, false)
+    if elim.kind == rnieElim:
+      return elim
     let callee = resolveDefinedCall(head, args)
     if callee.name.len > 0 and not callee.resultIsBool:
       var callArgs: seq[ref RuntimeNatIndexExpr] = @[]
       for i, arg in callee.valueArgs:
         callArgs.add(boxed(
           if callee.argIsPayload[i]:
-            payloadIndexArg(arg, bindersInScope, callee.name)
-          elif callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope)
-          else: indexExpr(arg, bindersInScope)))
+            payloadIndexArg(arg, bindersInScope, callee.name, placeholders)
+          elif callee.argIsBool[i]: boolIndexExpr(arg, bindersInScope, placeholders)
+          else: indexExpr(arg, bindersInScope, placeholders)))
       return RuntimeNatIndexExpr(kind: rnieCall,
         calleeName: callee.name, calleeRefId: callee.refId,
         callArgs: callArgs, callArgIsBool: callee.argIsBool,
@@ -3614,7 +3840,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     raise newException(ValueError,
       "runtimeIndexedFamily supports only literal, direct Nat " &
       "argument, suc/add/mul/natMin, boolElim conditional, or " &
-      "defined Nat-result function indices")
+      "defined Nat-result function, or eliminator fold " &
+      "(natElim/optionElim/listElim/vecElim/eqElim) indices")
   proc familyIndexExpr(term: Term, bindersInScope: int):
       RuntimeNatIndexExpr =
     ## The family index expression: Nat families use the arithmetic
@@ -3783,6 +4010,29 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           checkIndexArguments(arg[],
             i < expr.callArgIsBool.len and expr.callArgIsBool[i], scope,
             hoFieldPosition, hoTeleIsBool)
+      of rnieElim:
+        if expr.elimZero.isNil:
+          raise newException(ValueError,
+            "runtimeIndexedFamily has an incomplete eliminator index")
+        checkIndexArguments(expr.elimZero[], expectBool, scope,
+          hoFieldPosition, hoTeleIsBool)
+        if expr.elimHead != "eqElim":
+          if expr.elimStep.isNil or expr.elimScrut.isNil:
+            raise newException(ValueError,
+              "runtimeIndexedFamily has an incomplete eliminator index")
+          checkIndexArguments(expr.elimStep[], expectBool, scope,
+            hoFieldPosition, hoTeleIsBool)
+          checkIndexArguments(expr.elimScrut[],
+            expr.elimHead != "natElim", scope,
+            hoFieldPosition, hoTeleIsBool)
+          if not expr.elimLength.isNil:
+            checkIndexArguments(expr.elimLength[], false, scope,
+              hoFieldPosition, hoTeleIsBool)
+      of rniePlaceholder:
+        if expr.placeholderIsBool != expectBool:
+          raise newException(ValueError,
+            "runtimeIndexedFamily eliminator index step binder " &
+            "must have type " & (if expectBool: "Bool" else: "Nat"))
     proc collectIndexReferenced(expr: RuntimeNatIndexExpr,
         referenced: var seq[int]) =
       ## Constructor argument positions a descriptor index
@@ -3812,9 +4062,19 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         for arg in expr.callArgs:
           if not arg.isNil:
             collectIndexReferenced(arg[], referenced)
-      of rnieLiteral, rniePayloadArgument:
+      of rnieElim:
+        if not expr.elimZero.isNil:
+          collectIndexReferenced(expr.elimZero[], referenced)
+        if not expr.elimStep.isNil:
+          collectIndexReferenced(expr.elimStep[], referenced)
+        if not expr.elimScrut.isNil:
+          collectIndexReferenced(expr.elimScrut[], referenced)
+        if not expr.elimLength.isNil:
+          collectIndexReferenced(expr.elimLength[], referenced)
+      of rnieLiteral, rniePayloadArgument, rniePlaceholder:
         # A payload leaf reads the stored payload field, not the
-        # scalar-argument array (#581).
+        # scalar-argument array (#581); a placeholder reads the
+        # fold's loop variable.
         discard
     proc checkPayloadIndexFields(ctor: RuntimeIndexedFamilyConstructorShape) =
       ## Every payload leaf must name an ordinary stored payload
@@ -3847,7 +4107,12 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         of rnieCall:
           for arg in expr.callArgs:
             if not arg.isNil: walk(arg[])
-        of rnieArgument, rnieLiteral:
+        of rnieElim:
+          if not expr.elimZero.isNil: walk(expr.elimZero[])
+          if not expr.elimStep.isNil: walk(expr.elimStep[])
+          if not expr.elimScrut.isNil: walk(expr.elimScrut[])
+          if not expr.elimLength.isNil: walk(expr.elimLength[])
+        of rnieArgument, rnieLiteral, rniePlaceholder:
           discard
       walk(ctor.resultIndex)
       for expr in ctor.recursiveArgumentIndices: walk(expr)

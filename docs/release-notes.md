@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Descriptor constructor eliminator indices admit (#581/#805
+  Gate 3 plumbing). A constructor index computed by an
+  eliminator fold over a constructor argument --
+  `EFam (natElim ... n)`, `EFam (listElim ... xs)`,
+  `optionElim`/`vecElim` over a stored payload field, `eqElim`
+  base, Nat- or Bool-result, nested folds, defined calls inside
+  a step -- previously rejected at the `runtimeIndexedFamily`
+  declaration. The descriptor now records the fold and
+  construction, typed and direct validation, eliminator
+  matching, and the Value codec evaluate it through the shared
+  index plan, so a wrong index rejects at every boundary. A seq
+  step mentioning the tail value, a compound container
+  scrutinee, and a non-Nat/Bool element mentioned by the step
+  remain fail-closed by name. Evidence:
+  `test_indexed_family_elim_indices.nim`.
+
 - Eliminator index heads and dependent motives admit, literal
   child-index IH folds (#581/#805 Gate 3 plumbing). A Vec length
   or indexed-family index computed by `optionElim`/`listElim`/
@@ -16,8 +32,7 @@
   runtime closure. A recursive child at a literal zero/Bool
   index now folds, validated against the literal descriptor
   index. A seq step mentioning the tail value, a non-denoted
-  scrutinee, a generic element mentioned by the step, descriptor
-  constructor indices computed by an eliminator, and
+  scrutinee, a generic element mentioned by the step, and
   stored-callback indices remain fail-closed by name. Evidence:
   `test_eliminator_index_heads.nim`.
 

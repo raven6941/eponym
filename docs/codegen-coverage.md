@@ -415,9 +415,15 @@ container, `eqElim` base branch; motive not evaluated, so
 dependent/defined motives admit) admits through the shared index
 plan (evaluation at both boundaries), as do the same fold indices
 in dependent callable codomains, dependent record fields, and
-signature-side indexed-family indices
+signature-side indexed-family indices, and descriptor
+constructor indices computed by an eliminator fold over a
+constructor argument (`EFam (natElim ... n)`,
+`listElim`/`optionElim`/`vecElim` over a direct payload field,
+`eqElim` base), evaluated at construction, validation,
+eliminator matching, and the Value codec
 ([`tests/test_eliminator_computed_indices.nim`](../tests/test_eliminator_computed_indices.nim),
-[`tests/test_eliminator_index_heads.nim`](../tests/test_eliminator_index_heads.nim)).
+[`tests/test_eliminator_index_heads.nim`](../tests/test_eliminator_index_heads.nim),
+[`tests/test_indexed_family_elim_indices.nim`](../tests/test_indexed_family_elim_indices.nim)).
 Dependent Sigma whose length index requires a seq step mentioning
 the tail value, a non-denoted scrutinee, or a stored-callback
 application over the bound value remains

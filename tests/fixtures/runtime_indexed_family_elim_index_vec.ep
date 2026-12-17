@@ -1,0 +1,14 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+# Descriptor constructor index computed by a vecElim fold over a
+# stored Vec payload (#581 Gate 3); separate fixture because
+# lib/list.ep and lib/vec.ep both declare nil/cons.
+data(EVFam, Nat -> Univ) where
+| eVec (k : Nat) (xs : Vec Nat k) :
+    EVFam (vecElim Nat (lam(i: Nat) => lam(ys: Vec Nat i) => Nat)
+      zero
+      (lam(i: Nat) => lam(y: Nat) => lam(t: Vec Nat i) =>
+        lam(ih: Nat) => add y ih)
+      k xs)

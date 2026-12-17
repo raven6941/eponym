@@ -168,7 +168,20 @@ type
         ## Option/seq element is Bool: the typed surface element is
         ## a native `bool`, the direct element the canonical int;
         ## lowering canonicalizes through `ord` either way.
+      elimPlaceholderNames*: seq[string]
+        ## Step placeholder leaf names in role order (natElim
+        ## [k, ih], optionElim [x], seqElim [x, ih, i]); empty
+        ## selects the fixed classifier names. Descriptor
+        ## eliminator indices (#581) record unique names per node
+        ## so a nested fold's step can reference an outer fold's
+        ## placeholders without the inner substitution capturing
+        ## them.
 
+
+proc descriptorElimCode*(expr: RuntimeNatIndexExpr,
+    zeroCode, stepCode, scrutCode: NimNode): NimNode
+  ## Forward: defined with the index-plan lowering below; the
+  ## descriptor evaluators above it share the one fold lowering.
 
 type
   ReprKind* = enum
@@ -3164,6 +3177,21 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
           i < expr.callArgIsBool.len and expr.callArgIsBool[i], argCode))
       definedIndexCallResultCode(ctx.hasNativeBoolMapping,
         expr.callResultIsBool, call)
+    of rniePlaceholder:
+      ident(expr.placeholderName)
+    of rnieElim:
+      if expr.elimZero.isNil: return nil
+      let zero = storedIndex(node, expr.elimZero[],
+        sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+      if zero.isNil: return nil
+      if expr.elimHead == "eqElim": return zero
+      if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
+      let step = storedIndex(node, expr.elimStep[],
+        sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+      let scrut = storedIndex(node, expr.elimScrut[],
+        sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+      if step.isNil or scrut.isNil: return nil
+      descriptorElimCode(expr, zero, step, scrut)
   let validateName = genSym(nskProc, "validateIndexedFamilyDirect")
   let nodeSym = genSym(nskParam, "indexedFamilyDirectNode")
   let expectedSym = genSym(nskParam, "indexedFamilyDirectIndex")
@@ -5455,11 +5483,16 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         "runtimeIndexedFamilyGroup motives must share one Nim result representation")
 
   proc indexTermMatches(context: CodegenCtx, term: Term,
-      expr: RuntimeNatIndexExpr, constructorArity: int): bool =
+      expr: RuntimeNatIndexExpr, constructorArity: int,
+      placeholders: seq[string] = @[]): bool =
     if term.isNil: return false
     case expr.kind
+    of rniePlaceholder:
+      term.kind == tV and
+        int(term.idx) == placeholders.find(expr.placeholderName)
     of rnieArgument, rniePayloadArgument:
-      let expectedVar = constructorArity - 1 - expr.argumentPosition
+      let expectedVar = placeholders.len + constructorArity - 1 -
+        expr.argumentPosition
       term.kind == tV and int(term.idx) == expectedVar
     of rnieLiteral:
       if term.kind == tNatLit:
@@ -5472,7 +5505,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         context.refs[term.refId].name == "true"
       else:
         false
-    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf, rnieCall:
+    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf, rnieCall,
+        rnieElim:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
@@ -5486,34 +5520,34 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           context.refs[head.refId].name ==
             (if expr.kind == rnieSuc: "suc" else: "not") and
           args.len == 1 and
-          indexTermMatches(context, args[0], expr.operand[], constructorArity)
+          indexTermMatches(context, args[0], expr.operand[], constructorArity, placeholders)
       of rnieAdd, rnieMul, rnieMin:
         not expr.left.isNil and not expr.right.isNil and
           context.refs[head.refId].name ==
             (if expr.kind == rnieAdd: "add"
              elif expr.kind == rnieMul: "mul" else: "natMin") and
           args.len == 2 and
-          indexTermMatches(context, args[0], expr.left[], constructorArity) and
-          indexTermMatches(context, args[1], expr.right[], constructorArity)
+          indexTermMatches(context, args[0], expr.left[], constructorArity, placeholders) and
+          indexTermMatches(context, args[1], expr.right[], constructorArity, placeholders)
       of rnieIf:
         not expr.condition.isNil and not expr.thenIndex.isNil and
           not expr.elseIndex.isNil and
           ((context.refs[head.refId].name == "boolElim" and
             args.len == 4 and
             indexTermMatches(context, args[3], expr.condition[],
-              constructorArity) and
+              constructorArity, placeholders) and
             indexTermMatches(context, args[1], expr.thenIndex[],
-              constructorArity) and
+              constructorArity, placeholders) and
             indexTermMatches(context, args[2], expr.elseIndex[],
-              constructorArity)) or
+              constructorArity, placeholders)) or
            (context.refs[head.refId].name == "ifThenElse" and
             args.len in {3, 4} and
             indexTermMatches(context, args[^3], expr.condition[],
-              constructorArity) and
+              constructorArity, placeholders) and
             indexTermMatches(context, args[^2], expr.thenIndex[],
-              constructorArity) and
+              constructorArity, placeholders) and
             indexTermMatches(context, args[^1], expr.elseIndex[],
-              constructorArity)))
+              constructorArity, placeholders)))
       of rnieCall:
         # Generic callee (#581): the checked spine carries Univ
         # instantiations and erased arguments the descriptor's
@@ -5533,30 +5567,101 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             if allMatch:
               for i, argExpr in expr.callArgs:
                 if argExpr.isNil or not indexTermMatches(context, valueArgs[i],
-                    argExpr[], constructorArity):
+                    argExpr[], constructorArity, placeholders):
                   allMatch = false
                   break
             allMatch)
+      of rnieElim:
+        # Descriptor eliminator index (#581): match the fold
+        # shape; motive/type/proof arguments are not evaluated,
+        # step binders match as placeholders in de Bruijn order.
+        if context.refs[head.refId].name != expr.elimHead or
+            expr.elimZero.isNil:
+          return false
+        let names = expr.elimPlaceholderNames
+        case expr.elimHead
+        of "natElim":
+          if args.len != 4 or expr.elimStep.isNil or
+              expr.elimScrut.isNil or names.len < 2: return false
+          var step = args[2]
+          for _ in 0 ..< 2:
+            if step.isNil or step.kind != tLam: return false
+            step = step.scope.bdy
+          indexTermMatches(context, args[1], expr.elimZero[],
+              constructorArity, placeholders) and
+            indexTermMatches(context, step, expr.elimStep[],
+              constructorArity, @[names[1], names[0]] & placeholders) and
+            indexTermMatches(context, args[3], expr.elimScrut[],
+              constructorArity, placeholders)
+        of "optionElim":
+          if args.len != 5 or expr.elimStep.isNil or
+              expr.elimScrut.isNil or names.len < 1: return false
+          var step = args[3]
+          if step.isNil or step.kind != tLam: return false
+          step = step.scope.bdy
+          indexTermMatches(context, args[2], expr.elimZero[],
+              constructorArity, placeholders) and
+            indexTermMatches(context, step, expr.elimStep[],
+              constructorArity, @[names[0]] & placeholders) and
+            indexTermMatches(context, args[4], expr.elimScrut[],
+              constructorArity, placeholders)
+        of "listElim":
+          if args.len != 5 or expr.elimStep.isNil or
+              expr.elimScrut.isNil or names.len < 2: return false
+          var step = args[3]
+          for _ in 0 ..< 3:
+            if step.isNil or step.kind != tLam: return false
+            step = step.scope.bdy
+          indexTermMatches(context, args[2], expr.elimZero[],
+              constructorArity, placeholders) and
+            indexTermMatches(context, step, expr.elimStep[], constructorArity,
+              @[names[1], "", names[0]] & placeholders) and
+            indexTermMatches(context, args[4], expr.elimScrut[],
+              constructorArity, placeholders)
+        of "vecElim":
+          if args.len != 6 or expr.elimStep.isNil or
+              expr.elimScrut.isNil or expr.elimLength.isNil or
+              names.len < 3: return false
+          var step = args[3]
+          for _ in 0 ..< 4:
+            if step.isNil or step.kind != tLam: return false
+            step = step.scope.bdy
+          indexTermMatches(context, args[2], expr.elimZero[],
+              constructorArity, placeholders) and
+            indexTermMatches(context, step, expr.elimStep[], constructorArity,
+              @[names[1], "", names[0], names[2]] & placeholders) and
+            indexTermMatches(context, args[4], expr.elimLength[],
+              constructorArity, placeholders) and
+            indexTermMatches(context, args[5], expr.elimScrut[],
+              constructorArity, placeholders)
+        of "eqElim":
+          args.len == 6 and
+            indexTermMatches(context, args[3], expr.elimZero[],
+              constructorArity, placeholders)
+        else: false
       else: false
 
   proc hoIndexTermMatches(context: CodegenCtx, term: Term,
       expr: RuntimeNatIndexExpr, constructorArity, fieldPosition,
-      teleLen: int): bool =
+      teleLen: int, placeholders: seq[string] = @[]): bool =
     ## Child index term inside a higher-order IH lambda (#581):
     ## descriptor leaves before the field position are constructor
     ## arguments (shifted by the telescope), leaves at/after it are
     ## telescope binders.
     if term.isNil: return false
     case expr.kind
+    of rniePlaceholder:
+      term.kind == tV and
+        int(term.idx) == placeholders.find(expr.placeholderName)
     of rnieArgument, rniePayloadArgument:
       if expr.kind == rniePayloadArgument and
           expr.argumentPosition >= fieldPosition:
         return false
-      let expectedVar =
+      let expectedVar = placeholders.len + (
         if expr.argumentPosition < fieldPosition:
           teleLen + constructorArity - 1 - expr.argumentPosition
         else:
-          teleLen - 1 - (expr.argumentPosition - fieldPosition)
+          teleLen - 1 - (expr.argumentPosition - fieldPosition))
       term.kind == tV and int(term.idx) == expectedVar
     of rnieLiteral:
       indexTermMatches(context, term, expr, constructorArity)
@@ -5571,7 +5676,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         context.refs[head.refId].name ==
           (if expr.kind == rnieSuc: "suc" else: "not") and
         args.len == 1 and hoIndexTermMatches(context, args[0],
-          expr.operand[], constructorArity, fieldPosition, teleLen)
+          expr.operand[], constructorArity, fieldPosition, teleLen,
+          placeholders)
     of rnieAdd, rnieMul, rnieMin:
       var head = term
       var args: seq[Term] = @[]
@@ -5586,9 +5692,87 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
            elif expr.kind == rnieMul: "mul" else: "natMin") and
         args.len == 2 and
         hoIndexTermMatches(context, args[0], expr.left[],
-          constructorArity, fieldPosition, teleLen) and
+          constructorArity, fieldPosition, teleLen, placeholders) and
         hoIndexTermMatches(context, args[1], expr.right[],
-          constructorArity, fieldPosition, teleLen)
+          constructorArity, fieldPosition, teleLen, placeholders)
+    of rnieElim:
+      # Descriptor eliminator child index (#581) inside an IH
+      # lambda: match the fold shape with step placeholders, as
+      # in the direct matcher.
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      if head.isNil or head.kind != tR or
+          head.refId notin context.refs or
+          context.refs[head.refId].name != expr.elimHead or
+          expr.elimZero.isNil:
+        return false
+      let names = expr.elimPlaceholderNames
+      case expr.elimHead
+      of "natElim":
+        if args.len != 4 or expr.elimStep.isNil or
+            expr.elimScrut.isNil or names.len < 2: return false
+        var step = args[2]
+        for _ in 0 ..< 2:
+          if step.isNil or step.kind != tLam: return false
+          step = step.scope.bdy
+        hoIndexTermMatches(context, args[1], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders) and
+          hoIndexTermMatches(context, step, expr.elimStep[], constructorArity,
+            fieldPosition, teleLen,
+            @[names[1], names[0]] & placeholders) and
+          hoIndexTermMatches(context, args[3], expr.elimScrut[],
+            constructorArity, fieldPosition, teleLen, placeholders)
+      of "optionElim":
+        if args.len != 5 or expr.elimStep.isNil or
+            expr.elimScrut.isNil or names.len < 1: return false
+        var step = args[3]
+        if step.isNil or step.kind != tLam: return false
+        step = step.scope.bdy
+        hoIndexTermMatches(context, args[2], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders) and
+          hoIndexTermMatches(context, step, expr.elimStep[], constructorArity,
+            fieldPosition, teleLen, @[names[0]] & placeholders) and
+          hoIndexTermMatches(context, args[4], expr.elimScrut[],
+            constructorArity, fieldPosition, teleLen, placeholders)
+      of "listElim":
+        if args.len != 5 or expr.elimStep.isNil or
+            expr.elimScrut.isNil or names.len < 2: return false
+        var step = args[3]
+        for _ in 0 ..< 3:
+          if step.isNil or step.kind != tLam: return false
+          step = step.scope.bdy
+        hoIndexTermMatches(context, args[2], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders) and
+          hoIndexTermMatches(context, step, expr.elimStep[], constructorArity,
+            fieldPosition, teleLen,
+            @[names[1], "", names[0]] & placeholders) and
+          hoIndexTermMatches(context, args[4], expr.elimScrut[],
+            constructorArity, fieldPosition, teleLen, placeholders)
+      of "vecElim":
+        if args.len != 6 or expr.elimStep.isNil or
+            expr.elimScrut.isNil or expr.elimLength.isNil or
+            names.len < 3: return false
+        var step = args[3]
+        for _ in 0 ..< 4:
+          if step.isNil or step.kind != tLam: return false
+          step = step.scope.bdy
+        hoIndexTermMatches(context, args[2], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders) and
+          hoIndexTermMatches(context, step, expr.elimStep[], constructorArity,
+            fieldPosition, teleLen,
+            @[names[1], "", names[0], names[2]] & placeholders) and
+          hoIndexTermMatches(context, args[4], expr.elimLength[],
+            constructorArity, fieldPosition, teleLen, placeholders) and
+          hoIndexTermMatches(context, args[5], expr.elimScrut[],
+            constructorArity, fieldPosition, teleLen, placeholders)
+      of "eqElim":
+        args.len == 6 and
+          hoIndexTermMatches(context, args[3], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders)
+      else: false
     of rnieIf, rnieCall:
       # Conditional / defined-function child indices inside an IH
       # lambda fail closed in this slice.
@@ -5964,6 +6148,24 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             teleIsBool)))
       definedIndexCallResultCode(nativeBool,
         expr.callResultIsBool, call)
+    of rniePlaceholder:
+      ident(expr.placeholderName)
+    of rnieElim:
+      if expr.elimZero.isNil or
+          (expr.elimHead != "eqElim" and
+            (expr.elimStep.isNil or expr.elimScrut.isNil)):
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup higher-order index descriptor " &
+          "is incomplete")
+      let zero = hoIndexCode(nativeBool, reprProcs, node,
+        expr.elimZero[], fieldPosition, teleSyms, teleIsBool,
+        ordinal)
+      if expr.elimHead == "eqElim": return zero
+      descriptorElimCode(expr, zero,
+        hoIndexCode(nativeBool, reprProcs, node, expr.elimStep[],
+          fieldPosition, teleSyms, teleIsBool, ordinal),
+        hoIndexCode(nativeBool, reprProcs, node, expr.elimScrut[],
+          fieldPosition, teleSyms, teleIsBool, ordinal))
   var foldBody = newStmtList(newCall(
     bindSym"validateRuntimeIndexedFamilyGroupValueShallow", nodeSym,
     familySym, expectedSym, constructorFamilyTags, fixedIndices, childCounts,
@@ -8564,11 +8766,16 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     typeVars = ctx.reprTypeVars)
 
   proc matchesIndexTerm(context: CodegenCtx, term: Term,
-      expr: RuntimeNatIndexExpr, constructorArity: int): bool =
+      expr: RuntimeNatIndexExpr, constructorArity: int,
+      placeholders: seq[string] = @[]): bool =
     if term.isNil: return false
     case expr.kind
+    of rniePlaceholder:
+      term.kind == tV and
+        int(term.idx) == placeholders.find(expr.placeholderName)
     of rnieArgument, rniePayloadArgument:
-      let expectedVar = constructorArity - 1 - expr.argumentPosition
+      let expectedVar = placeholders.len + constructorArity - 1 -
+        expr.argumentPosition
       term.kind == tV and term.idx == expectedVar
     of rnieLiteral:
       if term.kind == tNatLit:
@@ -8582,7 +8789,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           (if expr.literal == 1: "true" else: "false")
       else:
         false
-    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf, rnieCall:
+    of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf, rnieCall,
+        rnieElim:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
@@ -8596,34 +8804,34 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           context.refs[head.refId].name ==
             (if expr.kind == rnieSuc: "suc" else: "not") and
           args.len == 1 and
-          matchesIndexTerm(context, args[0], expr.operand[], constructorArity)
+          matchesIndexTerm(context, args[0], expr.operand[], constructorArity, placeholders)
       of rnieAdd, rnieMul, rnieMin:
         not expr.left.isNil and not expr.right.isNil and
           context.refs[head.refId].name ==
             (if expr.kind == rnieAdd: "add"
              elif expr.kind == rnieMul: "mul" else: "natMin") and
           args.len == 2 and
-          matchesIndexTerm(context, args[0], expr.left[], constructorArity) and
-          matchesIndexTerm(context, args[1], expr.right[], constructorArity)
+          matchesIndexTerm(context, args[0], expr.left[], constructorArity, placeholders) and
+          matchesIndexTerm(context, args[1], expr.right[], constructorArity, placeholders)
       of rnieIf:
         not expr.condition.isNil and not expr.thenIndex.isNil and
           not expr.elseIndex.isNil and
           ((context.refs[head.refId].name == "boolElim" and
             args.len == 4 and
             matchesIndexTerm(context, args[3], expr.condition[],
-              constructorArity) and
+              constructorArity, placeholders) and
             matchesIndexTerm(context, args[1], expr.thenIndex[],
-              constructorArity) and
+              constructorArity, placeholders) and
             matchesIndexTerm(context, args[2], expr.elseIndex[],
-              constructorArity)) or
+              constructorArity, placeholders)) or
            (context.refs[head.refId].name == "ifThenElse" and
             args.len in {3, 4} and
             matchesIndexTerm(context, args[^3], expr.condition[],
-              constructorArity) and
+              constructorArity, placeholders) and
             matchesIndexTerm(context, args[^2], expr.thenIndex[],
-              constructorArity) and
+              constructorArity, placeholders) and
             matchesIndexTerm(context, args[^1], expr.elseIndex[],
-              constructorArity)))
+              constructorArity, placeholders)))
       of rnieCall:
         # Generic callee (#581): the checked spine carries Univ
         # instantiations and erased arguments the descriptor's
@@ -8643,10 +8851,78 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             if allMatch:
               for i, argExpr in expr.callArgs:
                 if argExpr.isNil or not matchesIndexTerm(context, valueArgs[i],
-                    argExpr[], constructorArity):
+                    argExpr[], constructorArity, placeholders):
                   allMatch = false
                   break
             allMatch)
+      of rnieElim:
+        # Descriptor eliminator index (#581): match the fold
+        # shape; motive/type/proof arguments are not evaluated,
+        # step binders match as placeholders in de Bruijn order.
+        if context.refs[head.refId].name != expr.elimHead or
+            expr.elimZero.isNil:
+          return false
+        let names = expr.elimPlaceholderNames
+        case expr.elimHead
+        of "natElim":
+          if args.len != 4 or expr.elimStep.isNil or
+              expr.elimScrut.isNil or names.len < 2: return false
+          var step = args[2]
+          for _ in 0 ..< 2:
+            if step.isNil or step.kind != tLam: return false
+            step = step.scope.bdy
+          matchesIndexTerm(context, args[1], expr.elimZero[],
+              constructorArity, placeholders) and
+            matchesIndexTerm(context, step, expr.elimStep[],
+              constructorArity, @[names[1], names[0]] & placeholders) and
+            matchesIndexTerm(context, args[3], expr.elimScrut[],
+              constructorArity, placeholders)
+        of "optionElim":
+          if args.len != 5 or expr.elimStep.isNil or
+              expr.elimScrut.isNil or names.len < 1: return false
+          var step = args[3]
+          if step.isNil or step.kind != tLam: return false
+          step = step.scope.bdy
+          matchesIndexTerm(context, args[2], expr.elimZero[],
+              constructorArity, placeholders) and
+            matchesIndexTerm(context, step, expr.elimStep[],
+              constructorArity, @[names[0]] & placeholders) and
+            matchesIndexTerm(context, args[4], expr.elimScrut[],
+              constructorArity, placeholders)
+        of "listElim":
+          if args.len != 5 or expr.elimStep.isNil or
+              expr.elimScrut.isNil or names.len < 2: return false
+          var step = args[3]
+          for _ in 0 ..< 3:
+            if step.isNil or step.kind != tLam: return false
+            step = step.scope.bdy
+          matchesIndexTerm(context, args[2], expr.elimZero[],
+              constructorArity, placeholders) and
+            matchesIndexTerm(context, step, expr.elimStep[], constructorArity,
+              @[names[1], "", names[0]] & placeholders) and
+            matchesIndexTerm(context, args[4], expr.elimScrut[],
+              constructorArity, placeholders)
+        of "vecElim":
+          if args.len != 6 or expr.elimStep.isNil or
+              expr.elimScrut.isNil or expr.elimLength.isNil or
+              names.len < 3: return false
+          var step = args[3]
+          for _ in 0 ..< 4:
+            if step.isNil or step.kind != tLam: return false
+            step = step.scope.bdy
+          matchesIndexTerm(context, args[2], expr.elimZero[],
+              constructorArity, placeholders) and
+            matchesIndexTerm(context, step, expr.elimStep[], constructorArity,
+              @[names[1], "", names[0], names[2]] & placeholders) and
+            matchesIndexTerm(context, args[4], expr.elimLength[],
+              constructorArity, placeholders) and
+            matchesIndexTerm(context, args[5], expr.elimScrut[],
+              constructorArity, placeholders)
+        of "eqElim":
+          args.len == 6 and
+            matchesIndexTerm(context, args[3], expr.elimZero[],
+              constructorArity, placeholders)
+        else: false
       else: false
 
   proc hoArgumentPositions(ordinal: int): seq[int] =
@@ -8669,18 +8945,21 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
 
   proc hoMatchesIndexTerm(context: CodegenCtx, term: Term,
       expr: RuntimeNatIndexExpr, constructorArity, fieldPosition,
-      teleLen: int): bool =
+      teleLen: int, placeholders: seq[string] = @[]): bool =
     if term.isNil: return false
     case expr.kind
+    of rniePlaceholder:
+      term.kind == tV and
+        int(term.idx) == placeholders.find(expr.placeholderName)
     of rnieArgument, rniePayloadArgument:
       if expr.kind == rniePayloadArgument and
           expr.argumentPosition >= fieldPosition:
         return false
-      let expectedVar =
+      let expectedVar = placeholders.len + (
         if expr.argumentPosition < fieldPosition:
           teleLen + constructorArity - 1 - expr.argumentPosition
         else:
-          teleLen - 1 - (expr.argumentPosition - fieldPosition)
+          teleLen - 1 - (expr.argumentPosition - fieldPosition))
       term.kind == tV and int(term.idx) == expectedVar
     of rnieLiteral:
       matchesIndexTerm(context, term, expr, constructorArity)
@@ -8695,7 +8974,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         context.refs[head.refId].name ==
           (if expr.kind == rnieSuc: "suc" else: "not") and
         args.len == 1 and hoMatchesIndexTerm(context, args[0],
-          expr.operand[], constructorArity, fieldPosition, teleLen)
+          expr.operand[], constructorArity, fieldPosition, teleLen,
+          placeholders)
     of rnieAdd, rnieMul, rnieMin:
       var head = term
       var args: seq[Term] = @[]
@@ -8710,10 +8990,90 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
            elif expr.kind == rnieMul: "mul" else: "natMin") and
         args.len == 2 and
         hoMatchesIndexTerm(context, args[0], expr.left[],
-          constructorArity, fieldPosition, teleLen) and
+          constructorArity, fieldPosition, teleLen, placeholders) and
         hoMatchesIndexTerm(context, args[1], expr.right[],
-          constructorArity, fieldPosition, teleLen)
+          constructorArity, fieldPosition, teleLen, placeholders)
+    of rnieElim:
+      # Descriptor eliminator child index (#581) inside an IH
+      # lambda: match the fold shape with step placeholders, as
+      # in the direct matcher.
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      if head.isNil or head.kind != tR or
+          head.refId notin context.refs or
+          context.refs[head.refId].name != expr.elimHead or
+          expr.elimZero.isNil:
+        return false
+      let names = expr.elimPlaceholderNames
+      case expr.elimHead
+      of "natElim":
+        if args.len != 4 or expr.elimStep.isNil or
+            expr.elimScrut.isNil or names.len < 2: return false
+        var step = args[2]
+        for _ in 0 ..< 2:
+          if step.isNil or step.kind != tLam: return false
+          step = step.scope.bdy
+        hoMatchesIndexTerm(context, args[1], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders) and
+          hoMatchesIndexTerm(context, step, expr.elimStep[], constructorArity,
+            fieldPosition, teleLen,
+            @[names[1], names[0]] & placeholders) and
+          hoMatchesIndexTerm(context, args[3], expr.elimScrut[],
+            constructorArity, fieldPosition, teleLen, placeholders)
+      of "optionElim":
+        if args.len != 5 or expr.elimStep.isNil or
+            expr.elimScrut.isNil or names.len < 1: return false
+        var step = args[3]
+        if step.isNil or step.kind != tLam: return false
+        step = step.scope.bdy
+        hoMatchesIndexTerm(context, args[2], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders) and
+          hoMatchesIndexTerm(context, step, expr.elimStep[], constructorArity,
+            fieldPosition, teleLen, @[names[0]] & placeholders) and
+          hoMatchesIndexTerm(context, args[4], expr.elimScrut[],
+            constructorArity, fieldPosition, teleLen, placeholders)
+      of "listElim":
+        if args.len != 5 or expr.elimStep.isNil or
+            expr.elimScrut.isNil or names.len < 2: return false
+        var step = args[3]
+        for _ in 0 ..< 3:
+          if step.isNil or step.kind != tLam: return false
+          step = step.scope.bdy
+        hoMatchesIndexTerm(context, args[2], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders) and
+          hoMatchesIndexTerm(context, step, expr.elimStep[], constructorArity,
+            fieldPosition, teleLen,
+            @[names[1], "", names[0]] & placeholders) and
+          hoMatchesIndexTerm(context, args[4], expr.elimScrut[],
+            constructorArity, fieldPosition, teleLen, placeholders)
+      of "vecElim":
+        if args.len != 6 or expr.elimStep.isNil or
+            expr.elimScrut.isNil or expr.elimLength.isNil or
+            names.len < 3: return false
+        var step = args[3]
+        for _ in 0 ..< 4:
+          if step.isNil or step.kind != tLam: return false
+          step = step.scope.bdy
+        hoMatchesIndexTerm(context, args[2], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders) and
+          hoMatchesIndexTerm(context, step, expr.elimStep[], constructorArity,
+            fieldPosition, teleLen,
+            @[names[1], "", names[0], names[2]] & placeholders) and
+          hoMatchesIndexTerm(context, args[4], expr.elimLength[],
+            constructorArity, fieldPosition, teleLen, placeholders) and
+          hoMatchesIndexTerm(context, args[5], expr.elimScrut[],
+            constructorArity, fieldPosition, teleLen, placeholders)
+      of "eqElim":
+        args.len == 6 and
+          hoMatchesIndexTerm(context, args[3], expr.elimZero[], constructorArity,
+            fieldPosition, teleLen, placeholders)
+      else: false
     of rnieIf, rnieCall:
+      # Conditional / defined-function child indices inside an IH
+      # lambda fail closed in this slice.
       false
 
   var seen = newSeq[bool](constructorCount)
@@ -9000,6 +9360,24 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           hoIndexCode(nativeBool, reprProcs, node, arg[], fieldPosition,
             teleSyms, teleIsBool, ordinal)))
       definedIndexCallResultCode(nativeBool, expr.callResultIsBool, call)
+    of rniePlaceholder:
+      ident(expr.placeholderName)
+    of rnieElim:
+      if expr.elimZero.isNil or
+          (expr.elimHead != "eqElim" and
+            (expr.elimStep.isNil or expr.elimScrut.isNil)):
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily higher-order index descriptor " &
+          "is incomplete")
+      let zero = hoIndexCode(nativeBool, reprProcs, node,
+        expr.elimZero[], fieldPosition, teleSyms, teleIsBool,
+        ordinal)
+      if expr.elimHead == "eqElim": return zero
+      descriptorElimCode(expr, zero,
+        hoIndexCode(nativeBool, reprProcs, node, expr.elimStep[],
+          fieldPosition, teleSyms, teleIsBool, ordinal),
+        hoIndexCode(nativeBool, reprProcs, node, expr.elimScrut[],
+          fieldPosition, teleSyms, teleIsBool, ordinal))
   var foldBody = newStmtList(newCall(
     bindSym"validateRuntimeIndexedFamilyValueShallow", nodeSym,
     expectedSym, fixedIndices, childCounts))
@@ -9970,6 +10348,19 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
             indexExprCode(context, arg[])))
         definedIndexCallResultCode(context.hasNativeBoolMapping,
           expr.callResultIsBool, call)
+      of rniePlaceholder:
+        ident(expr.placeholderName)
+      of rnieElim:
+        if expr.elimZero.isNil or
+            (expr.elimHead != "eqElim" and
+              (expr.elimStep.isNil or expr.elimScrut.isNil)):
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily eliminator descriptor is incomplete")
+        let zero = indexExprCode(context, expr.elimZero[])
+        if expr.elimHead == "eqElim": return zero
+        descriptorElimCode(expr, zero,
+          indexExprCode(context, expr.elimStep[]),
+          indexExprCode(context, expr.elimScrut[]))
     var body = newStmtList()
     let payloadPositions =
       m.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
@@ -10953,10 +11344,16 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
     let acc = genSym(nskVar, "eponymNatElimAcc")
     let kVar = genSym(nskVar, "eponymNatElimK")
     let scrut = genSym(nskVar, "eponymNatElimScrut")
+    let kName = if plan.elimPlaceholderNames.len > 0 and
+        plan.elimPlaceholderNames[0].len > 0:
+        plan.elimPlaceholderNames[0] else: "eponymNatElimK"
+    let ihName = if plan.elimPlaceholderNames.len > 1 and
+        plan.elimPlaceholderNames[1].len > 0:
+        plan.elimPlaceholderNames[1] else: "eponymNatElimIh"
     proc substElimPlaceholders(node: NimNode): NimNode =
-      if node.kind in {nnkIdent, nnkSym}:
-        if $node == "eponymNatElimK": return copyNimTree(kVar)
-        if $node == "eponymNatElimIh": return copyNimTree(acc)
+      if node.kind == nnkIdent:
+        if $node == kName: return copyNimTree(kVar)
+        if $node == ihName: return copyNimTree(acc)
         return copyNimTree(node)
       result = copyNimNode(node)
       for child in node:
@@ -10988,9 +11385,12 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
         newCall(ident"ord", elem)
       else:
         elem
+    let xName = if plan.elimPlaceholderNames.len > 0 and
+        plan.elimPlaceholderNames[0].len > 0:
+        plan.elimPlaceholderNames[0] else: "eponymOptionElimX"
     proc substOptionPlaceholder(node: NimNode): NimNode =
-      if node.kind in {nnkIdent, nnkSym}:
-        if $node == "eponymOptionElimX": return copyNimTree(elemCode)
+      if node.kind == nnkIdent:
+        if $node == xName: return copyNimTree(elemCode)
         return copyNimTree(node)
       result = copyNimNode(node)
       for child in node:
@@ -11026,11 +11426,23 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
         newTree(nnkDotExpr, copyNimTree(scrut), ident"len"),
         copyNimTree(pos)),
       newLit(1))
+    let xName = if plan.elimPlaceholderNames.len > 0 and
+        plan.elimPlaceholderNames[0].len > 0:
+        plan.elimPlaceholderNames[0] else: "eponymSeqElimX"
+    let ihName = if plan.elimPlaceholderNames.len > 1 and
+        plan.elimPlaceholderNames[1].len > 0:
+        plan.elimPlaceholderNames[1] else: "eponymSeqElimIh"
+    # Only vecElim records a tail-length placeholder (role I);
+    # listElim's third name is the tail value, which no step may
+    # mention, so it must never substitute the tail length.
+    let iName = if plan.elimPlaceholderNames.len > 2 and
+        plan.elimPlaceholderNames[2].endsWith("I"):
+        plan.elimPlaceholderNames[2] else: "eponymSeqElimI"
     proc substSeqPlaceholders(node: NimNode): NimNode =
-      if node.kind in {nnkIdent, nnkSym}:
-        if $node == "eponymSeqElimX": return copyNimTree(elemCode)
-        if $node == "eponymSeqElimIh": return copyNimTree(acc)
-        if $node == "eponymSeqElimI": return copyNimTree(tailLen)
+      if node.kind == nnkIdent:
+        if $node == xName: return copyNimTree(elemCode)
+        if $node == ihName: return copyNimTree(acc)
+        if $node == iName: return copyNimTree(tailLen)
         return copyNimTree(node)
       result = copyNimNode(node)
       for child in node:
@@ -11054,14 +11466,79 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
               newLit(1))))),
       copyNimTree(acc)))
 
+var elimPlanCounter {.compileTime.} = 0
+
+proc freshElimPlaceholderNames*(head: string): seq[string] =
+  ## Unique step placeholder names per eliminator node (#581), in
+  ## plan role order. Fixed names captured an outer fold's
+  ## predecessor/induction-hypothesis/element leaves when a nested
+  ## fold's step referenced them, so every classifier (checked
+  ## term, plan template, typed surface) mints fresh names here
+  ## and records them on the plan for `lowerNatIndexPlan`.
+  let id = elimPlanCounter
+  inc elimPlanCounter
+  proc nm(role: string): string = "eponymElimPlan" & $id & role
+  case head
+  of "natElim": @[nm("K"), nm("Ih")]
+  of "optionElim": @[nm("X")]
+  of "listElim": @[nm("X"), nm("Ih"), nm("Tail")]
+  of "vecElim": @[nm("X"), nm("Ih"), nm("I")]
+  else: @[]
+
+proc isElimPlaceholderName*(name: string): bool =
+  ## A step placeholder leaf (fresh, descriptor, or legacy fixed
+  ## spelling) substituting the canonical carrier.
+  name in ["eponymSeqElimX", "eponymOptionElimX",
+      "eponymNatElimIh", "eponymNatElimK", "eponymSeqElimIh",
+      "eponymSeqElimI", "eponymSeqElimTail"] or
+    ((name.startsWith("eponymElimPlan") or
+      name.startsWith("eponymDescriptorElim")) and
+     (name.endsWith("X") or name.endsWith("Ih") or
+      name.endsWith("K") or name.endsWith("I") or
+      name.endsWith("Tail")))
+
 proc elimIndexPlan*(head: string, zero, step, scrut: NatIndexPlan,
-    elemIsBool: bool): NatIndexPlan =
+    elemIsBool: bool,
+    placeholderNames: seq[string] = @[]): NatIndexPlan =
   if head == "optionElim":
     NatIndexPlan(kind: nipOptionElim, elimZero: zero,
-      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool)
+      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool,
+      elimPlaceholderNames: placeholderNames)
   else:
     NatIndexPlan(kind: nipSeqElim, elimZero: zero,
-      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool)
+      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool,
+      elimPlaceholderNames: placeholderNames)
+
+proc descriptorElimCode*(expr: RuntimeNatIndexExpr,
+    zeroCode, stepCode, scrutCode: NimNode): NimNode =
+  ## Lower one descriptor eliminator index (#581 Gate 3) through
+  ## the shared index plan: each evaluation site (construction,
+  ## typed/direct validation, eliminator, Value codec) evaluates
+  ## the zero/step/scrutinee subexpressions in its own leaf
+  ## environment -- step placeholders as their recorded unique
+  ## idents -- and this is the one fold lowering they share with
+  ## signature-side eliminator indices. `eqElim` is its base.
+  if expr.elimHead == "eqElim":
+    return zeroCode
+  let zero = leafNatIndexPlan(zeroCode)
+  let step = leafNatIndexPlan(stepCode)
+  let scrut = leafNatIndexPlan(scrutCode)
+  let plan = case expr.elimHead
+    of "natElim":
+      NatIndexPlan(kind: nipNatElim, elimZero: zero,
+        elimStep: step, elimScrut: scrut,
+        elimPlaceholderNames: expr.elimPlaceholderNames)
+    of "optionElim":
+      NatIndexPlan(kind: nipOptionElim, elimZero: zero,
+        elimStep: step, elimScrut: scrut,
+        elimElemIsBool: expr.elimElemIsBool,
+        elimPlaceholderNames: expr.elimPlaceholderNames)
+    else:
+      NatIndexPlan(kind: nipSeqElim, elimZero: zero,
+        elimStep: step, elimScrut: scrut,
+        elimElemIsBool: expr.elimElemIsBool,
+        elimPlaceholderNames: expr.elimPlaceholderNames)
+  lowerNatIndexPlan(plan)
 
 proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
                           env: seq[NimNode]): NatIndexPlan =
@@ -11127,8 +11604,7 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
         if args[3].kind == tV and args[3].idx >= 0 and
             args[3].idx < env.len and
             env[args[3].idx].kind in {nnkIdent, nnkSym} and
-            $env[args[3].idx] in ["eponymSeqElimX",
-              "eponymOptionElimX", "eponymNatElimIh"]:
+            isElimPlaceholderName($env[args[3].idx]):
           condition = newTree(nnkInfix, ident"!=",
             copyNimTree(env[args[3].idx]), newLit(0))
         else:
@@ -11144,12 +11620,13 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
         # fold into the shared plan instead of compiling the term,
         # so both boundaries evaluate the same obligation. The
         # step environment prepends ih/k placeholder leaves.
-        let stepEnv = @[ident"eponymNatElimIh",
-          ident"eponymNatElimK"] & env
+        let names = freshElimPlaceholderNames("natElim")
+        let stepEnv = @[ident(names[1]), ident(names[0])] & env
         return NatIndexPlan(kind: nipNatElim,
           elimZero: classifyTermNatIndex(ctx, elim.zero, env),
           elimStep: classifyTermNatIndex(ctx, elim.stepBody, stepEnv),
-          elimScrut: classifyTermNatIndex(ctx, elim.scrut, env))
+          elimScrut: classifyTermNatIndex(ctx, elim.scrut, env),
+          elimPlaceholderNames: names)
       let otherElim = ctx.elimIndexParts(indexTerm)
       if otherElim.head == "eqElim":
         # Every Eq proof computes to refl: the index is the base.
@@ -11177,16 +11654,18 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
           else:
             raise newException(CgUnsupported,
               "eliminator index scrutinee is not denoted")
+        let names = freshElimPlaceholderNames(otherElim.head)
         let stepEnv = case otherElim.head
-          of "optionElim": @[ident"eponymOptionElimX"] & env
-          of "listElim": @[ident"eponymSeqElimIh",
-            ident"eponymSeqElimTail", ident"eponymSeqElimX"] & env
-          else: @[ident"eponymSeqElimIh", ident"eponymSeqElimTail",
-            ident"eponymSeqElimX", ident"eponymSeqElimI"] & env
+          of "optionElim": @[ident(names[0])] & env
+          of "listElim": @[ident(names[1]), ident(names[2]),
+            ident(names[0])] & env
+          else: @[ident(names[1]),
+            ident(names[0] & "Tail"), ident(names[0]),
+            ident(names[2])] & env
         return elimIndexPlan(otherElim.head,
           classifyTermNatIndex(ctx, otherElim.zero, env),
           classifyTermNatIndex(ctx, otherElim.stepBody, stepEnv),
-          scrutPlan(otherElim.scrut), otherElim.elemIsBool)
+          scrutPlan(otherElim.scrut), otherElim.elemIsBool, names)
   else:
     discard
   NatIndexPlan(kind: nipHost, hostExpr: cgRepr(ctx, indexTerm, env))
@@ -11266,15 +11745,15 @@ proc elimTemplateScrutPlan(ctx: CodegenCtx, t: Term, binderPos: int,
   else:
     nil
 
-proc elimStepBinderNames(head: string): seq[string] =
+proc elimStepBinderNames(head: string,
+    names: seq[string]): seq[string] =
   ## Placeholder binder names a container-eliminator step
-  ## classifies under, in binder-introduction order.
+  ## classifies under, in binder-introduction order, from the
+  ## plan role-order names `freshElimPlaceholderNames` minted.
   case head
-  of "optionElim": @["eponymOptionElimX"]
-  of "listElim": @["eponymSeqElimX", "eponymSeqElimTail",
-      "eponymSeqElimIh"]
-  of "vecElim": @["eponymSeqElimI", "eponymSeqElimX",
-      "eponymSeqElimTail", "eponymSeqElimIh"]
+  of "optionElim": @[names[0]]
+  of "listElim": @[names[0], names[2], names[1]]
+  of "vecElim": @[names[2], names[0], names[0] & "Tail", names[1]]
   else: @[]
 
 proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
@@ -11296,8 +11775,7 @@ proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
     # A container element in condition position is a Bool element:
     # its placeholder substitutes the canonical carrier, so the
     # condition compares against zero.
-    if $leaf in ["eponymSeqElimX", "eponymOptionElimX",
-        "eponymNatElimIh"]:
+    if isElimPlaceholderName($leaf):
       return newTree(nnkInfix, ident"!=", leaf, newLit(0))
     return leaf
   of tR:
@@ -11365,13 +11843,14 @@ proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
         binderNames)
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
-      let stepNames = elimStepBinderNames(elim.head)
+      let names = freshElimPlaceholderNames(elim.head)
+      let stepNames = elimStepBinderNames(elim.head, names)
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
         binderPos + stepNames.len, binderNames & stepNames)
       if scrut.isNil or zero.isNil or step.isNil: return nil
       return newTree(nnkInfix, ident"!=",
         lowerNatIndexPlan(elimIndexPlan(elim.head, zero, step,
-          scrut, elim.elemIsBool)),
+          scrut, elim.elemIsBool, names)),
         newLit(0))
     if name == "natElim":
       # Eliminator-computed Bool condition (#581 Gate 3): fold in
@@ -11380,15 +11859,16 @@ proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
       if elim.resultName notin ["Bool", "elim"]: return nil
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
+      let names = freshElimPlaceholderNames("natElim")
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
-        binderPos + 2, binderNames & @["eponymNatElimK",
-          "eponymNatElimIh"])
+        binderPos + 2, binderNames & names)
       let scrut = classifyIndexTemplate(ctx, elim.scrut, binderPos,
         binderNames)
       if zero.isNil or step.isNil or scrut.isNil: return nil
       return newTree(nnkInfix, ident"!=",
         lowerNatIndexPlan(NatIndexPlan(kind: nipNatElim,
-          elimZero: zero, elimStep: step, elimScrut: scrut)),
+          elimZero: zero, elimStep: step, elimScrut: scrut,
+          elimPlaceholderNames: names)),
         newLit(0))
     return nil
   else:
@@ -11470,25 +11950,27 @@ proc classifyBoolCanonicalTemplate(ctx: CodegenCtx, term: Term,
         binderNames)
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
-      let stepNames = elimStepBinderNames(elim.head)
+      let names = freshElimPlaceholderNames(elim.head)
+      let stepNames = elimStepBinderNames(elim.head, names)
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
         binderPos + stepNames.len, binderNames & stepNames)
       if scrut.isNil or zero.isNil or step.isNil: return nil
       return elimIndexPlan(elim.head, zero, step, scrut,
-        elim.elemIsBool)
+        elim.elemIsBool, names)
     if name == "natElim":
       let elim = ctx.natElimIndexParts(term)
       if elim.resultName notin ["Bool", "elim"]: return nil
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
+      let names = freshElimPlaceholderNames("natElim")
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
-        binderPos + 2, binderNames & @["eponymNatElimK",
-          "eponymNatElimIh"])
+        binderPos + 2, binderNames & names)
       let scrut = classifyIndexTemplate(ctx, elim.scrut, binderPos,
         binderNames)
       if zero.isNil or step.isNil or scrut.isNil: return nil
       return NatIndexPlan(kind: nipNatElim, elimZero: zero,
-        elimStep: step, elimScrut: scrut)
+        elimStep: step, elimScrut: scrut,
+        elimPlaceholderNames: names)
     if ctx.refs[head.refId].kind == cgkDefn and args.len >= 1 and
         name notin ["suc", "add", "mul", "natMin", "not", "and", "or",
                     "boolElim", "ifThenElse", "natElim",
@@ -11600,12 +12082,13 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
           binderPos, binderNames)
         let zero = classifyIndexTemplate(ctx, elim.zero, binderPos,
           binderNames)
-        let stepNames = elimStepBinderNames(elim.head)
+        let names = freshElimPlaceholderNames(elim.head)
+        let stepNames = elimStepBinderNames(elim.head, names)
         let step = classifyIndexTemplate(ctx, elim.stepBody,
           binderPos + stepNames.len, binderNames & stepNames)
         if scrut.isNil or zero.isNil or step.isNil: return nil
         return elimIndexPlan(elim.head, zero, step, scrut,
-          elim.elemIsBool)
+          elim.elemIsBool, names)
       if name == "natElim":
         # Eliminator-computed length template (#581 Gate 3): the
         # step classifies with predecessor/induction-hypothesis
@@ -11614,14 +12097,15 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
         if elim.resultName notin ["Nat", "elim"]: return nil
         let zero = classifyIndexTemplate(ctx, elim.zero, binderPos,
           binderNames)
+        let names = freshElimPlaceholderNames("natElim")
         let step = classifyIndexTemplate(ctx, elim.stepBody,
-          binderPos + 2, binderNames & @["eponymNatElimK",
-            "eponymNatElimIh"])
+          binderPos + 2, binderNames & names)
         let scrut = classifyIndexTemplate(ctx, elim.scrut, binderPos,
           binderNames)
         if zero.isNil or step.isNil or scrut.isNil: return nil
         return NatIndexPlan(kind: nipNatElim, elimZero: zero,
-          elimStep: step, elimScrut: scrut)
+          elimStep: step, elimScrut: scrut,
+          elimPlaceholderNames: names)
       if ctx.refs[head.refId].kind == cgkDefn and args.len >= 1 and
           name notin ["suc", "add", "mul", "natMin", "not", "and",
                       "or", "boolElim", "ifThenElse", "natElim",
@@ -13850,7 +14334,17 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
         collectDescriptorCalleeIds(expr.thenIndex[], acc)
       if not expr.elseIndex.isNil:
         collectDescriptorCalleeIds(expr.elseIndex[], acc)
-    of rnieArgument, rniePayloadArgument, rnieLiteral:
+    of rnieElim:
+      if not expr.elimZero.isNil:
+        collectDescriptorCalleeIds(expr.elimZero[], acc)
+      if not expr.elimStep.isNil:
+        collectDescriptorCalleeIds(expr.elimStep[], acc)
+      if not expr.elimScrut.isNil:
+        collectDescriptorCalleeIds(expr.elimScrut[], acc)
+      if not expr.elimLength.isNil:
+        collectDescriptorCalleeIds(expr.elimLength[], acc)
+    of rnieArgument, rniePayloadArgument, rnieLiteral,
+        rniePlaceholder:
       discard
   for familyRefId, mapping in ctx.reps.pairs:
     if not mapping.isRuntimeIndexedFamily: continue
@@ -13864,6 +14358,15 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     for dims in mapping.runtimeIndexedFamilyMatrixPayloadIndices:
       for indices in dims:
         for expr in indices: collectDescriptorCalleeIds(expr, callees)
+    for indices in mapping.runtimeIndexedFamilyExternalPayloadIndices:
+      for expr in indices: collectDescriptorCalleeIds(expr, callees)
+    for indices in mapping.runtimeIndexedFamilyHoPayloadIndices:
+      for expr in indices: collectDescriptorCalleeIds(expr, callees)
+    for indices in mapping.runtimeIndexedFamilyContainerPayloadIndices:
+      for expr in indices: collectDescriptorCalleeIds(expr, callees)
+    for indices in
+        mapping.runtimeIndexedFamilyContainerPayloadVecLengths:
+      for expr in indices: collectDescriptorCalleeIds(expr, callees)
     if callees.len > 0:
       familyDescriptorCallees[familyRefId] = callees
   var deps = initTable[string, Table[int, bool]]()

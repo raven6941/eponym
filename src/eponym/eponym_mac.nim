@@ -3844,21 +3844,26 @@ proc surfaceElimParts(n: NimNode):
 proc surfaceElimStepOverrides(parts: tuple[head: string,
     elemIsBool: bool, zero, stepBody, scrut: NimNode,
     stepBinders: seq[string]]):
-    seq[tuple[name: string, value: NimNode]] =
+    tuple[overrides: seq[tuple[name: string, value: NimNode]],
+      placeholderNames: seq[string]] =
+  ## Fresh placeholder names per eliminator node (#581): fixed
+  ## names captured an outer fold's leaves in a nested step.
+  let names = freshElimPlaceholderNames(parts.head)
   case parts.head
   of "optionElim":
-    @[(name: parts.stepBinders[0], value: ident"eponymOptionElimX")]
+    (@[(name: parts.stepBinders[0], value: ident(names[0]))], names)
   of "listElim":
-    @[(name: parts.stepBinders[0], value: ident"eponymSeqElimX"),
-      (name: parts.stepBinders[1], value: ident"eponymSeqElimTail"),
-      (name: parts.stepBinders[2], value: ident"eponymSeqElimIh")]
+    (@[(name: parts.stepBinders[0], value: ident(names[0])),
+      (name: parts.stepBinders[1], value: ident(names[2])),
+      (name: parts.stepBinders[2], value: ident(names[1]))], names)
   of "vecElim":
-    @[(name: parts.stepBinders[0], value: ident"eponymSeqElimI"),
-      (name: parts.stepBinders[1], value: ident"eponymSeqElimX"),
-      (name: parts.stepBinders[2], value: ident"eponymSeqElimTail"),
-      (name: parts.stepBinders[3], value: ident"eponymSeqElimIh")]
+    (@[(name: parts.stepBinders[0], value: ident(names[2])),
+      (name: parts.stepBinders[1], value: ident(names[0])),
+      (name: parts.stepBinders[2],
+        value: ident(names[0] & "Tail")),
+      (name: parts.stepBinders[3], value: ident(names[1]))], names)
   else:
-    @[]
+    (@[], names)
 
 proc runtimeBoolIndexExpr(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]] = @[]): NimNode =
@@ -3875,8 +3880,7 @@ proc runtimeBoolIndexExpr(n: NimNode,
           # element whose placeholder substitutes the canonical
           # carrier.
           if value.kind in {nnkIdent, nnkSym} and
-              $value in ["eponymSeqElimX", "eponymOptionElimX",
-                "eponymNatElimIh"]:
+              isElimPlaceholderName($value):
             return newTree(nnkInfix, ident"!=", value, newLit(0))
           return value
     return copyNimTree(n)
@@ -3895,21 +3899,23 @@ proc runtimeBoolIndexExpr(n: NimNode,
   if otherElim.head != "":
     let scrut = runtimeSigmaOperandPlan(otherElim.scrut, overrides)
     let zero = runtimeBoolFamilyIndexExpr(otherElim.zero, overrides)
+    let (stepOverrides, names) = surfaceElimStepOverrides(otherElim)
     let step = runtimeBoolFamilyIndexExpr(otherElim.stepBody,
-      overrides & surfaceElimStepOverrides(otherElim))
+      overrides & stepOverrides)
     if scrut.isNil or zero.isNil or step.isNil: return nil
     return newTree(nnkInfix, ident"!=",
       lowerNatIndexPlan(elimIndexPlan(otherElim.head,
         leafNatIndexPlan(zero), leafNatIndexPlan(step), scrut,
-        otherElim.elemIsBool)),
+        otherElim.elemIsBool, names)),
       newLit(0))
   let elim = surfaceNatElimParts(n)
   if elim.resultName in ["Bool", "elim"]:
     # Eliminator-computed Bool condition (#581 Gate 3): fold in
     # the canonical carrier through the shared plan.
+    let names = freshElimPlaceholderNames("natElim")
     let stepOverrides = overrides & @[
-      (name: elim.stepBinders[0], value: ident"eponymNatElimK"),
-      (name: elim.stepBinders[1], value: ident"eponymNatElimIh")]
+      (name: elim.stepBinders[0], value: ident(names[0])),
+      (name: elim.stepBinders[1], value: ident(names[1]))]
     let zero = runtimeBoolFamilyIndexExpr(elim.zero, overrides)
     let step = runtimeBoolFamilyIndexExpr(elim.stepBody,
       stepOverrides)
@@ -3918,7 +3924,8 @@ proc runtimeBoolIndexExpr(n: NimNode,
     return newTree(nnkInfix, ident"!=",
       lowerNatIndexPlan(NatIndexPlan(kind: nipNatElim,
         elimZero: leafNatIndexPlan(zero),
-        elimStep: leafNatIndexPlan(step), elimScrut: scrut)),
+        elimStep: leafNatIndexPlan(step), elimScrut: scrut,
+        elimPlaceholderNames: names)),
       newLit(0))
   nil
 
@@ -4002,19 +4009,21 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
         return runtimeBoolFamilyIndexExpr(elim.zero, overrides)
       let scrut = runtimeSigmaOperandPlan(elim.scrut, overrides)
       let zero = runtimeBoolFamilyIndexExpr(elim.zero, overrides)
+      let (stepOverrides, names) = surfaceElimStepOverrides(elim)
       let step = runtimeBoolFamilyIndexExpr(elim.stepBody,
-        overrides & surfaceElimStepOverrides(elim))
+        overrides & stepOverrides)
       if scrut.isNil or zero.isNil or step.isNil: return nil
       return lowerNatIndexPlan(elimIndexPlan(elim.head,
         leafNatIndexPlan(zero), leafNatIndexPlan(step), scrut,
-        elim.elemIsBool))
+        elim.elemIsBool, names))
     of "natElim":
       # Eliminator-computed Bool index (#581 Gate 3).
       let elim = surfaceNatElimParts(n)
       if elim.resultName notin ["Bool", "elim"]: return nil
+      let names = freshElimPlaceholderNames("natElim")
       let stepOverrides = overrides & @[
-        (name: elim.stepBinders[0], value: ident"eponymNatElimK"),
-        (name: elim.stepBinders[1], value: ident"eponymNatElimIh")]
+        (name: elim.stepBinders[0], value: ident(names[0])),
+        (name: elim.stepBinders[1], value: ident(names[1]))]
       let zero = runtimeBoolFamilyIndexExpr(elim.zero, overrides)
       let step = runtimeBoolFamilyIndexExpr(elim.stepBody,
         stepOverrides)
@@ -4022,7 +4031,8 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
       if zero.isNil or step.isNil or scrut.isNil: return nil
       return lowerNatIndexPlan(NatIndexPlan(kind: nipNatElim,
         elimZero: leafNatIndexPlan(zero),
-        elimStep: leafNatIndexPlan(step), elimScrut: scrut))
+        elimStep: leafNatIndexPlan(step), elimScrut: scrut,
+        elimPlaceholderNames: names))
     else:
       # Bool-result defined-function index (#867): call the
       # helper's compiled representation proc, lowering each
@@ -4185,26 +4195,29 @@ proc runtimeNatIndexPlan(n: NimNode,
         return runtimeNatIndexPlan(elim.zero, overrides)
       let scrut = runtimeSigmaOperandPlan(elim.scrut, overrides)
       let zero = runtimeNatIndexPlan(elim.zero, overrides)
+      let (stepOverrides, names) = surfaceElimStepOverrides(elim)
       let step = runtimeNatIndexPlan(elim.stepBody,
-        overrides & surfaceElimStepOverrides(elim))
+        overrides & stepOverrides)
       if scrut.isNil or zero.isNil or step.isNil: return nil
       return elimIndexPlan(elim.head, zero, step, scrut,
-        elim.elemIsBool)
+        elim.elemIsBool, names)
     of "natElim":
       # Eliminator-computed length (#581 Gate 3): step classified
       # with predecessor/induction-hypothesis placeholder
       # overrides; the motive is not evaluated.
       let elim = surfaceNatElimParts(n)
       if elim.resultName notin ["Nat", "elim"]: return nil
+      let names = freshElimPlaceholderNames("natElim")
       let stepOverrides = overrides & @[
-        (name: elim.stepBinders[0], value: ident"eponymNatElimK"),
-        (name: elim.stepBinders[1], value: ident"eponymNatElimIh")]
+        (name: elim.stepBinders[0], value: ident(names[0])),
+        (name: elim.stepBinders[1], value: ident(names[1]))]
       let zero = runtimeNatIndexPlan(elim.zero, overrides)
       let step = runtimeNatIndexPlan(elim.stepBody, stepOverrides)
       let scrut = runtimeNatIndexPlan(elim.scrut, overrides)
       if zero.isNil or step.isNil or scrut.isNil: return nil
       return NatIndexPlan(kind: nipNatElim, elimZero: zero,
-        elimStep: step, elimScrut: scrut)
+        elimStep: step, elimScrut: scrut,
+        elimPlaceholderNames: names)
     of "boolElim":
       # Conditional length over a denoted Bool binder (#805):
       # `boolElim(motive, then, else, cond)` classifies as the same
@@ -4408,6 +4421,21 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
               argCode))
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
             expr.callResultIsBool, call)
+        of rniePlaceholder:
+          ident(expr.placeholderName)
+        of rnieElim:
+          if expr.elimZero.isNil: return nil
+          let zero = storedIndex(node, expr.elimZero[],
+            sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          if zero.isNil: return nil
+          if expr.elimHead == "eqElim": return zero
+          if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
+          let step = storedIndex(node, expr.elimStep[],
+            sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          let scrut = storedIndex(node, expr.elimScrut[],
+            sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          if step.isNil or scrut.isNil: return nil
+          descriptorElimCode(expr, zero, step, scrut)
 
       let fixedIndices = intArray(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
@@ -6034,6 +6062,21 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
               argCode))
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
             expr.callResultIsBool, call)
+        of rniePlaceholder:
+          ident(expr.placeholderName)
+        of rnieElim:
+          if expr.elimZero.isNil: return nil
+          let zero = encodeDescriptorCode(expr.elimZero[],
+            fieldPosition, sigmaOther)
+          if zero.isNil: return nil
+          if expr.elimHead == "eqElim": return zero
+          if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
+          let step = encodeDescriptorCode(expr.elimStep[],
+            fieldPosition, sigmaOther)
+          let scrut = encodeDescriptorCode(expr.elimScrut[],
+            fieldPosition, sigmaOther)
+          if step.isNil or scrut.isNil: return nil
+          descriptorElimCode(expr, zero, step, scrut)
       for fieldIndex, argPosition in payloadPositions:
         let fieldType = instantiatedFieldType(
           mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex])
@@ -6431,6 +6474,21 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             argCode))
         definedIndexCallResultCode(hasNativeBoolMapping(mappings),
           expr.callResultIsBool, call)
+      of rniePlaceholder:
+        ident(expr.placeholderName)
+      of rnieElim:
+        if expr.elimZero.isNil: return nil
+        let zero = decodedIndex(expr.elimZero[], sigmaLeafPosition,
+          sigmaLeafValue)
+        if zero.isNil: return nil
+        if expr.elimHead == "eqElim": return zero
+        if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
+        let step = decodedIndex(expr.elimStep[], sigmaLeafPosition,
+          sigmaLeafValue)
+        let scrut = decodedIndex(expr.elimScrut[], sigmaLeafPosition,
+          sigmaLeafValue)
+        if step.isNil or scrut.isNil: return nil
+        descriptorElimCode(expr, zero, step, scrut)
     let nodeIndex = genSym(nskLet, "indexedFamilyDecodedIndex")
     if indexPosition >= 0:
       let indexSpineArg = newCall(bindSym"whnfSpineArg", valueSym,
@@ -8257,25 +8315,28 @@ proc resolveIndexPlanTemplate(plan: NatIndexPlan,
     # adapter overrides of the same spelling.
     var stepOverrides: seq[tuple[name: string, value: NimNode]] = @[]
     for entry in overrides:
-      if entry.name notin ["eponymNatElimK", "eponymNatElimIh"]:
+      if entry.name notin plan.elimPlaceholderNames and
+          not isElimPlaceholderName(entry.name):
         stepOverrides.add(entry)
     let step = resolveIndexPlanTemplate(plan.elimStep, stepOverrides)
     if zero.isNil or step.isNil or scrut.isNil: return nil
     return NatIndexPlan(kind: nipNatElim, elimZero: zero,
-      elimStep: step, elimScrut: scrut)
+      elimStep: step, elimScrut: scrut,
+      elimPlaceholderNames: plan.elimPlaceholderNames)
   of nipOptionElim, nipSeqElim:
     let zero = resolveIndexPlanTemplate(plan.elimZero, overrides)
     let scrut = resolveIndexPlanTemplate(plan.elimScrut, overrides)
     var stepOverrides: seq[tuple[name: string, value: NimNode]] = @[]
     for entry in overrides:
-      if entry.name notin ["eponymOptionElimX", "eponymSeqElimX",
-          "eponymSeqElimI", "eponymSeqElimIh", "eponymSeqElimTail"]:
+      if entry.name notin plan.elimPlaceholderNames and
+          not isElimPlaceholderName(entry.name):
         stepOverrides.add(entry)
     let step = resolveIndexPlanTemplate(plan.elimStep, stepOverrides)
     if zero.isNil or step.isNil or scrut.isNil: return nil
     return elimIndexPlan(
       if plan.kind == nipOptionElim: "optionElim" else: "listElim",
-      zero, step, scrut, plan.elimElemIsBool)
+      zero, step, scrut, plan.elimElemIsBool,
+      plan.elimPlaceholderNames)
   of nipIf:
     let thenPlan = resolveIndexPlanTemplate(plan.thenPlan, overrides)
     let elsePlan = resolveIndexPlanTemplate(plan.elsePlan, overrides)
@@ -11491,7 +11552,17 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           collectDescriptorCallees(expr.thenIndex[])
         if not expr.elseIndex.isNil:
           collectDescriptorCallees(expr.elseIndex[])
-      of rnieArgument, rniePayloadArgument, rnieLiteral:
+      of rnieElim:
+        if not expr.elimZero.isNil:
+          collectDescriptorCallees(expr.elimZero[])
+        if not expr.elimStep.isNil:
+          collectDescriptorCallees(expr.elimStep[])
+        if not expr.elimScrut.isNil:
+          collectDescriptorCallees(expr.elimScrut[])
+        if not expr.elimLength.isNil:
+          collectDescriptorCallees(expr.elimLength[])
+      of rnieArgument, rniePayloadArgument, rnieLiteral,
+          rniePlaceholder:
         discard
     for mapping in runtimeTypes:
       if not mapping.isRuntimeIndexedFamily: continue
@@ -11504,6 +11575,16 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       for dims in mapping.runtimeIndexedFamilyMatrixPayloadIndices:
         for indices in dims:
           for expr in indices: collectDescriptorCallees(expr)
+      for indices in mapping.runtimeIndexedFamilyExternalPayloadIndices:
+        for expr in indices: collectDescriptorCallees(expr)
+      for indices in mapping.runtimeIndexedFamilyHoPayloadIndices:
+        for expr in indices: collectDescriptorCallees(expr)
+      for indices in
+          mapping.runtimeIndexedFamilyContainerPayloadIndices:
+        for expr in indices: collectDescriptorCallees(expr)
+      for indices in
+          mapping.runtimeIndexedFamilyContainerPayloadVecLengths:
+        for expr in indices: collectDescriptorCallees(expr)
     if descriptorCallees.len > 0:
       var defsByName = initTable[string, ElabDef]()
       var defNameByRefId = initTable[int, string]()
