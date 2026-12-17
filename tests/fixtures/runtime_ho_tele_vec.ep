@@ -1,0 +1,14 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/vec.ep"
+
+data(VTree, Nat -> Univ) where
+| vLeaf : VTree zero
+| vVec (k : Pi(v: Vec Nat (suc zero), VTree zero)) : VTree zero
+| vDep (n : Nat) (k : Pi(v: Vec Nat n, VTree n)) : VTree (suc n)
+| vSig (k : Pi(s: Sig(a: Nat, Vec Nat a), VTree zero)) : VTree zero
+| vTele (k : Pi(n: Nat, Pi(v: Vec Nat n, VTree n))) : VTree zero
+
+proc oneNat : Vec Nat (suc zero) = cons Nat zero zero (nil Nat)
+proc twoVec : Vec Nat (suc (suc zero)) = cons Nat (suc zero) zero (cons Nat zero zero (nil Nat))
+proc sigVec : Sig(a: Nat, Vec Nat a) = (suc (suc zero), twoVec)

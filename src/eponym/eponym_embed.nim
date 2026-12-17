@@ -129,6 +129,22 @@ type
       placeholderName*: string
       placeholderIsBool*: bool
 
+  TeleDomainDesc* = object
+    ## One higher-order telescope binder domain (#581): a kind
+    ## tree over Nat/Bool leaves -- `nat`, `bool`, `unit`,
+    ## `list(T)`, `vec(T)`, `option(T)`, `sigma(A,B)`,
+    ## `func(A,B)`, `param(k)` (uniform family parameter k), or
+    ## `app(Name,T,...)` for a mapped record/datatype application
+    ## whose carrier the declaration site resolves. `vecLengths`
+    ## holds one descriptor index expression per `vec` node in
+    ## preorder (literal -1 when the length is not checkable at
+    ## invocation, e.g. under a function domain); a Sigma binder
+    ## mention inside a length is an `rniePlaceholder` named
+    ## `eponymTeleSigma<path>`, bound by the generated check from
+    ## the first component before the second is checked.
+    tree*: string
+    vecLengths*: seq[RuntimeNatIndexExpr]
+
   DescriptorPlaceholder* = tuple[name: string, isBool: bool,
     forbiddenReason: string]
     ## One eliminator-step binder in descriptor classification
@@ -228,6 +244,13 @@ type
     runtimeIndexedFamilyHoPayloadFamilies*: seq[seq[int]]
     runtimeIndexedFamilyHoPayloadIndices*: seq[seq[RuntimeNatIndexExpr]]
     runtimeIndexedFamilyHoPayloadTeleIsBool*: seq[seq[seq[bool]]]
+    ## Telescope binder domain descriptors and their resolved
+    ## host carriers (#581), parallel to the kinds above; empty
+    ## for mappings that predate compound domains.
+    runtimeIndexedFamilyHoPayloadTeleDomains*:
+      seq[seq[seq[TeleDomainDesc]]]
+    runtimeIndexedFamilyHoPayloadTeleCarriers*:
+      seq[seq[seq[NimNode]]]
     ## Nested container payload fields (#581): a constructor field
     ## `Option/List/Vec (Target idx)` or `Sig(a: A, Target idx)` /
     ## `Sig(p: Target idx, A)` where Target is this family or a
@@ -247,6 +270,10 @@ type
     ## telescope binder is Bool. Empty for a direct leaf.
     runtimeIndexedFamilyContainerPayloadHoTeleIsBool*:
       seq[seq[seq[bool]]]
+    runtimeIndexedFamilyContainerPayloadHoTeleDomains*:
+      seq[seq[seq[TeleDomainDesc]]]
+    runtimeIndexedFamilyContainerPayloadHoTeleCarriers*:
+      seq[seq[seq[NimNode]]]
     runtimeIndexedFamilyContainerPayloadFamilies*: seq[seq[int]]
     runtimeIndexedFamilyContainerPayloadIndices*:
       seq[seq[RuntimeNatIndexExpr]]
@@ -2390,6 +2417,7 @@ type RuntimeIndexedFamilyConstructorShape* = object
   hoPayloadIndices*: seq[RuntimeNatIndexExpr]
   hoPayloadIndexIsBool*: seq[bool]
   hoPayloadTeleIsBool*: seq[seq[bool]]
+  hoPayloadTeleDomains*: seq[seq[TeleDomainDesc]]
   hoPayloadParameterArgs*: seq[seq[Term]]
   ## Nested container payloads (#581): constructor argument
   ## positions whose type is Option/List/Vec/Sigma of a declared
@@ -2411,6 +2439,7 @@ type RuntimeIndexedFamilyConstructorShape* = object
   ## Higher-order leaf telescope binder kinds (#581
   ## container-of-HO); empty for a direct leaf.
   containerPayloadHoTeleIsBool*: seq[seq[bool]]
+  containerPayloadHoTeleDomains*: seq[seq[TeleDomainDesc]]
   containerPayloadChains*: seq[seq[int]]
   containerPayloadChainVecLengths*: seq[seq[RuntimeNatIndexExpr]]
   containerPayloadChainSigmaOtherKinds*: seq[seq[int]]
@@ -2887,8 +2916,21 @@ type EponymHoBox*[T] = ref object of RootObj
 proc containerHoTeleCarrier*(teleIsBool, nativeBool: bool): NimNode =
   if teleIsBool and nativeBool: ident"bool" else: ident"int"
 
+proc hoTeleCarrierAt*(carriers: seq[NimNode], teleIsBool: seq[bool],
+    teleIx: int, nativeBool: bool): NimNode =
+  ## Resolved carrier of telescope binder `teleIx`, falling back
+  ## to the Nat/Bool carrier for mappings without descriptors.
+  if teleIx < carriers.len and not carriers[teleIx].isNil:
+    copyNimTree(carriers[teleIx])
+  elif teleIx < teleIsBool.len and teleIsBool[teleIx] and
+      nativeBool:
+    ident"bool"
+  else:
+    ident"int"
+
 proc containerHoLeafType*(hoTeleIsBool: seq[bool],
-    nodeType: NimNode, nativeBool: bool): NimNode =
+    nodeType: NimNode, nativeBool: bool,
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   ## Checked host type of a container-of-higher-order leaf
   ## (#581): a closure over the telescope carriers producing a
   ## node (or, with `nodeType` = RootRef, the erased stored
@@ -2897,22 +2939,27 @@ proc containerHoLeafType*(hoTeleIsBool: seq[bool],
   formal.add(copyNimTree(nodeType))
   for teleIx, teleIsBool in hoTeleIsBool:
     formal.add(newIdentDefs(ident("hoArg" & $teleIx),
-      containerHoTeleCarrier(teleIsBool, nativeBool),
+      hoTeleCarrierAt(hoTeleCarriers, hoTeleIsBool, teleIx,
+        nativeBool),
       newEmptyNode()))
   newTree(nnkProcTy, formal, newTree(nnkPragma, ident"closure"))
 
 proc containerHoBoxType*(hoTeleIsBool: seq[bool],
-    nativeBool: bool): NimNode =
+    nativeBool: bool,
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   newTree(nnkBracketExpr, bindSym"EponymHoBox",
-    containerHoLeafType(hoTeleIsBool, ident"RootRef", nativeBool))
+    containerHoLeafType(hoTeleIsBool, ident"RootRef", nativeBool,
+      hoTeleCarriers))
 
 proc containerHoBoxCheckCode*(hoTeleIsBool: seq[bool],
-    nativeBool: bool, erasedExpr: NimNode): NimNode =
+    nativeBool: bool, erasedExpr: NimNode,
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   ## Reject a forged container-of-HO leaf: nil, not the erased
   ## closure box, or a nil stored closure. The produced node
   ## cannot be validated without telescope arguments; read
   ## sites validate it per invocation.
-  let boxType = containerHoBoxType(hoTeleIsBool, nativeBool)
+  let boxType = containerHoBoxType(hoTeleIsBool, nativeBool,
+    hoTeleCarriers)
   newTree(nnkIfStmt, newTree(nnkElifBranch,
     newTree(nnkInfix, ident"or",
       newCall(ident"isNil", copyNimTree(erasedExpr)),
@@ -2929,12 +2976,21 @@ proc containerHoBoxCheckCode*(hoTeleIsBool: seq[bool],
           "higher-order payload element is not a stored " &
           "closure"))))))
 
+proc teleDomainIsScalar*(desc: TeleDomainDesc): bool =
+  desc.tree in ["nat", "bool"]
+
 proc containerHoTeleBindings*(hoTeleIsBool: seq[bool],
-    teleSyms: seq[NimNode], nativeBool: bool): NimNode =
+    teleSyms: seq[NimNode], nativeBool: bool,
+    hoTeleDomains: seq[TeleDomainDesc] = @[]): NimNode =
   ## Bind the deep-chain telescope placeholders (canonical int)
   ## for an expected-index expression evaluation (#581).
+  ## Compound telescope binders have no scalar placeholder; an
+  ## index mentioning one fails closed at the declaration.
   result = newStmtList()
   for teleIx, teleIsBool in hoTeleIsBool:
+    if teleIx < hoTeleDomains.len and
+        not teleDomainIsScalar(hoTeleDomains[teleIx]):
+      continue
     var canonical: NimNode
     if teleIsBool and nativeBool:
       canonical = newCall(ident"ord", copyNimTree(teleSyms[teleIx]))
@@ -2947,23 +3003,335 @@ proc containerHoTeleBindings*(hoTeleIsBool: seq[bool],
     result.add(newLetStmt(
       ident(containerHoTelePlaceholder(teleIx)), canonical))
 
+proc teleDomainConstLength*(expr: RuntimeNatIndexExpr): int =
+  ## Constant-fold a descriptor length; -1 when not constant.
+  case expr.kind
+  of rnieLiteral: expr.literal
+  of rnieSuc:
+    if expr.operand.isNil: -1
+    else:
+      let v = teleDomainConstLength(expr.operand[])
+      if v < 0: -1 else: v + 1
+  of rnieAdd, rnieMul, rnieMin:
+    if expr.left.isNil or expr.right.isNil: return -1
+    let a = teleDomainConstLength(expr.left[])
+    let b = teleDomainConstLength(expr.right[])
+    if a < 0 or b < 0: -1
+    elif expr.kind == rnieAdd: a + b
+    elif expr.kind == rnieMul: a * b
+    else: min(a, b)
+  else: -1
+
+proc teleDomainCarrier*(desc: TeleDomainDesc, nativeBool: bool,
+    appCarrier: proc(name: string,
+      children: seq[NimNode]): NimNode): NimNode =
+  ## Host carrier of a telescope domain (#581), matching the
+  ## representation machinery: literal-length Vec is a fixed
+  ## array, other Vec/List a seq, Sigma a tuple, a function
+  ## domain a flattened closure type, a uniform parameter its
+  ## layout placeholder. `appCarrier` resolves a mapped
+  ## record/datatype application name (nil when unmapped).
+  var pos = 0
+  var vecIx = 0
+  proc parse(): NimNode =
+    var name = ""
+    while pos < desc.tree.len and
+        desc.tree[pos] notin {'(', ',', ')'}:
+      name.add(desc.tree[pos])
+      inc pos
+    var children: seq[NimNode] = @[]
+    var appName = ""
+    var myVecIx = -1
+    if name == "vec":
+      myVecIx = vecIx
+      inc vecIx
+    if pos < desc.tree.len and desc.tree[pos] == '(':
+      inc pos
+      if name == "app":
+        while pos < desc.tree.len and desc.tree[pos] != ',' and
+            desc.tree[pos] != ')':
+          appName.add(desc.tree[pos])
+          inc pos
+        if pos < desc.tree.len and desc.tree[pos] == ',':
+          inc pos
+          while true:
+            children.add(parse())
+            if pos < desc.tree.len and desc.tree[pos] == ',':
+              inc pos
+            else: break
+      elif name == "param":
+        var digits = ""
+        while pos < desc.tree.len and desc.tree[pos] != ')':
+          digits.add(desc.tree[pos])
+          inc pos
+        result = ident(indexedFamilyParameterPlaceholder(
+          parseInt(digits)))
+        if pos < desc.tree.len: inc pos
+        return
+      else:
+        while true:
+          children.add(parse())
+          if pos < desc.tree.len and desc.tree[pos] == ',':
+            inc pos
+          else: break
+      if pos < desc.tree.len and desc.tree[pos] == ')':
+        inc pos
+    case name
+    of "nat": ident"int"
+    of "bool":
+      if nativeBool: ident"bool" else: ident"int"
+    of "unit": newNimNode(nnkTupleTy)
+    of "list":
+      newTree(nnkBracketExpr, ident"seq", children[0])
+    of "vec":
+      let lenExpr = if myVecIx >= 0 and
+          myVecIx < desc.vecLengths.len:
+          desc.vecLengths[myVecIx]
+        else: RuntimeNatIndexExpr(kind: rnieLiteral, literal: -1)
+      # A telescope domain is a nested callback position, so
+      # the Vec carrier is always seq (the length is validated
+      # per invocation), matching the representation machinery.
+      discard teleDomainConstLength(lenExpr)
+      newTree(nnkBracketExpr, ident"seq", children[0])
+    of "option":
+      newTree(nnkBracketExpr, bindSym"Option", children[0])
+    of "sigma":
+      var tup = newNimNode(nnkTupleConstr)
+      tup.add(children[0])
+      tup.add(children[1])
+      tup
+    of "func":
+      # Flatten nested function codomains like nimReprType.
+      var doms = @[children[0]]
+      var cod = children[1]
+      while cod.kind == nnkProcTy and cod.len > 0 and
+          cod[0].kind == nnkFormalParams:
+        for i in 1 ..< cod[0].len:
+          doms.add(cod[0][i][^2])
+        cod = cod[0][0]
+      var formal = newNimNode(nnkFormalParams)
+      formal.add(cod)
+      for i, dom in doms:
+        formal.add(newIdentDefs(ident("teleFnArg" & $i), dom,
+          newEmptyNode()))
+      newTree(nnkProcTy, formal,
+        newTree(nnkPragma, ident"closure"))
+    of "app":
+      if appCarrier.isNil: nil
+      else: appCarrier(appName, children)
+    else: nil
+  parse()
+
+proc teleDomainCheckCode*(desc: TeleDomainDesc, value: NimNode,
+    nativeBool: bool, lengthCodes: seq[NimNode]): NimNode =
+  ## Invocation-time validation of one telescope argument
+  ## (#581): Nat leaves canonical, Bool leaves canonical when
+  ## carried as int, Vec lengths against `lengthCodes` (one per
+  ## `vec` node in preorder, nil to skip), containers walked.
+  ## Function and mapped-record domains cannot be inspected and
+  ## pass (the produced node is still validated). Raises
+  ## ValueError on a forged argument.
+  var pos = 0
+  var vecIx = 0
+  var counter = 0
+  proc raiseCheck(msg: string): NimNode =
+    newTree(nnkRaiseStmt, newCall(bindSym"newException",
+      ident"ValueError", newLit(msg)))
+  proc parse(value: NimNode, path: string): NimNode =
+    var name = ""
+    while pos < desc.tree.len and
+        desc.tree[pos] notin {'(', ',', ')'}:
+      name.add(desc.tree[pos])
+      inc pos
+    # Children are parsed lazily per kind below because Sigma
+    # must bind its placeholder between the two components.
+    case name
+    of "nat":
+      newTree(nnkDiscardStmt, newCall(bindSym"natIndexAdd",
+        copyNimTree(value), newLit(0)))
+    of "bool":
+      if nativeBool: newStmtList()
+      else: newTree(nnkDiscardStmt,
+        newCall(bindSym"runtimeBoolIndexValue",
+          copyNimTree(value)))
+    of "unit", "param":
+      if pos < desc.tree.len and desc.tree[pos] == '(':
+        var depth = 0
+        while pos < desc.tree.len:
+          if desc.tree[pos] == '(': inc depth
+          elif desc.tree[pos] == ')':
+            dec depth
+            if depth == 0:
+              inc pos
+              break
+          inc pos
+      newStmtList()
+    of "app", "func":
+      if pos < desc.tree.len and desc.tree[pos] == '(':
+        var depth = 0
+        while pos < desc.tree.len:
+          if desc.tree[pos] == '(': inc depth
+          elif desc.tree[pos] == ')':
+            dec depth
+            if depth == 0:
+              inc pos
+              break
+          inc pos
+      newStmtList()
+    of "list", "vec", "option":
+      inc pos # '('
+      let myVecIx = vecIx
+      if name == "vec": inc vecIx
+      inc counter
+      let elemSym = genSym(
+        if name == "option": nskLet else: nskForVar,
+        "teleDomainElem" & $counter)
+      var body = newStmtList()
+      if name == "vec" and myVecIx < lengthCodes.len and
+          not lengthCodes[myVecIx].isNil:
+        body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newTree(nnkInfix, ident"!=",
+            newDotExpr(copyNimTree(value), ident"len"),
+            copyNimTree(lengthCodes[myVecIx])),
+          newStmtList(raiseCheck(
+            "runtime indexed-family higher-order telescope Vec " &
+            "argument length does not match its index")))))
+      let elemCheck = parse(elemSym, path & "e")
+      if pos < desc.tree.len and desc.tree[pos] == ')':
+        inc pos
+      if name == "option":
+        body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newCall(bindSym"isSome", copyNimTree(value)),
+          newStmtList(newLetStmt(elemSym,
+            newCall(bindSym"get", copyNimTree(value))),
+            elemCheck))))
+      else:
+        body.add(newTree(nnkForStmt, elemSym,
+          copyNimTree(value), newStmtList(elemCheck)))
+      body
+    of "sigma":
+      inc pos # '('
+      var body = newStmtList()
+      let first = newTree(nnkBracketExpr, copyNimTree(value),
+        newLit(0))
+      body.add(parse(first, path & "a"))
+      if pos < desc.tree.len and desc.tree[pos] == ',':
+        inc pos
+      # Bind the Sigma placeholder (canonical int) when a Vec
+      # length in the second component mentions the binder.
+      proc mentionsPlaceholder(expr: RuntimeNatIndexExpr,
+          name: string): bool =
+        if expr.kind == rniePlaceholder:
+          return expr.placeholderName == name
+        case expr.kind
+        of rnieSuc, rnieNot:
+          not expr.operand.isNil and
+            mentionsPlaceholder(expr.operand[], name)
+        of rnieAdd, rnieMul, rnieMin:
+          (not expr.left.isNil and
+            mentionsPlaceholder(expr.left[], name)) or
+          (not expr.right.isNil and
+            mentionsPlaceholder(expr.right[], name))
+        of rnieIf:
+          (not expr.condition.isNil and
+            mentionsPlaceholder(expr.condition[], name)) or
+          (not expr.thenIndex.isNil and
+            mentionsPlaceholder(expr.thenIndex[], name)) or
+          (not expr.elseIndex.isNil and
+            mentionsPlaceholder(expr.elseIndex[], name))
+        of rnieCall:
+          for arg in expr.callArgs:
+            if not arg.isNil and mentionsPlaceholder(arg[], name):
+              return true
+          false
+        of rnieElim:
+          for child in [expr.elimZero, expr.elimStep,
+              expr.elimScrut, expr.elimLength]:
+            if not child.isNil and
+                mentionsPlaceholder(child[], name):
+              return true
+          false
+        else: false
+      var needsPlaceholder = false
+      for lenExpr in desc.vecLengths:
+        if mentionsPlaceholder(lenExpr,
+            "eponymTeleSigma" & path):
+          needsPlaceholder = true
+      if needsPlaceholder:
+        body.add(newLetStmt(ident("eponymTeleSigma" & path),
+          newCall(bindSym"natIndexAdd", copyNimTree(first),
+            newLit(0))))
+      let second = newTree(nnkBracketExpr, copyNimTree(value),
+        newLit(1))
+      body.add(parse(second, path & "b"))
+      if pos < desc.tree.len and desc.tree[pos] == ')':
+        inc pos
+      body
+    else:
+      newStmtList()
+  parse(value, "")
+
+proc hoTeleDomainsOf*(mapping: HostRuntimeType, ctorIndex,
+    hoIx: int): seq[TeleDomainDesc] =
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyHoPayloadTeleDomains.len and
+      hoIx < mapping.runtimeIndexedFamilyHoPayloadTeleDomains[
+        ctorIndex].len:
+    mapping.runtimeIndexedFamilyHoPayloadTeleDomains[ctorIndex][
+      hoIx]
+  else: @[]
+
+proc hoTeleCarriersOf*(mapping: HostRuntimeType, ctorIndex,
+    hoIx: int): seq[NimNode] =
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyHoPayloadTeleCarriers.len and
+      hoIx < mapping.runtimeIndexedFamilyHoPayloadTeleCarriers[
+        ctorIndex].len:
+    mapping.runtimeIndexedFamilyHoPayloadTeleCarriers[ctorIndex][
+      hoIx]
+  else: @[]
+
+proc containerHoTeleDomainsOf*(mapping: HostRuntimeType,
+    ctorIndex, containerIx: int): seq[TeleDomainDesc] =
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyContainerPayloadHoTeleDomains.len and
+      containerIx < mapping
+        .runtimeIndexedFamilyContainerPayloadHoTeleDomains[
+          ctorIndex].len:
+    mapping.runtimeIndexedFamilyContainerPayloadHoTeleDomains[
+      ctorIndex][containerIx]
+  else: @[]
+
+proc containerHoTeleCarriersOf*(mapping: HostRuntimeType,
+    ctorIndex, containerIx: int): seq[NimNode] =
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyContainerPayloadHoTeleCarriers.len and
+      containerIx < mapping
+        .runtimeIndexedFamilyContainerPayloadHoTeleCarriers[
+          ctorIndex].len:
+    mapping.runtimeIndexedFamilyContainerPayloadHoTeleCarriers[
+      ctorIndex][containerIx]
+  else: @[]
+
+
 proc containerOtherCarrier*(otherKind: int, nativeBool: bool): NimNode =
   if otherKind == 1 and nativeBool: ident"bool" else: ident"int"
 
 proc containerChainLayerType*(chain, otherKinds: seq[int],
     layer: int, nodeType: NimNode, nativeBool: bool,
     hoTeleIsBool: seq[bool] = @[],
-    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
+    wrappers: seq[WrapperLayerInfo] = @[],
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   ## Checked host type of the value at `layer` of a container
   ## chain (layer == chain.len is the leaf node type, or the
   ## higher-order leaf closure type).
   if layer >= chain.len:
     if hoTeleIsBool.len > 0:
       return containerHoLeafType(hoTeleIsBool, nodeType,
-        nativeBool)
+        nativeBool, hoTeleCarriers)
     return copyNimTree(nodeType)
   let inner = containerChainLayerType(chain, otherKinds,
-    layer + 1, nodeType, nativeBool, hoTeleIsBool, wrappers)
+    layer + 1, nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers)
   case chain[layer]
   of containerPayloadWrapper:
     let info = wrapperInfoAt(wrappers, layer)
@@ -2996,7 +3364,8 @@ proc containerChainLayerType*(chain, otherKinds: seq[int],
 proc containerChainIhType*(chain, otherKinds: seq[int],
     layer: int, nodeType, resultType: NimNode,
     nativeBool: bool, hoTeleIsBool: seq[bool] = @[],
-    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
+    wrappers: seq[WrapperLayerInfo] = @[],
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   ## Induction-hypothesis host type at `layer`: Option/List/Vec
   ## layers map over packages of the inner value and its
   ## hypothesis; a Sigma layer is the inner hypothesis; a
@@ -3005,7 +3374,7 @@ proc containerChainIhType*(chain, otherKinds: seq[int],
   if layer >= chain.len:
     if hoTeleIsBool.len > 0:
       return containerHoLeafType(hoTeleIsBool, resultType,
-        nativeBool)
+        nativeBool, hoTeleCarriers)
     return copyNimTree(resultType)
   case chain[layer]
   of containerPayloadOption, containerPayloadList,
@@ -3013,12 +3382,12 @@ proc containerChainIhType*(chain, otherKinds: seq[int],
     let packageType = newTree(nnkTupleTy,
       newIdentDefs(ident"field0",
         containerChainLayerType(chain, otherKinds, layer + 1,
-          nodeType, nativeBool, hoTeleIsBool, wrappers),
+          nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers),
         newEmptyNode()),
       newIdentDefs(ident"field1",
         containerChainIhType(chain, otherKinds, layer + 1,
           nodeType, resultType, nativeBool, hoTeleIsBool,
-          wrappers),
+          wrappers, hoTeleCarriers),
         newEmptyNode()))
     if chain[layer] == containerPayloadWrapper:
       let info = wrapperInfoAt(wrappers, layer)
@@ -3034,7 +3403,7 @@ proc containerChainIhType*(chain, otherKinds: seq[int],
       newTree(nnkBracketExpr, ident"seq", packageType)
   of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
     containerChainIhType(chain, otherKinds, layer + 1,
-      nodeType, resultType, nativeBool, hoTeleIsBool, wrappers)
+      nodeType, resultType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers)
   else:
     raise newException(ValueError,
       "unknown nested container payload kind " & $chain[layer])
@@ -3076,7 +3445,8 @@ proc containerOtherFromCanonicalCode(otherKind: int,
 proc containerPayloadExtractChainCode*(chain, otherKinds: seq[int],
     raw: NimNode, nativeBool: bool,
     hoTeleIsBool: seq[bool] = @[],
-    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
+    wrappers: seq[WrapperLayerInfo] = @[],
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   ## Erase a checked deep container value into layout storage
   ## (#581): the outermost layer as `seq[RootRef]` (Sigma: a
   ## tuple of the other component and that seq), deeper layers
@@ -3093,15 +3463,17 @@ proc containerPayloadExtractChainCode*(chain, otherKinds: seq[int],
       var teleSyms: seq[NimNode] = @[]
       var formal = newNimNode(nnkFormalParams)
       formal.add(ident"RootRef")
-      for teleIsBool in hoTeleIsBool:
-        let teleSym = genSym(nskParam, "containerHoArg")
+      for teleIx, teleIsBool in hoTeleIsBool:
+        let teleSym = genSym(nskParam,
+          "containerHoArg" & $teleIx)
         teleSyms.add(teleSym)
         formal.add(newIdentDefs(teleSym,
-          containerHoTeleCarrier(teleIsBool, nativeBool),
+          hoTeleCarrierAt(hoTeleCarriers, hoTeleIsBool, teleIx,
+            nativeBool),
           newEmptyNode()))
       var call = newCall(copyNimTree(rawSym))
       for teleSym in teleSyms: call.add(copyNimTree(teleSym))
-      let boxType = containerHoBoxType(hoTeleIsBool, nativeBool)
+      let boxType = containerHoBoxType(hoTeleIsBool, nativeBool, hoTeleCarriers)
       let boxSym = genSym(nskVar, "containerHoBox")
       return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
         newLetStmt(rawSym, value),
@@ -3214,7 +3586,8 @@ proc containerPayloadReconstructChainCode*(chain,
     nativeBool: bool, hoTeleIsBool: seq[bool] = @[],
     wrapLeaf: proc(produced: NimNode,
       teleSyms: seq[NimNode]): NimNode = nil,
-    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
+    wrappers: seq[WrapperLayerInfo] = @[],
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   ## Rebuild the checked deep container value from layout
   ## storage (#581), rejecting forged counts and noncanonical
   ## Sigma other components. Element family/index validation
@@ -3245,16 +3618,18 @@ proc containerPayloadReconstructChainCode*(chain,
       # wrap it so each invocation's produced node passes
       # through `wrapLeaf` (family/index validation).
       let erasedSym = genSym(nskLet, "containerHoErased")
-      let boxType = containerHoBoxType(hoTeleIsBool, nativeBool)
+      let boxType = containerHoBoxType(hoTeleIsBool, nativeBool, hoTeleCarriers)
       let fnSym = genSym(nskLet, "containerHoFn")
       var teleSyms: seq[NimNode] = @[]
       var formal = newNimNode(nnkFormalParams)
       formal.add(copyNimTree(nodeType))
-      for teleIsBool in hoTeleIsBool:
-        let teleSym = genSym(nskParam, "containerHoArg")
+      for teleIx, teleIsBool in hoTeleIsBool:
+        let teleSym = genSym(nskParam,
+          "containerHoArg" & $teleIx)
         teleSyms.add(teleSym)
         formal.add(newIdentDefs(teleSym,
-          containerHoTeleCarrier(teleIsBool, nativeBool),
+          hoTeleCarrierAt(hoTeleCarriers, hoTeleIsBool, teleIx,
+            nativeBool),
           newEmptyNode()))
       var call = newCall(copyNimTree(fnSym))
       for teleSym in teleSyms: call.add(copyNimTree(teleSym))
@@ -3264,7 +3639,7 @@ proc containerPayloadReconstructChainCode*(chain,
       return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
         newLetStmt(erasedSym, erasedExpr),
         containerHoBoxCheckCode(hoTeleIsBool, nativeBool,
-          erasedSym),
+          erasedSym, hoTeleCarriers),
         newLetStmt(fnSym, newDotExpr(
           newTree(nnkCast, boxType, copyNimTree(erasedSym)),
           ident"fn")),
@@ -3278,7 +3653,7 @@ proc containerPayloadReconstructChainCode*(chain,
       # the checked wrapper value itself.
       return newTree(nnkCast,
         containerChainLayerType(chain, otherKinds, layer,
-          nodeType, nativeBool, hoTeleIsBool, wrappers),
+          nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers),
         erasedExpr)
     let (boxSym, boxBody) = boxOf(erasedExpr)
     var body = boxBody
@@ -3295,7 +3670,7 @@ proc containerPayloadReconstructChainCode*(chain,
             newDotExpr(copyNimTree(items), ident"len"), newLit(0)),
           newCall(newTree(nnkBracketExpr, ident"none",
             containerChainLayerType(chain, otherKinds, layer + 1,
-              nodeType, nativeBool, hoTeleIsBool, wrappers)))),
+              nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers)))),
         newTree(nnkElse, newCall(ident"some",
           rebuilt(layer + 1, newTree(nnkBracketExpr,
             copyNimTree(items), newLit(0)))))))
@@ -3304,7 +3679,7 @@ proc containerPayloadReconstructChainCode*(chain,
       let elemSym = genSym(nskForVar, "containerChainElement")
       body.add(newTree(nnkVarSection, newIdentDefs(accSym,
         containerChainLayerType(chain, otherKinds, layer,
-          nodeType, nativeBool, hoTeleIsBool, wrappers),
+          nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers),
         newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
       body.add(newTree(nnkForStmt, elemSym, copyNimTree(items),
         newStmtList(newCall(newDotExpr(accSym, ident"add"),
@@ -3364,7 +3739,7 @@ proc containerPayloadReconstructChainCode*(chain,
           newDotExpr(copyNimTree(storedSym), ident"len"), newLit(0)),
         newCall(newTree(nnkBracketExpr, ident"none",
           containerChainLayerType(chain, otherKinds, 1,
-            nodeType, nativeBool, hoTeleIsBool, wrappers)))),
+            nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers)))),
       newTree(nnkElse, newCall(ident"some",
         rebuilt(1, newTree(nnkBracketExpr, copyNimTree(storedSym),
           newLit(0)))))))
@@ -3373,7 +3748,7 @@ proc containerPayloadReconstructChainCode*(chain,
     let elemSym = genSym(nskForVar, "containerChainElement")
     body.add(newTree(nnkVarSection, newIdentDefs(accSym,
       containerChainLayerType(chain, otherKinds, 0,
-        nodeType, nativeBool, hoTeleIsBool, wrappers),
+        nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers),
       newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
     body.add(newTree(nnkForStmt, elemSym, copyNimTree(storedSym),
       newStmtList(newCall(newDotExpr(accSym, ident"add"),
@@ -3420,7 +3795,8 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
     hoTeleIsBool: seq[bool] = @[],
     foldHoLeaf: proc(elem: NimNode,
       teleSyms: seq[NimNode]): NimNode = nil,
-    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
+    wrappers: seq[WrapperLayerInfo] = @[],
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   ## Induction hypothesis for a deep container payload (#581):
   ## each Option/List/Vec layer maps over packages of the inner
   ## value and its hypothesis; a Sigma layer binds its other
@@ -3439,11 +3815,13 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
       var teleSyms: seq[NimNode] = @[]
       var formal = newNimNode(nnkFormalParams)
       formal.add(copyNimTree(resultType))
-      for teleIsBool in hoTeleIsBool:
-        let teleSym = genSym(nskParam, "containerHoIhArg")
+      for teleIx, teleIsBool in hoTeleIsBool:
+        let teleSym = genSym(nskParam,
+          "containerHoIhArg" & $teleIx)
         teleSyms.add(teleSym)
         formal.add(newIdentDefs(teleSym,
-          containerHoTeleCarrier(teleIsBool, nativeBool),
+          hoTeleCarrierAt(hoTeleCarriers, hoTeleIsBool, teleIx,
+            nativeBool),
           newEmptyNode()))
       let body = foldHoLeaf(elemSym, teleSyms)
       return newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
@@ -3473,12 +3851,12 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
               newIdentDefs(ident"field0",
                 containerChainLayerType(chain, otherKinds,
                   layer + 1, nodeType, nativeBool, hoTeleIsBool,
-                  wrappers),
+                  wrappers, hoTeleCarriers),
                 newEmptyNode()),
               newIdentDefs(ident"field1",
                 containerChainIhType(chain, otherKinds, layer + 1,
                   nodeType, resultType, nativeBool, hoTeleIsBool,
-                  wrappers),
+                  wrappers, hoTeleCarriers),
                 newEmptyNode())))))))
     of containerPayloadList, containerPayloadVec:
       let accSym = genSym(nskVar, "containerChainIhPackages")
@@ -3486,7 +3864,7 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
       body.add(newTree(nnkVarSection, newIdentDefs(accSym,
         containerChainIhType(chain, otherKinds, layer,
           nodeType, resultType, nativeBool, hoTeleIsBool,
-          wrappers),
+          wrappers, hoTeleCarriers),
         newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
       body.add(newTree(nnkForStmt, elemSym, copyNimTree(fieldSym),
         newStmtList(newCall(newDotExpr(accSym, ident"add"),
@@ -3509,12 +3887,12 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
       let packageType = newTree(nnkTupleTy,
         newIdentDefs(ident"field0",
           containerChainLayerType(chain, otherKinds, layer + 1,
-            nodeType, nativeBool, hoTeleIsBool, wrappers),
+            nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers),
           newEmptyNode()),
         newIdentDefs(ident"field1",
           containerChainIhType(chain, otherKinds, layer + 1,
             nodeType, resultType, nativeBool, hoTeleIsBool,
-            wrappers),
+            wrappers, hoTeleCarriers),
           newEmptyNode()))
       let mappedType = wrapperLayerType(info, packageType)
       let helperSym = genSym(nskProc, "containerWrapperMap")
@@ -3564,7 +3942,7 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
       formal.add(copyNimTree(mappedType))
       formal.add(newIdentDefs(nodeSym,
         containerChainLayerType(chain, otherKinds, layer,
-          nodeType, nativeBool, hoTeleIsBool, wrappers),
+          nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers),
         newEmptyNode()))
       body.add(newTree(nnkProcDef, helperSym, newEmptyNode(),
         newEmptyNode(), formal, newEmptyNode(), newEmptyNode(),
@@ -3594,7 +3972,8 @@ proc containerPayloadValidateChainCode*(chain,
     validateLeaf: proc(elem: NimNode): NimNode,
     hoTeleIsBool: seq[bool] = @[],
     wrappers: seq[WrapperLayerInfo] = @[],
-    nodeType: NimNode = nil): NimNode =
+    nodeType: NimNode = nil,
+    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
   ## Boundary walk of a deep container payload's erased storage
   ## (#581): forged counts, nil or non-box elements, Vec length
   ## mismatches, and noncanonical Sigma other components reject;
@@ -3790,7 +4169,7 @@ proc containerPayloadValidateChainCode*(chain,
     formal.add(newEmptyNode())
     formal.add(newIdentDefs(nodeSym,
       containerChainLayerType(chain, otherKinds, layer,
-        nodeType, nativeBool, hoTeleIsBool, wrappers),
+        nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers),
       newEmptyNode()))
     newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
       newTree(nnkProcDef, helperSym, newEmptyNode(),
@@ -3804,7 +4183,7 @@ proc containerPayloadValidateChainCode*(chain,
         # shape validates here; the produced node validates
         # per invocation at read sites.
         return newStmtList(containerHoBoxCheckCode(hoTeleIsBool,
-          nativeBool, erasedExpr))
+          nativeBool, erasedExpr, hoTeleCarriers))
       return newStmtList(
         newTree(nnkIfStmt, newTree(nnkElifBranch,
           newCall(ident"isNil", copyNimTree(erasedExpr)),
@@ -3821,7 +4200,7 @@ proc containerPayloadValidateChainCode*(chain,
           "validation needs the leaf node type")
       return validateWrapperNode(layer, newTree(nnkCast,
         containerChainLayerType(chain, otherKinds, layer,
-          nodeType, nativeBool, hoTeleIsBool, wrappers),
+          nodeType, nativeBool, hoTeleIsBool, wrappers, hoTeleCarriers),
         erasedExpr))
     let boxSym = genSym(nskLet, "containerChainBox")
     var body = newStmtList(
@@ -3877,7 +4256,8 @@ proc containerPayloadValidateChainCode*(chain,
     body.add(countCheck(storedSym, 1))
     body.add(validateWrapperNode(0, newTree(nnkCast,
       containerChainLayerType(chain, otherKinds, 0,
-        nodeType, nativeBool, hoTeleIsBool, wrappers),
+        nodeType, nativeBool, hoTeleIsBool, wrappers,
+        hoTeleCarriers),
       newTree(nnkBracketExpr, copyNimTree(storedSym),
         newLit(0)))))
   of containerPayloadOption:
@@ -4599,10 +4979,189 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc isBool(term: Term): bool =
     boolId >= 0 and not term.isNil and term.kind == tR and
       term.refId == boolId
+  proc classifyTeleDomain(term: Term, bindersInScope: int,
+      path: string,
+      placeholders: seq[DescriptorPlaceholder] = @[],
+      inFunc = false): TeleDomainDesc =
+    ## Classify one higher-order telescope binder domain (#581)
+    ## into its kind tree. Leaves are Nat/Bool/unit, a uniform
+    ## family parameter, or a mapped record/datatype application;
+    ## List/Vec/Option/Sigma/function domains compose. A domain
+    ## mentioning the family itself, an erased/implicit binder,
+    ## or a bare binder variable fails closed by name. Vec
+    ## lengths classify in the descriptor index language against
+    ## the constructor telescope plus earlier telescope binders
+    ## (`bindersInScope`), with Sigma binders as placeholders.
+    if term.isNil:
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload telescope " &
+        "domain is missing")
+    if isNat(term):
+      return TeleDomainDesc(tree: "nat")
+    if isBool(term):
+      return TeleDomainDesc(tree: "bool")
+    if term.kind == tV:
+      let idx = int(term.idx)
+      let paramBase = placeholders.len + bindersInScope
+      if idx >= paramBase and
+          idx < paramBase + parameterCount:
+        let k = parameterCount - 1 - (idx - paramBase)
+        return TeleDomainDesc(tree: "param(" & $k & ")")
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload telescope " &
+        "domain must not be a bare binder variable")
+    if term.kind == tSi:
+      if term.qty == q0 or term.impl:
+        raise newException(ValueError,
+          "runtimeIndexedFamily higher-order payload telescope " &
+          "Sigma binder must be explicit and unerased")
+      let first = classifyTeleDomain(term.dom, bindersInScope,
+        path & "a", placeholders, inFunc)
+      let placeholder: DescriptorPlaceholder = (
+        name: "eponymTeleSigma" & path,
+        isBool: first.tree == "bool",
+        forbiddenReason: if inFunc:
+            "runtimeIndexedFamily higher-order payload " &
+            "telescope Vec length under a function domain " &
+            "mentions a Sigma binder"
+          elif first.tree notin ["nat", "bool"]:
+            "runtimeIndexedFamily higher-order payload " &
+            "telescope Vec length mentions a Sigma binder " &
+            "whose type is not Nat or Bool"
+          else: "")
+      let second = classifyTeleDomain(term.scope.bdy,
+        bindersInScope, path & "b",
+        @[placeholder] & placeholders, inFunc)
+      return TeleDomainDesc(
+        tree: "sigma(" & first.tree & "," & second.tree & ")",
+        vecLengths: first.vecLengths & second.vecLengths)
+    if term.kind == tPi:
+      if term.qty == q0 or term.impl:
+        raise newException(ValueError,
+          "runtimeIndexedFamily higher-order payload telescope " &
+          "function domain binder must be explicit and unerased")
+      let dom = classifyTeleDomain(term.dom, bindersInScope,
+        path & "a", placeholders, inFunc)
+      # The codomain binder is not materialized for validation;
+      # a Vec length mentioning it records unchecked.
+      let codPlaceholder: DescriptorPlaceholder = (
+        name: "", isBool: false,
+        forbiddenReason: "runtimeIndexedFamily higher-order " &
+          "payload telescope Vec length under a function " &
+          "domain mentions its binder")
+      var cod: TeleDomainDesc
+      try:
+        cod = classifyTeleDomain(term.scope.bdy, bindersInScope,
+          path & "b", @[codPlaceholder] & placeholders, true)
+      except ValueError:
+        # A codomain mentioning its binder as a type (dependent
+        # function domain) has no descriptor carrier yet.
+        raise newException(ValueError,
+          "runtimeIndexedFamily higher-order payload telescope " &
+          "function domain must not be dependent")
+      return TeleDomainDesc(
+        tree: "func(" & dom.tree & "," & cod.tree & ")",
+        vecLengths: dom.vecLengths & cod.vecLengths)
+    var head = term
+    var appArgs: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      appArgs.add(head.arg)
+      head = head.fn
+    appArgs.reverse()
+    if head.isNil or head.kind != tR:
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload telescope " &
+        "domains must be Nat, Bool, List, Vec, Option, Sigma, " &
+        "function, parameter, or mapped record types")
+    if head.refId == family.tm.refId:
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload telescope " &
+        "domain must not mention the family itself")
+    let headName = globalNameForRef(head.refId)
+    if headName == "unitTy" and appArgs.len == 0:
+      return TeleDomainDesc(tree: "unit")
+    if headName in ["List", "Option"] and appArgs.len == 1:
+      let elem = classifyTeleDomain(appArgs[0], bindersInScope,
+        path & "e", placeholders, inFunc)
+      return TeleDomainDesc(
+        tree: (if headName == "List": "list(" else: "option(") &
+          elem.tree & ")",
+        vecLengths: elem.vecLengths)
+    if headName == "Vec" and appArgs.len == 2:
+      let elem = classifyTeleDomain(appArgs[0], bindersInScope,
+        path & "e", placeholders, inFunc)
+      var lengthExpr = RuntimeNatIndexExpr(kind: rnieLiteral,
+        literal: -1)
+      if not inFunc:
+        lengthExpr = indexExpr(appArgs[1], bindersInScope,
+          placeholders)
+      return TeleDomainDesc(
+        tree: "vec(" & elem.tree & ")",
+        vecLengths: @[lengthExpr] & elem.vecLengths)
+    if headName.len == 0:
+      raise newException(ValueError,
+        "runtimeIndexedFamily higher-order payload telescope " &
+        "domain head is not a declared type")
+    # Mapped record / datatype application: children classify
+    # where they are types; index arguments record as unit.
+    var tree = "app(" & headName
+    var lengths: seq[RuntimeNatIndexExpr] = @[]
+    for i, arg in appArgs:
+      var child = TeleDomainDesc(tree: "unit")
+      if not arg.isNil and arg.kind in {tR, tApp, tPi, tSi, tV}:
+        try:
+          child = classifyTeleDomain(arg, bindersInScope,
+            path & $i, placeholders, inFunc)
+        except ValueError:
+          child = TeleDomainDesc(tree: "unit")
+      tree.add("," & child.tree)
+      lengths.add(child.vecLengths)
+    tree.add(")")
+    TeleDomainDesc(tree: tree, vecLengths: lengths)
+  proc checkTeleScalarLeaves(expr: RuntimeNatIndexExpr,
+      position: int, teleDomains: seq[TeleDomainDesc]) =
+    ## A compound telescope binder has no scalar carrier: an
+    ## index (or Vec length) mentioning it directly as a Nat/Bool
+    ## leaf fails closed by name; `length xs`-style payload
+    ## mentions are the admitted form.
+    case expr.kind
+    of rnieArgument:
+      let teleIx = expr.argumentPosition - position
+      if teleIx >= 0 and teleIx < teleDomains.len and
+          not teleDomainIsScalar(teleDomains[teleIx]):
+        raise newException(ValueError,
+          "runtimeIndexedFamily higher-order payload index " &
+          "mentions a compound telescope argument as a scalar; " &
+          "mention it through a defined function such as length")
+    of rnieSuc, rnieNot:
+      if not expr.operand.isNil:
+        checkTeleScalarLeaves(expr.operand[], position,
+          teleDomains)
+    of rnieAdd, rnieMul, rnieMin:
+      if not expr.left.isNil:
+        checkTeleScalarLeaves(expr.left[], position, teleDomains)
+      if not expr.right.isNil:
+        checkTeleScalarLeaves(expr.right[], position,
+          teleDomains)
+    of rnieIf:
+      for child in [expr.condition, expr.thenIndex,
+          expr.elseIndex]:
+        if not child.isNil:
+          checkTeleScalarLeaves(child[], position, teleDomains)
+    of rnieCall:
+      for arg in expr.callArgs:
+        if not arg.isNil:
+          checkTeleScalarLeaves(arg[], position, teleDomains)
+    of rnieElim:
+      for child in [expr.elimZero, expr.elimStep, expr.elimScrut,
+          expr.elimLength]:
+        if not child.isNil:
+          checkTeleScalarLeaves(child[], position, teleDomains)
+    else: discard
   proc recordHoPayload(ctor: var RuntimeIndexedFamilyConstructorShape,
       position: int, dom: Term) =
     ## Record a higher-order recursive payload (#581): a field
-    ## `Pi tele. Target index` with Nat/Bool telescope domains and
+    ## `Pi tele. Target index` with classified telescope domains and
     ## Target a declared family (this family or a group member;
     ## group derivation / the declaration site rejects a target
     ## outside the shared layout). The child index may mention
@@ -4610,18 +5169,17 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ## i encodes as argument position `position + i`.
     if dom.isNil or dom.kind != tPi: return
     var teleIsBool: seq[bool] = @[]
+    var teleDomains: seq[TeleDomainDesc] = @[]
     var head = dom
     while not head.isNil and head.kind == tPi:
       if head.qty == q0 or head.impl:
         raise newException(ValueError,
           "runtimeIndexedFamily higher-order payload telescope " &
           "binders must be explicit and unerased")
-      if isNat(head.dom): teleIsBool.add(false)
-      elif isBool(head.dom): teleIsBool.add(true)
-      else:
-        raise newException(ValueError,
-          "runtimeIndexedFamily higher-order payload telescope " &
-          "domains must be Nat or Bool")
+      let desc = classifyTeleDomain(head.dom,
+        position + teleDomains.len, "")
+      teleDomains.add(desc)
+      teleIsBool.add(desc.tree == "bool")
       head = head.scope.bdy
     var payloadHead = head
     var payloadArgs: seq[Term] = @[]
@@ -4687,16 +5245,20 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ctor.hoPayloadParameterArgs.add(
       payloadArgs[0 ..< payloadParameterCount])
     ctor.hoPayloadTeleIsBool.add(teleIsBool)
+    ctor.hoPayloadTeleDomains.add(teleDomains)
     if payloadUnindexed:
       ctor.hoPayloadIndices.add(RuntimeNatIndexExpr(
         kind: rnieLiteral, literal: 0))
       ctor.hoPayloadIndexIsBool.add(false)
     else:
-      ctor.hoPayloadIndices.add(
+      let indexDescriptor =
         if payloadIndexedBool:
           boolIndexExpr(payloadArgs[^1], position + teleIsBool.len)
         else:
-          indexExpr(payloadArgs[^1], position + teleIsBool.len))
+          indexExpr(payloadArgs[^1], position + teleIsBool.len)
+      checkTeleScalarLeaves(indexDescriptor, position,
+        teleDomains)
+      ctor.hoPayloadIndices.add(indexDescriptor)
       ctor.hoPayloadIndexIsBool.add(payloadIndexedBool)
   proc recordContainerPayload(ctor: var RuntimeIndexedFamilyConstructorShape,
       position: int, dom: Term) =
@@ -4870,26 +5432,25 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     var chainSigmaOthers: seq[Term] = @[]
     var chainWrapperNames: seq[string] = @[]
     var hoTeleIsBool: seq[bool] = @[]
+    var hoTeleDomains: seq[TeleDomainDesc] = @[]
     var elem = dom
     while true:
       if elem.kind == tPi and chain.len > 0:
         # Higher-order leaf (#581 container-of-HO): strip the
-        # Pi telescope; domains must be Nat/Bool (mirroring
-        # recordHoPayload) and the body a family application.
+        # Pi telescope, classifying domains like recordHoPayload;
+        # the body must be a family application. Telescope
+        # binder i encodes at argument position `position + i`
+        # for Vec-length descriptor evaluation.
         var head = elem
         while not head.isNil and head.kind == tPi:
           if head.qty == q0 or head.impl:
             raise newException(ValueError,
               "runtimeIndexedFamily container higher-order leaf " &
               "telescope must not be erased or implemented")
-          if isNat(head.dom):
-            hoTeleIsBool.add(false)
-          elif isBool(head.dom):
-            hoTeleIsBool.add(true)
-          else:
-            raise newException(ValueError,
-              "runtimeIndexedFamily container higher-order leaf " &
-              "telescope domains must be Nat or Bool")
+          let desc = classifyTeleDomain(head.dom,
+            position + hoTeleDomains.len, "")
+          hoTeleDomains.add(desc)
+          hoTeleIsBool.add(desc.tree == "bool")
           head = head.scope.bdy
         elem = head
         let (leafName, _) = familyHead(elem)
@@ -5010,6 +5571,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       payloadArgs[0 ..< payloadParameterCount])
     ctor.containerPayloadSigmaOtherKinds.add(chainSigmaOtherKinds[0])
     ctor.containerPayloadHoTeleIsBool.add(hoTeleIsBool)
+    ctor.containerPayloadHoTeleDomains.add(hoTeleDomains)
     ctor.containerPayloadChains.add(chain)
     # Sparse: an all-empty name list records as empty, so
     # mapping copies stay cheap in the macro VM when no
@@ -5055,7 +5617,13 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           var placeholders: seq[DescriptorPlaceholder] = @[]
           for i in countdown(hoTeleIsBool.high, 0):
             placeholders.add((name: containerHoTelePlaceholder(i),
-              isBool: hoTeleIsBool[i], forbiddenReason: ""))
+              isBool: hoTeleIsBool[i],
+              forbiddenReason: if i < hoTeleDomains.len and
+                  not teleDomainIsScalar(hoTeleDomains[i]):
+                  "runtimeIndexedFamily container higher-order " &
+                  "leaf index mentions a compound telescope " &
+                  "argument as a scalar"
+                else: ""))
           placeholders.add(sigmaPlaceholders(chain.len))
           if payloadIndexedBool:
             boolIndexExpr(payloadArgs[^1], position, placeholders)
@@ -5069,6 +5637,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             boolIndexExpr(payloadArgs[^1], bindersInScope)
           else:
             indexExpr(payloadArgs[^1], bindersInScope)
+      if not deep:
+        checkTeleScalarLeaves(indexDescriptor,
+          position + (if chain[0] ==
+              containerPayloadSigmaSecond: 1 else: 0),
+          hoTeleDomains)
       ctor.containerPayloadIndices.add(indexDescriptor)
       ctor.containerPayloadIndexIsBool.add(payloadIndexedBool)
   proc isZero(term: Term): bool =
@@ -5572,7 +6145,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         ctor.natArgumentBinderNames.add("")
     proc checkIndexArguments(expr: RuntimeNatIndexExpr,
         expectBool: bool, scope: int, hoFieldPosition = -1,
-        hoTeleIsBool: seq[bool] = @[]) =
+        hoTeleIsBool: seq[bool] = @[],
+        hoTeleDomains: seq[TeleDomainDesc] = @[]) =
       ## Every descriptor leaf must be a constructor argument of the
       ## type its position demands: Nat leaves under arithmetic,
       ## Bool leaves under `not` and in conditional conditions
@@ -5604,15 +6178,24 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             (if expectBool: "Bool" else: "Nat"))
       of rniePayloadArgument:
         # Payload leaf (#581): a direct constructor payload field,
-        # never a scalar binder or a higher-order telescope binder
-        # (the telescope carries only Nat/Bool).
+        # or a compound higher-order telescope binder (its carrier
+        # is materialized at invocation, e.g. `length xs`); never
+        # a scalar binder.
+        let teleIx = if hoFieldPosition >= 0:
+            expr.argumentPosition - hoFieldPosition else: -1
+        let isCompoundTele = teleIx >= 0 and
+          teleIx < hoTeleDomains.len and
+          not teleDomainIsScalar(hoTeleDomains[teleIx])
         if expr.argumentPosition < 0 or
             expr.argumentPosition >= scope or
             (hoFieldPosition >= 0 and
-              expr.argumentPosition >= hoFieldPosition) or
-            expr.argumentPosition + offset >= binders.len or
-            isNat(binders[expr.argumentPosition + offset].dom) or
-            isBool(binders[expr.argumentPosition + offset].dom):
+              expr.argumentPosition >= hoFieldPosition and
+              not isCompoundTele) or
+            (not isCompoundTele and
+              (expr.argumentPosition + offset >= binders.len or
+              isNat(binders[expr.argumentPosition + offset].dom) or
+              isBool(binders[expr.argumentPosition + offset]
+                .dom))):
           raise newException(ValueError,
             "runtimeIndexedFamily payload-typed index argument must " &
             "be a direct constructor payload field")
@@ -5620,26 +6203,26 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         if expr.operand.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete suc index")
-        checkIndexArguments(expr.operand[], false, scope, hoFieldPosition, hoTeleIsBool)
+        checkIndexArguments(expr.operand[], false, scope, hoFieldPosition, hoTeleIsBool, hoTeleDomains)
       of rnieNot:
         if expr.operand.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete not index")
-        checkIndexArguments(expr.operand[], true, scope, hoFieldPosition, hoTeleIsBool)
+        checkIndexArguments(expr.operand[], true, scope, hoFieldPosition, hoTeleIsBool, hoTeleDomains)
       of rnieAdd, rnieMul, rnieMin:
         if expr.left.isNil or expr.right.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete arithmetic index")
-        checkIndexArguments(expr.left[], false, scope, hoFieldPosition, hoTeleIsBool)
-        checkIndexArguments(expr.right[], false, scope, hoFieldPosition, hoTeleIsBool)
+        checkIndexArguments(expr.left[], false, scope, hoFieldPosition, hoTeleIsBool, hoTeleDomains)
+        checkIndexArguments(expr.right[], false, scope, hoFieldPosition, hoTeleIsBool, hoTeleDomains)
       of rnieIf:
         if expr.condition.isNil or expr.thenIndex.isNil or
             expr.elseIndex.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete conditional index")
-        checkIndexArguments(expr.condition[], true, scope, hoFieldPosition, hoTeleIsBool)
-        checkIndexArguments(expr.thenIndex[], expectBool, scope, hoFieldPosition, hoTeleIsBool)
-        checkIndexArguments(expr.elseIndex[], expectBool, scope, hoFieldPosition, hoTeleIsBool)
+        checkIndexArguments(expr.condition[], true, scope, hoFieldPosition, hoTeleIsBool, hoTeleDomains)
+        checkIndexArguments(expr.thenIndex[], expectBool, scope, hoFieldPosition, hoTeleIsBool, hoTeleDomains)
+        checkIndexArguments(expr.elseIndex[], expectBool, scope, hoFieldPosition, hoTeleIsBool, hoTeleDomains)
       of rnieCall:
         for i, arg in expr.callArgs:
           if arg.isNil:
@@ -5647,25 +6230,25 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
               "runtimeIndexedFamily has an incomplete defined-function index")
           checkIndexArguments(arg[],
             i < expr.callArgIsBool.len and expr.callArgIsBool[i], scope,
-            hoFieldPosition, hoTeleIsBool)
+            hoFieldPosition, hoTeleIsBool, hoTeleDomains)
       of rnieElim:
         if expr.elimZero.isNil:
           raise newException(ValueError,
             "runtimeIndexedFamily has an incomplete eliminator index")
         checkIndexArguments(expr.elimZero[], expectBool, scope,
-          hoFieldPosition, hoTeleIsBool)
+          hoFieldPosition, hoTeleIsBool, hoTeleDomains)
         if expr.elimHead != "eqElim":
           if expr.elimStep.isNil or expr.elimScrut.isNil:
             raise newException(ValueError,
               "runtimeIndexedFamily has an incomplete eliminator index")
           checkIndexArguments(expr.elimStep[], expectBool, scope,
-            hoFieldPosition, hoTeleIsBool)
+            hoFieldPosition, hoTeleIsBool, hoTeleDomains)
           checkIndexArguments(expr.elimScrut[],
             expr.elimHead != "natElim", scope,
-            hoFieldPosition, hoTeleIsBool)
+            hoFieldPosition, hoTeleIsBool, hoTeleDomains)
           if not expr.elimLength.isNil:
             checkIndexArguments(expr.elimLength[], false, scope,
-              hoFieldPosition, hoTeleIsBool)
+              hoFieldPosition, hoTeleIsBool, hoTeleDomains)
       of rniePlaceholder:
         if expr.placeholderIsBool != expectBool:
           raise newException(ValueError,
@@ -5720,36 +6303,44 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       ## and higher-order / nested-container fields store erased
       ## carriers the callee's compiled proc does not take, so
       ## those fail closed by name at the declaration.
-      proc walk(expr: RuntimeNatIndexExpr) =
+      proc walk(expr: RuntimeNatIndexExpr, teleBase = -1,
+          teleDomains: seq[TeleDomainDesc] = @[]) =
         case expr.kind
         of rniePayloadArgument:
-          let fieldIndex = ctor.payloadArgumentPositions.find(
-            expr.argumentPosition)
-          if fieldIndex < 0 or
-              expr.argumentPosition in ctor.hoPayloadArguments or
-              expr.argumentPosition in ctor.containerPayloadArguments:
-            raise newException(ValueError,
-              "runtimeIndexedFamily payload-typed index argument " &
-              "must be an ordinary constructor payload field (not a " &
-              "recursive child or an erased higher-order/container " &
-              "field)")
+          let teleIx = if teleBase >= 0:
+              expr.argumentPosition - teleBase else: -1
+          if teleIx >= 0 and teleIx < teleDomains.len and
+              not teleDomainIsScalar(teleDomains[teleIx]):
+            discard # compound telescope binder carrier
+          elif true:
+            let fieldIndex = ctor.payloadArgumentPositions.find(
+              expr.argumentPosition)
+            if fieldIndex < 0 or
+                expr.argumentPosition in ctor.hoPayloadArguments or
+                expr.argumentPosition in
+                  ctor.containerPayloadArguments:
+              raise newException(ValueError,
+                "runtimeIndexedFamily payload-typed index " &
+                "argument must be an ordinary constructor " &
+                "payload field (not a recursive child or an " &
+                "erased higher-order/container field)")
         of rnieSuc, rnieNot:
-          if not expr.operand.isNil: walk(expr.operand[])
+          if not expr.operand.isNil: walk(expr.operand[], teleBase, teleDomains)
         of rnieAdd, rnieMul, rnieMin:
-          if not expr.left.isNil: walk(expr.left[])
-          if not expr.right.isNil: walk(expr.right[])
+          if not expr.left.isNil: walk(expr.left[], teleBase, teleDomains)
+          if not expr.right.isNil: walk(expr.right[], teleBase, teleDomains)
         of rnieIf:
-          if not expr.condition.isNil: walk(expr.condition[])
-          if not expr.thenIndex.isNil: walk(expr.thenIndex[])
-          if not expr.elseIndex.isNil: walk(expr.elseIndex[])
+          if not expr.condition.isNil: walk(expr.condition[], teleBase, teleDomains)
+          if not expr.thenIndex.isNil: walk(expr.thenIndex[], teleBase, teleDomains)
+          if not expr.elseIndex.isNil: walk(expr.elseIndex[], teleBase, teleDomains)
         of rnieCall:
           for arg in expr.callArgs:
-            if not arg.isNil: walk(arg[])
+            if not arg.isNil: walk(arg[], teleBase, teleDomains)
         of rnieElim:
-          if not expr.elimZero.isNil: walk(expr.elimZero[])
-          if not expr.elimStep.isNil: walk(expr.elimStep[])
-          if not expr.elimScrut.isNil: walk(expr.elimScrut[])
-          if not expr.elimLength.isNil: walk(expr.elimLength[])
+          if not expr.elimZero.isNil: walk(expr.elimZero[], teleBase, teleDomains)
+          if not expr.elimStep.isNil: walk(expr.elimStep[], teleBase, teleDomains)
+          if not expr.elimScrut.isNil: walk(expr.elimScrut[], teleBase, teleDomains)
+          if not expr.elimLength.isNil: walk(expr.elimLength[], teleBase, teleDomains)
         of rnieArgument, rnieLiteral, rniePlaceholder:
           discard
       walk(ctor.resultIndex)
@@ -5758,8 +6349,15 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       for dims in ctor.matrixPayloadIndices:
         for expr in dims: walk(expr)
       for expr in ctor.externalIndexedFamilyIndexExprs: walk(expr)
-      for expr in ctor.hoPayloadIndices: walk(expr)
-      for expr in ctor.containerPayloadIndices: walk(expr)
+      for i, expr in ctor.hoPayloadIndices:
+        walk(expr, ctor.hoPayloadArguments[i],
+          ctor.hoPayloadTeleDomains[i])
+      for i, expr in ctor.containerPayloadIndices:
+        let sigmaOffset = if ctor.containerPayloadChains[i].len <= 1 and
+            ctor.containerPayloadKinds[i] ==
+              containerPayloadSigmaSecond: 1 else: 0
+        walk(expr, ctor.containerPayloadArguments[i] + sigmaOffset,
+          ctor.containerPayloadHoTeleDomains[i])
       for vecLengths in ctor.containerPayloadChainVecLengths:
         for expr in vecLengths: walk(expr)
     if unindexed:
@@ -5837,7 +6435,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       for i, hoIndex in ctor.hoPayloadIndices:
         checkIndexArguments(hoIndex, ctor.hoPayloadIndexIsBool[i],
           ctor.hoPayloadArguments[i] + ctor.hoPayloadTeleIsBool[i].len,
-          ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i])
+          ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i],
+          ctor.hoPayloadTeleDomains[i])
       for i, containerIndex in ctor.containerPayloadIndices:
         if ctor.containerPayloadChains[i].len > 1:
           # Deep chain: Sigma binder leaves are placeholders;
@@ -5862,7 +6461,12 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             (if ctor.containerPayloadKinds[i] ==
                 containerPayloadSigmaSecond and otherKind >= 0:
               @[otherKind == 1] else: @[]) &
-              ctor.containerPayloadHoTeleIsBool[i])
+              ctor.containerPayloadHoTeleIsBool[i],
+            (if ctor.containerPayloadKinds[i] ==
+                containerPayloadSigmaSecond and otherKind >= 0:
+              @[TeleDomainDesc(tree: if otherKind == 1: "bool"
+                  else: "nat")] else: @[]) &
+              ctor.containerPayloadHoTeleDomains[i])
           checkIndexArguments(ctor.containerPayloadVecLengths[i],
             false, ctor.containerPayloadArguments[i])
       # A Bool binder a descriptor expression references (an
@@ -6037,7 +6641,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     for i, hoIndex in ctor.hoPayloadIndices:
       checkIndexArguments(hoIndex, ctor.hoPayloadIndexIsBool[i],
         ctor.hoPayloadArguments[i] + ctor.hoPayloadTeleIsBool[i].len,
-        ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i])
+        ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i],
+        ctor.hoPayloadTeleDomains[i])
     for i, containerIndex in ctor.containerPayloadIndices:
       if ctor.containerPayloadChains[i].len > 1:
         checkIndexArguments(containerIndex,

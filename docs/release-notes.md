@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Compound higher-order telescope domains admit (#581 Gate 3).
+  A higher-order occurrence's telescope binders may be List, Vec
+  (literal, constructor-argument, Sigma-dependent, and
+  multi-binder dependent lengths), Option, Sigma, function,
+  record, mapped datatype, and family-parameter domains, not
+  only Nat/Bool -- for single families, mutual groups,
+  parameterized families, and container-of-higher-order leaves.
+  Invocation validates the argument's scalar leaves and Vec
+  lengths; a dependent child index may read a compound binder
+  through a defined function (`length xs`); a wrong-index node
+  produced by the field rejects at typed, direct, clause, and
+  callback boundaries. Evidence:
+  `tests/test_indexed_family_ho_tele_domains.nim`.
+
 - Explicit-index clause spelling admits (#581 Gate 3).
   `Pi(n: Nat, Tree[n] -> Nat)` with wildcard/variable patterns
   on the index binder lowers exactly like the implicit-index
