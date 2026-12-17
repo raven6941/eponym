@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+
+data(PTree, [A: Univ], Nat -> Univ) where
+| pLeaf : PTree A zero
+| pFun (n : Nat) (x : A) (k : Nat -> PTree A n) : PTree A (suc n)
+
+def(pTreeSize, Pi(A: Univ, Pi(n: Nat, PTree A n -> Nat))):
+  clause([_, _, pLeaf], suc(zero))
+  clause([_, _, pFun(m, x, k)], suc(pTreeSize(A, m, k(zero))))

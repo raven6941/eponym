@@ -502,7 +502,14 @@ parameters identically. A lone clause def over one member, an
 incomplete or duplicated member coverage in the block, and
 nested pattern splits over a mutual-group family reject by
 name (`test_clause_ho_container_occurrences.nim`,
-`test_clause_mutual_joint.nim`). Negative
+`test_clause_mutual_joint.nim`). The explicit-index spelling
+`Pi(n: Nat, Tree[n] -> Nat)` -- explicit index or parameter
+binders before the scrutinee, patterned with a wildcard or
+variable in every clause -- lowers exactly like the
+implicit-index form `Pi({n: Nat}, Tree[n] -> Nat)`, for single
+and joint mutual clause defs and standalone `.ep` defs;
+recursive calls carry the prefix arguments
+(`test_clause_explicit_index.nim`). Negative
 higher-order and constructor-index group
 occurrences fail closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family

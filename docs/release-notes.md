@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Explicit-index clause spelling admits (#581 Gate 3).
+  `Pi(n: Nat, Tree[n] -> Nat)` with wildcard/variable patterns
+  on the index binder lowers exactly like the implicit-index
+  form -- the data argument is the scrutinee and the index or
+  parameter binders are an explicit prefix recursive calls
+  carry -- for single and joint mutual clause defs and
+  standalone `.ep` defs, including explicit parameter prefixes
+  (`Pi(A: Univ, Pi(n: Nat, PTree A n -> Nat))`). Previously the
+  index was taken as the scrutinee and codegen rejected the
+  resulting eliminator over-application. A wrong-index node
+  produced by a higher-order field rejects at typed and direct
+  boundaries. Evidence: `tests/test_clause_explicit_index.nim`.
+
 - Generic group fold admits (#581 Gate 3). A generic
   Univ-parameter joint/mutual definition over a parameterized
   mutual group -- clause form or eliminator form, imported or
