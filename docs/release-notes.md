@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Imported generic descriptor propagation (#581 Gate 3 plumbing).
+  A `runtimeIndexedFamily` or `runtimeIndexedFamilyGroup`
+  declaration for an import-origin (including parameterized
+  generic) family now propagates to later eponymBlocks in the
+  same module importing the same source: the later block
+  re-derives the descriptor from its own checked globals and
+  payload mappings instead of rejecting the family as unmapped,
+  so construction, the eliminator fold, generic instantiation,
+  and wrong-index rejection at typed and direct boundaries
+  compose without redeclaring. An explicit mapping in the later
+  block wins over propagation. Evidence:
+  `test_imported_generic_descriptor_propagation.nim`.
+
 - Descriptor constructor eliminator indices admit (#581/#805
   Gate 3 plumbing). A constructor index computed by an
   eliminator fold over a constructor argument --
