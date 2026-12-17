@@ -11351,7 +11351,7 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
         plan.elimPlaceholderNames[1].len > 0:
         plan.elimPlaceholderNames[1] else: "eponymNatElimIh"
     proc substElimPlaceholders(node: NimNode): NimNode =
-      if node.kind in {nnkIdent, nnkSym}:
+      if node.kind == nnkIdent:
         if $node == kName: return copyNimTree(kVar)
         if $node == ihName: return copyNimTree(acc)
         return copyNimTree(node)
@@ -11389,7 +11389,7 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
         plan.elimPlaceholderNames[0].len > 0:
         plan.elimPlaceholderNames[0] else: "eponymOptionElimX"
     proc substOptionPlaceholder(node: NimNode): NimNode =
-      if node.kind in {nnkIdent, nnkSym}:
+      if node.kind == nnkIdent:
         if $node == xName: return copyNimTree(elemCode)
         return copyNimTree(node)
       result = copyNimNode(node)
@@ -11432,11 +11432,14 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
     let ihName = if plan.elimPlaceholderNames.len > 1 and
         plan.elimPlaceholderNames[1].len > 0:
         plan.elimPlaceholderNames[1] else: "eponymSeqElimIh"
+    # Only vecElim records a tail-length placeholder (role I);
+    # listElim's third name is the tail value, which no step may
+    # mention, so it must never substitute the tail length.
     let iName = if plan.elimPlaceholderNames.len > 2 and
-        plan.elimPlaceholderNames[2].len > 0:
+        plan.elimPlaceholderNames[2].endsWith("I"):
         plan.elimPlaceholderNames[2] else: "eponymSeqElimI"
     proc substSeqPlaceholders(node: NimNode): NimNode =
-      if node.kind in {nnkIdent, nnkSym}:
+      if node.kind == nnkIdent:
         if $node == xName: return copyNimTree(elemCode)
         if $node == ihName: return copyNimTree(acc)
         if $node == iName: return copyNimTree(tailLen)
@@ -11463,14 +11466,48 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
               newLit(1))))),
       copyNimTree(acc)))
 
+var elimPlanCounter {.compileTime.} = 0
+
+proc freshElimPlaceholderNames*(head: string): seq[string] =
+  ## Unique step placeholder names per eliminator node (#581), in
+  ## plan role order. Fixed names captured an outer fold's
+  ## predecessor/induction-hypothesis/element leaves when a nested
+  ## fold's step referenced them, so every classifier (checked
+  ## term, plan template, typed surface) mints fresh names here
+  ## and records them on the plan for `lowerNatIndexPlan`.
+  let id = elimPlanCounter
+  inc elimPlanCounter
+  proc nm(role: string): string = "eponymElimPlan" & $id & role
+  case head
+  of "natElim": @[nm("K"), nm("Ih")]
+  of "optionElim": @[nm("X")]
+  of "listElim": @[nm("X"), nm("Ih"), nm("Tail")]
+  of "vecElim": @[nm("X"), nm("Ih"), nm("I")]
+  else: @[]
+
+proc isElimPlaceholderName*(name: string): bool =
+  ## A step placeholder leaf (fresh, descriptor, or legacy fixed
+  ## spelling) substituting the canonical carrier.
+  name in ["eponymSeqElimX", "eponymOptionElimX",
+      "eponymNatElimIh", "eponymNatElimK", "eponymSeqElimIh",
+      "eponymSeqElimI", "eponymSeqElimTail"] or
+    ((name.startsWith("eponymElimPlan") or
+      name.startsWith("eponymDescriptorElim")) and
+     (name.endsWith("X") or name.endsWith("Ih") or
+      name.endsWith("K") or name.endsWith("I") or
+      name.endsWith("Tail")))
+
 proc elimIndexPlan*(head: string, zero, step, scrut: NatIndexPlan,
-    elemIsBool: bool): NatIndexPlan =
+    elemIsBool: bool,
+    placeholderNames: seq[string] = @[]): NatIndexPlan =
   if head == "optionElim":
     NatIndexPlan(kind: nipOptionElim, elimZero: zero,
-      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool)
+      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool,
+      elimPlaceholderNames: placeholderNames)
   else:
     NatIndexPlan(kind: nipSeqElim, elimZero: zero,
-      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool)
+      elimStep: step, elimScrut: scrut, elimElemIsBool: elemIsBool,
+      elimPlaceholderNames: placeholderNames)
 
 proc descriptorElimCode*(expr: RuntimeNatIndexExpr,
     zeroCode, stepCode, scrutCode: NimNode): NimNode =
@@ -11567,8 +11604,7 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
         if args[3].kind == tV and args[3].idx >= 0 and
             args[3].idx < env.len and
             env[args[3].idx].kind in {nnkIdent, nnkSym} and
-            $env[args[3].idx] in ["eponymSeqElimX",
-              "eponymOptionElimX", "eponymNatElimIh"]:
+            isElimPlaceholderName($env[args[3].idx]):
           condition = newTree(nnkInfix, ident"!=",
             copyNimTree(env[args[3].idx]), newLit(0))
         else:
@@ -11584,12 +11620,13 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
         # fold into the shared plan instead of compiling the term,
         # so both boundaries evaluate the same obligation. The
         # step environment prepends ih/k placeholder leaves.
-        let stepEnv = @[ident"eponymNatElimIh",
-          ident"eponymNatElimK"] & env
+        let names = freshElimPlaceholderNames("natElim")
+        let stepEnv = @[ident(names[1]), ident(names[0])] & env
         return NatIndexPlan(kind: nipNatElim,
           elimZero: classifyTermNatIndex(ctx, elim.zero, env),
           elimStep: classifyTermNatIndex(ctx, elim.stepBody, stepEnv),
-          elimScrut: classifyTermNatIndex(ctx, elim.scrut, env))
+          elimScrut: classifyTermNatIndex(ctx, elim.scrut, env),
+          elimPlaceholderNames: names)
       let otherElim = ctx.elimIndexParts(indexTerm)
       if otherElim.head == "eqElim":
         # Every Eq proof computes to refl: the index is the base.
@@ -11617,16 +11654,18 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
           else:
             raise newException(CgUnsupported,
               "eliminator index scrutinee is not denoted")
+        let names = freshElimPlaceholderNames(otherElim.head)
         let stepEnv = case otherElim.head
-          of "optionElim": @[ident"eponymOptionElimX"] & env
-          of "listElim": @[ident"eponymSeqElimIh",
-            ident"eponymSeqElimTail", ident"eponymSeqElimX"] & env
-          else: @[ident"eponymSeqElimIh", ident"eponymSeqElimTail",
-            ident"eponymSeqElimX", ident"eponymSeqElimI"] & env
+          of "optionElim": @[ident(names[0])] & env
+          of "listElim": @[ident(names[1]), ident(names[2]),
+            ident(names[0])] & env
+          else: @[ident(names[1]),
+            ident(names[0] & "Tail"), ident(names[0]),
+            ident(names[2])] & env
         return elimIndexPlan(otherElim.head,
           classifyTermNatIndex(ctx, otherElim.zero, env),
           classifyTermNatIndex(ctx, otherElim.stepBody, stepEnv),
-          scrutPlan(otherElim.scrut), otherElim.elemIsBool)
+          scrutPlan(otherElim.scrut), otherElim.elemIsBool, names)
   else:
     discard
   NatIndexPlan(kind: nipHost, hostExpr: cgRepr(ctx, indexTerm, env))
@@ -11706,15 +11745,15 @@ proc elimTemplateScrutPlan(ctx: CodegenCtx, t: Term, binderPos: int,
   else:
     nil
 
-proc elimStepBinderNames(head: string): seq[string] =
+proc elimStepBinderNames(head: string,
+    names: seq[string]): seq[string] =
   ## Placeholder binder names a container-eliminator step
-  ## classifies under, in binder-introduction order.
+  ## classifies under, in binder-introduction order, from the
+  ## plan role-order names `freshElimPlaceholderNames` minted.
   case head
-  of "optionElim": @["eponymOptionElimX"]
-  of "listElim": @["eponymSeqElimX", "eponymSeqElimTail",
-      "eponymSeqElimIh"]
-  of "vecElim": @["eponymSeqElimI", "eponymSeqElimX",
-      "eponymSeqElimTail", "eponymSeqElimIh"]
+  of "optionElim": @[names[0]]
+  of "listElim": @[names[0], names[2], names[1]]
+  of "vecElim": @[names[2], names[0], names[0] & "Tail", names[1]]
   else: @[]
 
 proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
@@ -11736,8 +11775,7 @@ proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
     # A container element in condition position is a Bool element:
     # its placeholder substitutes the canonical carrier, so the
     # condition compares against zero.
-    if $leaf in ["eponymSeqElimX", "eponymOptionElimX",
-        "eponymNatElimIh"]:
+    if isElimPlaceholderName($leaf):
       return newTree(nnkInfix, ident"!=", leaf, newLit(0))
     return leaf
   of tR:
@@ -11805,13 +11843,14 @@ proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
         binderNames)
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
-      let stepNames = elimStepBinderNames(elim.head)
+      let names = freshElimPlaceholderNames(elim.head)
+      let stepNames = elimStepBinderNames(elim.head, names)
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
         binderPos + stepNames.len, binderNames & stepNames)
       if scrut.isNil or zero.isNil or step.isNil: return nil
       return newTree(nnkInfix, ident"!=",
         lowerNatIndexPlan(elimIndexPlan(elim.head, zero, step,
-          scrut, elim.elemIsBool)),
+          scrut, elim.elemIsBool, names)),
         newLit(0))
     if name == "natElim":
       # Eliminator-computed Bool condition (#581 Gate 3): fold in
@@ -11820,15 +11859,16 @@ proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
       if elim.resultName notin ["Bool", "elim"]: return nil
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
+      let names = freshElimPlaceholderNames("natElim")
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
-        binderPos + 2, binderNames & @["eponymNatElimK",
-          "eponymNatElimIh"])
+        binderPos + 2, binderNames & names)
       let scrut = classifyIndexTemplate(ctx, elim.scrut, binderPos,
         binderNames)
       if zero.isNil or step.isNil or scrut.isNil: return nil
       return newTree(nnkInfix, ident"!=",
         lowerNatIndexPlan(NatIndexPlan(kind: nipNatElim,
-          elimZero: zero, elimStep: step, elimScrut: scrut)),
+          elimZero: zero, elimStep: step, elimScrut: scrut,
+          elimPlaceholderNames: names)),
         newLit(0))
     return nil
   else:
@@ -11910,25 +11950,27 @@ proc classifyBoolCanonicalTemplate(ctx: CodegenCtx, term: Term,
         binderNames)
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
-      let stepNames = elimStepBinderNames(elim.head)
+      let names = freshElimPlaceholderNames(elim.head)
+      let stepNames = elimStepBinderNames(elim.head, names)
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
         binderPos + stepNames.len, binderNames & stepNames)
       if scrut.isNil or zero.isNil or step.isNil: return nil
       return elimIndexPlan(elim.head, zero, step, scrut,
-        elim.elemIsBool)
+        elim.elemIsBool, names)
     if name == "natElim":
       let elim = ctx.natElimIndexParts(term)
       if elim.resultName notin ["Bool", "elim"]: return nil
       let zero = classifyBoolCanonicalTemplate(ctx, elim.zero,
         binderPos, binderNames)
+      let names = freshElimPlaceholderNames("natElim")
       let step = classifyBoolCanonicalTemplate(ctx, elim.stepBody,
-        binderPos + 2, binderNames & @["eponymNatElimK",
-          "eponymNatElimIh"])
+        binderPos + 2, binderNames & names)
       let scrut = classifyIndexTemplate(ctx, elim.scrut, binderPos,
         binderNames)
       if zero.isNil or step.isNil or scrut.isNil: return nil
       return NatIndexPlan(kind: nipNatElim, elimZero: zero,
-        elimStep: step, elimScrut: scrut)
+        elimStep: step, elimScrut: scrut,
+        elimPlaceholderNames: names)
     if ctx.refs[head.refId].kind == cgkDefn and args.len >= 1 and
         name notin ["suc", "add", "mul", "natMin", "not", "and", "or",
                     "boolElim", "ifThenElse", "natElim",
@@ -12040,12 +12082,13 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
           binderPos, binderNames)
         let zero = classifyIndexTemplate(ctx, elim.zero, binderPos,
           binderNames)
-        let stepNames = elimStepBinderNames(elim.head)
+        let names = freshElimPlaceholderNames(elim.head)
+        let stepNames = elimStepBinderNames(elim.head, names)
         let step = classifyIndexTemplate(ctx, elim.stepBody,
           binderPos + stepNames.len, binderNames & stepNames)
         if scrut.isNil or zero.isNil or step.isNil: return nil
         return elimIndexPlan(elim.head, zero, step, scrut,
-          elim.elemIsBool)
+          elim.elemIsBool, names)
       if name == "natElim":
         # Eliminator-computed length template (#581 Gate 3): the
         # step classifies with predecessor/induction-hypothesis
@@ -12054,14 +12097,15 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
         if elim.resultName notin ["Nat", "elim"]: return nil
         let zero = classifyIndexTemplate(ctx, elim.zero, binderPos,
           binderNames)
+        let names = freshElimPlaceholderNames("natElim")
         let step = classifyIndexTemplate(ctx, elim.stepBody,
-          binderPos + 2, binderNames & @["eponymNatElimK",
-            "eponymNatElimIh"])
+          binderPos + 2, binderNames & names)
         let scrut = classifyIndexTemplate(ctx, elim.scrut, binderPos,
           binderNames)
         if zero.isNil or step.isNil or scrut.isNil: return nil
         return NatIndexPlan(kind: nipNatElim, elimZero: zero,
-          elimStep: step, elimScrut: scrut)
+          elimStep: step, elimScrut: scrut,
+          elimPlaceholderNames: names)
       if ctx.refs[head.refId].kind == cgkDefn and args.len >= 1 and
           name notin ["suc", "add", "mul", "natMin", "not", "and",
                       "or", "boolElim", "ifThenElse", "natElim",
