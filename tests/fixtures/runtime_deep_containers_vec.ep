@@ -1,0 +1,13 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+
+mutual
+data(VExpr, Nat -> Univ) where
+| vLeaf : VExpr zero
+| vSigVec (s : Sig(m: Nat, Vec (VPattern m) m)) : VExpr zero
+| vVecOpt (n : Nat) (k : Nat) (p : Vec (Option (VPattern n)) k) : VExpr n
+data(VPattern, Nat -> Univ) where
+| vpLeaf : VPattern zero
+| vpExpr (n : Nat) (e : VExpr n) : VPattern n

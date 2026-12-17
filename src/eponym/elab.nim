@@ -2793,14 +2793,22 @@ proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
           mutualElims)
     elif h.kind == pkVar and
         h.name in ["optionElim", "listElim", "vecElim"] and
-        rspine.len > 0 and rspine[^1].kind == pkVar and
-        rspine[^1].name in smallerVars:
+        rspine.len > 0 and (block:
+          # The container scrutinee is a constructor field, a
+          # Sigma projection of one (deep Sigma layer), or an
+          # element binder of an enclosing container layer.
+          var scrut = rspine[^1]
+          while scrut.kind in {pkFst, pkSnd}:
+            scrut = scrut.c1
+          scrut.kind == pkVar and scrut.name in smallerVars):
       # Nested container occurrence (#581): mapping the eliminator
-      # over a container constructor field -- the container
-      # eliminator's method binders include the element, a direct
-      # subterm of the field. Typing of the contractum ensures only
-      # the element binder can be the recursive scrutinee (the
-      # tail/IH/length binders have container/package/Nat types).
+      # over a container constructor field (or a Sigma projection
+      # / element binder of one, at arbitrary depth) -- the
+      # container eliminator's method binders include the
+      # element, a direct subterm of the field. Typing of the
+      # contractum ensures only the element binder can be the
+      # recursive scrutinee (the tail/IH/length binders have
+      # container/package/Nat types).
       var innerSmaller = smallerVars
       proc collectLamBinders(t: PreTerm) =
         if t.kind == pkLam:
@@ -3014,12 +3022,16 @@ proc mentionsFam(pre: PreTerm, famName: string): bool =
 
 type ContainerOcc* = object
   ## Nested container occurrence of a family member (#581): a
-  ## constructor field `Option (Target idx)`, `List (Target idx)`,
-  ## `Vec (Target idx) len`, or `Sig(a: A, Target idx)` /
-  ## `Sig(p: Target idx, A)`. `kind` is "" when the field is not
-  ## such an occurrence. The Sigma index may mention the Sigma
-  ## binder (dependent form `Sig(m: Nat, Pattern m)`); the other
-  ## component may not mention the family.
+  ## constructor field built from Option/List/Vec/Sigma layers
+  ## around a target application, at arbitrary depth
+  ## (`Option (List (Target idx))`, `Sig(m: Nat, Option
+  ## (Target m))`, ...). `kind` is "" when the field is not such
+  ## an occurrence. Each layer node carries the leaf target,
+  ## parameters, and indices; `inner` is the next layer down
+  ## (nil when this layer wraps the target directly). A Sigma
+  ## index may mention the Sigma binder (dependent form
+  ## `Sig(m: Nat, Pattern m)`); the other component may not
+  ## mention the family, nor (member-first) the member binder.
   kind*: string
   target*: string
   params*: seq[PreTerm]
@@ -3028,52 +3040,66 @@ type ContainerOcc* = object
   sigmaBinder*: string
   sigmaOther*: PreTerm
   sigmaMemberFirst*: bool
+  inner*: ref ContainerOcc
 
 proc classifyContainerOcc*(fieldTy: PreTerm,
     targets: seq[tuple[name: string, nParams: int, indexArity: int]]):
     ContainerOcc =
-  ## Recognize a one-level container occurrence of a target family.
-  ## `indexArity` -1 accepts any index count (single family with a
-  ## dependent index telescope). Deeper nesting, a family in the
-  ## Vec length / Sigma other component / element indices, and a
-  ## Sigma other component depending on the member binder do not
-  ## classify; the caller rejects them by name.
+  ## Recognize a container occurrence of a target family at
+  ## arbitrary depth. `indexArity` -1 accepts any index count
+  ## (single family with a dependent index telescope). A family
+  ## in a Vec length, a Sigma other component, or the element
+  ## indices, and a Sigma other component depending on the
+  ## member binder, do not classify; the caller rejects them
+  ## by name.
   proc mentionsAny(t: PreTerm): bool =
     for target in targets:
       if mentionsFam(t, target.name): return true
     false
   proc element(t: PreTerm): tuple[ok: bool, occ: ContainerOcc] =
+    ## The element of one layer: a direct target application
+    ## (occ.kind == "") or a deeper container occurrence.
     let spine = flattenAppSpine(t)
-    if spine.len == 0 or spine[0].kind != pkVar: return (false, ContainerOcc())
-    for target in targets:
-      if spine[0].name != target.name: continue
-      if target.indexArity >= 0 and
-          spine.len != 1 + target.nParams + target.indexArity:
-        return (false, ContainerOcc())
-      if spine.len < 1 + target.nParams:
-        return (false, ContainerOcc())
-      var occ = ContainerOcc(target: target.name,
-        params: spine[1 ..< 1 + target.nParams],
-        indices: spine[1 + target.nParams .. ^1])
-      for idx in occ.indices:
-        if mentionsAny(idx): return (false, ContainerOcc())
-      return (true, occ)
+    if spine.len > 0 and spine[0].kind == pkVar:
+      for target in targets:
+        if spine[0].name != target.name: continue
+        if target.indexArity >= 0 and
+            spine.len != 1 + target.nParams + target.indexArity:
+          return (false, ContainerOcc())
+        if spine.len < 1 + target.nParams:
+          return (false, ContainerOcc())
+        var occ = ContainerOcc(target: target.name,
+          params: spine[1 ..< 1 + target.nParams],
+          indices: spine[1 + target.nParams .. ^1])
+        for idx in occ.indices:
+          if mentionsAny(idx): return (false, ContainerOcc())
+        return (true, occ)
+    let inner = classifyContainerOcc(t, targets)
+    if inner.kind.len > 0:
+      return (true, inner)
     (false, ContainerOcc())
+  proc wrap(kind: string, elem: ContainerOcc): ContainerOcc =
+    if elem.kind.len == 0:
+      result = elem
+      result.kind = kind
+    else:
+      result = ContainerOcc(kind: kind, target: elem.target,
+        params: elem.params, indices: elem.indices)
+      result.inner = new ContainerOcc
+      result.inner[] = elem
   if fieldTy.kind == pkSigma:
     if fieldTy.erased: return ContainerOcc()
     let (firstOk, firstOcc) = element(fieldTy.c1)
     let (secondOk, secondOcc) = element(fieldTy.c2)
     if firstOk and not secondOk and not mentionsAny(fieldTy.c2) and
         not mentionsFam(fieldTy.c2, fieldTy.name):
-      result = firstOcc
-      result.kind = "Sigma"
+      result = wrap("Sigma", firstOcc)
       result.sigmaBinder = fieldTy.name
       result.sigmaOther = fieldTy.c2
       result.sigmaMemberFirst = true
       return
     if secondOk and not firstOk and not mentionsAny(fieldTy.c1):
-      result = secondOcc
-      result.kind = "Sigma"
+      result = wrap("Sigma", secondOcc)
       result.sigmaBinder = fieldTy.name
       result.sigmaOther = fieldTy.c1
       result.sigmaMemberFirst = false
@@ -3085,14 +3111,12 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
   if head in ["Option", "List"] and spine.len == 2:
     let (ok, occ) = element(spine[1])
     if ok:
-      result = occ
-      result.kind = head
+      result = wrap(head, occ)
     return
   if head == "Vec" and spine.len == 3 and not mentionsAny(spine[2]):
     let (ok, occ) = element(spine[1])
     if ok:
-      result = occ
-      result.kind = "Vec"
+      result = wrap("Vec", occ)
       result.vecLen = spine[2]
     return
   ContainerOcc()
@@ -3144,8 +3168,9 @@ proc splitCtorArg(argTy: PreTerm, famName, ctorName, argName: string,
   ## Issue #113: split a constructor argument type into its leading Pi
   ## telescope and the family indices of its head. The head must be a
   ## direct application of the family (first-order case: empty telescope),
-  ## a one-level container occurrence of it (#581: Option/List/Vec/
-  ## Sigma of a member, empty telescope), and the telescope domains
+  ## a container occurrence of it at arbitrary depth (#581:
+  ## Option/List/Vec/Sigma layers around a member, empty
+  ## telescope), and the telescope domains
   ## must not mention the family (strict positivity). Raises accurate
   ## errors naming the offending argument — the old
   ## `extractIndices`-only path reported these as "constructor return
@@ -3171,8 +3196,8 @@ proc splitCtorArg(argTy: PreTerm, famName, ctorName, argName: string,
     raise elabErr(loc, "constructor '" & ctorName & "' argument '" &
       argName & "': the family '" & famName &
       "' must occur as a direct application to indices or under " &
-      "one Option/List/Vec/Sigma container " &
-      "(deeper nested occurrences are not supported)")
+      "Option/List/Vec/Sigma containers " &
+      "(indirect occurrences are not supported)")
   if spine.len < 1 + nParams:
     raise elabErr(loc, "constructor '" & ctorName & "' argument '" &
       argName & "': family application is missing parameters")
@@ -3233,144 +3258,215 @@ proc containerElemTy(occ: ContainerOcc, loc: Loc): PreTerm =
   for param in occ.params: result = mkApp(result, param, loc)
   for idx in occ.indices: result = mkApp(result, idx, loc)
 
-proc containerPackageTy(occ: ContainerOcc, motiveName: string,
-    taken: var seq[string], loc: Loc): PreTerm =
-  ## The existential package an element's induction hypothesis is
-  ## carried in (#581): `Sig(p: Target idx, C idx p)`. The motive
-  ## result mentions the element, so a plain container of motive
-  ## results cannot be typed; packaging element and result is the
-  ## standard nested-induction hypothesis.
-  var pName = "__eponym_container_elem"
-  while pName in taken: pName &= "_"
-  taken.add(pName)
-  var motiveApp = mkVar(motiveName, loc)
-  for idx in occ.indices: motiveApp = mkApp(motiveApp, idx, loc)
-  motiveApp = mkApp(motiveApp, mkVar(pName, loc), loc)
-  mkSigma(pName, containerElemTy(occ, loc), motiveApp, loc)
-
-proc containerIhTy(occ: ContainerOcc, motiveName, fieldName: string,
-    taken: var seq[string], loc: Loc): PreTerm =
-  ## Induction-hypothesis type for a container field (#581): the
-  ## container mapped over existential packages, or for a Sigma
-  ## field the motive at the member component (the dependent
-  ## index's Sigma binder replaced by the first projection).
+proc containerFieldTy(occ: ContainerOcc, loc: Loc): PreTerm =
+  ## The field type one occurrence layer denotes, reconstructing
+  ## deeper layers recursively (the leaf is the target
+  ## application).
+  let innerTy = if occ.inner.isNil: containerElemTy(occ, loc)
+    else: containerFieldTy(occ.inner[], loc)
   case occ.kind
   of "Option", "List":
-    result = mkApp(mkVar(occ.kind, loc),
-      containerPackageTy(occ, motiveName, taken, loc), loc)
+    result = mkApp(mkVar(occ.kind, loc), innerTy, loc)
   of "Vec":
-    result = mkApp(mkApp(mkVar("Vec", loc),
-      containerPackageTy(occ, motiveName, taken, loc), loc),
+    result = mkApp(mkApp(mkVar("Vec", loc), innerTy, loc),
       occ.vecLen, loc)
   of "Sigma":
-    var fresh = 0
-    result = mkVar(motiveName, loc)
-    for idx in occ.indices:
-      let idxSub = if occ.sigmaMemberFirst: idx
-        else: substPre(idx, occ.sigmaBinder,
-          mkFst(mkVar(fieldName, loc), loc), fresh)
-      result = mkApp(result, idxSub, loc)
-    let member = if occ.sigmaMemberFirst:
-        mkFst(mkVar(fieldName, loc), loc)
+    result = if occ.sigmaMemberFirst:
+        mkSigma(occ.sigmaBinder, innerTy, occ.sigmaOther, loc)
       else:
-        mkSnd(mkVar(fieldName, loc), loc)
-    result = mkApp(result, member, loc)
+        mkSigma(occ.sigmaBinder, occ.sigmaOther, innerTy, loc)
+  else:
+    result = innerTy
+
+proc substContainerOcc(occ: ContainerOcc, name: string,
+    repl: PreTerm): ContainerOcc =
+  ## Substitute a Sigma binder through a deeper occurrence: the
+  ## leaf indices, Vec lengths, and Sigma other components may
+  ## mention it.
+  var fresh = 0
+  result = occ
+  result.indices = @[]
+  for idx in occ.indices:
+    result.indices.add(substPre(idx, name, repl, fresh))
+  if not occ.vecLen.isNil:
+    result.vecLen = substPre(occ.vecLen, name, repl, fresh)
+  if not occ.sigmaOther.isNil:
+    result.sigmaOther = substPre(occ.sigmaOther, name, repl, fresh)
+  if not occ.inner.isNil:
+    result.inner = new ContainerOcc
+    result.inner[] = substContainerOcc(occ.inner[], name, repl)
+
+proc containerMotiveApp(occ: ContainerOcc, motiveName: string,
+    elem: PreTerm, loc: Loc): PreTerm =
+  result = mkVar(motiveName, loc)
+  for idx in occ.indices: result = mkApp(result, idx, loc)
+  result = mkApp(result, elem, loc)
+
+proc containerIhTy(occ: ContainerOcc, motiveName: string,
+    field: PreTerm, taken: var seq[string], loc: Loc): PreTerm =
+  ## Induction-hypothesis type for a container field (#581):
+  ## each Option/List/Vec layer maps over existential packages
+  ## `Sig(p: InnerTy, IhTy p)` (the motive result mentions the
+  ## element, so a plain container of motive results cannot be
+  ## typed; packaging element and hypothesis is the standard
+  ## nested-induction hypothesis), and a Sigma layer is the
+  ## inner hypothesis at the member component (the dependent
+  ## index's Sigma binder replaced by the first projection).
+  case occ.kind
+  of "Option", "List", "Vec":
+    var pName = "__eponym_container_elem"
+    while pName in taken: pName &= "_"
+    taken.add(pName)
+    let elemTy = if occ.inner.isNil: containerElemTy(occ, loc)
+      else: containerFieldTy(occ.inner[], loc)
+    let elemIh = if occ.inner.isNil:
+        containerMotiveApp(occ, motiveName, mkVar(pName, loc), loc)
+      else:
+        containerIhTy(occ.inner[], motiveName, mkVar(pName, loc),
+          taken, loc)
+    let packageTy = mkSigma(pName, elemTy, elemIh, loc)
+    case occ.kind
+    of "Option", "List":
+      result = mkApp(mkVar(occ.kind, loc), packageTy, loc)
+    else:
+      result = mkApp(mkApp(mkVar("Vec", loc), packageTy, loc),
+        occ.vecLen, loc)
+  of "Sigma":
+    let member = if occ.sigmaMemberFirst: mkFst(field, loc)
+      else: mkSnd(field, loc)
+    if occ.inner.isNil:
+      var fresh = 0
+      var indices: seq[PreTerm] = @[]
+      for idx in occ.indices:
+        indices.add(if occ.sigmaMemberFirst: idx
+          else: substPre(idx, occ.sigmaBinder,
+            mkFst(field, loc), fresh))
+      result = mkVar(motiveName, loc)
+      for idx in indices: result = mkApp(result, idx, loc)
+      result = mkApp(result, member, loc)
+    else:
+      let inner = if occ.sigmaMemberFirst: occ.inner[]
+        else: substContainerOcc(occ.inner[], occ.sigmaBinder,
+          mkFst(field, loc))
+      result = containerIhTy(inner, motiveName, member, taken, loc)
   else:
     raise elabErr(loc, "internal: container IH for kind '" & occ.kind & "'")
 
-proc containerIhTerm(occ: ContainerOcc, motiveName, fieldName: string,
+proc containerIhTerm(occ: ContainerOcc, motiveName: string,
+    field: PreTerm,
     elimCall: proc(indices: seq[PreTerm], scrut: PreTerm): PreTerm,
     taken: var seq[string], loc: Loc): PreTerm =
   ## Reduction contractum for a container field's IH (#581): map
-  ## the target eliminator over the container, packaging each
-  ## element with its fold. `elimCall` builds the target-family
-  ## eliminator application (parameters, motives, methods, indices,
-  ## scrutinee) for one element.
+  ## the inner hypothesis over each Option/List/Vec layer,
+  ## packaging each element with its hypothesis; a Sigma layer
+  ## is the inner hypothesis at the member component.
+  ## `elimCall` builds the target-family eliminator application
+  ## (parameters, motives, methods, indices, scrutinee) for one
+  ## leaf element.
   proc freshName(base: string, taken: var seq[string]): string =
     result = base
     while result in taken: result &= "_"
     taken.add(result)
-  let elemTy = containerElemTy(occ, loc)
-  var packageTaken = taken
-  let packageTy = containerPackageTy(occ, motiveName, packageTaken, loc)
   case occ.kind
-  of "Option":
-    let oName = freshName("__eponym_container_opt", taken)
-    let pName = freshName("__eponym_container_elem", taken)
-    let motive = mkLam(oName,
-      mkApp(mkVar("Option", loc), elemTy, loc),
-      mkApp(mkVar("Option", loc), packageTy, loc), loc)
-    let someMethod = mkLam(pName, elemTy,
-      mkApp(mkApp(mkVar("some", loc), packageTy, loc),
-        mkPair(mkVar(pName, loc),
-          elimCall(occ.indices, mkVar(pName, loc)), loc), loc), loc)
-    result = mkVar("optionElim", loc)
-    for arg in [elemTy, motive,
-        mkApp(mkVar("none", loc), packageTy, loc), someMethod,
-        mkVar(fieldName, loc)]:
-      result = mkApp(result, arg, loc)
-  of "List":
-    let xsName = freshName("__eponym_container_list", taken)
-    let xName = freshName("__eponym_container_elem", taken)
-    let tlName = freshName("__eponym_container_tail", taken)
-    let ihName = freshName("__eponym_container_ih", taken)
-    let motive = mkLam(xsName,
-      mkApp(mkVar("List", loc), elemTy, loc),
-      mkApp(mkVar("List", loc), packageTy, loc), loc)
-    let consMethod = mkLam(xName, elemTy,
-      mkLam(tlName, mkApp(mkVar("List", loc), elemTy, loc),
-        mkLam(ihName, mkApp(mkVar("List", loc), packageTy, loc),
-          mkApp(mkApp(mkApp(mkVar("cons", loc), packageTy, loc),
-            mkPair(mkVar(xName, loc),
-              elimCall(occ.indices, mkVar(xName, loc)), loc), loc),
-            mkVar(ihName, loc), loc), loc), loc), loc)
-    result = mkVar("listElim", loc)
-    for arg in [elemTy, motive,
-        mkApp(mkVar("nil", loc), packageTy, loc), consMethod,
-        mkVar(fieldName, loc)]:
-      result = mkApp(result, arg, loc)
-  of "Vec":
-    let iName = freshName("__eponym_container_len", taken)
-    let vName = freshName("__eponym_container_vec", taken)
-    let xName = freshName("__eponym_container_elem", taken)
-    let xsName = freshName("__eponym_container_tail", taken)
-    let ihName = freshName("__eponym_container_ih", taken)
-    let motive = mkLam(iName, mkVar("Nat", loc),
-      mkLam(vName,
-        mkApp(mkApp(mkVar("Vec", loc), elemTy, loc),
-          mkVar(iName, loc), loc),
-        mkApp(mkApp(mkVar("Vec", loc), packageTy, loc),
-          mkVar(iName, loc), loc), loc), loc)
-    let consMethod = mkLam(iName, mkVar("Nat", loc),
-      mkLam(xName, elemTy,
-        mkLam(xsName,
+  of "Option", "List", "Vec":
+    let elemTy = if occ.inner.isNil: containerElemTy(occ, loc)
+      else: containerFieldTy(occ.inner[], loc)
+    var packageTaken = taken
+    var pName = "__eponym_container_elem"
+    while pName in packageTaken: pName &= "_"
+    packageTaken.add(pName)
+    let elemIhTy = if occ.inner.isNil:
+        containerMotiveApp(occ, motiveName, mkVar(pName, loc), loc)
+      else:
+        containerIhTy(occ.inner[], motiveName, mkVar(pName, loc),
+          packageTaken, loc)
+    let packageTy = mkSigma(pName, elemTy, elemIhTy, loc)
+    proc elemIh(elemName: string, taken: var seq[string]): PreTerm =
+      if occ.inner.isNil:
+        elimCall(occ.indices, mkVar(elemName, loc))
+      else:
+        containerIhTerm(occ.inner[], motiveName,
+          mkVar(elemName, loc), elimCall, taken, loc)
+    case occ.kind
+    of "Option":
+      let oName = freshName("__eponym_container_opt", taken)
+      let eName = freshName("__eponym_container_elem", taken)
+      let motive = mkLam(oName,
+        mkApp(mkVar("Option", loc), elemTy, loc),
+        mkApp(mkVar("Option", loc), packageTy, loc), loc)
+      let someMethod = mkLam(eName, elemTy,
+        mkApp(mkApp(mkVar("some", loc), packageTy, loc),
+          mkPair(mkVar(eName, loc), elemIh(eName, taken), loc), loc), loc)
+      result = mkVar("optionElim", loc)
+      for arg in [elemTy, motive,
+          mkApp(mkVar("none", loc), packageTy, loc), someMethod,
+          field]:
+        result = mkApp(result, arg, loc)
+    of "List":
+      let xsName = freshName("__eponym_container_list", taken)
+      let xName = freshName("__eponym_container_elem", taken)
+      let tlName = freshName("__eponym_container_tail", taken)
+      let ihName = freshName("__eponym_container_ih", taken)
+      let motive = mkLam(xsName,
+        mkApp(mkVar("List", loc), elemTy, loc),
+        mkApp(mkVar("List", loc), packageTy, loc), loc)
+      let consMethod = mkLam(xName, elemTy,
+        mkLam(tlName, mkApp(mkVar("List", loc), elemTy, loc),
+          mkLam(ihName, mkApp(mkVar("List", loc), packageTy, loc),
+            mkApp(mkApp(mkApp(mkVar("cons", loc), packageTy, loc),
+              mkPair(mkVar(xName, loc), elemIh(xName, taken), loc), loc),
+              mkVar(ihName, loc), loc), loc), loc), loc)
+      result = mkVar("listElim", loc)
+      for arg in [elemTy, motive,
+          mkApp(mkVar("nil", loc), packageTy, loc), consMethod,
+          field]:
+        result = mkApp(result, arg, loc)
+    else:
+      let iName = freshName("__eponym_container_len", taken)
+      let vName = freshName("__eponym_container_vec", taken)
+      let xName = freshName("__eponym_container_elem", taken)
+      let xsName = freshName("__eponym_container_tail", taken)
+      let ihName = freshName("__eponym_container_ih", taken)
+      let motive = mkLam(iName, mkVar("Nat", loc),
+        mkLam(vName,
           mkApp(mkApp(mkVar("Vec", loc), elemTy, loc),
             mkVar(iName, loc), loc),
-          mkLam(ihName,
-            mkApp(mkApp(mkVar("Vec", loc), packageTy, loc),
+          mkApp(mkApp(mkVar("Vec", loc), packageTy, loc),
+            mkVar(iName, loc), loc), loc), loc)
+      let consMethod = mkLam(iName, mkVar("Nat", loc),
+        mkLam(xName, elemTy,
+          mkLam(xsName,
+            mkApp(mkApp(mkVar("Vec", loc), elemTy, loc),
               mkVar(iName, loc), loc),
-            mkApp(mkApp(mkApp(mkApp(mkVar("cons", loc), packageTy, loc),
-              mkVar(iName, loc), loc),
-              mkPair(mkVar(xName, loc),
-                elimCall(occ.indices, mkVar(xName, loc)), loc), loc),
-              mkVar(ihName, loc), loc), loc), loc), loc), loc)
-    result = mkVar("vecElim", loc)
-    for arg in [elemTy, motive,
-        mkApp(mkVar("nil", loc), packageTy, loc), consMethod,
-        occ.vecLen, mkVar(fieldName, loc)]:
-      result = mkApp(result, arg, loc)
+            mkLam(ihName,
+              mkApp(mkApp(mkVar("Vec", loc), packageTy, loc),
+                mkVar(iName, loc), loc),
+              mkApp(mkApp(mkApp(mkApp(mkVar("cons", loc), packageTy, loc),
+                mkVar(iName, loc), loc),
+                mkPair(mkVar(xName, loc), elemIh(xName, taken), loc), loc),
+                mkVar(ihName, loc), loc), loc), loc), loc), loc)
+      result = mkVar("vecElim", loc)
+      for arg in [elemTy, motive,
+          mkApp(mkVar("nil", loc), packageTy, loc), consMethod,
+          occ.vecLen, field]:
+        result = mkApp(result, arg, loc)
   of "Sigma":
-    var fresh = 0
-    var indices: seq[PreTerm] = @[]
-    for idx in occ.indices:
-      indices.add(if occ.sigmaMemberFirst: idx
-        else: substPre(idx, occ.sigmaBinder,
-          mkFst(mkVar(fieldName, loc), loc), fresh))
-    let member = if occ.sigmaMemberFirst:
-        mkFst(mkVar(fieldName, loc), loc)
-      else:
-        mkSnd(mkVar(fieldName, loc), loc)
-    result = elimCall(indices, member)
+    let member = if occ.sigmaMemberFirst: mkFst(field, loc)
+      else: mkSnd(field, loc)
+    if occ.inner.isNil:
+      var fresh = 0
+      var indices: seq[PreTerm] = @[]
+      for idx in occ.indices:
+        indices.add(if occ.sigmaMemberFirst: idx
+          else: substPre(idx, occ.sigmaBinder,
+            mkFst(field, loc), fresh))
+      result = elimCall(indices, member)
+    else:
+      let inner = if occ.sigmaMemberFirst: occ.inner[]
+        else: substContainerOcc(occ.inner[], occ.sigmaBinder,
+          mkFst(field, loc))
+      result = containerIhTerm(inner, motiveName, member,
+        elimCall, taken, loc)
   else:
     raise elabErr(loc, "internal: container IH term for kind '" &
       occ.kind & "'")
@@ -3437,7 +3533,7 @@ proc genElimTy(d: SurfDecl, loc: Loc): tuple[ty: PreTerm, methodNames: seq[strin
           # Nested container occurrence (#581): IH is the container
           # mapped over existential packages (Sigma: motive at the
           # member component).
-          let ihTy = containerIhTy(container, "C", argName, taken, loc)
+          let ihTy = containerIhTy(container, "C", mkVar(argName, loc), taken, loc)
           let ihName = "ih" & $ihCount
           taken.add(ihName)
           mTy = mkPi(ihName, ihTy, mTy, loc)
@@ -3568,7 +3664,7 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
             for name in taken: takenSeq.add(name)
             for f in ctor.tele: takenSeq.add(f.name)
             let ihTy = containerIhTy(container, motiveNames[targetIx],
-              field.name, takenSeq, loc)
+              mkVar(field.name, loc), takenSeq, loc)
             let ihName = freshMutualName("__eponym_mutual_ih_" &
               $familyIx & "_" & $methodIx & "_" & $ihCount, taken)
             inc ihCount
@@ -3703,7 +3799,7 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
           for ai in indices: call = mkApp(call, ai, loc)
           mkApp(call, scrut, loc)
         rhs = mkApp(rhs, containerIhTerm(container,
-          motiveNames[targetIx], field.name, elimCall, takenSeq,
+          motiveNames[targetIx], mkVar(field.name, loc), elimCall, takenSeq,
           ctor.cloc), loc)
       elif target.len > 0:
         # Higher-order field (#581): the IH contractum is
@@ -3795,7 +3891,7 @@ proc genRedDecls(d: SurfDecl, elimName: string, methodNames: seq[string],
               call = mkApp(call, mkVar(mn, loc), loc)
             for ai in indices: call = mkApp(call, ai, loc)
             mkApp(call, scrut, loc)
-          rhs = mkApp(rhs, containerIhTerm(container, "C", t.name,
+          rhs = mkApp(rhs, containerIhTerm(container, "C", mkVar(t.name, loc),
             elimCall, taken, ctor.cloc), loc)
           continue
         let (freshTele, hoNames, hoSubst) =
@@ -3998,8 +4094,9 @@ proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
   ## family, optionally under a leading Pi telescope whose domains
   ## do not mention the group (positive higher-order occurrence,
   ## #581 -- parity with the single-family #113 form), or a
-  ## one-level container occurrence of a member (#581:
-  ## Option/List/Vec/Sigma of a member). A parameterized group
+  ## container occurrence of a member at arbitrary depth
+  ## (#581: Option/List/Vec/Sigma layers around a member).
+  ## A parameterized group
   ## (#867) shares one Univ parameter telescope across members, and
   ## a recursive field must carry those parameter variables
   ## unchanged before its index. An unindexed member's field

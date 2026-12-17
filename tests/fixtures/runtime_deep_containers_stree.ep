@@ -1,0 +1,8 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+
+data(STree, Nat -> Univ) where
+| sLeaf : STree zero
+| sSigOpt (s : Sig(m: Nat, Option (STree m))) : STree zero
+| sOptSig (p : Option (Sig(m: Nat, STree m))) : STree zero

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Deeper nested container occurrences admit at arbitrary depth
+  (#581 Gate 3 plumbing). A constructor field built from
+  `Option`/`List`/`Vec`/`Sigma` layers around an indexed-family
+  member -- `Option (List (Pattern n))`,
+  `List (Option (Pattern n))`, `Sig(m: Nat, Vec (Pattern m) m)`,
+  `Option (Option (List (Pattern n)))` -- previously rejected
+  beyond one container level, now admits at elaboration and at
+  runtime for mutual groups and single families. Deeper layers
+  store boxed inside the erased element sequence (a Sigma other
+  component below the outermost layer must be Nat or Bool);
+  construction extracts, read sites reconstruct, and the typed
+  boundary, direct entry, eliminator fold, and Value codec walk
+  every leaf at the descriptor expected index, so a wrong-index
+  or wrong-family leaf rejects. The induction hypothesis
+  packages each layer's element with its hypothesis
+  recursively. Indirect and negative occurrences still fail
+  closed by name. Evidence:
+  `test_indexed_family_deep_containers.nim`.
+
 - Imported generic descriptor propagation (#581 Gate 3 plumbing).
   A `runtimeIndexedFamily` or `runtimeIndexedFamilyGroup`
   declaration for an import-origin (including parameterized
@@ -86,8 +105,9 @@
   index, so a wrong-index or wrong-family element rejects. The
   induction hypothesis maps the container over existential
   packages `Sig(p: Target idx, C idx p)`; a Sigma field's
-  hypothesis is the member's fold directly. Deeper nesting and
-  indirect occurrences still fail closed by name. Evidence:
+  hypothesis is the member's fold directly. Indirect
+  occurrences still fail closed by name; deeper nesting admits
+  at arbitrary depth (above). Evidence:
   `test_indexed_family_nested_containers.nim`.
 
 - Higher-order recursive occurrences admit (#581 Gate 3 plumbing).

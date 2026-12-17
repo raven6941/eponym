@@ -172,6 +172,10 @@ eponymBlock:
   elements, Sigma components, and record fields carrying a Nat- or
   Bool-indexed family cross checked boundaries with per-element index
   validation; see `tests/test_indexed_family_containers.nim`.
+  Constructor fields built from `Option`/`List`/`Vec`/`Sigma` layers
+  around a family member admit at arbitrary depth
+  (`Option (List (Pattern n))`), with every leaf validated at its
+  expected index; see `tests/test_indexed_family_deep_containers.nim`.
   A parameterized indexed family with uniform Univ parameters
   (`MFam : Univ -> Univ -> Nat -> Univ`) admits through the same
   mapping: its layout template substitutes each instantiation

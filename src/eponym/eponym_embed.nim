@@ -239,6 +239,21 @@ type
       seq[seq[RuntimeNatIndexExpr]]
     runtimeIndexedFamilyContainerPayloadSigmaOtherKinds*:
       seq[seq[int]]
+    ## Container layer chains (#581, arbitrary depth): per
+    ## constructor, per container payload, the layer kinds
+    ## outermost-first, each layer's Vec length expression, and
+    ## each layer's Sigma other-component kind. The scalar
+    ## fields above record the outermost layer; a chain of
+    ## length 1 is the original one-level form. Deeper layers
+    ## store boxed (`EponymContainerBox`) inside the erased
+    ## element sequence, and a Sigma binder leaf in the element
+    ## index / Vec lengths is a placeholder named by its layer
+    ## (`containerSigmaPlaceholder`).
+    runtimeIndexedFamilyContainerPayloadChains*: seq[seq[seq[int]]]
+    runtimeIndexedFamilyContainerPayloadChainVecLengths*:
+      seq[seq[seq[RuntimeNatIndexExpr]]]
+    runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds*:
+      seq[seq[seq[int]]]
     runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
@@ -2310,6 +2325,9 @@ type RuntimeIndexedFamilyConstructorShape* = object
   containerPayloadVecLengths*: seq[RuntimeNatIndexExpr]
   containerPayloadSigmaOtherKinds*: seq[int]
   containerPayloadParameterArgs*: seq[seq[Term]]
+  containerPayloadChains*: seq[seq[int]]
+  containerPayloadChainVecLengths*: seq[seq[RuntimeNatIndexExpr]]
+  containerPayloadChainSigmaOtherKinds*: seq[seq[int]]
 
 type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
@@ -2514,6 +2532,583 @@ proc containerPayloadIhCode*(kind: int, field, nodeType,
   else:
     raise newException(ValueError,
       "unknown nested container payload kind " & $kind)
+
+
+proc runtimeBoolIndexValue*(value: int): int
+  ## Forward: defined below; deep container canonicalization
+  ## binds it in generated code.
+
+proc containerPayloadChainOf*(mapping: HostRuntimeType,
+    ctorIndex, containerIx: int): seq[int] =
+  ## Layer chain of one container payload, or empty when the
+  ## mapping predates chains (one-level form).
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyContainerPayloadChains.len and
+      containerIx < mapping
+        .runtimeIndexedFamilyContainerPayloadChains[ctorIndex].len:
+    mapping.runtimeIndexedFamilyContainerPayloadChains[ctorIndex][
+      containerIx]
+  else:
+    @[]
+
+proc containerPayloadChainOtherKindsOf*(mapping: HostRuntimeType,
+    ctorIndex, containerIx: int): seq[int] =
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds.len and
+      containerIx < mapping
+        .runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds[
+          ctorIndex].len:
+    mapping
+      .runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds[
+        ctorIndex][containerIx]
+  else:
+    @[]
+
+proc containerPayloadChainVecLengthsOf*(mapping: HostRuntimeType,
+    ctorIndex, containerIx: int): seq[RuntimeNatIndexExpr] =
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyContainerPayloadChainVecLengths.len and
+      containerIx < mapping
+        .runtimeIndexedFamilyContainerPayloadChainVecLengths[
+          ctorIndex].len:
+    mapping.runtimeIndexedFamilyContainerPayloadChainVecLengths[
+      ctorIndex][containerIx]
+  else:
+    @[]
+
+type EponymContainerBox* = ref object of RootObj
+  ## Erased storage for one deeper container layer (#581): the
+  ## inner container's elements (leaf nodes or further boxes)
+  ## and, for a Sigma layer, the other component in canonical
+  ## int form (Nat value, or Bool 0/1). The outermost layer
+  ## keeps the original storage (`seq[RootRef]`, or a tuple for
+  ## Sigma), so one-level layouts are unchanged.
+  items*: seq[RootRef]
+  other*: int
+
+proc isContainerBox*(value: RootRef): bool =
+  value of EponymContainerBox
+
+proc containerSigmaPlaceholder*(layer: int): string =
+  ## Placeholder name binding a Sigma layer's other component
+  ## (canonical int) wherever a deep container's element index
+  ## or Vec length expression is evaluated.
+  "eponymContainerSigma" & $layer
+
+proc containerOtherCarrier*(otherKind: int, nativeBool: bool): NimNode =
+  if otherKind == 1 and nativeBool: ident"bool" else: ident"int"
+
+proc containerChainLayerType*(chain, otherKinds: seq[int],
+    layer: int, nodeType: NimNode, nativeBool: bool): NimNode =
+  ## Checked host type of the value at `layer` of a container
+  ## chain (layer == chain.len is the leaf node type).
+  if layer >= chain.len:
+    return copyNimTree(nodeType)
+  let inner = containerChainLayerType(chain, otherKinds,
+    layer + 1, nodeType, nativeBool)
+  case chain[layer]
+  of containerPayloadOption:
+    newTree(nnkBracketExpr, bindSym"Option", inner)
+  of containerPayloadList, containerPayloadVec:
+    newTree(nnkBracketExpr, ident"seq", inner)
+  of containerPayloadSigmaSecond:
+    newTree(nnkTupleTy,
+      newIdentDefs(ident"field0",
+        containerOtherCarrier(otherKinds[layer], nativeBool),
+        newEmptyNode()),
+      newIdentDefs(ident"field1", inner, newEmptyNode()))
+  of containerPayloadSigmaFirst:
+    newTree(nnkTupleTy,
+      newIdentDefs(ident"field0", inner, newEmptyNode()),
+      newIdentDefs(ident"field1",
+        containerOtherCarrier(otherKinds[layer], nativeBool),
+        newEmptyNode()))
+  else:
+    raise newException(ValueError,
+      "unknown nested container payload kind " & $chain[layer])
+
+proc containerChainIhType*(chain, otherKinds: seq[int],
+    layer: int, nodeType, resultType: NimNode,
+    nativeBool: bool): NimNode =
+  ## Induction-hypothesis host type at `layer`: Option/List/Vec
+  ## layers map over packages of the inner value and its
+  ## hypothesis; a Sigma layer is the inner hypothesis.
+  if layer >= chain.len:
+    return copyNimTree(resultType)
+  case chain[layer]
+  of containerPayloadOption, containerPayloadList,
+      containerPayloadVec:
+    let packageType = newTree(nnkTupleTy,
+      newIdentDefs(ident"field0",
+        containerChainLayerType(chain, otherKinds, layer + 1,
+          nodeType, nativeBool), newEmptyNode()),
+      newIdentDefs(ident"field1",
+        containerChainIhType(chain, otherKinds, layer + 1,
+          nodeType, resultType, nativeBool), newEmptyNode()))
+    if chain[layer] == containerPayloadOption:
+      newTree(nnkBracketExpr, bindSym"Option", packageType)
+    else:
+      newTree(nnkBracketExpr, ident"seq", packageType)
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    containerChainIhType(chain, otherKinds, layer + 1,
+      nodeType, resultType, nativeBool)
+  else:
+    raise newException(ValueError,
+      "unknown nested container payload kind " & $chain[layer])
+
+proc containerOtherCanonicalCode*(otherKind: int, nativeBool: bool,
+    other: NimNode): NimNode =
+  ## Canonical int form of a Sigma other component, validating
+  ## its scalar domain.
+  if otherKind == 1:
+    if nativeBool:
+      newCall(ident"ord", other)
+    else:
+      newCall(bindSym"runtimeBoolIndexValue", other)
+  else:
+    newCall(bindSym"natIndexAdd", other, newLit(0))
+
+proc containerOtherFromCanonicalCode(otherKind: int,
+    nativeBool: bool, canonical: NimNode): NimNode =
+  ## Checked carrier from a boxed Sigma other component,
+  ## rejecting a noncanonical forged value.
+  let sym = genSym(nskLet, "containerSigmaOther")
+  var body = newStmtList(newLetStmt(sym, canonical))
+  let invalid = if otherKind == 1:
+      newTree(nnkInfix, ident"notin", copyNimTree(sym),
+        newTree(nnkCurly, newLit(0), newLit(1)))
+    else:
+      newTree(nnkInfix, ident"<", copyNimTree(sym), newLit(0))
+  body.add(newTree(nnkIfStmt, newTree(nnkElifBranch, invalid,
+    newStmtList(newTree(nnkRaiseStmt,
+      newCall(bindSym"newException", ident"ValueError",
+        newLit("runtime indexed-family nested container Sigma " &
+          "other component is not canonical")))))))
+  body.add(if otherKind == 1 and nativeBool:
+      newTree(nnkInfix, ident"!=", copyNimTree(sym), newLit(0))
+    else:
+      copyNimTree(sym))
+  newTree(nnkBlockExpr, newEmptyNode(), body)
+
+proc containerPayloadExtractChainCode*(chain, otherKinds: seq[int],
+    raw: NimNode, nativeBool: bool): NimNode =
+  ## Erase a checked deep container value into layout storage
+  ## (#581): the outermost layer as `seq[RootRef]` (Sigma: a
+  ## tuple of the other component and that seq), deeper layers
+  ## boxed. `raw` is the container value in its checked
+  ## representation.
+  proc erased(layer: int, value: NimNode): NimNode =
+    ## One element below the outermost layer, as RootRef.
+    if layer >= chain.len:
+      return newTree(nnkCast, ident"RootRef", value)
+    let rawSym = genSym(nskLet, "containerChainRaw")
+    var body = newStmtList(newLetStmt(rawSym, value))
+    let boxSym = genSym(nskVar, "containerChainBox")
+    body.add(newTree(nnkVarSection, newIdentDefs(boxSym,
+      bindSym"EponymContainerBox",
+      newCall(bindSym"EponymContainerBox"))))
+    case chain[layer]
+    of containerPayloadOption:
+      body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newCall(ident"isSome", copyNimTree(rawSym)),
+        newStmtList(newAssignment(
+          newDotExpr(boxSym, ident"items"),
+          newTree(nnkPrefix, ident"@",
+            newTree(nnkBracket, erased(layer + 1,
+              newCall(ident"get", copyNimTree(rawSym))))))))))
+    of containerPayloadList, containerPayloadVec:
+      let elemSym = genSym(nskForVar, "containerChainElement")
+      body.add(newTree(nnkForStmt, elemSym, copyNimTree(rawSym),
+        newStmtList(newCall(
+          newDotExpr(newDotExpr(boxSym, ident"items"), ident"add"),
+          erased(layer + 1, copyNimTree(elemSym))))))
+    of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+      let memberIx = if chain[layer] == containerPayloadSigmaSecond:
+          1 else: 0
+      body.add(newAssignment(newDotExpr(boxSym, ident"other"),
+        containerOtherCanonicalCode(otherKinds[layer], nativeBool,
+          newTree(nnkBracketExpr, copyNimTree(rawSym),
+            newLit(1 - memberIx)))))
+      body.add(newAssignment(newDotExpr(boxSym, ident"items"),
+        newTree(nnkPrefix, ident"@", newTree(nnkBracket,
+          erased(layer + 1, newTree(nnkBracketExpr,
+            copyNimTree(rawSym), newLit(memberIx)))))))
+    else:
+      raise newException(ValueError,
+        "unknown nested container payload kind " & $chain[layer])
+    body.add(newTree(nnkCast, ident"RootRef", boxSym))
+    newTree(nnkBlockExpr, newEmptyNode(), body)
+  let rawSym = genSym(nskLet, "containerChainRaw")
+  var body = newStmtList(newLetStmt(rawSym, raw))
+  case chain[0]
+  of containerPayloadOption:
+    body.add(newTree(nnkIfExpr,
+      newTree(nnkElifBranch,
+        newCall(ident"isSome", copyNimTree(rawSym)),
+        newTree(nnkPrefix, ident"@",
+          newTree(nnkBracket, erased(1,
+            newCall(ident"get", copyNimTree(rawSym)))))),
+      newTree(nnkElse,
+        newCall(newTree(nnkBracketExpr, ident"newSeq", ident"RootRef"),
+          newLit(0)))))
+  of containerPayloadList, containerPayloadVec:
+    let accSym = genSym(nskVar, "containerChainElements")
+    let elemSym = genSym(nskForVar, "containerChainElement")
+    body.add(newTree(nnkVarSection, newIdentDefs(accSym,
+      newTree(nnkBracketExpr, ident"seq", ident"RootRef"),
+      newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
+    body.add(newTree(nnkForStmt, elemSym, copyNimTree(rawSym),
+      newStmtList(newCall(newDotExpr(accSym, ident"add"),
+        erased(1, copyNimTree(elemSym))))))
+    body.add(accSym)
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    let memberIx = if chain[0] == containerPayloadSigmaSecond: 1
+      else: 0
+    var tupleExpr = newNimNode(nnkTupleConstr)
+    let elements = newTree(nnkPrefix, ident"@",
+      newTree(nnkBracket, erased(1, newTree(nnkBracketExpr,
+        copyNimTree(rawSym), newLit(memberIx)))))
+    let other = newTree(nnkBracketExpr, copyNimTree(rawSym),
+      newLit(1 - memberIx))
+    if memberIx == 0:
+      tupleExpr.add(elements)
+      tupleExpr.add(other)
+    else:
+      tupleExpr.add(other)
+      tupleExpr.add(elements)
+    body.add(tupleExpr)
+  else:
+    raise newException(ValueError,
+      "unknown nested container payload kind " & $chain[0])
+  newTree(nnkBlockExpr, newEmptyNode(), body)
+
+proc containerWrongCountRaise(): NimNode =
+  newTree(nnkRaiseStmt, newCall(bindSym"newException",
+    ident"ValueError",
+    newLit("runtime indexed-family nested container payload " &
+      "has the wrong element count")))
+
+proc containerPayloadReconstructChainCode*(chain,
+    otherKinds: seq[int], stored, nodeType: NimNode,
+    nativeBool: bool): NimNode =
+  ## Rebuild the checked deep container value from layout
+  ## storage (#581), rejecting forged counts and noncanonical
+  ## Sigma other components. Element family/index validation
+  ## is the caller's walk (the fold's IH, the boundary
+  ## validator, or the codec's expected index).
+  proc boxOf(erasedExpr: NimNode): tuple[sym: NimNode,
+      body: NimNode] =
+    let sym = genSym(nskLet, "containerChainBox")
+    let body = newStmtList(
+      newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"or",
+          newCall(ident"isNil", copyNimTree(erasedExpr)),
+          newTree(nnkPrefix, ident"not",
+            newCall(bindSym"isContainerBox",
+              copyNimTree(erasedExpr)))),
+        newStmtList(newTree(nnkRaiseStmt,
+          newCall(bindSym"newException", ident"ValueError",
+            newLit("runtime indexed-family nested container " &
+              "payload element is not a container box")))))),
+      newLetStmt(sym, newTree(nnkCast,
+        bindSym"EponymContainerBox", erasedExpr)))
+    (sym, body)
+  proc rebuilt(layer: int, erasedExpr: NimNode): NimNode =
+    if layer >= chain.len:
+      return newTree(nnkCast, copyNimTree(nodeType), erasedExpr)
+    let (boxSym, boxBody) = boxOf(erasedExpr)
+    var body = boxBody
+    let items = newDotExpr(copyNimTree(boxSym), ident"items")
+    case chain[layer]
+    of containerPayloadOption:
+      body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newTree(nnkInfix, ident">",
+          newDotExpr(copyNimTree(items), ident"len"), newLit(1)),
+        newStmtList(containerWrongCountRaise()))))
+      body.add(newTree(nnkIfExpr,
+        newTree(nnkElifBranch,
+          newTree(nnkInfix, ident"==",
+            newDotExpr(copyNimTree(items), ident"len"), newLit(0)),
+          newCall(newTree(nnkBracketExpr, ident"none",
+            containerChainLayerType(chain, otherKinds, layer + 1,
+              nodeType, nativeBool)))),
+        newTree(nnkElse, newCall(ident"some",
+          rebuilt(layer + 1, newTree(nnkBracketExpr,
+            copyNimTree(items), newLit(0)))))))
+    of containerPayloadList, containerPayloadVec:
+      let accSym = genSym(nskVar, "containerChainRebuilt")
+      let elemSym = genSym(nskForVar, "containerChainElement")
+      body.add(newTree(nnkVarSection, newIdentDefs(accSym,
+        containerChainLayerType(chain, otherKinds, layer,
+          nodeType, nativeBool),
+        newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
+      body.add(newTree(nnkForStmt, elemSym, copyNimTree(items),
+        newStmtList(newCall(newDotExpr(accSym, ident"add"),
+          rebuilt(layer + 1, copyNimTree(elemSym))))))
+      body.add(accSym)
+    of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+      body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"!=",
+          newDotExpr(copyNimTree(items), ident"len"), newLit(1)),
+        newStmtList(containerWrongCountRaise()))))
+      let member = rebuilt(layer + 1, newTree(nnkBracketExpr,
+        copyNimTree(items), newLit(0)))
+      let other = containerOtherFromCanonicalCode(
+        otherKinds[layer], nativeBool,
+        newDotExpr(copyNimTree(boxSym), ident"other"))
+      var tupleExpr = newNimNode(nnkTupleConstr)
+      if chain[layer] == containerPayloadSigmaFirst:
+        tupleExpr.add(member)
+        tupleExpr.add(other)
+      else:
+        tupleExpr.add(other)
+        tupleExpr.add(member)
+      body.add(tupleExpr)
+    else:
+      raise newException(ValueError,
+        "unknown nested container payload kind " & $chain[layer])
+    newTree(nnkBlockExpr, newEmptyNode(), body)
+  let storedSym = genSym(nskLet, "containerChainStored")
+  var body = newStmtList(newLetStmt(storedSym, stored))
+  case chain[0]
+  of containerPayloadOption:
+    body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, ident">",
+        newDotExpr(copyNimTree(storedSym), ident"len"), newLit(1)),
+      newStmtList(containerWrongCountRaise()))))
+    body.add(newTree(nnkIfExpr,
+      newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"==",
+          newDotExpr(copyNimTree(storedSym), ident"len"), newLit(0)),
+        newCall(newTree(nnkBracketExpr, ident"none",
+          containerChainLayerType(chain, otherKinds, 1,
+            nodeType, nativeBool)))),
+      newTree(nnkElse, newCall(ident"some",
+        rebuilt(1, newTree(nnkBracketExpr, copyNimTree(storedSym),
+          newLit(0)))))))
+  of containerPayloadList, containerPayloadVec:
+    let accSym = genSym(nskVar, "containerChainRebuilt")
+    let elemSym = genSym(nskForVar, "containerChainElement")
+    body.add(newTree(nnkVarSection, newIdentDefs(accSym,
+      containerChainLayerType(chain, otherKinds, 0,
+        nodeType, nativeBool),
+      newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
+    body.add(newTree(nnkForStmt, elemSym, copyNimTree(storedSym),
+      newStmtList(newCall(newDotExpr(accSym, ident"add"),
+        rebuilt(1, copyNimTree(elemSym))))))
+    body.add(accSym)
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    let memberIx = if chain[0] == containerPayloadSigmaSecond: 1
+      else: 0
+    let elements = newTree(nnkBracketExpr, copyNimTree(storedSym),
+      newLit(memberIx))
+    body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, ident"!=",
+        newDotExpr(copyNimTree(elements), ident"len"), newLit(1)),
+      newStmtList(containerWrongCountRaise()))))
+    let member = rebuilt(1, newTree(nnkBracketExpr,
+      copyNimTree(elements), newLit(0)))
+    let other = newTree(nnkBracketExpr, copyNimTree(storedSym),
+      newLit(1 - memberIx))
+    var tupleExpr = newNimNode(nnkTupleConstr)
+    if memberIx == 0:
+      tupleExpr.add(member)
+      tupleExpr.add(other)
+    else:
+      tupleExpr.add(other)
+      tupleExpr.add(member)
+    body.add(tupleExpr)
+  else:
+    raise newException(ValueError,
+      "unknown nested container payload kind " & $chain[0])
+  newTree(nnkBlockExpr, newEmptyNode(), body)
+
+proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
+    field, nodeType, resultType: NimNode, nativeBool: bool,
+    foldLeaf: proc(elem: NimNode): NimNode): NimNode =
+  ## Induction hypothesis for a deep container payload (#581):
+  ## each Option/List/Vec layer maps over packages of the inner
+  ## value and its hypothesis; a Sigma layer binds its other
+  ## component's placeholder and is the inner hypothesis at the
+  ## member. `foldLeaf` validates the leaf's family and index
+  ## (its expected-index code may read the placeholders), so
+  ## computing the IH eagerly rejects a wrong-index or
+  ## wrong-family element before the method consumes the field.
+  proc ih(layer: int, value: NimNode): NimNode =
+    if layer >= chain.len:
+      return foldLeaf(value)
+    let fieldSym = genSym(nskLet, "containerChainIhField")
+    var body = newStmtList(newLetStmt(fieldSym, value))
+    case chain[layer]
+    of containerPayloadOption:
+      let elemSym = genSym(nskLet, "containerChainIhElement")
+      body.add(newTree(nnkIfExpr,
+        newTree(nnkElifBranch,
+          newDotExpr(copyNimTree(fieldSym), ident"isSome"),
+          newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+            newLetStmt(elemSym,
+              newDotExpr(copyNimTree(fieldSym), ident"get")),
+            newCall(ident"some", newTree(nnkTupleConstr,
+              copyNimTree(elemSym),
+              ih(layer + 1, copyNimTree(elemSym))))))),
+        newTree(nnkElse,
+          newCall(newTree(nnkBracketExpr, ident"none",
+            newTree(nnkTupleTy,
+              newIdentDefs(ident"field0",
+                containerChainLayerType(chain, otherKinds,
+                  layer + 1, nodeType, nativeBool), newEmptyNode()),
+              newIdentDefs(ident"field1",
+                containerChainIhType(chain, otherKinds, layer + 1,
+                  nodeType, resultType, nativeBool),
+                newEmptyNode())))))))
+    of containerPayloadList, containerPayloadVec:
+      let accSym = genSym(nskVar, "containerChainIhPackages")
+      let elemSym = genSym(nskForVar, "containerChainIhElement")
+      body.add(newTree(nnkVarSection, newIdentDefs(accSym,
+        containerChainIhType(chain, otherKinds, layer,
+          nodeType, resultType, nativeBool),
+        newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
+      body.add(newTree(nnkForStmt, elemSym, copyNimTree(fieldSym),
+        newStmtList(newCall(newDotExpr(accSym, ident"add"),
+          newTree(nnkTupleConstr, copyNimTree(elemSym),
+            ih(layer + 1, copyNimTree(elemSym)))))))
+      body.add(accSym)
+    of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+      let memberIx = if chain[layer] == containerPayloadSigmaSecond:
+          1 else: 0
+      if chain[layer] == containerPayloadSigmaSecond:
+        body.add(newLetStmt(
+          ident(containerSigmaPlaceholder(layer)),
+          containerOtherCanonicalCode(otherKinds[layer],
+            nativeBool, newTree(nnkBracketExpr,
+              copyNimTree(fieldSym), newLit(0)))))
+      body.add(ih(layer + 1, newTree(nnkBracketExpr,
+        copyNimTree(fieldSym), newLit(memberIx))))
+    else:
+      raise newException(ValueError,
+        "unknown nested container payload kind " & $chain[layer])
+    newTree(nnkBlockExpr, newEmptyNode(), body)
+  ih(0, field)
+
+proc containerPayloadValidateChainCode*(chain,
+    otherKinds: seq[int], stored: NimNode, nativeBool: bool,
+    vecLengthCode: proc(layer: int): NimNode,
+    validateLeaf: proc(elem: NimNode): NimNode): NimNode =
+  ## Boundary walk of a deep container payload's erased storage
+  ## (#581): forged counts, nil or non-box elements, Vec length
+  ## mismatches, and noncanonical Sigma other components reject;
+  ## each leaf validates through `validateLeaf` (its
+  ## expected-index code may read the Sigma placeholders bound
+  ## along the path). `vecLengthCode` evaluates a Vec layer's
+  ## length expression in the placeholder scope.
+  proc countCheck(elements: NimNode, exact: int,
+      atMost = false): NimNode =
+    newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, if atMost: ident">" else: ident"!=",
+        newDotExpr(copyNimTree(elements), ident"len"),
+        newLit(exact)),
+      newStmtList(containerWrongCountRaise())))
+  proc vecLengthCheck(layer: int, elements: NimNode): NimNode =
+    if vecLengthCode.isNil:
+      raise newException(ValueError,
+        "deep container Vec layer has no length code")
+    let lengthCode = vecLengthCode(layer)
+    if lengthCode.isNil:
+      raise newException(ValueError,
+        "deep container Vec layer length cannot be evaluated")
+    newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, ident"!=",
+        newDotExpr(copyNimTree(elements), ident"len"), lengthCode),
+      newStmtList(newTree(nnkRaiseStmt,
+        newCall(bindSym"newException", ident"ValueError",
+          newLit("runtime indexed-family nested container Vec " &
+            "payload length does not match its index"))))))
+  proc walk(layer: int, erasedExpr: NimNode): NimNode =
+    if layer >= chain.len:
+      return newStmtList(
+        newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newCall(ident"isNil", copyNimTree(erasedExpr)),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(bindSym"newException", ident"ValueError",
+              newLit("runtime indexed-family nested container " &
+                "payload element is nil")))))),
+        validateLeaf(erasedExpr))
+    let boxSym = genSym(nskLet, "containerChainBox")
+    var body = newStmtList(
+      newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newTree(nnkInfix, ident"or",
+          newCall(ident"isNil", copyNimTree(erasedExpr)),
+          newTree(nnkPrefix, ident"not",
+            newCall(bindSym"isContainerBox",
+              copyNimTree(erasedExpr)))),
+        newStmtList(newTree(nnkRaiseStmt,
+          newCall(bindSym"newException", ident"ValueError",
+            newLit("runtime indexed-family nested container " &
+              "payload element is not a container box")))))),
+      newLetStmt(boxSym, newTree(nnkCast,
+        bindSym"EponymContainerBox", erasedExpr)))
+    let items = newDotExpr(copyNimTree(boxSym), ident"items")
+    case chain[layer]
+    of containerPayloadOption:
+      body.add(countCheck(items, 1, atMost = true))
+    of containerPayloadVec:
+      body.add(vecLengthCheck(layer, items))
+    of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+      body.add(countCheck(items, 1))
+      if chain[layer] == containerPayloadSigmaSecond:
+        # Bind the placeholder through the canonical check: a
+        # forged noncanonical other rejects here even when the
+        # leaf index does not mention the binder.
+        body.add(newLetStmt(
+          ident(containerSigmaPlaceholder(layer)),
+          containerOtherCanonicalCode(otherKinds[layer], false,
+            newDotExpr(copyNimTree(boxSym), ident"other"))))
+      elif otherKinds[layer] >= 0:
+        body.add(newTree(nnkDiscardStmt,
+          containerOtherCanonicalCode(otherKinds[layer], false,
+            newDotExpr(copyNimTree(boxSym), ident"other"))))
+    of containerPayloadList:
+      discard
+    else:
+      raise newException(ValueError,
+        "unknown nested container payload kind " & $chain[layer])
+    let elemSym = genSym(nskForVar, "containerChainElement")
+    body.add(newTree(nnkForStmt, elemSym, copyNimTree(items),
+      walk(layer + 1, copyNimTree(elemSym))))
+    newTree(nnkBlockStmt, newEmptyNode(), body)
+  let storedSym = genSym(nskLet, "containerChainStored")
+  var body = newStmtList(newLetStmt(storedSym, stored))
+  case chain[0]
+  of containerPayloadOption:
+    body.add(countCheck(storedSym, 1, atMost = true))
+    let elemSym = genSym(nskForVar, "containerChainElement")
+    body.add(newTree(nnkForStmt, elemSym, copyNimTree(storedSym),
+      walk(1, copyNimTree(elemSym))))
+  of containerPayloadList, containerPayloadVec:
+    if chain[0] == containerPayloadVec:
+      body.add(vecLengthCheck(0, storedSym))
+    let elemSym = genSym(nskForVar, "containerChainElement")
+    body.add(newTree(nnkForStmt, elemSym, copyNimTree(storedSym),
+      walk(1, copyNimTree(elemSym))))
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    let memberIx = if chain[0] == containerPayloadSigmaSecond: 1
+      else: 0
+    let elements = newTree(nnkBracketExpr, copyNimTree(storedSym),
+      newLit(memberIx))
+    body.add(countCheck(elements, 1))
+    if chain[0] == containerPayloadSigmaSecond and
+        otherKinds[0] >= 0:
+      body.add(newLetStmt(ident(containerSigmaPlaceholder(0)),
+        containerOtherCanonicalCode(otherKinds[0], nativeBool,
+          newTree(nnkBracketExpr, copyNimTree(storedSym),
+            newLit(0)))))
+    let elemSym = genSym(nskForVar, "containerChainElement")
+    body.add(newTree(nnkForStmt, elemSym, copyNimTree(elements),
+      walk(1, copyNimTree(elemSym))))
+  else:
+    raise newException(ValueError,
+      "unknown nested container payload kind " & $chain[0])
+  newTree(nnkBlockStmt, newEmptyNode(), body)
 
 proc substIndexedFamilyParameters*(node: NimNode,
     replacements: seq[NimNode]): NimNode =
@@ -2848,8 +3443,8 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
           for parameterIndex, arg in parameterArgs:
             if arg.isNil or arg.kind != tV or
                 int(arg.idx) != result.parameterCount + position +
-                  (if ctor.containerPayloadKinds[i] ==
-                      containerPayloadSigmaSecond: 1 else: 0) -
+                  ctor.containerPayloadChains[i].count(
+                    containerPayloadSigmaSecond) -
                   1 - parameterIndex:
               uniform = false
               break
@@ -3297,110 +3892,130 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       ctor.hoPayloadIndexIsBool.add(payloadIndexedBool)
   proc recordContainerPayload(ctor: var RuntimeIndexedFamilyConstructorShape,
       position: int, dom: Term) =
-    ## Record a nested container payload (#581): a field
-    ## Option/List/Vec/Sigma of a declared family (this family or
-    ## a group member; the declaration site rejects a target
-    ## outside the shared layout, like higher-order payloads).
-    ## The element index may mention earlier constructor
-    ## arguments and, for the dependent Sigma form, the Sigma
-    ## binder (encoded as argument position `position`).
+    ## Record a nested container payload (#581): a field built
+    ## from Option/List/Vec/Sigma layers around a declared
+    ## family (this family or a group member; the declaration
+    ## site rejects a target outside the shared layout, like
+    ## higher-order payloads), at arbitrary depth. The element
+    ## index may mention earlier constructor arguments and
+    ## enclosing Sigma binders (placeholder leaves named by
+    ## layer for a deep chain; the one-level Sigma form keeps
+    ## the telescope-leaf encoding, binder = field position).
+    ## A Sigma other component below the outermost layer must
+    ## be Nat or Bool (it boxes in canonical int form); the
+    ## outermost may be any mapped carrier, stored beside the
+    ## element sequence.
     if dom.isNil: return
-    var kind = -1
-    var elem: Term
-    var vecLen: Term
-    var sigmaOther: Term
-    var sigmaOtherKind = -1
-    if dom.kind == tSi:
-      # Member-first: other component may not depend on the
-      # member binder (de Bruijn 0 in the second component).
-      proc mentionsBinder(t: Term, depth: int): bool =
-        if t.isNil: return false
-        case t.kind
-        of tV: int(t.idx) == depth
-        of tApp: mentionsBinder(t.fn, depth) or
-          mentionsBinder(t.arg, depth)
-        of tPi, tSi, tLam:
-          mentionsBinder(t.dom, depth) or
-            mentionsBinder(t.scope.bdy, depth + 1)
-        of tPair:
-          mentionsBinder(t.pFst, depth) or
-            mentionsBinder(t.pSnd, depth + 1)
-        of tFst, tSnd, tAbsurd:
-          mentionsBinder(t.sub, depth)
-        of tLet:
-          mentionsBinder(t.letVal, depth) or
-            mentionsBinder(t.letTy, depth) or
-            mentionsBinder(t.letScope.bdy, depth + 1)
-        else: false
-      # Try member-second first, then member-first; the element
-      # classification below decides which side is a family.
-      elem = dom.scope.bdy
-      sigmaOther = dom.dom
-      kind = containerPayloadSigmaSecond
-      # If the second component is not a family application, the
-      # first may be; handled by the fallback below.
-      var secondHead = elem
-      while not secondHead.isNil and secondHead.kind == tApp:
-        secondHead = secondHead.fn
-      let secondName = if not secondHead.isNil and
-          secondHead.kind == tR:
-          globalNameForRef(secondHead.refId) else: ""
-      var secondIsFamily = secondName.len > 0 and
-        secondName notin ["Nat", "Bool", "Option", "List", "Vec"] and
-        not globals[secondName].tm.refIsDefn
-      if secondIsFamily:
-        secondIsFamily = false
-        for _, candidate in globals.pairs:
-          if candidate.isDataConstructor and not candidate.ty.isNil:
-            var ret = candidate.ty
-            while not ret.isNil and ret.kind == tPi:
-              ret = ret.scope.bdy
-            if not ret.isNil and
-                opaqueTypeHeadId(ret) == secondHead.refId:
-              secondIsFamily = true
-              break
-      if not secondIsFamily:
-        if mentionsBinder(dom.scope.bdy, 0):
-          return
-        elem = dom.dom
-        sigmaOther = dom.scope.bdy
-        kind = containerPayloadSigmaFirst
-      if isNat(sigmaOther): sigmaOtherKind = 0
-      elif isBool(sigmaOther): sigmaOtherKind = 1
-    else:
-      var head = dom
+    proc mentionsBinder(t: Term, depth: int): bool =
+      if t.isNil: return false
+      case t.kind
+      of tV: int(t.idx) == depth
+      of tApp: mentionsBinder(t.fn, depth) or
+        mentionsBinder(t.arg, depth)
+      of tPi, tSi, tLam:
+        mentionsBinder(t.dom, depth) or
+          mentionsBinder(t.scope.bdy, depth + 1)
+      of tPair:
+        mentionsBinder(t.pFst, depth) or
+          mentionsBinder(t.pSnd, depth + 1)
+      of tFst, tSnd, tAbsurd:
+        mentionsBinder(t.sub, depth)
+      of tLet:
+        mentionsBinder(t.letVal, depth) or
+          mentionsBinder(t.letTy, depth) or
+          mentionsBinder(t.letScope.bdy, depth + 1)
+      else: false
+    proc familyHead(t: Term): tuple[name: string, args: seq[Term]] =
+      var head = t
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
         args.add(head.arg)
         head = head.fn
       args.reverse()
-      if head.isNil or head.kind != tR: return
-      let headName = globalNameForRef(head.refId)
-      if headName == "Option" and args.len == 1:
-        kind = containerPayloadOption
-        elem = args[0]
-      elif headName == "List" and args.len == 1:
-        kind = containerPayloadList
-        elem = args[0]
-      elif headName == "Vec" and args.len == 2:
-        kind = containerPayloadVec
-        elem = args[0]
-        vecLen = args[1]
+      if head.isNil or head.kind != tR: return ("", @[])
+      (globalNameForRef(head.refId), args)
+    proc isFamilyName(name: string): bool =
+      ## A declared data family head (not a container/scalar
+      ## head, not a definition), with constructors.
+      if name.len == 0 or name notin globals or
+          globals[name].tm.isNil or globals[name].tm.refIsDefn:
+        return false
+      if name in ["Nat", "Bool", "Option", "List", "Vec"]:
+        return false
+      for _, candidate in globals.pairs:
+        if candidate.isDataConstructor and not candidate.ty.isNil:
+          var ret = candidate.ty
+          while not ret.isNil and ret.kind == tPi:
+            ret = ret.scope.bdy
+          if not ret.isNil and
+              opaqueTypeHeadId(ret) == globals[name].tm.refId:
+            return true
+      false
+    # Strip container layers outermost-first until the element
+    # is a family application. A Sigma layer's member side is
+    # the side that continues the chain (or is the family); the
+    # other side must not continue it.
+    var chain: seq[int] = @[]
+    var chainVecLens: seq[Term] = @[]
+    var chainSigmaOthers: seq[Term] = @[]
+    var elem = dom
+    while true:
+      let (headName, headArgs) = familyHead(elem)
+      if isFamilyName(headName):
+        break
+      if elem.kind == tSi:
+        proc continuesChain(t: Term): bool =
+          ## Whether `t` is a container occurrence ending in a
+          ## family application (a Sigma other component that is
+          ## itself a Sigma of scalars does not continue).
+          if t.isNil: return false
+          if t.kind == tSi:
+            return continuesChain(t.dom) xor
+              continuesChain(t.scope.bdy)
+          let (headName, headArgs) = familyHead(t)
+          if isFamilyName(headName): return true
+          if headName in ["Option", "List"] and headArgs.len == 1:
+            return continuesChain(headArgs[0])
+          if headName == "Vec" and headArgs.len == 2:
+            return continuesChain(headArgs[0])
+          false
+        let firstContinues = continuesChain(elem.dom)
+        let secondContinues = continuesChain(elem.scope.bdy)
+        if secondContinues and not firstContinues:
+          chain.add(containerPayloadSigmaSecond)
+          chainVecLens.add(nil)
+          chainSigmaOthers.add(elem.dom)
+          elem = elem.scope.bdy
+        elif firstContinues and not secondContinues:
+          if mentionsBinder(elem.scope.bdy, 0):
+            return
+          chain.add(containerPayloadSigmaFirst)
+          chainVecLens.add(nil)
+          chainSigmaOthers.add(elem.scope.bdy)
+          elem = elem.dom
+        else:
+          return
+      elif headName == "Option" and headArgs.len == 1:
+        chain.add(containerPayloadOption)
+        chainVecLens.add(nil)
+        chainSigmaOthers.add(nil)
+        elem = headArgs[0]
+      elif headName == "List" and headArgs.len == 1:
+        chain.add(containerPayloadList)
+        chainVecLens.add(nil)
+        chainSigmaOthers.add(nil)
+        elem = headArgs[0]
+      elif headName == "Vec" and headArgs.len == 2:
+        chain.add(containerPayloadVec)
+        chainVecLens.add(headArgs[1])
+        chainSigmaOthers.add(nil)
+        elem = headArgs[0]
       else:
         return
-    var payloadHead = elem
-    var payloadArgs: seq[Term] = @[]
-    while not payloadHead.isNil and payloadHead.kind == tApp:
-      payloadArgs.add(payloadHead.arg)
-      payloadHead = payloadHead.fn
-    payloadArgs.reverse()
-    if payloadHead.isNil or payloadHead.kind != tR: return
-    let payloadName = globalNameForRef(payloadHead.refId)
-    if payloadName.len == 0 or payloadName notin globals or
-        globals[payloadName].tm.isNil or
-        globals[payloadName].tm.refIsDefn:
+    if chain.len == 0:
       return
-    if payloadName in ["Nat", "Bool", "Option", "List", "Vec"]:
+    let (payloadName, payloadArgs) = familyHead(elem)
+    if not isFamilyName(payloadName):
       return
     var payloadTy = globals[payloadName].ty
     var payloadParameterCount = 0
@@ -3430,40 +4045,71 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       raise newException(ValueError,
         "runtimeIndexedFamily nested container payload target " &
         "application has the wrong arity")
-    var hasConstructors = false
-    for _, candidate in globals.pairs:
-      if candidate.isDataConstructor and not candidate.ty.isNil:
-        var ret = candidate.ty
-        while not ret.isNil and ret.kind == tPi:
-          ret = ret.scope.bdy
-        if not ret.isNil and
-            opaqueTypeHeadId(ret) == payloadHead.refId:
-          hasConstructors = true
-          break
-    if not hasConstructors:
-      return
+    var chainSigmaOtherKinds: seq[int] = @[]
+    for layer, kind in chain:
+      var otherKind = -1
+      if kind in {containerPayloadSigmaSecond,
+          containerPayloadSigmaFirst}:
+        if isNat(chainSigmaOthers[layer]): otherKind = 0
+        elif isBool(chainSigmaOthers[layer]): otherKind = 1
+        elif layer > 0:
+          raise newException(ValueError,
+            "runtimeIndexedFamily nested container Sigma other " &
+            "component below the outermost layer must be Nat " &
+            "or Bool")
+      chainSigmaOtherKinds.add(otherKind)
+    proc sigmaPlaceholders(uptoLayer: int): seq[DescriptorPlaceholder] =
+      ## Sigma-second binders scoping over a term at `uptoLayer`
+      ## (the leaf when uptoLayer == chain.len), innermost
+      ## first, as descriptor placeholders.
+      for layer in countdown(min(uptoLayer, chain.len) - 1, 0):
+        if chain[layer] == containerPayloadSigmaSecond:
+          result.add((name: containerSigmaPlaceholder(layer),
+            isBool: chainSigmaOtherKinds[layer] == 1,
+            forbiddenReason: ""))
+    let deep = chain.len > 1
     ctor.containerPayloadArguments.add(position)
-    ctor.containerPayloadKinds.add(kind)
+    ctor.containerPayloadKinds.add(chain[0])
     ctor.containerPayloadFamilies.add(payloadName)
     ctor.containerPayloadParameterArgs.add(
       payloadArgs[0 ..< payloadParameterCount])
-    ctor.containerPayloadSigmaOtherKinds.add(sigmaOtherKind)
-    let vecLengthExpr = if kind == containerPayloadVec:
-        indexExpr(vecLen, position)
-      else:
-        RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0)
-    ctor.containerPayloadVecLengths.add(vecLengthExpr)
+    ctor.containerPayloadSigmaOtherKinds.add(chainSigmaOtherKinds[0])
+    ctor.containerPayloadChains.add(chain)
+    ctor.containerPayloadChainSigmaOtherKinds.add(
+      chainSigmaOtherKinds)
+    var vecLengthExprs: seq[RuntimeNatIndexExpr] = @[]
+    for layer, kind in chain:
+      vecLengthExprs.add(
+        if kind == containerPayloadVec:
+          if deep:
+            indexExpr(chainVecLens[layer], position,
+              sigmaPlaceholders(layer))
+          else:
+            indexExpr(chainVecLens[layer], position)
+        else:
+          RuntimeNatIndexExpr(kind: rnieLiteral, literal: 0))
+    ctor.containerPayloadChainVecLengths.add(vecLengthExprs)
+    ctor.containerPayloadVecLengths.add(vecLengthExprs[0])
     if payloadUnindexed:
       ctor.containerPayloadIndices.add(RuntimeNatIndexExpr(
         kind: rnieLiteral, literal: 0))
       ctor.containerPayloadIndexIsBool.add(false)
     else:
-      let bindersInScope = position +
-        (if kind == containerPayloadSigmaSecond: 1 else: 0)
-      let indexDescriptor = if payloadIndexedBool:
-          boolIndexExpr(payloadArgs[^1], bindersInScope)
+      let indexDescriptor =
+        if deep:
+          if payloadIndexedBool:
+            boolIndexExpr(payloadArgs[^1], position,
+              sigmaPlaceholders(chain.len))
+          else:
+            indexExpr(payloadArgs[^1], position,
+              sigmaPlaceholders(chain.len))
         else:
-          indexExpr(payloadArgs[^1], bindersInScope)
+          let bindersInScope = position +
+            (if chain[0] == containerPayloadSigmaSecond: 1 else: 0)
+          if payloadIndexedBool:
+            boolIndexExpr(payloadArgs[^1], bindersInScope)
+          else:
+            indexExpr(payloadArgs[^1], bindersInScope)
       ctor.containerPayloadIndices.add(indexDescriptor)
       ctor.containerPayloadIndexIsBool.add(payloadIndexedBool)
   proc isZero(term: Term): bool =
@@ -4122,7 +4768,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       for expr in ctor.externalIndexedFamilyIndexExprs: walk(expr)
       for expr in ctor.hoPayloadIndices: walk(expr)
       for expr in ctor.containerPayloadIndices: walk(expr)
-      for expr in ctor.containerPayloadVecLengths: walk(expr)
+      for vecLengths in ctor.containerPayloadChainVecLengths:
+        for expr in vecLengths: walk(expr)
     if unindexed:
       # Parameterized unindexed family (#867): descriptor positions
       # exclude the parameter binders exactly as for an indexed
@@ -4200,18 +4847,28 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           ctor.hoPayloadArguments[i] + ctor.hoPayloadTeleIsBool[i].len,
           ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i])
       for i, containerIndex in ctor.containerPayloadIndices:
-        # Sigma binder leaf reuses the telescope-leaf encoding:
-        # position = field position, kind from the other component.
-        let otherKind = ctor.containerPayloadSigmaOtherKinds[i]
-        checkIndexArguments(containerIndex,
-          ctor.containerPayloadIndexIsBool[i],
-          ctor.containerPayloadArguments[i] +
-            (if ctor.containerPayloadKinds[i] ==
-                containerPayloadSigmaSecond: 1 else: 0),
-          ctor.containerPayloadArguments[i],
-          if otherKind >= 0: @[otherKind == 1] else: @[])
-        checkIndexArguments(ctor.containerPayloadVecLengths[i], false,
-          ctor.containerPayloadArguments[i])
+        if ctor.containerPayloadChains[i].len > 1:
+          # Deep chain: Sigma binder leaves are placeholders;
+          # argument leaves are earlier constructor arguments.
+          checkIndexArguments(containerIndex,
+            ctor.containerPayloadIndexIsBool[i],
+            ctor.containerPayloadArguments[i])
+          for vecLength in ctor.containerPayloadChainVecLengths[i]:
+            checkIndexArguments(vecLength, false,
+              ctor.containerPayloadArguments[i])
+        else:
+          # Sigma binder leaf reuses the telescope-leaf encoding:
+          # position = field position, kind from the other component.
+          let otherKind = ctor.containerPayloadSigmaOtherKinds[i]
+          checkIndexArguments(containerIndex,
+            ctor.containerPayloadIndexIsBool[i],
+            ctor.containerPayloadArguments[i] +
+              (if ctor.containerPayloadKinds[i] ==
+                  containerPayloadSigmaSecond: 1 else: 0),
+            ctor.containerPayloadArguments[i],
+            if otherKind >= 0: @[otherKind == 1] else: @[])
+          checkIndexArguments(ctor.containerPayloadVecLengths[i],
+            false, ctor.containerPayloadArguments[i])
       # A Bool binder a descriptor expression references (an
       # external payload index, a Vec/Mat conditional) is stored
       # in the scalar-argument array like an indexed family's,
@@ -4234,8 +4891,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       for i, containerIndex in ctor.containerPayloadIndices:
         var containerReferenced: seq[int] = @[]
         collectIndexReferenced(containerIndex, containerReferenced)
-        collectIndexReferenced(ctor.containerPayloadVecLengths[i],
-          containerReferenced)
+        for vecLength in ctor.containerPayloadChainVecLengths[i]:
+          collectIndexReferenced(vecLength, containerReferenced)
         for position in containerReferenced:
           if position < ctor.containerPayloadArguments[i] and
               position notin referenced:
@@ -4386,18 +5043,26 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         ctor.hoPayloadArguments[i] + ctor.hoPayloadTeleIsBool[i].len,
         ctor.hoPayloadArguments[i], ctor.hoPayloadTeleIsBool[i])
     for i, containerIndex in ctor.containerPayloadIndices:
-      # Sigma binder leaf reuses the telescope-leaf encoding:
-      # position = field position, kind from the other component.
-      let otherKind = ctor.containerPayloadSigmaOtherKinds[i]
-      checkIndexArguments(containerIndex,
-        ctor.containerPayloadIndexIsBool[i],
-        ctor.containerPayloadArguments[i] +
-          (if ctor.containerPayloadKinds[i] ==
-              containerPayloadSigmaSecond: 1 else: 0),
-        ctor.containerPayloadArguments[i],
-        if otherKind >= 0: @[otherKind == 1] else: @[])
-      checkIndexArguments(ctor.containerPayloadVecLengths[i], false,
-        ctor.containerPayloadArguments[i])
+      if ctor.containerPayloadChains[i].len > 1:
+        checkIndexArguments(containerIndex,
+          ctor.containerPayloadIndexIsBool[i],
+          ctor.containerPayloadArguments[i])
+        for vecLength in ctor.containerPayloadChainVecLengths[i]:
+          checkIndexArguments(vecLength, false,
+            ctor.containerPayloadArguments[i])
+      else:
+        # Sigma binder leaf reuses the telescope-leaf encoding:
+        # position = field position, kind from the other component.
+        let otherKind = ctor.containerPayloadSigmaOtherKinds[i]
+        checkIndexArguments(containerIndex,
+          ctor.containerPayloadIndexIsBool[i],
+          ctor.containerPayloadArguments[i] +
+            (if ctor.containerPayloadKinds[i] ==
+                containerPayloadSigmaSecond: 1 else: 0),
+          ctor.containerPayloadArguments[i],
+          if otherKind >= 0: @[otherKind == 1] else: @[])
+        checkIndexArguments(ctor.containerPayloadVecLengths[i],
+          false, ctor.containerPayloadArguments[i])
     if ctor.boolArgumentPositions.len > 0:
       # A Bool binder the descriptor never references is an ordinary
       # payload field; only index-referenced Bool binders are stored
@@ -4424,8 +5089,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       for i, containerIndex in ctor.containerPayloadIndices:
         var containerReferenced: seq[int] = @[]
         collectIndexReferenced(containerIndex, containerReferenced)
-        collectIndexReferenced(ctor.containerPayloadVecLengths[i],
-          containerReferenced)
+        for vecLength in ctor.containerPayloadChainVecLengths[i]:
+          collectIndexReferenced(vecLength, containerReferenced)
         for position in containerReferenced:
           if position < ctor.containerPayloadArguments[i] and
               position notin referenced:
