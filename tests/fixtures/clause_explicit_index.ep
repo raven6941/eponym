@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+
+data(ETree, Nat -> Univ) where
+| eLeaf : ETree zero
+| eFun (n : Nat) (k : Nat -> ETree n) : ETree (suc n)
+
+def(eTreeSize, Pi(n: Nat, ETree n -> Nat)):
+  clause([_, eLeaf], suc(zero))
+  clause([_, eFun(m, k)], suc(eTreeSize(m, k(zero))))

@@ -4852,6 +4852,72 @@ proc scrutineeDataName(ty: PreTerm,
     cur = cur.c2
   ""
 
+proc clauseScrutinee(cd: ClausesDef,
+                     dataInfos: Table[string, SurfDecl]):
+    tuple[dataName: string, sPos: int, scrPrefix: int,
+          prefixNames: seq[string]] =
+  ## Locate the clause scrutinee. Normally the first explicit
+  ## argument. Explicit-index spelling (#581): when every explicit
+  ## binder before a later data argument is mentioned in that
+  ## argument's type (an index or parameter binder, e.g. `n` in
+  ## `Pi(n: Nat, Tree[n] -> Nat)` or `A` in `Pi(A: Univ, List[A]
+  ## -> Nat)`) and every clause patterns those binders with a
+  ## wildcard or variable (no constructor split on them), the data
+  ## argument is the scrutinee and the binders are an explicit
+  ## prefix, lowered exactly like the implicit-index form
+  ## `Pi({n: Nat}, Tree[n] -> Nat)`. A constructor pattern on a
+  ## prefix binder, or a prefix binder the scrutinee type does not
+  ## mention, keeps the first-explicit-argument reading.
+  var tele: seq[tuple[name: string, ty: PreTerm, impl: bool]] = @[]
+  var cur = cd.ty
+  while cur.kind == pkPi:
+    tele.add((cur.name, cur.c1, cur.impl))
+    cur = cur.c2
+  var nExplicit = 0
+  for b in tele:
+    if not b.impl: inc nExplicit
+  var ctorNames = initHashSet[string]()
+  for dn, dd in dataInfos:
+    for ctor in dd.ctors: ctorNames.incl(ctor.name)
+  var arityOk = cd.clauses.len > 0
+  for cl in cd.clauses:
+    if cl.pats.len != nExplicit: arityOk = false
+  if arityOk:
+    var expPos = -1
+    for i, b in tele:
+      if b.impl: continue
+      inc expPos
+      if expPos == 0: continue
+      var h = b.ty
+      while h.kind == pkApp: h = h.c1
+      if h.kind != pkVar or not dataInfos.hasKey(h.name): continue
+      let domFree = freeVarsPre(b.ty)
+      var prefixNames: seq[string] = @[]
+      var ok = true
+      var p = -1
+      for j in 0 ..< i:
+        if tele[j].impl: continue
+        inc p
+        if tele[j].name.len == 0 or tele[j].name notin domFree:
+          ok = false
+          break
+        prefixNames.add(tele[j].name)
+        for cl in cd.clauses:
+          let pat = cl.pats[p]
+          if pat.kind != pkDiscard and
+              not (pat.kind == pkVar and pat.name notin ctorNames):
+            ok = false
+            break
+        if not ok: break
+      if ok:
+        return (h.name, i, expPos, prefixNames)
+  var sPos = -1
+  for i, b in tele:
+    if not b.impl:
+      sPos = i
+      break
+  (scrutineeDataName(cd.ty, dataInfos), sPos, 0, @[])
+
 proc patHeadName(pat: PreTerm, ctorNames: seq[string]): tuple[isCtor: bool,
     name: string, args: seq[PreTerm]] =
   ## Decompose a pattern: either a variable or a constructor application.
@@ -5871,7 +5937,12 @@ proc prepClauseDef(cd: ClausesDef, globals: var Globals,
       let loc = cd.loc
       resetQVars(ms)  # Issue #66: fresh quantity-variable scope per declaration
       # 1. Find the scrutinee's data type from the type signature.
-      let dataName = scrutineeDataName(cd.ty, dataInfos)
+      #    Explicit index/parameter binders before the scrutinee
+      #    (#581) form a prefix: their patterns are wildcard/variable
+      #    only and drop out of the matrix, so the lowering is the
+      #    implicit-index form's.
+      let (dataName, selSPos, scrPrefix0, prefixNames) =
+        clauseScrutinee(cd, dataInfos)
       if dataName == "":
         raise elabErr(loc, "'def' clauses require the first explicit argument " &
           "to have a data type; none found in the type signature")
@@ -5924,9 +5995,27 @@ proc prepClauseDef(cd: ClausesDef, globals: var Globals,
             "the type has " & $nExplicit & " explicit arguments")
       var topRows: seq[MatrixRow] = @[]
       for si, cl in cd.clauses:
-        topRows.add(MatrixRow(pats: @[copyPre(cl.pats[0])] & copyPres(cl.pats[1 .. ^1]),
-                              rhs: copyPre(cl.rhs), cloc: cl.cloc, src: si,
-                              catchVar: ""))
+        var rhs = copyPre(cl.rhs)
+        if scrPrefix0 > 0:
+          # A prefix variable pattern under a different name aliases
+          # the prefix binder; rewrite it (two-phase, so swapped
+          # prefix names cannot capture each other).
+          var freshP = 0
+          var renames: seq[(int, string)] = @[]
+          for p in 0 ..< scrPrefix0:
+            let pat = cl.pats[p]
+            if pat.kind == pkVar and pat.name != prefixNames[p]:
+              var tmp = pat.name & "'prefix" & $p
+              while tmp in allNamesPre(rhs):
+                tmp = tmp & "'"
+              renames.add((p, tmp))
+              rhs = substPre(rhs, pat.name, mkVar(tmp, cl.cloc), freshP)
+          for (p, tmp) in renames:
+            rhs = substPre(rhs, tmp, mkVar(prefixNames[p], cl.cloc),
+                           freshP)
+        topRows.add(MatrixRow(
+          pats: copyPres(cl.pats[scrPrefix0 .. ^1]),
+          rhs: rhs, cloc: cl.cloc, src: si, catchVar: ""))
       let perCtorTop = checkMatrixCoverage(topRows, dataDecl, dataInfos, ctorToData,
                                       "", loc)
       # 4. Build the eliminator application as a PreTerm, then elaborate as a def.
@@ -5972,12 +6061,9 @@ proc prepClauseDef(cd: ClausesDef, globals: var Globals,
             raise elabErr(loc, "'def' clauses: duplicate binder name '" & bn &
               "' in the type; rename one of them")
           seenTele.incl(bn)
-      # Find scrutinee position (first explicit argument)
-      var sPos = -1
-      for i, b in tele:
-        if not b.impl:
-          sPos = i
-          break
+      # Scrutinee position: first explicit argument, or the data
+      # argument after an explicit index/parameter prefix (#581).
+      let sPos = selSPos
       if sPos < 0:
         raise elabErr(loc, "'def' clauses need at least one explicit argument " &
           "(the scrutinee)")
@@ -5990,13 +6076,19 @@ proc prepClauseDef(cd: ClausesDef, globals: var Globals,
       var allPatVars = initHashSet[string]()
       for cl in cd.clauses:
         var pvars: seq[string] = @[]
-        collectPatVarSeq(cl.pats[0], ctorToData, pvars)
-        var pi = 1
+        collectPatVarSeq(cl.pats[scrPrefix0], ctorToData, pvars)
+        var pi = scrPrefix0 + 1
         # Issue #32 (kept through the #165 rewrite): a rest-column variable
         # pattern may reuse the name of the telescope binder it binds (an
         # identity pattern, e.g. what the LSP case-split generates); it must
-        # not shadow any *other* telescope binder.
+        # not shadow any *other* telescope binder. A prefix column
+        # (#581) may likewise reuse its binder's name.
         var identRest = initHashSet[string]()
+        for p in 0 ..< scrPrefix0:
+          collectPatVarSeq(cl.pats[p], ctorToData, pvars)
+          if cl.pats[p].kind == pkVar and
+              cl.pats[p].name == prefixNames[p]:
+            identRest.incl(cl.pats[p].name)
         for ti in sPos + 1 .. tele.high:
           if not tele[ti].impl:
             let rp = cl.pats[pi]
@@ -6406,7 +6498,7 @@ proc elabMutualDecl(cds: seq[ClausesDef], blocLoc: Loc, globals: var Globals,
     var cdsByGroup = initTable[string, seq[ClausesDef]]()
     var groupOrder: seq[seq[string]] = @[]
     for cd in cds:
-      let dn = scrutineeDataName(cd.ty, dataInfos)
+      let dn = clauseScrutinee(cd, dataInfos).dataName
       if dn.len > 0 and ms.mutualGroups.hasKey(dn):
         let members = ms.mutualGroups[dn]
         let key = members.join("\x00")
@@ -6418,7 +6510,7 @@ proc elabMutualDecl(cds: seq[ClausesDef], blocLoc: Loc, globals: var Globals,
       let groupCds = cdsByGroup[members.join("\x00")]
       var covered = initHashSet[string]()
       for cd in groupCds:
-        let dn = scrutineeDataName(cd.ty, dataInfos)
+        let dn = clauseScrutinee(cd, dataInfos).dataName
         if dn in covered:
           raise elabErr(cd.loc, "'def' clauses over '" & dn &
             "': joint clause compilation takes exactly one def " &

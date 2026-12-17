@@ -475,7 +475,11 @@ member's motive is its def's clause motive, and cross-family
 recursive calls become the target member's induction-hypothesis
 applications. A lone clause def over one member rejects by
 name. Generic Univ-parameter joint defs over a parameterized
-group compile standalone as Nim generic procs.
+group compile standalone as Nim generic procs. Explicit index
+or parameter binders before the scrutinee
+(`Pi(n: Nat, Tree[n] -> Nat)`), patterned with a wildcard or
+variable in every clause, lower like the implicit-index form;
+recursive calls carry the prefix arguments.
 
 ### `proc` — function definitions
 
