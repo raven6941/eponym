@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Body-only type parameter admits standalone (#581 Gate 3). A
+  generic definition whose type parameter is mentioned only in
+  the body (`ghide[A, B](x: A): A` with `none[B]()` discarded)
+  now compiles standalone as one Nim generic proc instead of
+  failing closed by name; instantiation is explicit
+  (`ghide[int, string](x)`), the typed wrapper passing its own
+  parameters explicitly. Phantom parameters still drop from
+  the direct proc, a static bracket length composes, checked
+  callers still specialize, and an index descriptor that
+  cannot instantiate the parameter fails closed by name.
+  Evidence: `tests/test_generic_body_only_type_param.nim`.
+
 - Compound higher-order telescope domains admit (#581 Gate 3).
   A higher-order occurrence's telescope binders may be List, Vec
   (literal, constructor-argument, Sigma-dependent, and
@@ -703,9 +715,10 @@
   type parameters abstract, instantiated from ordinary Nim at each
   type. Phantom/erased-only type parameters are dropped from the
   direct proc (the wrapper keeps the checked interface); a parameter
-  mentioned only in the body and equality elimination over a generic
-  type parameter keep specialization for checked callers and fail
-  closed by name standalone. Checked call sites still specialize,
+  mentioned only in the body admits standalone with explicit
+  instantiation, and equality elimination over a generic type
+  parameter admits for a block-local definition. Checked call sites
+  still specialize,
   preserving concrete scalar validation.
 
 - Dependent record fields cross the runtime boundary. A mapped

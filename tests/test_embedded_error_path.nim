@@ -186,9 +186,6 @@ for (path, expected) in [
      "the boundary can validate the record's dependent fields against"),
     ("tests/fixtures/embedded_err_bool_without_prelude.nim",
      "Bool constructor 'true' is not declared; import bool.ep"),
-    ("tests/fixtures/embedded_err_generic_body_only_type_param.nim",
-     "keeps call-site specialization for checked callers " &
-     "[runtime path: body]"),
     ("tests/fixtures/embedded_err_generic_runtime_index.nim",
      "eponymBlock requireCompiled does not emit runtimeValue wrappers"),
     ("tests/fixtures/embedded_err_generic_callback_inference.nim",

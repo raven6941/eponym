@@ -486,10 +486,12 @@ construction, container eliminators over abstract types, callback
 application -- one Nim generic proc is emitted and Nim call sites
 instantiate it (`tests/test_univ_generic_procs.nim`,
 `examples/embedded/generic_procs.nim`). Unsupported helper bodies,
-dependent function shapes, a type parameter mentioned only in the body,
-and other unsupported representation combinations retain the established
-call-site specialization path for checked callers and fail closed by name
-standalone. Equality elimination over a generic type parameter admits
+dependent function shapes, and other unsupported representation
+combinations retain the established call-site specialization path for
+checked callers and fail closed by name standalone. A type parameter
+mentioned only in the body admits standalone with explicit
+instantiation at the typed wrapper and direct entry
+(`tests/test_generic_body_only_type_param.nim`). Equality elimination over a generic type parameter admits
 standalone for a block-local definition (the erased proof passes the base
 value through at the abstract carrier, dependent motive results included;
 `tests/test_generic_eqelim.nim`); imported generic helpers keep call-site
