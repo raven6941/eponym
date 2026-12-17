@@ -93,6 +93,10 @@ boundaries, with invalid-leaf rejection in every context. Imported helper
 chains compose the library helpers across producer/consumer modules:
 List `length`/`append`/`map`, Option elimination inside List map, a generic
 append-after-map chain, and Vec `vappend`/`vmap`/fold/Option chains.
+The imported generic `List.map` producer is also instantiated through typed
+and direct consumer boundaries for the eight selected depth-0–3 element
+shapes. This does not establish arbitrary imported generic call chains or
+callback-result validation through an imported generic helper.
 
 Gate 2 coverage matrix (seed `58120261214`, deterministic, bounded):
 

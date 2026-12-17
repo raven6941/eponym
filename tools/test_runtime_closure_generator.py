@@ -388,7 +388,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+imported-generic-map(callback)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+8ximported-generic-List.map(identity;typed/direct)"',
     ]
     return "\n".join(lines) + "\n"
 
@@ -588,6 +588,29 @@ def imported_consumer_source() -> str:
         'echo "imported generic callback boundaries passed"',
         "",
     ])
+
+
+def imported_map_shape_source(ty: Ty) -> str:
+    """Exercise an imported generic List map at one selected element shape."""
+    elem = ty.args[0]
+    lines = ["import imported_producer", "", "when isMainModule:"]
+    if elem.has("Option"):
+        lines.insert(0, "import std/options")
+    for direct in (False, True):
+        boundary = "direct" if direct else "typed"
+        host_type = elem.nim_type(direct)
+        item = elem.valid(direct)
+        call = ("eponymCompiledRepr_importedGenericListMap"
+                if direct else "importedGenericListMap")
+        lines += [
+            f"  # seed={SEED} A={elem.eponym()} boundary={boundary} context=imported-generic-map",
+            f"  let imported_{boundary}_values: seq[{host_type}] = @[{item}]",
+            f"  let imported_{boundary}_callback: proc(x: {host_type}): {host_type} {{.closure.}} = proc(x: {host_type}): {host_type} = x",
+            f"  doAssert {call}[{host_type}, {host_type}](imported_{boundary}_callback, imported_{boundary}_values) == imported_{boundary}_values",
+        ]
+    lines.append(
+        f'  echo "imported generic List.map passed: seed={SEED}, A={elem.eponym()}, typed/direct"')
+    return "\n".join(lines) + "\n"
 
 
 CROSS_SPECIMENS = [
@@ -1124,6 +1147,17 @@ def main() -> int:
         if imported_result.returncode:
             print(f"generated imported fixture: {producer}, {consumer}")
             return imported_result.returncode
+
+        # Cross an imported generic helper with the selected depth-0–3 List
+        # element shapes. Separate consumers bound generic compile-time work.
+        for index, ty in enumerate(cases):
+            if ty.form != "List":
+                continue
+            shape_rc = run_generated(
+                nim, work, f"imported_map_shape_{index}",
+                imported_map_shape_source(ty))
+            if shape_rc:
+                return shape_rc
 
         # Shape-by-operation/context cross-product over specimen shapes,
         # two specimens per module to bound macro work.
