@@ -8,9 +8,11 @@
 ## payload leaf naming the constructor field, and construction,
 ## typed and direct validation, eliminator matching, and the
 ## Value codec evaluate the callee through its compiled
-## representation proc over the stored carrier. A compound payload
-## argument (no field holds its value) still fails closed by name
-## at the declaration (error-path fixture).
+## representation proc over the stored carrier. Compound payload
+## arguments are covered by
+## test_indexed_family_compound_payload_indices.nim; a constructor
+## application still fails closed by name at the declaration
+## (error-path fixture).
 import eponym_mac
 import eponym_embed
 
