@@ -474,7 +474,8 @@ mutual-group family, clause definitions compile jointly from a
 member's motive is its def's clause motive, and cross-family
 recursive calls become the target member's induction-hypothesis
 applications. A lone clause def over one member rejects by
-name.
+name. Generic Univ-parameter joint defs over a parameterized
+group compile standalone as Nim generic procs.
 
 ### `proc` — function definitions
 

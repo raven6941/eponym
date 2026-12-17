@@ -4100,19 +4100,24 @@ proc checkMethodBinderDoms(ctx: CodegenCtx, methodTerm: Term,
   ## a distinct marker for each earlier binder, so projections of
   ## an earlier Sigma binder read as marker leaves. Internal
   ## Pi/Sigma markers start below the telescope markers
-  ## (`markerDepth = arity`) so the two cannot collide.
+  ## (`markerDepth = arity`) so the two cannot collide. The
+  ## opening is one `subst` per earlier binder, innermost first:
+  ## `substSpine` drops every index past its spine, which
+  ## double-shifts outer definition binders mentioned under a
+  ## Pi/Sigma binder in the domain (a generic group fold's
+  ## higher-order field `Nat -> GB[A, m]` lost its `A` alignment
+  ## against `reprTypeVars`, #581).
   var rest = methodTerm
   for binderIx in 0 ..< arity:
     if rest.isNil or rest.kind != tLam or rest.qty == q0 or
         rest.dom.isNil:
       raise newException(CgUnsupported, errorMsg)
-    var spine: seq[Term] = @[]
+    var opened = rest.dom
     for j in 0 ..< binderIx:
-      # De Bruijn index j names binder `binderIx - 1 - j`.
-      spine.add(Term(kind: tR,
+      # De Bruijn index 0 names binder `binderIx - 1 - j` once the
+      # inner binders before it have been substituted away.
+      opened = subst(opened, 0, Term(kind: tR,
         refId: sigmaMarkerRefId - (binderIx - 1 - j)))
-    let opened = if spine.len == 0: rest.dom
-                 else: substSpine(rest.dom, spine)
     discard ctx.reprTypeOf(opened, typeVars = ctx.reprTypeVars,
                            markerDepth = arity)
     rest = rest.scope.bdy
@@ -5748,7 +5753,13 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     motiveDependent.add(memberHasIndex[motiveIx] and
       dependsOnMotiveBinder(resultTy, 1))
     motiveIndexIsBool.add(indexIsBool)
-    let motiveRt = ctx.reprTypeOf(resultTy, typeVars = ctx.reprTypeVars)
+    # The motive result still indexes through its binders, so pad
+    # their slots before the definition's type variables: a generic
+    # group fold's motive may mention the parameter (`A -> A` rest
+    # argument, `Vec[A, i]`), which sits past [value, index] (#581).
+    let motiveRt = ctx.reprTypeOf(resultTy,
+      typeVars = newSeq[NimNode](motiveBinders) &
+        ctx.reprTypeVarsAtEnv(env))
     motiveRts.add(motiveRt)
     if motiveIx == 0:
       resultRt = motiveRt
@@ -6565,14 +6576,45 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                         "or index")))))),
                 producedSym))
           branch.add(newLetStmt(fieldSym, fieldClosure))
-          let ihClosure = hoClosure(nimReprType(resultRt),
-            proc(teleSyms: seq[NimNode]): NimNode =
-              newCall(foldSym, producedNode(teleSyms),
-                newLit(targetFamily),
-                hoIndexCode(hoNativeBool, hoReprProcs, nodeSym, mapping
-                  .runtimeIndexedFamilyHoPayloadIndices[ordinal][
-                    hoOrdinal],
-                  position, teleSyms, teleIsBool, ordinal)))
+          # The IH binder's host type flattens the telescope and a
+          # function-valued motive result into one closure ABI
+          # (`Pi(Nat, Pi(A, A))` is `proc(int, A): A`), so the IH
+          # closure takes the motive's domains after the telescope
+          # and applies the fold result to them; a curried
+          # `proc(int): proc(A): A` mismatches the method body's
+          # flattened application (#581).
+          var ihDoms: seq[ReprType] = @[]
+          var ihCod = resultRt
+          while ihCod.kind == repFunc:
+            ihDoms.add(ihCod.funcDom[])
+            ihCod = ihCod.funcCod[]
+          var ihRestSyms: seq[NimNode] = @[]
+          var ihFormal = newNimNode(nnkFormalParams)
+          ihFormal.add(nimReprType(ihCod))
+          var ihTeleSyms: seq[NimNode] = @[]
+          for isBool in teleIsBool:
+            let teleSym = genSym(nskParam, "indexedFamilyGroupHoArg")
+            ihTeleSyms.add(teleSym)
+            ihFormal.add(newIdentDefs(teleSym,
+              hoTeleCarrier(hoNativeBool, isBool), newEmptyNode()))
+          for dom in ihDoms:
+            let restSym = genSym(nskParam, "indexedFamilyGroupHoRest")
+            ihRestSyms.add(restSym)
+            ihFormal.add(newIdentDefs(restSym, nimReprType(dom),
+              newEmptyNode()))
+          var ihBody = newCall(foldSym, producedNode(ihTeleSyms),
+            newLit(targetFamily),
+            hoIndexCode(hoNativeBool, hoReprProcs, nodeSym, mapping
+              .runtimeIndexedFamilyHoPayloadIndices[ordinal][hoOrdinal],
+              position, ihTeleSyms, teleIsBool, ordinal))
+          if ihRestSyms.len > 0:
+            var applied = newCall(ihBody)
+            for restSym in ihRestSyms: applied.add(restSym)
+            ihBody = applied
+          let ihClosure = newTree(nnkLambda, newEmptyNode(),
+            newEmptyNode(), newEmptyNode(), ihFormal,
+            newTree(nnkPragma, ident"closure"), newEmptyNode(),
+            newStmtList(ihBody))
           let ihSym = genSym(nskLet, "indexedFamilyGroupHoIh")
           branch.add(newLetStmt(ihSym, ihClosure))
           methodArgs.add(fieldSym)
@@ -6814,7 +6856,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       if reprPlanNeedsInvocationAdapter(memberRt):
         let adapted = adaptVecCallbackValue(ctx, memberRt,
           motiveResults[familyTag], foldedResult, motiveEnv, motiveQtys,
-          ctx.reprTypeVars, motiveFailure)
+          newSeq[NimNode](if memberHasIndex[familyTag]: 2 else: 1) &
+            ctx.reprTypeVarsAtEnv(env), motiveFailure)
         if adapted.isNil:
           raise newException(CgUnsupported,
             "runtimeIndexedFamilyGroup dependent motive result cannot " &
@@ -7229,7 +7272,13 @@ proc cgReprClosure(ctx: var CodegenCtx, t: Term,
     else:
       if cur.dom.isNil:
         raise newException(CgUnsupported, "nil closure lambda domain")
-      let rt = ctx.reprTypeOf(cur.dom, typeVars = ctx.reprTypeVars)
+      # The lambda domain indexes through the enclosing environment
+      # (method binders of a fold, earlier closure binders), so the
+      # type variables align to `innerEnv`, not the definition
+      # telescope alone: a generic group fold's rest-argument lambda
+      # `lam(d: A)` sits past its method binders (#581).
+      let rt = ctx.reprTypeOf(cur.dom,
+        typeVars = ctx.reprTypeVarsAtEnv(innerEnv))
       let psym = nextCodegenSym(ctx, nskParam, "cgClosureArg")
       ctx.registerBinderReprType(psym, rt)
       formal.add(newIdentDefs(psym, nimReprType(rt), newEmptyNode()))
@@ -9968,13 +10017,41 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                         "payload produced a node of the wrong index")))))),
                 producedSym))
           branch.add(newLetStmt(fieldSym, fieldClosure))
-          let ihClosure = hoClosure(nimReprType(resultRt),
-            proc(teleSyms: seq[NimNode]): NimNode =
-              newCall(foldSym, producedNode(teleSyms),
-                hoIndexCode(hoNativeBool, hoReprProcs, nodeSym, mapping
-                  .runtimeIndexedFamilyHoPayloadIndices[ordinal][
-                    hoOrdinal],
-                  position, teleSyms, teleIsBool, ordinal)))
+          # Flattened IH ABI, as in the group fold: the telescope
+          # and a function-valued motive result's domains form one
+          # closure parameter list (#581).
+          var ihDoms: seq[ReprType] = @[]
+          var ihCod = resultRt
+          while ihCod.kind == repFunc:
+            ihDoms.add(ihCod.funcDom[])
+            ihCod = ihCod.funcCod[]
+          var ihRestSyms: seq[NimNode] = @[]
+          var ihFormal = newNimNode(nnkFormalParams)
+          ihFormal.add(nimReprType(ihCod))
+          var ihTeleSyms: seq[NimNode] = @[]
+          for isBool in teleIsBool:
+            let teleSym = genSym(nskParam, "indexedFamilyHoArg")
+            ihTeleSyms.add(teleSym)
+            ihFormal.add(newIdentDefs(teleSym,
+              if isBool and hoNativeBool: ident"bool" else: ident"int",
+              newEmptyNode()))
+          for dom in ihDoms:
+            let restSym = genSym(nskParam, "indexedFamilyHoRest")
+            ihRestSyms.add(restSym)
+            ihFormal.add(newIdentDefs(restSym, nimReprType(dom),
+              newEmptyNode()))
+          var ihBody = newCall(foldSym, producedNode(ihTeleSyms),
+            hoIndexCode(hoNativeBool, hoReprProcs, nodeSym, mapping
+              .runtimeIndexedFamilyHoPayloadIndices[ordinal][hoOrdinal],
+              position, ihTeleSyms, teleIsBool, ordinal))
+          if ihRestSyms.len > 0:
+            var applied = newCall(ihBody)
+            for restSym in ihRestSyms: applied.add(restSym)
+            ihBody = applied
+          let ihClosure = newTree(nnkLambda, newEmptyNode(),
+            newEmptyNode(), newEmptyNode(), ihFormal,
+            newTree(nnkPragma, ident"closure"), newEmptyNode(),
+            newStmtList(ihBody))
           let ihSym = genSym(nskLet, "indexedFamilyHoIh")
           branch.add(newLetStmt(ihSym, ihClosure))
           methodArgs.add(fieldSym)
