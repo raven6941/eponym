@@ -814,7 +814,13 @@ block-local definition (imported generic helpers keep call-site
 specialization): the proof
 is erased and the base value passes through at the abstract carrier,
 including dependent motive results such as `Vec[A, i]`
-(`tests/test_generic_eqelim.nim`). Checked call sites inside
+(`tests/test_generic_eqelim.nim`). A generic joint/mutual
+definition over a parameterized mutual group likewise admits
+standalone, clause or eliminator form, including motive results
+mentioning the parameter (rest argument `A -> A`, dependent
+`Vec[A, n]`) and container-of-higher-order fields, with
+wrong-index produced nodes rejected at typed and direct
+boundaries (`tests/test_generic_group_fold.nim`). Checked call sites inside
 Eponym still specialize the generic body, preserving concrete scalar
 validation at the caller's boundary. A definition explicitly requested
 through `runtimeValue(name)` keeps its typed wrapper on the existing

@@ -298,7 +298,12 @@ fails closed by name standalone. Equality elimination over a generic
 type parameter admits for a block-local definition (imported generic
 helpers keep call-site specialization): the erased proof passes the base value through
 at the abstract carrier, dependent motive results included
-(`tests/test_generic_eqelim.nim`). Checked call sites still specialize, so
+(`tests/test_generic_eqelim.nim`). A generic joint/mutual
+definition over a parameterized mutual group admits the same way
+(clause or eliminator form, motive results mentioning the
+parameter, container-of-higher-order fields; wrong-index
+produced nodes reject at typed and direct boundaries;
+`tests/test_generic_group_fold.nim`). Checked call sites still specialize, so
 concrete scalar validation is preserved where the generic body is
 representation-abstract.
 

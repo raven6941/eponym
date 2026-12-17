@@ -1,0 +1,15 @@
+import "../../lib/nat.ep"
+
+mutual
+data(GA, [A: Univ], Nat -> Univ) where
+| gaLeaf : GA A zero
+| gaFun (n : Nat) (x : A) (k : Nat -> GB A n) : GA A n
+data(GB, [A: Univ], Nat -> Univ) where
+| gbA (n : Nat) (a : GA A n) : GB A n
+
+mutual
+def(gaSizeI, Pi{A: Univ, Pi{n: Nat, GA A n -> Nat}}):
+  clause([gaLeaf], suc(zero))
+  clause([gaFun(m, x, k)], suc(gbSizeI(k(zero))))
+def(gbSizeI, Pi{A: Univ, Pi{n: Nat, GB A n -> Nat}}):
+  clause([gbA(m, a)], suc(gaSizeI(a)))

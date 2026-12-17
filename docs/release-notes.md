@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Generic group fold admits (#581 Gate 3). A generic
+  Univ-parameter joint/mutual definition over a parameterized
+  mutual group -- clause form or eliminator form, imported or
+  block-local -- compiles standalone as one Nim generic proc
+  per member under strict codegen, including motive results
+  mentioning the parameter (rest argument `A -> A`, dependent
+  `Vec[A, n]`) and container-of-higher-order fields. A
+  wrong-index node produced by a higher-order field rejects at
+  typed and direct boundaries. This also fixes the
+  higher-order induction-hypothesis closure ABI when the motive
+  result is function-valued (rest arguments threading through a
+  higher-order field), which previously emitted ill-typed Nim
+  even at a concrete instantiation. Evidence:
+  `tests/test_generic_group_fold.nim`.
+
 - Joint mutual clause compilation admits (#581 Gate 3). A
   `mutual` block with exactly one clause def per member of a
   mutual data group compiles jointly through the group
