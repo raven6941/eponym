@@ -28,10 +28,19 @@ Separate alternate-result map fixtures cover all eight selected `List[A]`
 input shapes mapped to `List[Option[Nat]]`, checking typed and direct callbacks
 and nested Nat-result rejection for each shape.
 It checks malformed scalar payloads and revalidation after host mutation.
-This remains an early R6 slice: map uses identity callbacks for its eight-shape
-cross and eight selected different-result cases, while other operations, Vec,
-broad import contexts, and full systematic shape-by-operation/context
-cross-products remain future closure-suite work.
+The generator also crosses the shapes landed after the base grammar:
+runtime-length and static Vec, dependent Sigma, a dependent record, a
+dependent callable result, helper-calling-helper, a checked closure return,
+and an accumulator-changing vecElim fold (typed and direct, wrong-length and
+noncanonical rejection), plus an indexed family with container and
+higher-order occurrences and an eliminator-computed index (wrong-index
+rejection). It asserts no evaluator/Value-backend symbols in the generated
+strict main-module C, and that the known rejected array-Vec-into-seq-callback
+form fails with the no-O(n)-conversion diagnostic and plan path. The full
+coverage matrix and remaining gaps are in
+[`runtime-fragment-contract.md`](runtime-fragment-contract.md#generated-closure-evidence-gate-2--r6):
+the full shape-by-operation/context cross-product and broad imported helper
+chains remain future closure-suite work.
 
 ## Current pipeline
 

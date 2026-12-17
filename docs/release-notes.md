@@ -11,6 +11,16 @@
   (`Vec[A, i]`) with boundary validation intact. Evidence:
   `test_generic_eqelim.nim`.
 
+- Gate 2 closure generator broadened (#581). The independent
+  bounded generator now also crosses runtime-length/static Vec,
+  dependent Sigma/record/callable shapes, helper chains, checked
+  closures, accumulator folds, and an indexed family with
+  container/higher-order occurrences and an eliminator-computed
+  index, with wrong-length/wrong-index rejection at typed and
+  direct boundaries; it asserts no evaluator/Value symbols in
+  the generated strict artifact and pins the array-Vec-into-seq-
+  callback rejected-form diagnostic. Coverage matrix in
+  `docs/runtime-fragment-contract.md`.
 - Compound payload index arguments admit (#581 Gate 3
   plumbing). A constructor index whose defined-function callee
   takes a compound payload argument --
