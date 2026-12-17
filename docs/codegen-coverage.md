@@ -464,8 +464,10 @@ cons case, through both the typed wrapper and direct-representation entry
 point. The wrapper `genericListMapViaStdlib[A, B]` also calls the imported
 standard-library `map A B f xs` with a Nim closure callback; both its typed
 and direct-representation entries compile and run in the same fixture.
-This specific imported generic helper is supported, but does not establish
-general imported generic call-chain support. Structural elements are covered
+The generated producer/consumer suite also exercises an imported generic
+`List.map` callback across eight selected depth-0–3 element shapes at typed and
+direct boundaries. This specific imported generic helper is supported, but
+does not establish general imported generic call-chain support. Structural elements are covered
 when the enclosing checked definition
 has a concrete Eponym element type: `structuralListMapViaHelper` specializes
 those helpers for `List[Option[Sig(Nat, Bool)]]`, with nested Nat/Bool checks
