@@ -3417,8 +3417,8 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
           proc(elem: NimNode): NimNode =
             newTree(nnkDiscardStmt, elem),
           hoTele,
-          containerPayloadWrapperInfosTable(mapping, ctorIndex,
-            containerIx, ctx.reps),
+          containerPayloadWrapperInfosTable(unsafeAddr mapping, ctorIndex,
+            containerIx, unsafeAddr ctx.reps),
           if nodeType.isNil: copyNimTree(mapping.nimType)
           else: copyNimTree(nodeType)))
         continue
@@ -3459,8 +3459,8 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
                 newTree(nnkCast, copyNimTree(castNodeType), elem),
                 copyNimTree(expectedElement)),
           @[],
-          containerPayloadWrapperInfosTable(mapping, ctorIndex,
-            containerIx, ctx.reps),
+          containerPayloadWrapperInfosTable(unsafeAddr mapping, ctorIndex,
+            containerIx, unsafeAddr ctx.reps),
           castNodeType))
         continue
       let elements = case containerKind
@@ -6219,7 +6219,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                 containerOrdinal),
               containerPayloadHoTeleOf(mapping, ordinal,
                 containerOrdinal).len,
-              containerPayloadWrapperNamesOf(mapping, ordinal,
+              containerPayloadWrapperNamesOf(unsafeAddr mapping, ordinal,
                 containerOrdinal)):
             raise newException(CgUnsupported,
               "runtimeIndexedFamilyGroup nested container induction " &
@@ -6657,8 +6657,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               proc(elem: NimNode): NimNode =
                 newTree(nnkDiscardStmt, elem),
               hoTele,
-              containerPayloadWrapperInfosTable(mapping, ordinal,
-                containerOrdinal, ctx.reps),
+              containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                containerOrdinal, unsafeAddr ctx.reps),
               hoNodeType))
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
@@ -6697,8 +6697,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                           "a node of the wrong family or index")))))))
                   body.add(producedSym)
                   body,
-                containerPayloadWrapperInfosTable(mapping, ordinal,
-                  containerOrdinal, ctx.reps))
+                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                  containerOrdinal, unsafeAddr ctx.reps))
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -6756,8 +6756,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                     newLit(targetFamily),
                     containerExpected(teleSyms)))
                   body,
-                containerPayloadWrapperInfosTable(mapping, ordinal,
-                  containerOrdinal, ctx.reps))
+                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                  containerOrdinal, unsafeAddr ctx.reps))
             else:
               containerPayloadIhCode(containerKind, fieldSym,
                 hoNodeType, nimReprType(resultRt),
@@ -9661,7 +9661,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               containerOrdinal),
             containerPayloadHoTeleOf(mapping, ordinal,
               containerOrdinal).len,
-            containerPayloadWrapperNamesOf(mapping, ordinal,
+            containerPayloadWrapperNamesOf(unsafeAddr mapping, ordinal,
               containerOrdinal)):
           raise newException(CgUnsupported,
             "runtimeIndexedFamily nested container induction " &
@@ -10054,8 +10054,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               proc(elem: NimNode): NimNode =
                 newTree(nnkDiscardStmt, elem),
               hoTele,
-              containerPayloadWrapperInfosTable(mapping, ordinal,
-                containerOrdinal, ctx.reps),
+              containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                containerOrdinal, unsafeAddr ctx.reps),
               hoNodeType))
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
@@ -10094,8 +10094,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                           "a node of the wrong index")))))))
                   body.add(producedSym)
                   body,
-                containerPayloadWrapperInfosTable(mapping, ordinal,
-                  containerOrdinal, ctx.reps))
+                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                  containerOrdinal, unsafeAddr ctx.reps))
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -10148,8 +10148,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   body.add(newCall(foldSym, call,
                     containerExpected(teleSyms)))
                   body,
-                containerPayloadWrapperInfosTable(mapping, ordinal,
-                  containerOrdinal, ctx.reps))
+                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                  containerOrdinal, unsafeAddr ctx.reps))
             else:
               containerPayloadIhCode(containerKind, fieldSym,
                 hoNodeType, nimReprType(resultRt),
@@ -11029,8 +11029,8 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                 .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
                   ctorIndex][containerIx]],
               payloadCode, ctx.hasNativeBoolMapping, hoTele,
-              containerPayloadWrapperInfosTable(m, ctorIndex,
-                containerIx, ctx.reps))
+              containerPayloadWrapperInfosTable(unsafeAddr m, ctorIndex,
+                containerIx, unsafeAddr ctx.reps))
           else:
             containerPayloadExtractCode(m.
               runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][

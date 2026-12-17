@@ -2108,7 +2108,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyContainerPayloadChainSigmaOtherKinds:
         seq[seq[seq[int]]] = @[]
       var indexedFamilyContainerPayloadWrapperNames:
-        seq[seq[seq[string]]] = @[]
+        seq[string] = @[]
       var indexedFamilyMaxChildren = 0
       var indexedFamilyHasIndex = false
       var indexedFamilyIndexIsBool = false
@@ -2410,8 +2410,14 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               ctor.containerPayloadChainVecLengths)
             indexedFamilyContainerPayloadChainSigmaOtherKinds.add(
               ctor.containerPayloadChainSigmaOtherKinds)
-            indexedFamilyContainerPayloadWrapperNames.add(
-              ctor.containerPayloadWrapperNames)
+            for containerIx, wrapperNames in
+                ctor.containerPayloadWrapperNames:
+              for layer, wrapperName in wrapperNames:
+                if wrapperName.len > 0:
+                  indexedFamilyContainerPayloadWrapperNames.add(
+                    $(indexedFamilyConstructorNames.len - 1) & "," &
+                    $containerIx & "," & $layer & "," &
+                    wrapperName)
             # Nested-inductive wrapper layers (#581): the
             # wrapper must already be declared
             # runtimeIndexedFamily, with member/recursive/
@@ -4863,7 +4869,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                 proc(elem: NimNode): NimNode =
                   newTree(nnkDiscardStmt, elem),
                 hoTele,
-                containerPayloadWrapperInfos(mapping, ctorIndex,
+                containerPayloadWrapperInfos(unsafeAddr mapping, ctorIndex,
                   containerIx, mappings),
                 guardNodeType))
               continue
@@ -4905,7 +4911,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                         copyNimTree(guardNodeType), elem),
                       copyNimTree(expectedElement)),
                 @[],
-                containerPayloadWrapperInfos(mapping, ctorIndex,
+                containerPayloadWrapperInfos(unsafeAddr mapping, ctorIndex,
                   containerIx, mappings),
                 guardNodeType))
               continue
@@ -6154,11 +6160,9 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
   # node type-erased; the Value codec fails closed for now,
   # like higher-order payloads. Typed and direct boundaries
   # validate through the descriptor walk.
-  for wrapperNameSeqs in
-      mapping.runtimeIndexedFamilyContainerPayloadWrapperNames:
-    for wrapperNames in wrapperNameSeqs:
-      for wrapperName in wrapperNames:
-        if wrapperName.len > 0: return nil
+  if mapping
+      .runtimeIndexedFamilyContainerPayloadWrapperNames.len > 0:
+    return nil
   proc memberIndexIsBool(memberName: string): bool =
     ## A mutual group may mix Nat- and Bool-indexed members (#867);
     ## codec index conversion follows the constructor's own family,

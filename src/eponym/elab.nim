@@ -2741,7 +2741,7 @@ proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
                         smallerVars: seq[string], loc: Loc,
                         lamBound: seq[string] = @[],
                         mutualElims: seq[string] = @[],
-                        wrapperElims: seq[string] = @[]) =
+                        wrapperElims: ptr seq[string] = nil) =
   ## Issue #36: syntactic structural recursion check for `red` rules.
   ## Any application of `elimName` in the RHS must take a direct subterm
   ## of the LHS pattern (a variable from `smallerVars`) in the scrutinee
@@ -2799,7 +2799,7 @@ proc checkStructuralRec(rhs: PreTerm, elimName: string, nargs: int,
           mutualElims, wrapperElims)
     elif h.kind == pkVar and
         (h.name in ["optionElim", "listElim", "vecElim"] or
-          h.name in wrapperElims) and
+          (not wrapperElims.isNil and h.name in wrapperElims[])) and
         rspine.len > 0 and (block:
           # The container scrutinee is a constructor field, a
           # Sigma projection of one (deep Sigma layer), or an
@@ -2869,7 +2869,7 @@ proc elabRedDecl(lhs, rhs: PreTerm, loc: Loc,
                  globals: var Globals, supply: var Supply,
                  ms: var MetaStore,
                  mutualElimNames: seq[string] = @[],
-                 wrapperElimNames: seq[string] = @[]) =
+                 wrapperElimNames: ptr seq[string] = nil) =
   ## Experiment 4: `red elim v1..v(k-1) scPat = contractum`,
   ## where scPat is `ctor` or `(ctor w1..wm)`, all bare variables.
   ## Elaborates the contractum in the pattern context and registers
@@ -3121,12 +3121,13 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string]):
   if result.len == 0:
     return @[]
 
-proc wrapperElimNames(wrappers: Table[string, SurfDecl]):
+proc wrapperElimNames(wrappers: ptr Table[string, SurfDecl]):
     seq[string] =
   ## Eliminator names of classifiable nested-inductive
   ## wrappers (#581), for the structural recursion check on
   ## generated contracta.
-  for name, decl in wrappers.pairs:
+  if wrappers.isNil: return
+  for name, decl in wrappers[].pairs:
     if wrapperOccCtors(decl, @[]).len > 0:
       var elimName = name
       if elimName.len > 0:
@@ -3135,7 +3136,7 @@ proc wrapperElimNames(wrappers: Table[string, SurfDecl]):
 
 proc classifyContainerOcc*(fieldTy: PreTerm,
     targets: seq[tuple[name: string, nParams: int, indexArity: int]],
-    wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()):
+    wrappers: ptr Table[string, SurfDecl] = nil):
     ContainerOcc =
   ## Recognize a container occurrence of a target family at
   ## arbitrary depth. `indexArity` -1 accepts any index count
@@ -3180,7 +3181,8 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
     if hoTele.len > 0:
       return (false, ContainerOcc())
     if spine.len == 2 and spine[0].kind == pkVar and
-        spine[0].name in wrappers:
+        spine[0].name notin ["Option", "List", "Vec", "Nat", "Bool"] and
+        not wrappers.isNil and spine[0].name in wrappers[]:
       # Nested-inductive wrapper layer (#581): `Wrap Inner`
       # where Wrap is a previously declared positive
       # uniform-parameter datatype and Inner is itself an
@@ -3188,7 +3190,7 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
       # or a further wrapper).
       var targetNames: seq[string] = @[]
       for target in targets: targetNames.add(target.name)
-      var ctors = wrapperOccCtors(wrappers[spine[0].name],
+      var ctors = wrapperOccCtors(wrappers[][spine[0].name],
         targetNames)
       for ctor in ctors:
         for field in ctor.fields:
@@ -3253,7 +3255,8 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
       result = wrap("Vec", occ)
       result.vecLen = spine[2]
     return
-  if head in wrappers and spine.len == 2:
+  if head notin ["Option", "List", "Vec", "Nat", "Bool"] and
+      not wrappers.isNil and head in wrappers[] and spine.len == 2:
     # Wrapper as the outermost layer (#581).
     let (ok, occ) = element(fieldTy)
     if ok and occ.kind == "Wrapper":
@@ -3261,13 +3264,13 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
   ContainerOcc()
 
 proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
-    ctorName, fieldName: string, loc: Loc, wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()):
+    ctorName, fieldName: string, loc: Loc, wrappers: ptr Table[string, SurfDecl] = nil):
     tuple[target: string,
           hoTele: seq[tuple[name: string, ty: PreTerm]],
           childIndex: PreTerm,
           container: ContainerOcc]
 proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
-    ctorName, fieldName: string, loc: Loc, wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()): string
+    ctorName, fieldName: string, loc: Loc, wrappers: ptr Table[string, SurfDecl] = nil): string
 proc mutualIndexArity(d: SurfDecl): int
 proc mutualMotiveOrder(decls: seq[SurfDecl]): seq[int] =
   ## Eliminator motive binders follow sorted member-name order,
@@ -3369,7 +3372,7 @@ proc checkFamIndices(idxs: seq[PreTerm], famName, ctorName, where: string,
         famName & "' occurs in " & where & " (not strictly positive)")
 
 proc splitCtorArg(argTy: PreTerm, famName, ctorName, argName: string,
-                  nParams: int, loc: Loc, wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()):
+                  nParams: int, loc: Loc, wrappers: ptr Table[string, SurfDecl] = nil):
     tuple[tele: seq[tuple[name: string, ty: PreTerm]],
           indices: seq[PreTerm], container: ContainerOcc] =
   ## Issue #113: split a constructor argument type into its leading Pi
@@ -3775,7 +3778,7 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
     raise elabErr(loc, "internal: container IH term for kind '" &
       occ.kind & "'")
 
-proc genElimTy(d: SurfDecl, loc: Loc, wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()):
+proc genElimTy(d: SurfDecl, loc: Loc, wrappers: ptr Table[string, SurfDecl] = nil):
     tuple[ty: PreTerm, methodNames: seq[string]] =
   ## Generate the eliminator type PreTerm and the method binder names.
   let famName = d.dname
@@ -3922,7 +3925,7 @@ proc mutualMethodNames(decls: seq[SurfDecl],
 
 proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
     loc: Loc, motiveNames, methodNames, globalNames: seq[string],
-    wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()):
+    wrappers: ptr Table[string, SurfDecl] = nil):
     tuple[ty: PreTerm, methodNames: seq[string]] =
   ## A family-specific eliminator over the common group motives and methods.
   ## Every constructor contributes a method; direct group-recursive fields
@@ -4049,7 +4052,7 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
 
 proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
     loc: Loc, motiveNames, methodNames, globalNames: seq[string],
-    wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()):
+    wrappers: ptr Table[string, SurfDecl] = nil):
     seq[SurfDecl] =
   ## Reductions for one group's family-specific eliminator. Recursive children
   ## call the eliminator belonging to their declared target family.
@@ -4146,7 +4149,7 @@ proc genMutualRedDecls(decls: seq[SurfDecl], familyIndex: int,
     result.add(SurfDecl(kind: dkRed, lhs: lhs, rhs: rhs, rloc: ctor.cloc))
 
 proc genRedDecls(d: SurfDecl, elimName: string, methodNames: seq[string],
-                 loc: Loc, wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()): seq[SurfDecl] =
+                 loc: Loc, wrappers: ptr Table[string, SurfDecl] = nil): seq[SurfDecl] =
   ## Generate one `red` per constructor. Index positions are dummy
   ## variables (fireRed's spine convention includes them; the
   ## contractum never mentions them).
@@ -4285,9 +4288,9 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
         if familyIndex < 0:
           raise elabErr(loc, "internal: family missing from mutual group")
         (elimTy, methodNames) = genMutualElimTy(mutualGroup, familyIndex, loc,
-          groupMotiveNames, groupMethodNames, groupGlobalNames, dataInfos)
+          groupMotiveNames, groupMethodNames, groupGlobalNames, unsafeAddr dataInfos)
       else:
-        (elimTy, methodNames) = genElimTy(d, loc, dataInfos)
+        (elimTy, methodNames) = genElimTy(d, loc, unsafeAddr dataInfos)
       elabPostulateDecl(elimName, elimTy, loc, globals, supply, ms, true)
       # reduction rules
       if not deferMutualReds:
@@ -4295,19 +4298,21 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
           var mutualElims: seq[string] = @[]
           for member in mutualGroup:
             mutualElims.add(elimNameFor(member.dname))
+          let wrapperElims = wrapperElimNames(unsafeAddr dataInfos)
           var familyIndex = -1
           for i, member in mutualGroup:
             if member.dname == d.dname: familyIndex = i
           for rd in genMutualRedDecls(mutualGroup, familyIndex, loc,
               groupMotiveNames, groupMethodNames, groupGlobalNames,
-              dataInfos):
+              unsafeAddr dataInfos):
             elabRedDecl(rd.lhs, rd.rhs, rd.rloc, globals, supply, ms,
               mutualElimNames = mutualElims,
-              wrapperElimNames = wrapperElimNames(dataInfos))
+              wrapperElimNames = unsafeAddr wrapperElims)
         else:
-          for rd in genRedDecls(d, elimName, methodNames, loc, dataInfos):
+          let wrapperElims = wrapperElimNames(unsafeAddr dataInfos)
+          for rd in genRedDecls(d, elimName, methodNames, loc, unsafeAddr dataInfos):
             elabRedDecl(rd.lhs, rd.rhs, rd.rloc, globals, supply, ms,
-              wrapperElimNames = wrapperElimNames(dataInfos))
+              wrapperElimNames = unsafeAddr wrapperElims)
       var completeCtorIds: seq[int] = @[]
       for ctor in d.ctors:
         let ctorId = globals[ctor.name].tm.refId
@@ -4324,7 +4329,7 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
           for fieldIndex, field in ctor.tele:
             let groupField = if mutualGroup.len > 0:
               mutualRecursiveField(field.ty, mutualGroup, ctor.name,
-                field.name, ctor.cloc, dataInfos)
+                field.name, ctor.cloc, unsafeAddr dataInfos)
             else: ("", newSeq[tuple[name: string, ty: PreTerm]](),
                    PreTerm(nil), ContainerOcc())
             let groupTarget = groupField.target
@@ -4336,7 +4341,7 @@ proc elabDataDecl(d: SurfDecl, globals: var Globals, supply: var Supply,
               if groupTarget.len == 0:
                 let (hoTele, _, container) = splitCtorArg(field.ty,
                   d.dname, ctor.name, field.name, d.params.len, ctor.cloc,
-                  dataInfos)
+                  unsafeAddr dataInfos)
                 if hoTele.len != 0 or container.kind.len > 0:
                   recursiveSupported = false
             elif field.ty.kind == pkVar and field.ty.name in globals and
@@ -4405,7 +4410,7 @@ proc mutualIndexArity(d: SurfDecl): int =
   flattenPiPre(d.indexTy)[0].len
 
 proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
-    ctorName, fieldName: string, loc: Loc, wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()):
+    ctorName, fieldName: string, loc: Loc, wrappers: ptr Table[string, SurfDecl] = nil):
     tuple[target: string,
           hoTele: seq[tuple[name: string, ty: PreTerm]],
           childIndex: PreTerm,
@@ -4485,7 +4490,7 @@ proc mutualRecursiveField(fieldTy: PreTerm, decls: seq[SurfDecl],
    ContainerOcc())
 
 proc mutualRecursiveTarget(fieldTy: PreTerm, decls: seq[SurfDecl],
-    ctorName, fieldName: string, loc: Loc, wrappers: Table[string, SurfDecl] = initTable[string, SurfDecl]()): string =
+    ctorName, fieldName: string, loc: Loc, wrappers: ptr Table[string, SurfDecl] = nil): string =
   mutualRecursiveField(fieldTy, decls, ctorName, fieldName, loc,
     wrappers).target
 
@@ -4549,7 +4554,7 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
             "' uses a group family in its result index")
       for field in ctor.tele:
         discard mutualRecursiveTarget(field.ty, decls, ctor.name, field.name,
-          ctor.cloc, dataInfos)
+          ctor.cloc, unsafeAddr dataInfos)
 
   # All family heads must be visible before any constructor telescope is
   # checked, so members may refer forward or backward within the group.
@@ -4578,12 +4583,13 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
 
   var mutualElims: seq[string] = @[]
   for d in decls: mutualElims.add(elimNameFor(d.dname))
+  let wrapperElims = wrapperElimNames(unsafeAddr dataInfos)
   for i, d in decls:
     for rd in genMutualRedDecls(decls, i, d.daloc,
-        groupMotiveNames, groupMethodNames, globalNames, dataInfos):
+        groupMotiveNames, groupMethodNames, globalNames, unsafeAddr dataInfos):
       elabRedDecl(rd.lhs, rd.rhs, rd.rloc, globals, supply, ms,
         mutualElimNames = mutualElims,
-        wrapperElimNames = wrapperElimNames(dataInfos))
+        wrapperElimNames = unsafeAddr wrapperElims)
   for d in decls:
     var ctorIds: seq[int] = @[]
     for ctor in d.ctors: ctorIds.add(globals[ctor.name].tm.refId)
@@ -4593,7 +4599,7 @@ proc elabMutualDataDecl(decls: seq[SurfDecl], blocLoc: Loc,
         var positions: seq[int] = @[]
         for fieldIx, field in ctor.tele:
           if mutualRecursiveTarget(field.ty, decls, ctor.name, field.name,
-              ctor.cloc, dataInfos).len > 0:
+              ctor.cloc, unsafeAddr dataInfos).len > 0:
             positions.add(fieldIx)
         setRedCaseRecursiveFields(globals[elimNameFor(d.dname)].tm,
           globals[ctor.name].tm.refId, positions, true)
@@ -5528,7 +5534,7 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
   for ti, te in ctor.tele:
     if mentionsFam(te.ty, dd.dname):
       let (hoTele, _, container) = splitCtorArg(te.ty, dd.dname,
-        ctor.name, te.name, dd.params.len, ctor.cloc, ctx.dataInfos)
+        ctor.name, te.name, dd.params.len, ctor.cloc, unsafeAddr ctx.dataInfos)
       if hoTele.len > 0 or container.kind.len > 0:
         raise elabErr(sub0[0].cloc, "constructor '" & ctor.name &
           "' has a " &

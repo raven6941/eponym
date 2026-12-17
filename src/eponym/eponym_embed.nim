@@ -269,13 +269,14 @@ type
       seq[seq[seq[RuntimeNatIndexExpr]]]
     runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds*:
       seq[seq[seq[int]]]
-    ## Nested-inductive wrapper layers (#581): per constructor,
-    ## per container payload, per chain layer, the wrapper
-    ## family name ("" for a container layer). A wrapper layer
-    ## stores the wrapper node itself, type-erased; its member
-    ## fields hold the inner layer's checked representation.
+    ## Nested-inductive wrapper layers (#581): flat sparse
+    ## entries "ctor,container,layer,name" for each wrapper
+    ## layer (empty when none, so mapping copies stay cheap in
+    ## the macro VM). A wrapper layer stores the wrapper node
+    ## itself, type-erased; its member fields hold the inner
+    ## layer's checked representation.
     runtimeIndexedFamilyContainerPayloadWrapperNames*:
-      seq[seq[seq[string]]]
+      seq[string]
     runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
@@ -2469,18 +2470,28 @@ proc wrapperInfoAt*(wrappers: seq[WrapperLayerInfo],
   if layer < wrappers.len: wrappers[layer]
   else: WrapperLayerInfo()
 
-proc containerPayloadWrapperNamesOf*(mapping: HostRuntimeType,
+proc containerPayloadWrapperNamesOf*(mapping: ptr HostRuntimeType,
     ctorIndex, containerIx: int): seq[string] =
-  if ctorIndex < mapping
-        .runtimeIndexedFamilyContainerPayloadWrapperNames.len and
-      containerIx < mapping
-        .runtimeIndexedFamilyContainerPayloadWrapperNames[
-          ctorIndex].len:
-    mapping
-      .runtimeIndexedFamilyContainerPayloadWrapperNames[
-        ctorIndex][containerIx]
-  else:
-    @[]
+  ## Per-layer wrapper names for one container payload,
+  ## decoded from the flat sparse entries ("" for a container
+  ## layer); empty when the chain has no wrapper layer.
+  for entry in mapping[]
+      .runtimeIndexedFamilyContainerPayloadWrapperNames:
+    var parts: seq[string] = @[]
+    var start = 0
+    for i in 0 ..< entry.len:
+      if entry[i] == ',':
+        parts.add(entry[start ..< i])
+        start = i + 1
+    parts.add(entry[start .. ^1])
+    if parts.len == 4 and parts[0] == $ctorIndex and
+        parts[1] == $containerIx:
+      var layer = 0
+      for ch in parts[2]:
+        layer = layer * 10 + (ord(ch) - ord('0'))
+      while result.len <= layer:
+        result.add("")
+      result[layer] = parts[3]
 
 proc containerChainHasWrapper*(chain: seq[int]): bool =
   containerPayloadWrapper in chain
@@ -2502,15 +2513,15 @@ proc wrapperLayerInfos*(names: seq[string],
           break
     result.add(info)
 
-proc containerPayloadWrapperInfos*(mapping: HostRuntimeType,
+proc containerPayloadWrapperInfos*(mapping: ptr HostRuntimeType,
     ctorIndex, containerIx: int,
     mappings: openArray[HostRuntimeType]): seq[WrapperLayerInfo] =
   wrapperLayerInfos(containerPayloadWrapperNamesOf(mapping,
     ctorIndex, containerIx), mappings)
 
 proc containerPayloadWrapperInfosTable*(
-    mapping: HostRuntimeType, ctorIndex, containerIx: int,
-    reps: Table[int, HostRuntimeType]): seq[WrapperLayerInfo] =
+    mapping: ptr HostRuntimeType, ctorIndex, containerIx: int,
+    reps: ptr Table[int, HostRuntimeType]): seq[WrapperLayerInfo] =
   ## Resolve wrapper layers against a representation table
   ## without copying every mapping (HostRuntimeType copies are
   ## expensive in the macro VM).
@@ -2518,7 +2529,7 @@ proc containerPayloadWrapperInfosTable*(
       ctorIndex, containerIx):
     var info = WrapperLayerInfo(name: name)
     if name.len > 0:
-      for _, candidate in reps.pairs:
+      for _, candidate in reps[].pairs:
         if candidate.eponymName == name and
             candidate.isRuntimeIndexedFamily and
             not candidate.isRuntimeIndexedFamilyGroup:
@@ -4774,8 +4785,14 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       ## constructor fields are the parameter, a uniform
       ## recursive application, or a payload mentioning
       ## neither (strict positivity by construction).
-      if not isFamilyName(name): return false
+      # Cheap rejects first: this runs per container layer, and
+      # the constructor scan below is over every global.
+      if name.len == 0 or name notin globals or
+          name in ["Nat", "Bool", "Option", "List", "Vec"]:
+        return false
       let entry = globals[name]
+      if entry.tm.isNil or entry.tm.refIsDefn:
+        return false
       if entry.ty.isNil or entry.ty.kind != tPi or
           entry.ty.dom.isNil or entry.ty.dom.kind != tType or
           entry.ty.qty == q0 or entry.ty.impl:
@@ -4994,7 +5011,14 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ctor.containerPayloadSigmaOtherKinds.add(chainSigmaOtherKinds[0])
     ctor.containerPayloadHoTeleIsBool.add(hoTeleIsBool)
     ctor.containerPayloadChains.add(chain)
-    ctor.containerPayloadWrapperNames.add(chainWrapperNames)
+    # Sparse: an all-empty name list records as empty, so
+    # mapping copies stay cheap in the macro VM when no
+    # wrapper layer is present.
+    var hasWrapperName = false
+    for wrapperName in chainWrapperNames:
+      if wrapperName.len > 0: hasWrapperName = true
+    ctor.containerPayloadWrapperNames.add(
+      if hasWrapperName: chainWrapperNames else: @[])
     # A wrapper-headed field also matches the external-family
     # recording; the container recording owns it.
     let externalIx = ctor.externalIndexedFamilyArguments.find(
