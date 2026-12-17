@@ -1,0 +1,30 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/list.ep"
+import "../../lib/option.ep"
+
+data(CTree, Nat -> Univ) where
+| cLeaf : CTree zero
+| cCont (k : Option (Pi(xs: List Nat, CTree zero))) : CTree zero
+| cList (k : List (Pi(xs: List Nat, CTree zero))) : CTree zero
+
+data(PTree, [A: Univ], Nat -> Univ) where
+| pLeaf : PTree A zero
+| pFun (k : Pi(xs: List A, PTree A zero)) : PTree A zero
+| pPar (k : Pi(x: A, PTree A zero)) : PTree A zero
+
+data(Sized, Univ) where
+| mkSized (length : Nat) (values : List Nat) : Sized
+
+data(RTree, Nat -> Univ) where
+| rLeaf : RTree zero
+| rRec (k : Pi(r: Sized, RTree zero)) : RTree zero
+
+mutual
+data(MExpr, Nat -> Univ) where
+| mLeaf : MExpr zero
+| mFun (k : Pi(xs: List Nat, MPat zero)) : MExpr zero
+data(MPat, Nat -> Univ) where
+| mPat (n : Nat) (e : MExpr n) : MPat n
+
+proc noNats2 : List Nat = nil Nat

@@ -219,6 +219,7 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_occurrences.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_container_ho_occurrences.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_ho_tele_domains.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_unindexed_group_payload.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_conditional_group_carrier.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_postulate_forwarder.nim"

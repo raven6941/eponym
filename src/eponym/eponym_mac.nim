@@ -2089,11 +2089,19 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyHoPayloadIndices:
         seq[seq[RuntimeNatIndexExpr]] = @[]
       var indexedFamilyHoPayloadTeleIsBool: seq[seq[seq[bool]]] = @[]
+      var indexedFamilyHoPayloadTeleDomains:
+        seq[seq[seq[TeleDomainDesc]]] = @[]
+      var indexedFamilyHoPayloadTeleCarriers:
+        seq[seq[seq[NimNode]]] = @[]
       var indexedFamilyContainerPayloadFieldIndices:
         seq[seq[int]] = @[]
       var indexedFamilyContainerPayloadKinds: seq[seq[int]] = @[]
       var indexedFamilyContainerPayloadHoTeleIsBool:
         seq[seq[seq[bool]]] = @[]
+      var indexedFamilyContainerPayloadHoTeleDomains:
+        seq[seq[seq[TeleDomainDesc]]] = @[]
+      var indexedFamilyContainerPayloadHoTeleCarriers:
+        seq[seq[seq[NimNode]]] = @[]
       var indexedFamilyContainerPayloadFamilies: seq[seq[int]] = @[]
       var indexedFamilyContainerPayloadIndices:
         seq[seq[RuntimeNatIndexExpr]] = @[]
@@ -2306,6 +2314,49 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           for globalName, entry in checkedGlobals.pairs:
             if not entry.tm.isNil and entry.tm.kind == tR:
               refNames[entry.tm.refId] = globalName
+          let teleNativeBool = "Bool" in checkedGlobals and
+            not checkedGlobals["Bool"].tm.isNil and
+            checkedGlobals["Bool"].tm.refId in reps and
+            reps[checkedGlobals["Bool"].tm.refId].nimType.kind ==
+              nnkIdent and
+            $reps[checkedGlobals["Bool"].tm.refId].nimType ==
+              "bool"
+          let mappingsSoFar = result
+          proc teleCarriersOf(domains: seq[TeleDomainDesc],
+              ctorName: string): seq[NimNode] =
+            # Scalar-only telescopes keep no carriers; read sites
+            # fall back to the Nat/Bool carrier (#581 VM budget).
+            if domains.allIt(teleDomainIsScalar(it)): return @[]
+            for desc in domains:
+              let carrier = teleDomainCarrier(desc,
+                teleNativeBool,
+                proc(appName: string,
+                    children: seq[NimNode]): NimNode =
+                  for candidate in mappingsSoFar:
+                    if candidate.eponymName == appName:
+                      var node = copyNimTree(candidate.nimType)
+                      if children.len > 0:
+                        node = substIndexedFamilyParameters(node,
+                          children)
+                      return node
+                  if appName in checkedGlobals and
+                      not checkedGlobals[appName].tm.isNil and
+                      checkedGlobals[appName].tm.refId in reps:
+                    var node = copyNimTree(
+                      reps[checkedGlobals[appName].tm.refId]
+                        .nimType)
+                    if children.len > 0:
+                      node = substIndexedFamilyParameters(node,
+                        children)
+                    return node
+                  nil)
+              if carrier.isNil:
+                error("runtimeIndexedFamily constructor `" &
+                  ctorName & "` higher-order payload telescope " &
+                  "domain `" & desc.tree & "` has no mapped " &
+                  "host representation; declare its record/type " &
+                  "mapping before this family", st)
+              result.add(carrier)
           for ctor in shapeConstructors:
             indexedFamilyConstructorRefIds.add(ctor.refId)
             indexedFamilyConstructorNames.add(ctor.name)
@@ -2372,6 +2423,13 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             indexedFamilyHoPayloadIndices.add(ctor.hoPayloadIndices)
             indexedFamilyHoPayloadTeleIsBool.add(
               ctor.hoPayloadTeleIsBool)
+            indexedFamilyHoPayloadTeleDomains.add(
+              ctor.hoPayloadTeleDomains)
+            var hoTeleCarriers: seq[seq[NimNode]] = @[]
+            for domains in ctor.hoPayloadTeleDomains:
+              hoTeleCarriers.add(teleCarriersOf(domains,
+                ctor.name))
+            indexedFamilyHoPayloadTeleCarriers.add(hoTeleCarriers)
             var containerFieldIndices: seq[int] = @[]
             var containerFamilyTags: seq[int] = @[]
             for containerIx, containerPosition in
@@ -2396,6 +2454,14 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               ctor.containerPayloadKinds)
             indexedFamilyContainerPayloadHoTeleIsBool.add(
               ctor.containerPayloadHoTeleIsBool)
+            indexedFamilyContainerPayloadHoTeleDomains.add(
+              ctor.containerPayloadHoTeleDomains)
+            var containerTeleCarriers: seq[seq[NimNode]] = @[]
+            for domains in ctor.containerPayloadHoTeleDomains:
+              containerTeleCarriers.add(teleCarriersOf(domains,
+                ctor.name))
+            indexedFamilyContainerPayloadHoTeleCarriers.add(
+              containerTeleCarriers)
             indexedFamilyContainerPayloadFamilies.add(
               containerFamilyTags)
             indexedFamilyContainerPayloadIndices.add(
@@ -2521,15 +2587,12 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                 formal.add(ident"RootRef")
                 for teleIx, teleIsBool in
                     ctor.hoPayloadTeleIsBool[hoIx]:
-                  let teleName = if teleIsBool: "Bool" else: "Nat"
-                  var carrier = ident"int"
-                  if teleName in checkedGlobals and
-                      not checkedGlobals[teleName].tm.isNil and
-                      checkedGlobals[teleName].tm.refId in reps:
-                    carrier = copyNimTree(
-                      reps[checkedGlobals[teleName].tm.refId].nimType)
                   formal.add(newIdentDefs(
-                    ident("hoArg" & $teleIx), carrier, newEmptyNode()))
+                    ident("hoArg" & $teleIx),
+                    hoTeleCarrierAt(hoTeleCarriers[hoIx],
+                      ctor.hoPayloadTeleIsBool[hoIx], teleIx,
+                      teleNativeBool),
+                    newEmptyNode()))
                 hostFieldType = newTree(nnkProcTy, formal,
                   newTree(nnkPragma, ident"closure"))
               elif ctor.containerPayloadArguments.find(
@@ -2849,12 +2912,20 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyHoPayloadIndices,
         runtimeIndexedFamilyHoPayloadTeleIsBool:
           indexedFamilyHoPayloadTeleIsBool,
+        runtimeIndexedFamilyHoPayloadTeleDomains:
+          indexedFamilyHoPayloadTeleDomains,
+        runtimeIndexedFamilyHoPayloadTeleCarriers:
+          indexedFamilyHoPayloadTeleCarriers,
         runtimeIndexedFamilyContainerPayloadFieldIndices:
           indexedFamilyContainerPayloadFieldIndices,
         runtimeIndexedFamilyContainerPayloadKinds:
           indexedFamilyContainerPayloadKinds,
         runtimeIndexedFamilyContainerPayloadHoTeleIsBool:
           indexedFamilyContainerPayloadHoTeleIsBool,
+        runtimeIndexedFamilyContainerPayloadHoTeleDomains:
+          indexedFamilyContainerPayloadHoTeleDomains,
+        runtimeIndexedFamilyContainerPayloadHoTeleCarriers:
+          indexedFamilyContainerPayloadHoTeleCarriers,
         runtimeIndexedFamilyContainerPayloadFamilies:
           indexedFamilyContainerPayloadFamilies,
         runtimeIndexedFamilyContainerPayloadIndices:
@@ -3573,6 +3644,23 @@ proc indexedFamilyNodeType(mapping: HostRuntimeType, eponymType: NimNode,
     if hostType.isNil: return nil
     hostTypes.add(hostType)
   substIndexedFamilyParameters(mapping.nimType, hostTypes)
+
+proc indexedFamilyParameterHostTypes(mapping: HostRuntimeType,
+    eponymType: NimNode, mappings: seq[HostRuntimeType],
+    records: seq[HostRecord]): seq[NimNode] =
+  ## Host carriers of a parameterized family's instantiation
+  ## (#581), for substituting telescope-domain carriers.
+  result = @[]
+  if mapping.runtimeIndexedFamilyParameterCount == 0: return
+  let parameterAsts = runtimeIndexedFamilyParameterAsts(eponymType,
+    mapping)
+  if parameterAsts.len != mapping.runtimeIndexedFamilyParameterCount:
+    return @[]
+  for parameterAst in parameterAsts:
+    let hostType = runtimeFamilyParameterHostType(parameterAst,
+      mappings, records)
+    if hostType.isNil: return @[]
+    result.add(hostType)
 
 proc indexedFamilySurfaceShapeOk(mapping: HostRuntimeType, n: NimNode,
     indexAst: NimNode): bool =
@@ -4875,7 +4963,12 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                 hoTele,
                 containerPayloadWrapperInfos(unsafeAddr mapping, ctorIndex,
                   containerIx, mappings),
-                guardNodeType))
+                guardNodeType,
+                containerHoTeleCarriersOf(mapping, ctorIndex,
+                  containerIx).mapIt(
+                    substIndexedFamilyParameters(it,
+                      indexedFamilyParameterHostTypes(mapping,
+                        eponymType, mappings, records)))))
               continue
             if chain.len > 1 or containerChainHasWrapper(chain):
               # Deep container chain (#581): walk the boxed
@@ -6567,7 +6660,11 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
                   bindSym"RuntimeValue",
                   newIdentDefs(itemSym,
                     containerChainLayerType(chain, chainOtherKinds,
-                      layer + 1, nodeType, nativeBool),
+                      layer + 1, nodeType, nativeBool,
+                      containerPayloadHoTeleOf(mapping, ctorIndex,
+                        containerIx), @[],
+                      containerHoTeleCarriersOf(mapping, ctorIndex,
+                        containerIx)),
                     newEmptyNode()),
                   newIdentDefs(itemGlobalsSym, bindSym"Globals",
                     newEmptyNode())],
@@ -6655,7 +6752,11 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
                 nil
             let reconstructed = containerPayloadReconstructChainCode(
               chain, chainOtherKinds, fieldValue, nodeType,
-              nativeBool)
+              nativeBool,
+              containerPayloadHoTeleOf(mapping, ctorIndex,
+                containerIx), nil, @[],
+              containerHoTeleCarriersOf(mapping, ctorIndex,
+                containerIx))
             converted = encodeLayer(0, reconstructed, fieldType,
               globalsSym)
             if converted.isNil: return nil
@@ -7175,7 +7276,11 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
               if decodedItem.isNil: return nil
               let decoder = newProc(params = @[
                 containerChainLayerType(chain, chainOtherKinds,
-                  layer + 1, nodeType, nativeBool),
+                  layer + 1, nodeType, nativeBool,
+                  containerPayloadHoTeleOf(mapping, ctorIndex,
+                    containerIx), @[],
+                  containerHoTeleCarriersOf(mapping, ctorIndex,
+                    containerIx)),
                 newIdentDefs(itemSym, bindSym"RuntimeValue",
                   newEmptyNode()),
                 newIdentDefs(itemGlobalsSym, bindSym"Globals",
@@ -7232,7 +7337,11 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             globalsSym)
           if decoded.isNil: return nil
           converted = containerPayloadExtractChainCode(chain,
-            chainOtherKinds, decoded, nativeBool)
+            chainOtherKinds, decoded, nativeBool,
+            containerPayloadHoTeleOf(mapping, ctorIndex,
+              containerIx), @[],
+            containerHoTeleCarriersOf(mapping, ctorIndex,
+              containerIx))
         elif containerKind in {containerPayloadSigmaSecond,
             containerPayloadSigmaFirst}:
           let sigma = runtimeSigmaComponents(fieldType,
@@ -8132,7 +8241,7 @@ proc runtimeValueConversionExpr(eponymType, nimType, value: NimNode,
     return newCall(bindSym"valueToNat", value, globals)
   newCall(valueFn, value)
 
-type BinderClassification = object
+type BinderClassification = ref object
   ## Recorded classification of a definition's generic (bracket) binders:
   ## computed once per (declaration, mappings, records, flags) by
   ## `classifyBinders` and read by every wrapper/boundary site, instead of
@@ -8165,7 +8274,14 @@ type BinderClassification = object
 type BinderClassificationCache = ref object
   ## Per-block record of binder classifications, created once in
   ## `eponymBlockExpansion` and threaded to the wrapper emitters.
-  entries: Table[string, BinderClassification]
+  ## Entries keyed by declaration node identity plus the
+  ## mapping/record environment stamp and flags (#581): hashing
+  ## a repr key per classification exhausted the macro VM
+  ## iteration budget on container-of-HO blocks. The environment
+  ## only grows during a block expansion, so its length plus
+  ## last names identify it.
+  entries: seq[tuple[decl: NimNode, stamp: string, flags: int,
+    classification: BinderClassification]]
 
 proc genericRuntimeInfo(decl: NimNode,
                         mappings: seq[HostRuntimeType],
@@ -8176,6 +8292,7 @@ proc genericRuntimeInfo(decl: NimNode,
                         allowGenericFunctionValues = false,
                         allowGenericTypeBodyUse = false):
     BinderClassification =
+  result = BinderClassification()
   result.allowGenericValues = allowGenericValues
   result.allowUnmappedValues = allowUnmappedValues
   result.allowDependentSigma = allowDependentSigma
@@ -8333,31 +8450,6 @@ proc genericRuntimeInfo(decl: NimNode,
         result.genericBoolArgs.add(false)
         result.genericIntArgs.add(true)
 
-proc binderClassificationKey(decl: NimNode,
-                             mappings: seq[HostRuntimeType],
-                             records: seq[HostRecord],
-                             allowGenericValues, allowUnmappedValues,
-                             allowDependentSigma, allowGenericFunctionValues,
-                             allowGenericTypeBodyUse: bool): string =
-  ## Identity of one recorded classification: the declaration tree, the
-  ## mapping/record environment it was classified against, and the flags.
-  result = repr(decl)
-  for flag in [allowGenericValues, allowUnmappedValues, allowDependentSigma,
-               allowGenericFunctionValues, allowGenericTypeBodyUse]:
-    result.add(if flag: "|1" else: "|0")
-  for mapping in mappings:
-    result.add("|m:" & mapping.eponymName & "=" & repr(mapping.nimType) &
-      "," & repr(mapping.eponymType) & "," &
-      $mapping.isRuntimeTypeWitness & $mapping.isRuntimeVector &
-      $mapping.isRuntimeList & $mapping.isRuntimeOption &
-      $mapping.isRuntimeVariant & $mapping.isRuntimeIndexedNat &
-      $mapping.isRuntimeIndexedFamily & $mapping.hasRecordCodec)
-  for record in records:
-    result.add("|r:" & record.name & "," & $record.hasDependentField &
-      $record.isVariant & $record.trustDependentFields)
-    for field in record.fields:
-      result.add("," & field.name & "=" & repr(field.eponymType))
-
 proc classifyBinders(cache: BinderClassificationCache, decl: NimNode,
                      mappings: seq[HostRuntimeType],
                      records: seq[HostRecord],
@@ -8374,15 +8466,23 @@ proc classifyBinders(cache: BinderClassificationCache, decl: NimNode,
     return genericRuntimeInfo(decl, mappings, records, allowGenericValues,
       allowUnmappedValues, allowDependentSigma, allowGenericFunctionValues,
       allowGenericTypeBodyUse)
-  let key = binderClassificationKey(decl, mappings, records,
-    allowGenericValues, allowUnmappedValues, allowDependentSigma,
-    allowGenericFunctionValues, allowGenericTypeBodyUse)
-  if key in cache.entries:
-    return cache.entries[key]
+  let stamp = $mappings.len & "|" & $records.len & "|" &
+    (if mappings.len > 0: mappings[^1].eponymName else: "") &
+    "|" & (if records.len > 0: records[^1].name else: "")
+  var flags = 0
+  for flag in [allowGenericValues, allowUnmappedValues,
+      allowDependentSigma, allowGenericFunctionValues,
+      allowGenericTypeBodyUse]:
+    flags = flags * 2 + (if flag: 1 else: 0)
+  for entry in cache.entries:
+    if entry.decl == decl and entry.stamp == stamp and
+        entry.flags == flags:
+      return entry.classification
   result = genericRuntimeInfo(decl, mappings, records, allowGenericValues,
     allowUnmappedValues, allowDependentSigma, allowGenericFunctionValues,
     allowGenericTypeBodyUse)
-  cache.entries[key] = result
+  cache.entries.add((decl: decl, stamp: stamp, flags: flags,
+    classification: result))
 
 proc callbackCanDeferGenericInference(params: NimNode, paramIndex: int,
     typeNames: seq[string]): bool =
@@ -11897,8 +11997,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         field.hostType = fieldHostTypes[i].hostType
   # Issue #805: binder classification is computed once per (definition,
   # flags) and recorded here; wrapper/boundary sites read the record.
-  let binderCache = BinderClassificationCache(
-    entries: initTable[string, BinderClassification]())
+  let binderCache = BinderClassificationCache(entries: @[])
 
   # Issue #499 phase 3: residualize marked definitions as an independent
   # artifact. The ordinary wrapper/codegen path below remains responsible

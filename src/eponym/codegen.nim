@@ -2731,6 +2731,17 @@ proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
         (if scrutIsMarker: scrutOk
          else: ctx.sigmaIndexMarkerOk(otherElim.scrut, markerRefId,
            bareOk, projOk, scrutOk))
+    if not head.isNil and head.kind == tR and head.refId in ctx.refs and
+        ctx.refs[head.refId].kind == cgkDefn:
+      # Defined-function index over the bound value (#581):
+      # `length xs` where xs is the container binder. The
+      # boundary plan calls the callee's compiled representation
+      # proc over the argument's host carrier, the same
+      # evaluation descriptor defined-function indices use; a
+      # bare marker argument denotes that carrier when the
+      # binder is a container (scrutOk) or scalar (bareOk).
+      return args.allIt(ctx.sigmaIndexMarkerOk(it, markerRefId,
+        bareOk or scrutOk, projOk, scrutOk))
     not reprTypeMentionsMarker(t, markerRefId)
   else:
     not reprTypeMentionsMarker(t, markerRefId)
@@ -3420,7 +3431,11 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
           containerPayloadWrapperInfosTable(unsafeAddr mapping, ctorIndex,
             containerIx, unsafeAddr ctx.reps),
           if nodeType.isNil: copyNimTree(mapping.nimType)
-          else: copyNimTree(nodeType)))
+          else: copyNimTree(nodeType),
+          containerHoTeleCarriersOf(mapping, ctorIndex,
+            containerIx).mapIt(
+              substIndexedFamilyParameters(it,
+                parameterSurfaceTypes))))
         continue
       if chain.len > 1 or containerChainHasWrapper(chain):
         # Deep container chain (#581): walk the boxed layers,
@@ -4371,6 +4386,8 @@ proc nimTypeName*(n: NimNode): string =
     if n.len == 0: return "?"
     nimTypeName(n[0]) & "[" &
       n[1 .. ^1].mapIt(nimTypeName(it)).join(", ") & "]"
+  of nnkTupleConstr:
+    "(" & toSeq(n.children).mapIt(nimTypeName(it)).join(", ") & ")"
   of nnkTupleTy:
     "(" & toSeq(n.children).mapIt(
       if it.kind == nnkIdentDefs and it.len >= 2:
@@ -5655,6 +5672,71 @@ proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
   else:
     false
 
+proc teleDomainReprType(desc: TeleDomainDesc,
+    carrier: NimNode): ReprType =
+  ## Representation of a telescope domain (#581) for binder
+  ## registration in fold method bodies, so a lambda argument
+  ## at a function domain compiles against its expected closure
+  ## type. Mapped record/parameter leaves are opaque at their
+  ## resolved carrier.
+  var pos = 0
+  var vecIx = 0
+  proc parse(): ReprType =
+    var name = ""
+    while pos < desc.tree.len and
+        desc.tree[pos] notin {'(', ',', ')'}:
+      name.add(desc.tree[pos])
+      inc pos
+    var children: seq[ReprType] = @[]
+    if pos < desc.tree.len and desc.tree[pos] == '(':
+      inc pos
+      if name in ["app", "param"]:
+        var depth = 1
+        while pos < desc.tree.len and depth > 0:
+          if desc.tree[pos] == '(': inc depth
+          elif desc.tree[pos] == ')': dec depth
+          inc pos
+        return ReprType(kind: repOpaque, hostType: carrier)
+      while true:
+        children.add(parse())
+        if pos < desc.tree.len and desc.tree[pos] == ',':
+          inc pos
+        else: break
+      if pos < desc.tree.len and desc.tree[pos] == ')':
+        inc pos
+    case name
+    of "nat": ReprType(kind: repInt)
+    of "bool": ReprType(kind: repBool)
+    of "unit": ReprType(kind: repUnit)
+    of "list":
+      ReprType(kind: repSeq, elem: boxRepr(children[0]))
+    of "vec":
+      inc vecIx
+      ReprType(kind: repSeq, isVector: true,
+        elem: boxRepr(children[0]))
+    of "option":
+      ReprType(kind: repOption, elem: boxRepr(children[0]))
+    of "sigma":
+      ReprType(kind: repSigma, sigmaFields: children)
+    of "func":
+      ReprType(kind: repFunc, funcDom: boxRepr(children[0]),
+        funcCod: boxRepr(children[1]))
+    else:
+      ReprType(kind: repOpaque, hostType: carrier)
+  parse()
+
+proc hoBinderReprType(teleDomains: seq[TeleDomainDesc],
+    teleCarriers: seq[NimNode], teleIsBool: seq[bool],
+    nativeBool: bool, cod: ReprType): ReprType =
+  result = cod
+  for teleIx in countdown(teleDomains.high, 0):
+    let carrier = hoTeleCarrierAt(teleCarriers, teleIsBool,
+      teleIx, nativeBool)
+    result = ReprType(kind: repFunc,
+      funcDom: boxRepr(teleDomainReprType(teleDomains[teleIx],
+        carrier)),
+      funcCod: boxRepr(result))
+
 proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     appArgs: seq[Term], env: seq[NimNode],
     mapping: HostRuntimeType): NimNode =
@@ -5939,9 +6021,6 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       term.kind == tV and
         int(term.idx) == placeholders.find(expr.placeholderName)
     of rnieArgument, rniePayloadArgument:
-      if expr.kind == rniePayloadArgument and
-          expr.argumentPosition >= fieldPosition:
-        return false
       let expectedVar = placeholders.len + (
         if expr.argumentPosition < fieldPosition:
           teleLen + constructorArity - 1 - expr.argumentPosition
@@ -6058,10 +6137,67 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           hoIndexTermMatches(context, args[3], expr.elimZero[], constructorArity,
             fieldPosition, teleLen, placeholders)
       else: false
-    of rnieIf, rnieCall:
-      # Conditional / defined-function child indices inside an IH
-      # lambda fail closed in this slice.
-      false
+    of rnieIf:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      not expr.condition.isNil and not expr.thenIndex.isNil and
+        not expr.elseIndex.isNil and not head.isNil and
+        head.kind == tR and head.refId in context.refs and
+        ((context.refs[head.refId].name == "boolElim" and
+          args.len == 4 and
+          hoIndexTermMatches(context, args[3], expr.condition[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders) and
+          hoIndexTermMatches(context, args[1], expr.thenIndex[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders) and
+          hoIndexTermMatches(context, args[2], expr.elseIndex[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders)) or
+         (context.refs[head.refId].name == "ifThenElse" and
+          args.len in {3, 4} and
+          hoIndexTermMatches(context, args[^3], expr.condition[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders) and
+          hoIndexTermMatches(context, args[^2], expr.thenIndex[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders) and
+          hoIndexTermMatches(context, args[^1], expr.elseIndex[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders)))
+    of rnieCall:
+      # Defined-function child index (#581) inside an IH lambda:
+      # match the callee and its kept value arguments, as in the
+      # direct matcher; a compound telescope binder is a payload
+      # leaf (`length xs`).
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      if head.isNil or head.kind != tR or
+          head.refId notin context.refs or
+          context.refs[head.refId].name != expr.calleeName:
+        return false
+      var valueArgs: seq[Term] = @[]
+      let calleeRef = context.refs[head.refId]
+      for i, arg in args:
+        let dropped = calleeRef.kind == cgkDefn and
+          ((i < calleeRef.piIsTypeBinder.len and
+            calleeRef.piIsTypeBinder[i]) or
+           (i < calleeRef.piQuantities.len and
+            calleeRef.piQuantities[i] == q0))
+        if not dropped: valueArgs.add(arg)
+      if valueArgs.len != expr.callArgs.len: return false
+      for i, argExpr in expr.callArgs:
+        if argExpr.isNil or not hoIndexTermMatches(context,
+            valueArgs[i], argExpr[], constructorArity,
+            fieldPosition, teleLen, placeholders):
+          return false
+      true
 
   proc hoArgumentPositions(ordinal: int): seq[int] =
     for fieldIx in mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
@@ -6316,12 +6452,14 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
   let childCounts = newTree(nnkBracket, childCountsValues.mapIt(newLit(it)))
   let childFamilies = newTree(nnkBracket, childFamilyValues.mapIt(newLit(it)))
   var hoNodeType = copyNimTree(mapping.nimType)
+  var hoParameterCarriers: seq[NimNode] = @[]
   if parameterCount > 0:
     var parameterCarriers: seq[NimNode] = @[]
     for parameterIndex in 0 ..< parameterCount:
       let parameterRt = ctx.reprTypeOf(appArgs[parameterIndex],
         typeVars = ctx.reprTypeVarsAtEnv(env))
       parameterCarriers.add(nimReprType(parameterRt))
+    hoParameterCarriers = parameterCarriers
     hoNodeType = substIndexedFamilyParameters(hoNodeType,
       parameterCarriers)
   let hoNativeBool = ctx.hasNativeBoolMapping
@@ -6359,10 +6497,18 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           newCall(bindSym"natIndexAdd", copyNimTree(teleSyms[teleIx]),
             newLit(0))
     of rniePayloadArgument:
-      # Payload leaf (#581): read the stored payload field of
-      # constructor `ordinal`; it must precede the field whose
-      # index is being evaluated.
-      if ordinal < 0 or expr.argumentPosition >= fieldPosition:
+      # Payload leaf (#581): a compound telescope binder reads
+      # its invocation argument carrier (`length xs`); otherwise
+      # read the stored payload field of constructor `ordinal`,
+      # which must precede the field whose index is evaluated.
+      if expr.argumentPosition >= fieldPosition:
+        let teleIx = expr.argumentPosition - fieldPosition
+        if teleIx < 0 or teleIx >= teleSyms.len:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup higher-order payload-typed index argument " &
+            "is not a telescope argument")
+        return copyNimTree(teleSyms[teleIx])
+      if ordinal < 0:
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup higher-order payload-typed index argument is not an " &
           "earlier constructor payload field")
@@ -6529,6 +6675,28 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           branch.add(newLetStmt(storedSym, fieldValue))
           let teleIsBool = mapping
             .runtimeIndexedFamilyHoPayloadTeleIsBool[ordinal][hoOrdinal]
+          let teleDomains = hoTeleDomainsOf(mapping, ordinal,
+            hoOrdinal)
+          let teleCarriers = hoTeleCarriersOf(mapping, ordinal,
+            hoOrdinal).mapIt(
+              if hoParameterCarriers.len > 0:
+                substIndexedFamilyParameters(it,
+                  hoParameterCarriers)
+              else: it)
+          proc hoTeleChecks(teleSyms: seq[NimNode]): NimNode =
+            result = newStmtList()
+            for teleIx, desc in teleDomains:
+              if teleDomainIsScalar(desc): continue
+              var lengthCodes: seq[NimNode] = @[]
+              for lenExpr in desc.vecLengths:
+                lengthCodes.add(
+                  if lenExpr.kind == rnieLiteral and
+                      lenExpr.literal < 0: nil
+                  else: hoIndexCode(hoNativeBool, hoReprProcs,
+                    nodeSym, lenExpr, position, teleSyms,
+                    teleIsBool, ordinal))
+              result.add(teleDomainCheckCode(desc,
+                teleSyms[teleIx], hoNativeBool, lengthCodes))
           let targetFamily = mapping
             .runtimeIndexedFamilyHoPayloadFamilies[ordinal][hoOrdinal]
           proc hoClosure(resultType: NimNode,
@@ -6537,10 +6705,11 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             var formal = newNimNode(nnkFormalParams)
             formal.add(resultType)
             for teleIx, isBool in teleIsBool:
-              let teleSym = genSym(nskParam, "indexedFamilyGroupHoArg")
+              let teleSym = genSym(nskParam, "indexedFamilyGroupHoArg" & $teleIx)
               teleSyms.add(teleSym)
               formal.add(newIdentDefs(teleSym,
-                hoTeleCarrier(hoNativeBool, isBool), newEmptyNode()))
+                hoTeleCarrierAt(teleCarriers, teleIsBool, teleIx,
+                  hoNativeBool), newEmptyNode()))
             newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
               newEmptyNode(), formal, newTree(nnkPragma, ident"closure"),
               newEmptyNode(), body(teleSyms))
@@ -6555,7 +6724,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               let expectedCode = hoIndexCode(hoNativeBool, hoReprProcs, nodeSym, mapping
                 .runtimeIndexedFamilyHoPayloadIndices[ordinal][hoOrdinal],
                 position, teleSyms, teleIsBool, ordinal)
-              newStmtList(
+              newStmtList(hoTeleChecks(teleSyms),
                 newLetStmt(producedSym, producedNode(teleSyms)),
                 newTree(nnkIfStmt, newTree(nnkElifBranch,
                   newTree(nnkInfix, ident"or",
@@ -6576,6 +6745,10 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                         "or index")))))),
                 producedSym))
           branch.add(newLetStmt(fieldSym, fieldClosure))
+          ctx.registerBinderReprType(fieldSym,
+            hoBinderReprType(teleDomains, teleCarriers, teleIsBool,
+              hoNativeBool, ReprType(kind: repIndexedNat,
+                hostType: copyNimTree(hoNodeType))))
           # The IH binder's host type flattens the telescope and a
           # function-valued motive result into one closure ABI
           # (`Pi(Nat, Pi(A, A))` is `proc(int, A): A`), so the IH
@@ -6592,11 +6765,12 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           var ihFormal = newNimNode(nnkFormalParams)
           ihFormal.add(nimReprType(ihCod))
           var ihTeleSyms: seq[NimNode] = @[]
-          for isBool in teleIsBool:
-            let teleSym = genSym(nskParam, "indexedFamilyGroupHoArg")
+          for teleIx, isBool in teleIsBool:
+            let teleSym = genSym(nskParam, "indexedFamilyGroupHoArg" & $teleIx)
             ihTeleSyms.add(teleSym)
             ihFormal.add(newIdentDefs(teleSym,
-              hoTeleCarrier(hoNativeBool, isBool), newEmptyNode()))
+              hoTeleCarrierAt(teleCarriers, teleIsBool, teleIx,
+                hoNativeBool), newEmptyNode()))
           for dom in ihDoms:
             let restSym = genSym(nskParam, "indexedFamilyGroupHoRest")
             ihRestSyms.add(restSym)
@@ -6614,9 +6788,12 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           let ihClosure = newTree(nnkLambda, newEmptyNode(),
             newEmptyNode(), newEmptyNode(), ihFormal,
             newTree(nnkPragma, ident"closure"), newEmptyNode(),
-            newStmtList(ihBody))
+            newStmtList(hoTeleChecks(ihTeleSyms), ihBody))
           let ihSym = genSym(nskLet, "indexedFamilyGroupHoIh")
           branch.add(newLetStmt(ihSym, ihClosure))
+          ctx.registerBinderReprType(ihSym,
+            hoBinderReprType(teleDomains, teleCarriers, teleIsBool,
+              hoNativeBool, resultRt))
           methodArgs.add(fieldSym)
           methodArgs.add(ihSym)
           continue
@@ -6640,6 +6817,14 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             mapping, ordinal, containerOrdinal)
           let hoTele = containerPayloadHoTeleOf(mapping, ordinal,
             containerOrdinal)
+          let hoTeleDomains = containerHoTeleDomainsOf(mapping,
+            ordinal, containerOrdinal)
+          let hoTeleCarriers = containerHoTeleCarriersOf(mapping,
+            ordinal, containerOrdinal).mapIt(
+              if hoParameterCarriers.len > 0:
+                substIndexedFamilyParameters(it,
+                  hoParameterCarriers)
+              else: it)
           let otherKind = mapping
             .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
               ordinal][containerOrdinal]
@@ -6673,6 +6858,39 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   .runtimeIndexedFamilyContainerPayloadIndices[
                     ordinal][containerOrdinal], position, syms,
                 kinds, ordinal)
+          proc containerTeleChecks(
+              teleSyms: seq[NimNode]): NimNode =
+            ## Invocation-time compound telescope validation
+            ## (#581) for a container-of-HO leaf.
+            result = newStmtList()
+            if hoTeleDomains.allIt(teleDomainIsScalar(it)):
+              return result
+            for teleIx, desc in hoTeleDomains:
+              if teleDomainIsScalar(desc): continue
+              var lengthCodes: seq[NimNode] = @[]
+              for lengthExpr in desc.vecLengths:
+                if lengthExpr.kind == rnieLiteral and lengthExpr.literal < 0:
+                  lengthCodes.add(nil)
+                elif chain.len > 1:
+                  lengthCodes.add(hoIndexCode(hoNativeBool,
+                    hoReprProcs, nodeSym, lengthExpr, position,
+                    @[], @[], ordinal))
+                else:
+                  var syms: seq[NimNode] = @[]
+                  var kinds: seq[bool] = @[]
+                  if containerKind ==
+                      containerPayloadSigmaSecond:
+                    syms.add(newTree(nnkBracketExpr,
+                      copyNimTree(storedSym), newLit(0)))
+                    kinds.add(otherKind == 1)
+                  syms.add(teleSyms)
+                  kinds.add(hoTele)
+                  lengthCodes.add(hoIndexCode(hoNativeBool,
+                    hoReprProcs, nodeSym, lengthExpr, position,
+                    syms, kinds, ordinal))
+              result.add(teleDomainCheckCode(desc,
+                copyNimTree(teleSyms[teleIx]), hoNativeBool,
+                lengthCodes))
           if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
             # Deep chain / higher-order leaf (#581): validate
@@ -6701,7 +6919,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               hoTele,
               containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
                 containerOrdinal, unsafeAddr ctx.reps),
-              hoNodeType))
+              hoNodeType, hoTeleCarriers))
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -6715,7 +6933,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   var body = newStmtList()
                   if chain.len > 1:
                     body.add(containerHoTeleBindings(hoTele,
-                      teleSyms, hoNativeBool))
+                      teleSyms, hoNativeBool, hoTeleDomains))
+                  body.add(containerTeleChecks(teleSyms))
                   body.add(newLetStmt(producedSym, produced))
                   body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
                     newTree(nnkInfix, ident"or",
@@ -6740,7 +6959,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   body.add(producedSym)
                   body,
                 containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
-                  containerOrdinal, unsafeAddr ctx.reps))
+                  containerOrdinal, unsafeAddr ctx.reps),
+                hoTeleCarriers)
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -6793,13 +7013,15 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   var body = newStmtList()
                   if chain.len > 1:
                     body.add(containerHoTeleBindings(hoTele,
-                      teleSyms, hoNativeBool))
+                      teleSyms, hoNativeBool, hoTeleDomains))
+                  body.add(containerTeleChecks(teleSyms))
                   body.add(newCall(foldSym, call,
                     newLit(targetFamily),
                     containerExpected(teleSyms)))
                   body,
                 containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
-                  containerOrdinal, unsafeAddr ctx.reps))
+                  containerOrdinal, unsafeAddr ctx.reps),
+                hoTeleCarriers)
             else:
               containerPayloadIhCode(containerKind, fieldSym,
                 hoNodeType, nimReprType(resultRt),
@@ -9483,9 +9705,6 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
       term.kind == tV and
         int(term.idx) == placeholders.find(expr.placeholderName)
     of rnieArgument, rniePayloadArgument:
-      if expr.kind == rniePayloadArgument and
-          expr.argumentPosition >= fieldPosition:
-        return false
       let expectedVar = placeholders.len + (
         if expr.argumentPosition < fieldPosition:
           teleLen + constructorArity - 1 - expr.argumentPosition
@@ -9602,10 +9821,67 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           hoMatchesIndexTerm(context, args[3], expr.elimZero[], constructorArity,
             fieldPosition, teleLen, placeholders)
       else: false
-    of rnieIf, rnieCall:
-      # Conditional / defined-function child indices inside an IH
-      # lambda fail closed in this slice.
-      false
+    of rnieIf:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      not expr.condition.isNil and not expr.thenIndex.isNil and
+        not expr.elseIndex.isNil and not head.isNil and
+        head.kind == tR and head.refId in context.refs and
+        ((context.refs[head.refId].name == "boolElim" and
+          args.len == 4 and
+          hoMatchesIndexTerm(context, args[3], expr.condition[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders) and
+          hoMatchesIndexTerm(context, args[1], expr.thenIndex[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders) and
+          hoMatchesIndexTerm(context, args[2], expr.elseIndex[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders)) or
+         (context.refs[head.refId].name == "ifThenElse" and
+          args.len in {3, 4} and
+          hoMatchesIndexTerm(context, args[^3], expr.condition[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders) and
+          hoMatchesIndexTerm(context, args[^2], expr.thenIndex[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders) and
+          hoMatchesIndexTerm(context, args[^1], expr.elseIndex[],
+            constructorArity, fieldPosition, teleLen,
+            placeholders)))
+    of rnieCall:
+      # Defined-function child index (#581) inside an IH lambda:
+      # match the callee and its kept value arguments, as in the
+      # direct matcher; a compound telescope binder is a payload
+      # leaf (`length xs`).
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      if head.isNil or head.kind != tR or
+          head.refId notin context.refs or
+          context.refs[head.refId].name != expr.calleeName:
+        return false
+      var valueArgs: seq[Term] = @[]
+      let calleeRef = context.refs[head.refId]
+      for i, arg in args:
+        let dropped = calleeRef.kind == cgkDefn and
+          ((i < calleeRef.piIsTypeBinder.len and
+            calleeRef.piIsTypeBinder[i]) or
+           (i < calleeRef.piQuantities.len and
+            calleeRef.piQuantities[i] == q0))
+        if not dropped: valueArgs.add(arg)
+      if valueArgs.len != expr.callArgs.len: return false
+      for i, argExpr in expr.callArgs:
+        if argExpr.isNil or not hoMatchesIndexTerm(context,
+            valueArgs[i], argExpr[], constructorArity,
+            fieldPosition, teleLen, placeholders):
+          return false
+      true
 
   var seen = newSeq[bool](constructorCount)
   var methodArities = newSeq[int](constructorCount)
@@ -9781,12 +10057,14 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     childCountsValues.add(positions.len)
   let childCounts = newTree(nnkBracket, childCountsValues.mapIt(newLit(it)))
   var hoNodeType = copyNimTree(mapping.nimType)
+  var hoParameterCarriers: seq[NimNode] = @[]
   if parameterCount > 0:
     var parameterCarriers: seq[NimNode] = @[]
     for parameterIndex in 0 ..< parameterCount:
       let parameterRt = ctx.reprTypeOf(appArgs[parameterIndex],
         typeVars = ctx.reprTypeVarsAtEnv(env))
       parameterCarriers.add(nimReprType(parameterRt))
+    hoParameterCarriers = parameterCarriers
     hoNodeType = substIndexedFamilyParameters(hoNodeType,
       parameterCarriers)
   let hoNativeBool = ctx.hasNativeBoolMapping
@@ -9817,10 +10095,18 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           newCall(bindSym"natIndexAdd", copyNimTree(teleSyms[teleIx]),
             newLit(0))
     of rniePayloadArgument:
-      # Payload leaf (#581): read the stored payload field of
-      # constructor `ordinal`; it must precede the field whose
-      # index is being evaluated.
-      if ordinal < 0 or expr.argumentPosition >= fieldPosition:
+      # Payload leaf (#581): a compound telescope binder reads
+      # its invocation argument carrier (`length xs`); otherwise
+      # read the stored payload field of constructor `ordinal`,
+      # which must precede the field whose index is evaluated.
+      if expr.argumentPosition >= fieldPosition:
+        let teleIx = expr.argumentPosition - fieldPosition
+        if teleIx < 0 or teleIx >= teleSyms.len:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily higher-order payload-typed index argument " &
+            "is not a telescope argument")
+        return copyNimTree(teleSyms[teleIx])
+      if ordinal < 0:
         raise newException(CgUnsupported,
           "runtimeIndexedFamily higher-order payload-typed index argument is not an " &
           "earlier constructor payload field")
@@ -9977,16 +10263,39 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           branch.add(newLetStmt(storedSym, fieldValue))
           let teleIsBool = mapping
             .runtimeIndexedFamilyHoPayloadTeleIsBool[ordinal][hoOrdinal]
+          let teleDomains = hoTeleDomainsOf(mapping, ordinal,
+            hoOrdinal)
+          let teleCarriers = hoTeleCarriersOf(mapping, ordinal,
+            hoOrdinal).mapIt(
+              if hoParameterCarriers.len > 0:
+                substIndexedFamilyParameters(it,
+                  hoParameterCarriers)
+              else: it)
+          proc hoTeleChecks(teleSyms: seq[NimNode]): NimNode =
+            result = newStmtList()
+            for teleIx, desc in teleDomains:
+              if teleDomainIsScalar(desc): continue
+              var lengthCodes: seq[NimNode] = @[]
+              for lenExpr in desc.vecLengths:
+                lengthCodes.add(
+                  if lenExpr.kind == rnieLiteral and
+                      lenExpr.literal < 0: nil
+                  else: hoIndexCode(hoNativeBool, hoReprProcs,
+                    nodeSym, lenExpr, position, teleSyms,
+                    teleIsBool, ordinal))
+              result.add(teleDomainCheckCode(desc,
+                teleSyms[teleIx], hoNativeBool, lengthCodes))
           proc hoClosure(resultType: NimNode,
               body: proc(teleSyms: seq[NimNode]): NimNode): NimNode =
             var teleSyms: seq[NimNode] = @[]
             var formal = newNimNode(nnkFormalParams)
             formal.add(resultType)
-            for isBool in teleIsBool:
-              let teleSym = genSym(nskParam, "indexedFamilyHoArg")
+            for teleIx, isBool in teleIsBool:
+              let teleSym = genSym(nskParam, "indexedFamilyHoArg" & $teleIx)
               teleSyms.add(teleSym)
               formal.add(newIdentDefs(teleSym,
-                if isBool and hoNativeBool: ident"bool" else: ident"int",
+                hoTeleCarrierAt(teleCarriers, teleIsBool, teleIx,
+                  hoNativeBool),
                 newEmptyNode()))
             newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
               newEmptyNode(), formal, newTree(nnkPragma, ident"closure"),
@@ -10002,7 +10311,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                 nodeSym, mapping.runtimeIndexedFamilyHoPayloadIndices[
                   ordinal][hoOrdinal],
                 position, teleSyms, teleIsBool, ordinal)
-              newStmtList(
+              newStmtList(hoTeleChecks(teleSyms),
                 newLetStmt(producedSym, producedNode(teleSyms)),
                 newTree(nnkIfStmt, newTree(nnkElifBranch,
                   newTree(nnkInfix, ident"or",
@@ -10017,6 +10326,10 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                         "payload produced a node of the wrong index")))))),
                 producedSym))
           branch.add(newLetStmt(fieldSym, fieldClosure))
+          ctx.registerBinderReprType(fieldSym,
+            hoBinderReprType(teleDomains, teleCarriers, teleIsBool,
+              hoNativeBool, ReprType(kind: repIndexedNat,
+                hostType: copyNimTree(hoNodeType))))
           # Flattened IH ABI, as in the group fold: the telescope
           # and a function-valued motive result's domains form one
           # closure parameter list (#581).
@@ -10029,11 +10342,12 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           var ihFormal = newNimNode(nnkFormalParams)
           ihFormal.add(nimReprType(ihCod))
           var ihTeleSyms: seq[NimNode] = @[]
-          for isBool in teleIsBool:
-            let teleSym = genSym(nskParam, "indexedFamilyHoArg")
+          for teleIx, isBool in teleIsBool:
+            let teleSym = genSym(nskParam, "indexedFamilyHoArg" & $teleIx)
             ihTeleSyms.add(teleSym)
             ihFormal.add(newIdentDefs(teleSym,
-              if isBool and hoNativeBool: ident"bool" else: ident"int",
+              hoTeleCarrierAt(teleCarriers, teleIsBool, teleIx,
+                hoNativeBool),
               newEmptyNode()))
           for dom in ihDoms:
             let restSym = genSym(nskParam, "indexedFamilyHoRest")
@@ -10051,9 +10365,12 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           let ihClosure = newTree(nnkLambda, newEmptyNode(),
             newEmptyNode(), newEmptyNode(), ihFormal,
             newTree(nnkPragma, ident"closure"), newEmptyNode(),
-            newStmtList(ihBody))
+            newStmtList(hoTeleChecks(ihTeleSyms), ihBody))
           let ihSym = genSym(nskLet, "indexedFamilyHoIh")
           branch.add(newLetStmt(ihSym, ihClosure))
+          ctx.registerBinderReprType(ihSym,
+            hoBinderReprType(teleDomains, teleCarriers, teleIsBool,
+              hoNativeBool, resultRt))
           methodArgs.add(fieldSym)
           methodArgs.add(ihSym)
           continue
@@ -10076,6 +10393,14 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             mapping, ordinal, containerOrdinal)
           let hoTele = containerPayloadHoTeleOf(mapping, ordinal,
             containerOrdinal)
+          let hoTeleDomains = containerHoTeleDomainsOf(mapping,
+            ordinal, containerOrdinal)
+          let hoTeleCarriers = containerHoTeleCarriersOf(mapping,
+            ordinal, containerOrdinal).mapIt(
+              if hoParameterCarriers.len > 0:
+                substIndexedFamilyParameters(it,
+                  hoParameterCarriers)
+              else: it)
           let otherKind = mapping
             .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
               ordinal][containerOrdinal]
@@ -10109,6 +10434,39 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   .runtimeIndexedFamilyContainerPayloadIndices[
                     ordinal][containerOrdinal], position, syms,
                 kinds, ordinal)
+          proc containerTeleChecks(
+              teleSyms: seq[NimNode]): NimNode =
+            ## Invocation-time compound telescope validation
+            ## (#581) for a container-of-HO leaf.
+            result = newStmtList()
+            if hoTeleDomains.allIt(teleDomainIsScalar(it)):
+              return result
+            for teleIx, desc in hoTeleDomains:
+              if teleDomainIsScalar(desc): continue
+              var lengthCodes: seq[NimNode] = @[]
+              for lengthExpr in desc.vecLengths:
+                if lengthExpr.kind == rnieLiteral and lengthExpr.literal < 0:
+                  lengthCodes.add(nil)
+                elif chain.len > 1:
+                  lengthCodes.add(hoIndexCode(hoNativeBool,
+                    hoReprProcs, nodeSym, lengthExpr, position,
+                    @[], @[], ordinal))
+                else:
+                  var syms: seq[NimNode] = @[]
+                  var kinds: seq[bool] = @[]
+                  if containerKind ==
+                      containerPayloadSigmaSecond:
+                    syms.add(newTree(nnkBracketExpr,
+                      copyNimTree(storedSym), newLit(0)))
+                    kinds.add(otherKind == 1)
+                  syms.add(teleSyms)
+                  kinds.add(hoTele)
+                  lengthCodes.add(hoIndexCode(hoNativeBool,
+                    hoReprProcs, nodeSym, lengthExpr, position,
+                    syms, kinds, ordinal))
+              result.add(teleDomainCheckCode(desc,
+                copyNimTree(teleSyms[teleIx]), hoNativeBool,
+                lengthCodes))
           if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
             let chainVecLengths =
@@ -10133,7 +10491,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               hoTele,
               containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
                 containerOrdinal, unsafeAddr ctx.reps),
-              hoNodeType))
+              hoNodeType, hoTeleCarriers))
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -10147,7 +10505,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   var body = newStmtList()
                   if chain.len > 1:
                     body.add(containerHoTeleBindings(hoTele,
-                      teleSyms, hoNativeBool))
+                      teleSyms, hoNativeBool, hoTeleDomains))
+                  body.add(containerTeleChecks(teleSyms))
                   body.add(newLetStmt(producedSym, produced))
                   body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
                     newTree(nnkInfix, ident"or",
@@ -10172,7 +10531,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   body.add(producedSym)
                   body,
                 containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
-                  containerOrdinal, unsafeAddr ctx.reps))
+                  containerOrdinal, unsafeAddr ctx.reps),
+                hoTeleCarriers)
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -10221,12 +10581,14 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   var body = newStmtList()
                   if chain.len > 1:
                     body.add(containerHoTeleBindings(hoTele,
-                      teleSyms, hoNativeBool))
+                      teleSyms, hoNativeBool, hoTeleDomains))
+                  body.add(containerTeleChecks(teleSyms))
                   body.add(newCall(foldSym, call,
                     containerExpected(teleSyms)))
                   body,
                 containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
-                  containerOrdinal, unsafeAddr ctx.reps))
+                  containerOrdinal, unsafeAddr ctx.reps),
+                hoTeleCarriers)
             else:
               containerPayloadIhCode(containerKind, fieldSym,
                 hoNodeType, nimReprType(resultRt),
@@ -10943,12 +11305,14 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     # checked spine carries them first (#867).
     let spineArgs = appArgs[parameterCount .. ^1]
     var nodeLayout = m.nimType[2]
+    var ctorParameterCarriers: seq[NimNode] = @[]
     if parameterCount > 0:
       var parameterCarriers: seq[NimNode] = @[]
       for parameterIndex in 0 ..< parameterCount:
         let parameterRt = ctx.reprTypeOf(appArgs[parameterIndex],
           typeVars = ctx.reprTypeVarsAtEnv(env))
         parameterCarriers.add(nimReprType(parameterRt))
+      ctorParameterCarriers = parameterCarriers
       nodeLayout = substIndexedFamilyParameters(nodeLayout,
         parameterCarriers)
     let indexSym = genSym(nskLet, "indexedFamilyIndex")
@@ -11065,13 +11429,18 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         var teleSyms: seq[NimNode] = @[]
         var formal = newNimNode(nnkFormalParams)
         formal.add(ident"RootRef")
-        for isBool in m.runtimeIndexedFamilyHoPayloadTeleIsBool[
-            ctorIndex][hoIx]:
-          let teleSym = genSym(nskParam, "indexedFamilyHoArg")
+        for teleIx, isBool in
+            m.runtimeIndexedFamilyHoPayloadTeleIsBool[
+              ctorIndex][hoIx]:
+          let teleSym = genSym(nskParam, "indexedFamilyHoArg" & $teleIx)
           teleSyms.add(teleSym)
           formal.add(newIdentDefs(teleSym,
-            if isBool and ctx.hasNativeBoolMapping: ident"bool"
-            else: ident"int", newEmptyNode()))
+            substIndexedFamilyParameters(
+              hoTeleCarrierAt(hoTeleCarriersOf(m, ctorIndex, hoIx),
+                m.runtimeIndexedFamilyHoPayloadTeleIsBool[
+                  ctorIndex][hoIx], teleIx,
+                ctx.hasNativeBoolMapping),
+              ctorParameterCarriers), newEmptyNode()))
         var call = newCall(copyNimTree(rawSym))
         for teleSym in teleSyms: call.add(copyNimTree(teleSym))
         call = newTree(nnkCast, ident"RootRef", call)
@@ -11107,7 +11476,11 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                   ctorIndex][containerIx]],
               payloadCode, ctx.hasNativeBoolMapping, hoTele,
               containerPayloadWrapperInfosTable(unsafeAddr m, ctorIndex,
-                containerIx, unsafeAddr ctx.reps))
+                containerIx, unsafeAddr ctx.reps),
+              containerHoTeleCarriersOf(m, ctorIndex,
+                containerIx).mapIt(
+                  substIndexedFamilyParameters(it,
+                    ctorParameterCarriers)))
           else:
             containerPayloadExtractCode(m.
               runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][

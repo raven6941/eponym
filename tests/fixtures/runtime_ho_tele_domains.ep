@@ -1,0 +1,26 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/list.ep"
+import "../../lib/option.ep"
+
+data(LTree, Nat -> Univ) where
+| lLeaf : LTree zero
+| lList (k : Pi(xs: List Nat, LTree zero)) : LTree zero
+| lDep (k : Pi(xs: List Nat, LTree (length Nat xs))) : LTree zero
+
+data(OTree, Nat -> Univ) where
+| oLeaf : OTree zero
+| oOpt (k : Pi(o: Option Nat, OTree zero)) : OTree zero
+
+data(STree, Nat -> Univ) where
+| sLeaf : STree zero
+| sSig (k : Pi(s: Sig(a: Nat, Bool), STree zero)) : STree zero
+
+data(FTree, Nat -> Univ) where
+| fLeaf : FTree zero
+| fFun (k : Pi(g: Nat -> Bool, FTree zero)) : FTree zero
+
+proc noNats : List Nat = nil Nat
+proc twoNats : List Nat = cons Nat (suc zero) (cons Nat (suc (suc zero)) (nil Nat))
+proc noOpt : Option Nat = none Nat
+proc aPair : Sig(a: Nat, Bool) = (zero, true)

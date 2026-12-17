@@ -415,9 +415,16 @@ cross-family fields carrying the parameter variables unchanged.
 Members must come from one
 checked source, and recursive
 fields must be direct group-family applications, optionally under a
-leading Pi telescope with Nat/Bool domains (positive higher-order
-occurrence, #581 -- parity with the single-family form, whose
-higher-order fields likewise admit at runtime). The node layout
+leading Pi telescope whose domains are Nat, Bool, unit, List,
+Vec (literal, constructor-argument, Sigma-dependent, or
+multi-binder dependent lengths), Option, Sigma, function,
+record, mapped datatype, or family-parameter types (positive
+higher-order occurrence, #581 -- parity with the single-family
+form, whose higher-order fields likewise admit at runtime; the
+same domains admit inside a container-of-higher-order leaf).
+Invocation validates the telescope argument's scalar leaves
+and Vec lengths, and a dependent child index may read a
+compound binder through a defined function (`length xs`). The node layout
 stores a type-erased closure; the method field and induction
 hypothesis wrap it and validate the produced node's family and
 index per invocation, so a wrong-index or wrong-family produced
