@@ -4408,6 +4408,21 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
               argCode))
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
             expr.callResultIsBool, call)
+        of rniePlaceholder:
+          ident(expr.placeholderName)
+        of rnieElim:
+          if expr.elimZero.isNil: return nil
+          let zero = storedIndex(node, expr.elimZero[],
+            sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          if zero.isNil: return nil
+          if expr.elimHead == "eqElim": return zero
+          if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
+          let step = storedIndex(node, expr.elimStep[],
+            sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          let scrut = storedIndex(node, expr.elimScrut[],
+            sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+          if step.isNil or scrut.isNil: return nil
+          descriptorElimCode(expr, zero, step, scrut)
 
       let fixedIndices = intArray(mapping.runtimeIndexedFamilyFixedIndices)
       var childCounts: seq[int] = @[]
@@ -6034,6 +6049,21 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
               argCode))
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
             expr.callResultIsBool, call)
+        of rniePlaceholder:
+          ident(expr.placeholderName)
+        of rnieElim:
+          if expr.elimZero.isNil: return nil
+          let zero = encodeDescriptorCode(expr.elimZero[],
+            fieldPosition, sigmaOther)
+          if zero.isNil: return nil
+          if expr.elimHead == "eqElim": return zero
+          if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
+          let step = encodeDescriptorCode(expr.elimStep[],
+            fieldPosition, sigmaOther)
+          let scrut = encodeDescriptorCode(expr.elimScrut[],
+            fieldPosition, sigmaOther)
+          if step.isNil or scrut.isNil: return nil
+          descriptorElimCode(expr, zero, step, scrut)
       for fieldIndex, argPosition in payloadPositions:
         let fieldType = instantiatedFieldType(
           mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex])
@@ -6431,6 +6461,21 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             argCode))
         definedIndexCallResultCode(hasNativeBoolMapping(mappings),
           expr.callResultIsBool, call)
+      of rniePlaceholder:
+        ident(expr.placeholderName)
+      of rnieElim:
+        if expr.elimZero.isNil: return nil
+        let zero = decodedIndex(expr.elimZero[], sigmaLeafPosition,
+          sigmaLeafValue)
+        if zero.isNil: return nil
+        if expr.elimHead == "eqElim": return zero
+        if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
+        let step = decodedIndex(expr.elimStep[], sigmaLeafPosition,
+          sigmaLeafValue)
+        let scrut = decodedIndex(expr.elimScrut[], sigmaLeafPosition,
+          sigmaLeafValue)
+        if step.isNil or scrut.isNil: return nil
+        descriptorElimCode(expr, zero, step, scrut)
     let nodeIndex = genSym(nskLet, "indexedFamilyDecodedIndex")
     if indexPosition >= 0:
       let indexSpineArg = newCall(bindSym"whnfSpineArg", valueSym,
@@ -11491,7 +11536,17 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           collectDescriptorCallees(expr.thenIndex[])
         if not expr.elseIndex.isNil:
           collectDescriptorCallees(expr.elseIndex[])
-      of rnieArgument, rniePayloadArgument, rnieLiteral:
+      of rnieElim:
+        if not expr.elimZero.isNil:
+          collectDescriptorCallees(expr.elimZero[])
+        if not expr.elimStep.isNil:
+          collectDescriptorCallees(expr.elimStep[])
+        if not expr.elimScrut.isNil:
+          collectDescriptorCallees(expr.elimScrut[])
+        if not expr.elimLength.isNil:
+          collectDescriptorCallees(expr.elimLength[])
+      of rnieArgument, rniePayloadArgument, rnieLiteral,
+          rniePlaceholder:
         discard
     for mapping in runtimeTypes:
       if not mapping.isRuntimeIndexedFamily: continue
@@ -11504,6 +11559,16 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       for dims in mapping.runtimeIndexedFamilyMatrixPayloadIndices:
         for indices in dims:
           for expr in indices: collectDescriptorCallees(expr)
+      for indices in mapping.runtimeIndexedFamilyExternalPayloadIndices:
+        for expr in indices: collectDescriptorCallees(expr)
+      for indices in mapping.runtimeIndexedFamilyHoPayloadIndices:
+        for expr in indices: collectDescriptorCallees(expr)
+      for indices in
+          mapping.runtimeIndexedFamilyContainerPayloadIndices:
+        for expr in indices: collectDescriptorCallees(expr)
+      for indices in
+          mapping.runtimeIndexedFamilyContainerPayloadVecLengths:
+        for expr in indices: collectDescriptorCallees(expr)
     if descriptorCallees.len > 0:
       var defsByName = initTable[string, ElabDef]()
       var defNameByRefId = initTable[int, string]()

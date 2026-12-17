@@ -1,0 +1,61 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/list.ep"
+import "../../lib/option.ep"
+import "../../lib/eq.ep"
+
+# Descriptor constructor indices computed by eliminator folds
+# (#581 Gate 3): the fold scrutinee is a constructor argument --
+# a Nat scalar, a stored List/Option/Vec payload, or (eqElim) no
+# scrutinee at all, the base branch being the value.
+proc dblStep (n : Nat) : Nat = add n n
+
+data(EFam, Nat -> Univ) where
+| eNat (n : Nat) :
+    EFam (natElim (lam(u: Nat) => Nat) zero
+      (lam(k: Nat) => lam(ih: Nat) => suc (suc ih)) n)
+| eList (xs : List Nat) :
+    EFam (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add x ih) xs)
+| eWrap (xs : List Nat)
+    (child : EFam (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add x ih) xs)) :
+    EFam (suc (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add x ih) xs))
+| eOpt (o : Option Nat) :
+    EFam (optionElim Nat (lam(u: Option Nat) => Nat) zero
+      (lam(x: Nat) => suc x) o)
+| eEq (n : Nat) :
+    EFam (eqElim Nat n (lam(z: Nat) => lam(q: Eq Nat n z) => Nat)
+      (suc n) n (refl Nat n))
+
+data(ENFam, Nat -> Univ) where
+| eNest (n : Nat) :
+    ENFam (natElim (lam(u: Nat) => Nat) zero
+      (lam(k: Nat) => lam(ih: Nat) =>
+        add ih (natElim (lam(u: Nat) => Nat) zero
+          (lam(j: Nat) => lam(ih2: Nat) => suc ih) k)) n)
+data(ECFam, Nat -> Univ) where
+| eCall (n : Nat) :
+    ECFam (natElim (lam(u: Nat) => Nat) (suc zero)
+      (lam(k: Nat) => lam(ih: Nat) => dblStep ih) n)
+data(EBFam, Nat -> Univ) where
+| eBoolList (xs : List Bool) :
+    EBFam (listElim Bool (lam(u: List Bool) => Nat) zero
+      (lam(x: Bool) => lam(tl: List Bool) => lam(ih: Nat) =>
+        add (boolElim (lam(b: Bool) => Nat) (suc zero) zero x) ih)
+      xs)
+
+data(EFlag, Bool -> Univ) where
+| efOpt (o : Option Nat) :
+    EFlag (optionElim Nat (lam(u: Option Nat) => Bool) false
+      (lam(x: Nat) => true) o)
+| efOptBool (o : Option Bool) :
+    EFlag (optionElim Bool (lam(u: Option Bool) => Bool) false
+      (lam(x: Bool) => x) o)
+| efNat (n : Nat) :
+    EFlag (natElim (lam(u: Nat) => Bool) true
+      (lam(k: Nat) => lam(ih: Bool) => false) n)

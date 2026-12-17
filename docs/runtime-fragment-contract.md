@@ -498,9 +498,8 @@ at typed and direct boundaries (`test_eliminator_computed_indices.nim`,
 `test_eliminator_index_heads.nim`). The motive is never evaluated, so
 a dependent or defined motive admits exactly as a constant one; a
 seq step mentioning the tail value, a non-denoted scrutinee, a
-generic element mentioned by the step, descriptor constructor
-indices computed by an eliminator, or a stored callback computing
-the index remains fail-closed with a diagnostic naming the admitted
+generic element mentioned by the step, or a stored callback
+computing the index remains fail-closed with a diagnostic naming the admitted
 shapes; a Bool-first conditional
 length and the bound value in an
 indexed-family index (bare Bool, `not`, Nat arithmetic including
@@ -548,6 +547,20 @@ and direct validation, eliminator matching, and the Value codec
 conversion, bound once per field) evaluate the callee over the
 stored carrier; wrong-length and wrong-emptiness indices reject
 at every boundary (`test_indexed_family_payload_indices.nim`).
+Descriptor constructor indices computed by an eliminator fold
+admit (#581): `EFam (natElim ... n)`, `EFam (listElim ... xs)`,
+`optionElim`/`vecElim` over a direct constructor payload field,
+and `eqElim` (value is its base branch), Nat- or Bool-result,
+nested folds referencing an outer induction hypothesis, and
+defined calls inside a step. The descriptor records the fold
+with uniquely named step placeholders; construction, typed and
+direct validation, eliminator child matching, and the Value
+codec evaluate it through the shared index plan over the stored
+argument, so a wrong index rejects at every boundary. The motive
+is never evaluated. A seq step mentioning the tail value, a
+compound (non-field) container scrutinee, and a step mentioning
+a non-Nat/Bool element fail closed by name at the declaration
+(`test_indexed_family_elim_indices.nim`).
 A compound payload argument, a recursive-child or erased
 higher-order/container field as the payload argument,
 non-uniform parameters, and duplicate parameter names fail
@@ -644,8 +657,8 @@ contract, stated once:
   `suc`/`add`/`mul`/`natMin`, `not`, `boolElim`/`ifThenElse` conditionals,
   eliminator folds (`natElim`/`boolElim`/`optionElim`/`listElim`/
   `vecElim`/`eqElim`, Nat/Bool result, motive not evaluated,
-  evaluated in the shared index plan; descriptor constructor
-  indices do not yet admit the eliminator forms),
+  evaluated in the shared index plan, in descriptor constructor
+  indices as in signature positions),
   `fst`/`snd` Sigma-leaf projections, and defined checked functions
   (Nat/Bool binders and result, recursive and nested) evaluated through
   their compiled representation proc. One language serves Vec lengths,
@@ -672,7 +685,7 @@ reclassifies a runtime definition as `compileTimeOnly`.
 | Non-uniform family parameters | Representation-changing; separate design decision |
 | Recursive records, dependent field layouts | Representation-changing; separate design decision |
 | Arbitrary type-level inspection, staged dynamic eliminators | Representation-changing; separate design decision |
-| Dependent index needing eliminator application over the bound value | Eliminator folds admitted through the shared index plan (dependent Sigma/record/callable and signature-side family indices; motive not evaluated, so dependent/defined motives admit; container scrutinee must be denoted, seq step must not mention the tail value, generic element must not be mentioned by the step); descriptor constructor indices computed by an eliminator remain missing plumbing |
+| Dependent index needing eliminator application over the bound value | Eliminator folds admitted through the shared index plan (dependent Sigma/record/callable and signature-side family indices; motive not evaluated, so dependent/defined motives admit; container scrutinee must be denoted or a direct constructor payload field, seq step must not mention the tail value, generic element must not be mentioned by the step), including descriptor constructor indices; no remaining plumbing in this row |
 | Dependent index needing stored-callback application | Invariant carrier, but the boundary would run host code; rejected by name pending an explicit trust/cost policy |
 | Payload-typed defined-function index arguments (`length Nat xs`) | Admitted for direct constructor payload fields at construction, typed/direct validation, eliminator, and Value codec; compound payload arguments and erased-field arguments remain named rejections |
 | Indirect occurrences | Missing plumbing; literal child-index IH (zero/Bool child) admitted, the fold validating the child against the literal descriptor index; positive higher-order occurrences (`Pi tele. Member index`, Nat/Bool telescope) and one-level nested container occurrences (`Option`/`List`/`Vec`/`Sigma` of a member, dependent Sigma included) admitted for mutual groups and single families -- produced node validated per invocation (higher-order; Value codec fails closed), container elements stored type-erased and walked at every boundary including the Value codec |
