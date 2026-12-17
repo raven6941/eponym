@@ -11,9 +11,23 @@
   single families and mutual groups, with wrong-index
   rejection at typed and direct boundaries. A negative alias
   rejects as not strictly positive; nested-inductive
-  (`Wrap (Tree n)`) and container-of-higher-order occurrences
-  stay rejected by name. Evidence:
-  `tests/test_indexed_family_indirect_occurrences.nim`.
+  (`Wrap (Tree n)`) occurrences stay rejected by name.
+  Evidence: `tests/test_indexed_family_indirect_occurrences.nim`.
+
+- Container-of-higher-order occurrences admit (#581 Gate 3).
+  A constructor field `Option (Nat -> Tree n)` -- and
+  `List`/`Vec`/`Sigma` of a higher-order leaf at arbitrary
+  depth, with dependent telescope or Sigma indices, for
+  single families, mutual groups, and parameterized groups --
+  elaborates and compiles under strict codegen. The stored
+  closure boxes type-erased inside the erased element
+  sequence; the induction hypothesis packages each function
+  with its telescope-indexed hypothesis, and the produced
+  node is validated for family and index on every invocation
+  through the method field or the IH, so a wrong-index or
+  wrong-family produced node rejects. The Value codec fails
+  closed, as for a direct higher-order field. Evidence:
+  `tests/test_indexed_family_container_ho_occurrences.nim`.
 
 - Vec/List tail view (#581 Gate 4 follow-up). `vecElim`/`listElim`
   cons bodies that inspect the tail only as an eliminator scrutinee

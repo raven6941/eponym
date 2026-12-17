@@ -11,8 +11,9 @@
 ## (`NegOf A = A -> Nat`) unfolds to a Pi domain mentioning
 ## the family and rejects as not strictly positive; a user
 ## datatype wrapping the member (`Wrap (Tree n)`, nested
-## inductive) and a container of a higher-order occurrence
-## (`Option (Nat -> Tree n)`) stay rejected by name.
+## inductive) stays rejected by name. A container of a
+## higher-order occurrence (`Option (Nat -> Tree n)`) admits
+## (test_indexed_family_container_ho_occurrences.nim).
 ## Wrong-index leaves reject at the typed and direct
 ## boundaries exactly as for the unfolded spelling.
 import std/options
@@ -120,8 +121,8 @@ expectReject("wrong-index alias leaf (typed fold)",
 expectReject("wrong-index alias leaf (direct fold)",
   proc() = discard eponymCompiledRepr_count(1, wrong))
 
-# Elaborator: alias forms admit; negative alias, nested user
-# datatype, and container-of-higher-order reject by name.
+# Elaborator: alias forms and container-of-higher-order admit;
+# negative alias and nested user datatype reject by name.
 let prelude = """
 data(Nat, Univ) where
 | zero : Nat
@@ -176,10 +177,10 @@ data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
 | tBad (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
 """, "indirect occurrences are not supported")
-doAssert rejects("""
+doAssert accepts("""
 data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
-| tBad (n : Nat) (p : Option (Nat -> Tree n)) : Tree (suc n)
-""", "indirect occurrences are not supported")
+| tOptFun (n : Nat) (p : Option (Nat -> Tree n)) : Tree (suc n)
+""")
 
 echo "indirect occurrences ok"

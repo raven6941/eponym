@@ -2092,6 +2092,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyContainerPayloadFieldIndices:
         seq[seq[int]] = @[]
       var indexedFamilyContainerPayloadKinds: seq[seq[int]] = @[]
+      var indexedFamilyContainerPayloadHoTeleIsBool:
+        seq[seq[seq[bool]]] = @[]
       var indexedFamilyContainerPayloadFamilies: seq[seq[int]] = @[]
       var indexedFamilyContainerPayloadIndices:
         seq[seq[RuntimeNatIndexExpr]] = @[]
@@ -2390,6 +2392,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               containerFieldIndices)
             indexedFamilyContainerPayloadKinds.add(
               ctor.containerPayloadKinds)
+            indexedFamilyContainerPayloadHoTeleIsBool.add(
+              ctor.containerPayloadHoTeleIsBool)
             indexedFamilyContainerPayloadFamilies.add(
               containerFamilyTags)
             indexedFamilyContainerPayloadIndices.add(
@@ -2785,6 +2789,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyContainerPayloadFieldIndices,
         runtimeIndexedFamilyContainerPayloadKinds:
           indexedFamilyContainerPayloadKinds,
+        runtimeIndexedFamilyContainerPayloadHoTeleIsBool:
+          indexedFamilyContainerPayloadHoTeleIsBool,
         runtimeIndexedFamilyContainerPayloadFamilies:
           indexedFamilyContainerPayloadFamilies,
         runtimeIndexedFamilyContainerPayloadIndices:
@@ -4765,6 +4771,39 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
               ident("field" & $fieldIndex))
             let chain = containerPayloadChainOf(mapping, ctorIndex,
               containerIx)
+            let hoTele = containerPayloadHoTeleOf(mapping,
+              ctorIndex, containerIx)
+            if hoTele.len > 0:
+              # Container-of-higher-order leaf (#581): only the
+              # stored closure's shape validates here; the
+              # produced node validates per invocation.
+              let chainVecLengths =
+                containerPayloadChainVecLengthsOf(mapping,
+                  ctorIndex, containerIx)
+              let oneLevelVecLength = mapping
+                .runtimeIndexedFamilyContainerPayloadVecLengths[
+                  ctorIndex][containerIx]
+              branch.add(containerPayloadValidateChainCode(
+                if chain.len > 0: chain else: @[containerKind],
+                if chain.len > 0:
+                  containerPayloadChainOtherKindsOf(mapping,
+                    ctorIndex, containerIx)
+                else: @[mapping
+                  .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+                    ctorIndex][containerIx]],
+                field, hasNativeBoolMapping(mappings),
+                proc(layer: int): NimNode =
+                  if layer < chainVecLengths.len:
+                    storedIndex(nodeSym, chainVecLengths[layer],
+                      ctorIndex = ctorIndex)
+                  elif containerKind == containerPayloadVec:
+                    storedIndex(nodeSym, oneLevelVecLength,
+                      ctorIndex = ctorIndex)
+                  else: nil,
+                proc(elem: NimNode): NimNode =
+                  newTree(nnkDiscardStmt, elem),
+                hoTele))
+              continue
             if chain.len > 1:
               # Deep container chain (#581): walk the boxed
               # layers, validating each leaf at the descriptor
@@ -6040,6 +6079,10 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
   # Value encoding of a function, so the codec fails closed.
   for hoFields in mapping.runtimeIndexedFamilyHoPayloadFieldIndices:
     if hoFields.len > 0: return nil
+  for hoTeles in
+      mapping.runtimeIndexedFamilyContainerPayloadHoTeleIsBool:
+    for hoTele in hoTeles:
+      if hoTele.len > 0: return nil
   proc memberIndexIsBool(memberName: string): bool =
     ## A mutual group may mix Nat- and Bool-indexed members (#867);
     ## codec index conversion follows the constructor's own family,

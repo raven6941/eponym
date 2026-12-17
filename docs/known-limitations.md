@@ -453,9 +453,18 @@ inner hypothesis at the member projection). A field headed by a defined type ali
 or imported aliases, an alias nested in a container) unfolds
 at data-declaration time to the occurrence it denotes and
 admits the same way (#581); a negative alias rejects as not
-strictly positive. Nested-inductive occurrences through a
-user datatype (`Wrap (Tree n)`), a container of a
-higher-order occurrence (`Option (Nat -> Tree n)`), negative
+strictly positive. A container of a higher-order occurrence
+(`Option (Nat -> Tree n)`, `List`/`Vec`/`Sigma` of a
+higher-order leaf at arbitrary depth) admits the same way:
+the stored closure boxes type-erased inside the erased
+element sequence, the induction hypothesis packages each
+function with its telescope-indexed hypothesis
+(`Sig(k: Pi tele. Target idx, Pi tele. C idx (k tele...))`),
+and the produced node is validated for family and index on
+every invocation; the Value codec fails closed for such a
+field, as for a direct higher-order field.
+Nested-inductive occurrences through a
+user datatype (`Wrap (Tree n)`), negative
 higher-order, and constructor-index group
 occurrences fail closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family
@@ -463,7 +472,8 @@ parameter arguments
 (`test_indexed_family_mutual_ho_occurrences.nim`,
 `test_indexed_family_nested_containers.nim`,
 `test_indexed_family_deep_containers.nim`,
-`test_indexed_family_indirect_occurrences.nim`). A constructor payload whose type is another
+`test_indexed_family_indirect_occurrences.nim`,
+`test_indexed_family_container_ho_occurrences.nim`). A constructor payload whose type is another
 declared family -- indexed, unindexed, or parameterized either
 way, concretely instantiated (`PTree Nat`) included -- is an
 ordinary payload field whose node both boundary validators and

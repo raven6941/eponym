@@ -3388,6 +3388,36 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         ident("field" & $fieldIndex))
       let chain = containerPayloadChainOf(mapping, ctorIndex,
         containerIx)
+      let hoTele = containerPayloadHoTeleOf(mapping, ctorIndex,
+        containerIx)
+      if hoTele.len > 0:
+        # Container-of-higher-order leaf (#581): only the stored
+        # closure's shape validates at this boundary; the
+        # produced node validates per invocation at read sites.
+        let chainVecLengths = containerPayloadChainVecLengthsOf(
+          mapping, ctorIndex, containerIx)
+        branch.add(containerPayloadValidateChainCode(
+          if chain.len > 0: chain else: @[containerKind],
+          if chain.len > 0:
+            containerPayloadChainOtherKindsOf(mapping, ctorIndex,
+              containerIx)
+          else: @[mapping
+            .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+              ctorIndex][containerIx]],
+          field, ctx.hasNativeBoolMapping,
+          proc(layer: int): NimNode =
+            if layer < chainVecLengths.len:
+              storedIndex(nodeSym, chainVecLengths[layer],
+                ctorIndex = ctorIndex)
+            elif containerKind == containerPayloadVec:
+              storedIndex(nodeSym, mapping
+                .runtimeIndexedFamilyContainerPayloadVecLengths[
+                  ctorIndex][containerIx], ctorIndex = ctorIndex)
+            else: nil,
+          proc(elem: NimNode): NimNode =
+            newTree(nnkDiscardStmt, elem),
+          hoTele))
+        continue
       if chain.len > 1:
         # Deep container chain (#581): walk the boxed layers,
         # validating each leaf at the descriptor expected index
@@ -5494,7 +5524,7 @@ proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
                      forceClosure = false): NimNode  # forward
 proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
     fieldVar: int, elimName: string,
-    chain: seq[int] = @[]): bool =
+    chain: seq[int] = @[], hoTeleLen = 0): bool =
   ## Validate a nested container induction hypothesis in a
   ## reduction contractum (#581): Option/List/Vec map the target
   ## eliminator over the field through the container eliminator;
@@ -5530,7 +5560,18 @@ proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
   # the check is the outermost head, its scrutinee shape, and
   # the target eliminator's presence.
   let layers = if chain.len > 0: chain else: @[kind]
-  var head = ihTerm
+  var ihBody = ihTerm
+  var fieldVar = fieldVar
+  if hoTeleLen > 0 and layers.allIt(it in
+      {containerPayloadSigmaSecond, containerPayloadSigmaFirst}):
+    # Higher-order leaf under Sigma layers (#581): the IH
+    # contractum is `lam tele. elim ... (member tele...)`; the
+    # telescope binders shift the field variable's index.
+    for _ in 0 ..< hoTeleLen:
+      if ihBody.isNil or ihBody.kind != tLam: return false
+      ihBody = ihBody.scope.bdy
+    fieldVar += hoTeleLen
+  var head = ihBody
   var args: seq[Term] = @[]
   while not head.isNil and head.kind == tApp:
     args.add(head.arg)
@@ -5563,8 +5604,12 @@ proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
     headName == expectedHead and scrutineeOk(args[^1], 0) and
       containsElim(ihTerm)
   of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    var scrut = args[^1]
+    if hoTeleLen > 0:
+      while not scrut.isNil and scrut.kind == tApp:
+        scrut = scrut.fn
     if layers.len == 1:
-      headName == elimName and scrutineeOk(args[^1], 1)
+      headName == elimName and scrutineeOk(scrut, 1)
     elif layers[1] in {containerPayloadOption,
         containerPayloadList, containerPayloadVec}:
       let expectedHead = case layers[1]
@@ -5583,7 +5628,7 @@ proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
            containerPayloadSigmaFirst}:
         inc layer
       if layer >= layers.len:
-        headName == elimName and scrutineeOk(args[^1], layers.len)
+        headName == elimName and scrutineeOk(scrut, layers.len)
       else:
         let expectedHead = case layers[layer]
           of containerPayloadOption: "optionElim"
@@ -6160,7 +6205,9 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               .runtimeIndexedFamilyContainerPayloadKinds[ordinal][
                 containerOrdinal], expectedFieldVar, childElimName,
               containerPayloadChainOf(mapping, ordinal,
-                containerOrdinal)):
+                containerOrdinal),
+              containerPayloadHoTeleOf(mapping, ordinal,
+                containerOrdinal).len):
             raise newException(CgUnsupported,
               "runtimeIndexedFamilyGroup nested container induction " &
               "hypothesis must map the target-family eliminator " &
@@ -6536,37 +6583,108 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             containerOrdinal)
           let chainOtherKinds = containerPayloadChainOtherKindsOf(
             mapping, ordinal, containerOrdinal)
-          if chain.len > 1:
-            # Deep chain (#581): validate boxed structure and
-            # Vec lengths before reconstructing; leaves fold
-            # (and validate) through the IH below.
+          let hoTele = containerPayloadHoTeleOf(mapping, ordinal,
+            containerOrdinal)
+          let otherKind = mapping
+            .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+              ordinal][containerOrdinal]
+          let effChain = if chain.len > 0: chain
+            else: @[containerKind]
+          let effOtherKinds = if chain.len > 0: chainOtherKinds
+            else: @[otherKind]
+          proc containerExpected(teleSyms: seq[NimNode]): NimNode =
+            ## Expected leaf index for one higher-order
+            ## invocation (#581): deep chains read the Sigma and
+            ## telescope placeholders bound around the call;
+            ## one-level leaves read the Sigma other component
+            ## and invocation arguments as telescope leaves.
+            if chain.len > 1:
+              hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
+                mapping
+                  .runtimeIndexedFamilyContainerPayloadIndices[
+                    ordinal][containerOrdinal], position, @[], @[],
+                ordinal)
+            else:
+              var syms: seq[NimNode] = @[]
+              var kinds: seq[bool] = @[]
+              if containerKind == containerPayloadSigmaSecond:
+                syms.add(newTree(nnkBracketExpr,
+                  copyNimTree(storedSym), newLit(0)))
+                kinds.add(otherKind == 1)
+              syms.add(teleSyms)
+              kinds.add(hoTele)
+              hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
+                mapping
+                  .runtimeIndexedFamilyContainerPayloadIndices[
+                    ordinal][containerOrdinal], position, syms,
+                kinds, ordinal)
+          if chain.len > 1 or hoTele.len > 0:
+            # Deep chain / higher-order leaf (#581): validate
+            # boxed structure and Vec lengths before
+            # reconstructing; leaves fold (and validate)
+            # through the IH below.
             let chainVecLengths =
               containerPayloadChainVecLengthsOf(mapping, ordinal,
                 containerOrdinal)
-            branch.add(containerPayloadValidateChainCode(chain,
-              chainOtherKinds, storedSym, hoNativeBool,
+            branch.add(containerPayloadValidateChainCode(effChain,
+              effOtherKinds, storedSym, hoNativeBool,
               proc(layer: int): NimNode =
                 if layer < chainVecLengths.len:
                   hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
                     chainVecLengths[layer], position, @[], @[],
                     ordinal)
+                elif containerKind == containerPayloadVec:
+                  hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
+                    mapping
+                      .runtimeIndexedFamilyContainerPayloadVecLengths[
+                        ordinal][containerOrdinal], position, @[],
+                    @[], ordinal)
                 else: nil,
               proc(elem: NimNode): NimNode =
-                newTree(nnkDiscardStmt, elem)))
+                newTree(nnkDiscardStmt, elem),
+              hoTele))
           branch.add(newLetStmt(fieldSym,
-            if chain.len > 1:
-              containerPayloadReconstructChainCode(chain,
-                chainOtherKinds, storedSym, hoNodeType,
-                hoNativeBool)
+            if chain.len > 1 or hoTele.len > 0:
+              containerPayloadReconstructChainCode(effChain,
+                effOtherKinds, storedSym, hoNodeType,
+                hoNativeBool, hoTele,
+                proc(produced: NimNode,
+                    teleSyms: seq[NimNode]): NimNode =
+                  let producedSym = genSym(nskLet,
+                    "indexedFamilyGroupContainerHoProduced")
+                  var body = newStmtList()
+                  if chain.len > 1:
+                    body.add(containerHoTeleBindings(hoTele,
+                      teleSyms, hoNativeBool))
+                  body.add(newLetStmt(producedSym, produced))
+                  body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+                    newTree(nnkInfix, ident"or",
+                      newCall(ident"isNil", producedSym),
+                      newTree(nnkInfix, ident"or",
+                        newTree(nnkInfix, ident"!=",
+                          newCall(
+                            bindSym"runtimeIndexedFamilyFamilyTag",
+                            producedSym),
+                          newLit(mapping
+                            .runtimeIndexedFamilyContainerPayloadFamilies[
+                              ordinal][containerOrdinal])),
+                        newTree(nnkInfix, ident"!=",
+                          newCall(bindSym"runtimeIndexedFamilyIndex",
+                            producedSym),
+                          containerExpected(teleSyms)))),
+                    newStmtList(newTree(nnkRaiseStmt,
+                      newCall(bindSym"newException", ident"ValueError",
+                        newLit("runtime indexed-family nested " &
+                          "container higher-order payload produced " &
+                          "a node of the wrong family or index")))))))
+                  body.add(producedSym)
+                  body)
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
           let targetFamily = mapping
             .runtimeIndexedFamilyContainerPayloadFamilies[ordinal][
               containerOrdinal]
-          let otherKind = mapping
-            .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
-              ordinal][containerOrdinal]
           var teleSyms: seq[NimNode] = @[]
           var teleIsBool: seq[bool] = @[]
           if chain.len <= 1 and
@@ -6574,11 +6692,14 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             teleSyms.add(newTree(nnkBracketExpr, copyNimTree(storedSym),
               newLit(0)))
             teleIsBool.add(otherKind == 1)
-          let expectedCode = hoIndexCode(hoNativeBool, hoReprProcs,
-            nodeSym, mapping
-              .runtimeIndexedFamilyContainerPayloadIndices[ordinal][
-                containerOrdinal], position, teleSyms, teleIsBool, ordinal)
-          if chain.len <= 1 and containerKind == containerPayloadVec:
+          let expectedCode = if hoTele.len > 0: newLit(0)
+            else: hoIndexCode(hoNativeBool, hoReprProcs,
+              nodeSym, mapping
+                .runtimeIndexedFamilyContainerPayloadIndices[ordinal][
+                  containerOrdinal], position, teleSyms, teleIsBool,
+                ordinal)
+          if chain.len <= 1 and containerKind == containerPayloadVec and
+              hoTele.len == 0:
             let lengthCode = hoIndexCode(hoNativeBool, hoReprProcs,
               nodeSym, mapping
                 .runtimeIndexedFamilyContainerPayloadVecLengths[
@@ -6593,13 +6714,27 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                     "Vec payload length does not match its index")))))))
           let ihSym = genSym(nskLet, "indexedFamilyGroupContainerIh")
           branch.add(newLetStmt(ihSym,
-            if chain.len > 1:
-              containerPayloadIhChainCode(chain, chainOtherKinds,
+            if chain.len > 1 or hoTele.len > 0:
+              containerPayloadIhChainCode(effChain, effOtherKinds,
                 fieldSym, hoNodeType, nimReprType(resultRt),
                 hoNativeBool,
                 proc(elem: NimNode): NimNode =
                   newCall(foldSym, elem, newLit(targetFamily),
-                    copyNimTree(expectedCode)))
+                    copyNimTree(expectedCode)),
+                hoTele,
+                proc(elem: NimNode,
+                    teleSyms: seq[NimNode]): NimNode =
+                  var call = newCall(copyNimTree(elem))
+                  for teleSym in teleSyms:
+                    call.add(copyNimTree(teleSym))
+                  var body = newStmtList()
+                  if chain.len > 1:
+                    body.add(containerHoTeleBindings(hoTele,
+                      teleSyms, hoNativeBool))
+                  body.add(newCall(foldSym, call,
+                    newLit(targetFamily),
+                    containerExpected(teleSyms)))
+                  body)
             else:
               containerPayloadIhCode(containerKind, fieldSym,
                 hoNodeType, nimReprType(resultRt),
@@ -9500,7 +9635,9 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             .runtimeIndexedFamilyContainerPayloadKinds[ordinal][
               containerOrdinal], expectedFieldVar, r.name,
             containerPayloadChainOf(mapping, ordinal,
-              containerOrdinal)):
+              containerOrdinal),
+            containerPayloadHoTeleOf(mapping, ordinal,
+              containerOrdinal).len):
           raise newException(CgUnsupported,
             "runtimeIndexedFamily nested container induction " &
             "hypothesis must map the family eliminator over the field")
@@ -9835,31 +9972,101 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             containerOrdinal)
           let chainOtherKinds = containerPayloadChainOtherKindsOf(
             mapping, ordinal, containerOrdinal)
-          if chain.len > 1:
+          let hoTele = containerPayloadHoTeleOf(mapping, ordinal,
+            containerOrdinal)
+          let otherKind = mapping
+            .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+              ordinal][containerOrdinal]
+          let effChain = if chain.len > 0: chain
+            else: @[containerKind]
+          let effOtherKinds = if chain.len > 0: chainOtherKinds
+            else: @[otherKind]
+          proc containerExpected(teleSyms: seq[NimNode]): NimNode =
+            ## Expected leaf index for one higher-order
+            ## invocation (#581): deep chains read the Sigma and
+            ## telescope placeholders bound around the call;
+            ## one-level leaves read the Sigma other component
+            ## and invocation arguments as telescope leaves.
+            if chain.len > 1:
+              hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
+                mapping
+                  .runtimeIndexedFamilyContainerPayloadIndices[
+                    ordinal][containerOrdinal], position, @[], @[],
+                ordinal)
+            else:
+              var syms: seq[NimNode] = @[]
+              var kinds: seq[bool] = @[]
+              if containerKind == containerPayloadSigmaSecond:
+                syms.add(newTree(nnkBracketExpr,
+                  copyNimTree(storedSym), newLit(0)))
+                kinds.add(otherKind == 1)
+              syms.add(teleSyms)
+              kinds.add(hoTele)
+              hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
+                mapping
+                  .runtimeIndexedFamilyContainerPayloadIndices[
+                    ordinal][containerOrdinal], position, syms,
+                kinds, ordinal)
+          if chain.len > 1 or hoTele.len > 0:
             let chainVecLengths =
               containerPayloadChainVecLengthsOf(mapping, ordinal,
                 containerOrdinal)
-            branch.add(containerPayloadValidateChainCode(chain,
-              chainOtherKinds, storedSym, hoNativeBool,
+            branch.add(containerPayloadValidateChainCode(effChain,
+              effOtherKinds, storedSym, hoNativeBool,
               proc(layer: int): NimNode =
                 if layer < chainVecLengths.len:
                   hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
                     chainVecLengths[layer], position, @[], @[],
                     ordinal)
+                elif containerKind == containerPayloadVec:
+                  hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
+                    mapping
+                      .runtimeIndexedFamilyContainerPayloadVecLengths[
+                        ordinal][containerOrdinal], position, @[],
+                    @[], ordinal)
                 else: nil,
               proc(elem: NimNode): NimNode =
-                newTree(nnkDiscardStmt, elem)))
+                newTree(nnkDiscardStmt, elem),
+              hoTele))
           branch.add(newLetStmt(fieldSym,
-            if chain.len > 1:
-              containerPayloadReconstructChainCode(chain,
-                chainOtherKinds, storedSym, hoNodeType,
-                hoNativeBool)
+            if chain.len > 1 or hoTele.len > 0:
+              containerPayloadReconstructChainCode(effChain,
+                effOtherKinds, storedSym, hoNodeType,
+                hoNativeBool, hoTele,
+                proc(produced: NimNode,
+                    teleSyms: seq[NimNode]): NimNode =
+                  let producedSym = genSym(nskLet,
+                    "indexedFamilyContainerHoProduced")
+                  var body = newStmtList()
+                  if chain.len > 1:
+                    body.add(containerHoTeleBindings(hoTele,
+                      teleSyms, hoNativeBool))
+                  body.add(newLetStmt(producedSym, produced))
+                  body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+                    newTree(nnkInfix, ident"or",
+                      newCall(ident"isNil", producedSym),
+                      newTree(nnkInfix, ident"or",
+                        newTree(nnkInfix, ident"!=",
+                          newCall(
+                            bindSym"runtimeIndexedFamilyFamilyTag",
+                            producedSym),
+                          newLit(mapping
+                            .runtimeIndexedFamilyContainerPayloadFamilies[
+                              ordinal][containerOrdinal])),
+                        newTree(nnkInfix, ident"!=",
+                          newCall(bindSym"runtimeIndexedFamilyIndex",
+                            producedSym),
+                          containerExpected(teleSyms)))),
+                    newStmtList(newTree(nnkRaiseStmt,
+                      newCall(bindSym"newException", ident"ValueError",
+                        newLit("runtime indexed-family nested " &
+                          "container higher-order payload produced " &
+                          "a node of the wrong index")))))))
+                  body.add(producedSym)
+                  body)
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
-          let otherKind = mapping
-            .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
-              ordinal][containerOrdinal]
           var teleSyms: seq[NimNode] = @[]
           var teleIsBool: seq[bool] = @[]
           if chain.len <= 1 and
@@ -9867,11 +10074,14 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             teleSyms.add(newTree(nnkBracketExpr, copyNimTree(storedSym),
               newLit(0)))
             teleIsBool.add(otherKind == 1)
-          let expectedCode = hoIndexCode(hoNativeBool, hoReprProcs,
-            nodeSym, mapping
-              .runtimeIndexedFamilyContainerPayloadIndices[ordinal][
-                containerOrdinal], position, teleSyms, teleIsBool, ordinal)
-          if chain.len <= 1 and containerKind == containerPayloadVec:
+          let expectedCode = if hoTele.len > 0: newLit(0)
+            else: hoIndexCode(hoNativeBool, hoReprProcs,
+              nodeSym, mapping
+                .runtimeIndexedFamilyContainerPayloadIndices[ordinal][
+                  containerOrdinal], position, teleSyms, teleIsBool,
+                ordinal)
+          if chain.len <= 1 and containerKind == containerPayloadVec and
+              hoTele.len == 0:
             let lengthCode = hoIndexCode(hoNativeBool, hoReprProcs,
               nodeSym, mapping
                 .runtimeIndexedFamilyContainerPayloadVecLengths[
@@ -9886,12 +10096,25 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                     "Vec payload length does not match its index")))))))
           let ihSym = genSym(nskLet, "indexedFamilyContainerIh")
           branch.add(newLetStmt(ihSym,
-            if chain.len > 1:
-              containerPayloadIhChainCode(chain, chainOtherKinds,
+            if chain.len > 1 or hoTele.len > 0:
+              containerPayloadIhChainCode(effChain, effOtherKinds,
                 fieldSym, hoNodeType, nimReprType(resultRt),
                 hoNativeBool,
                 proc(elem: NimNode): NimNode =
-                  newCall(foldSym, elem, copyNimTree(expectedCode)))
+                  newCall(foldSym, elem, copyNimTree(expectedCode)),
+                hoTele,
+                proc(elem: NimNode,
+                    teleSyms: seq[NimNode]): NimNode =
+                  var call = newCall(copyNimTree(elem))
+                  for teleSym in teleSyms:
+                    call.add(copyNimTree(teleSym))
+                  var body = newStmtList()
+                  if chain.len > 1:
+                    body.add(containerHoTeleBindings(hoTele,
+                      teleSyms, hoNativeBool))
+                  body.add(newCall(foldSym, call,
+                    containerExpected(teleSyms)))
+                  body)
             else:
               containerPayloadIhCode(containerKind, fieldSym,
                 hoNodeType, nimReprType(resultRt),
@@ -10755,12 +10978,21 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           find(i)
         let chain = containerPayloadChainOf(m, ctorIndex,
           containerIx)
+        let hoTele = containerPayloadHoTeleOf(m, ctorIndex,
+          containerIx)
         body.add(newLetStmt(payloadSyms[i],
-          if chain.len > 1:
-            containerPayloadExtractChainCode(chain,
-              containerPayloadChainOtherKindsOf(m, ctorIndex,
-                containerIx), payloadCode,
-              ctx.hasNativeBoolMapping)
+          if chain.len > 1 or hoTele.len > 0:
+            containerPayloadExtractChainCode(
+              if chain.len > 0: chain
+              else: @[m.runtimeIndexedFamilyContainerPayloadKinds[
+                ctorIndex][containerIx]],
+              if chain.len > 0:
+                containerPayloadChainOtherKindsOf(m, ctorIndex,
+                  containerIx)
+              else: @[m
+                .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+                  ctorIndex][containerIx]],
+              payloadCode, ctx.hasNativeBoolMapping, hoTele)
           else:
             containerPayloadExtractCode(m.
               runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][

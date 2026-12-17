@@ -12,11 +12,11 @@ import sha256
 
 const RepoRoot = parentDir(parentDir(currentSourcePath()))
 const FoldPolicyDigest =
-  "119e3d6647105872abdd9d54bd57bcc2ebd61f4f5027a1fe46426bac3cafd750"
+  "7538e48e75bfabab1660289ca697857083d5a1d510919551bc1abec1ef916264"
 const ReversalPolicyDigest =
-  "012a1f675cd58a173e8674c80d7ad01cc89e321313a039e06429a4cfb18180ef"
+  "5b33d57b528c074638e0a8b1940c235a3295c2dfafee7963a5c8ec0fc42923ea"
 const GeneralizedReversalPolicyDigest =
-  "9b8f35634d4a41293e1ba02dd3024c388afd5d07dd64965e34f8742b4dc3914d"
+  "2400a46d8570bd82027ebcf7c864981113b6ccb6a2ec8b8dddddd4d1ee8afc3e"
 
 var scratch = ""
 

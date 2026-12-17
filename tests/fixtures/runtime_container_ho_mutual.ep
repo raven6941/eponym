@@ -1,0 +1,14 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| eOptFun (n : Nat) (o : Option (Nat -> Pattern n)) : Expr n
+| eListFun (n : Nat) (xs : List (Nat -> Pattern n)) : Expr n
+data(Pattern, Nat -> Univ) where
+| pLeaf : Pattern zero
+| pExpr (n : Nat) (e : Expr n) : Pattern n
+| pOptFun (n : Nat) (o : Option (Nat -> Expr n)) : Pattern n
