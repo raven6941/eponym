@@ -1843,45 +1843,44 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
   # Only families the block actually references propagate: deriving
   # an unused family's descriptor could fail on payload mappings
   # this block never declared (e.g. a Vec payload without
-  # runtimeVector), which must not break an unrelated block.
-  var referencedNames = initHashSet[string]()
-  proc collectIdents(node: NimNode) =
-    if node.kind in {nnkIdent, nnkSym}:
-      referencedNames.incl($node)
-    for child in node:
-      collectIdents(child)
-  for st in body:
-    collectIdents(st)
-  var propagatedGroups: seq[seq[string]] = @[]
-  for familyName, entry in checkedGlobals.pairs:
-    if familyName in explicitNames or entry.loc.source.len == 0:
-      continue
-    let key = normalizedPath(entry.loc.source) & "#" & familyName
-    if key notin crossBlockFamilyDescriptors:
-      continue
-    let descriptor = crossBlockFamilyDescriptors[key]
-    let members = descriptor.members
-    if members in propagatedGroups:
-      continue
-    if not descriptor.triggers.anyIt(it in referencedNames):
-      continue
-    var allPresent = true
-    for member in members:
-      if member in explicitNames or member notin checkedGlobals or
-          checkedGlobals[member].loc.source.len == 0 or
-          normalizedPath(checkedGlobals[member].loc.source) !=
-            normalizedPath(entry.loc.source):
-        allPresent = false
-    if not allPresent:
-      continue
-    propagatedGroups.add(members)
-    var decl = newCall(ident(if members.len > 1:
-      "runtimeIndexedFamilyGroup" else: "runtimeIndexedFamily"))
-    for member in members:
-      decl.add(ident(member))
-    if body.len > 0:
-      decl.copyLineInfo(body[0])
-    statements.add(decl)
+  # runtimeVector), which must not break an unrelated block. The
+  # registry is small, so iterate it rather than every checked
+  # global, and skip the scan entirely before any declaration --
+  # this runs in the macro VM, where iteration budget is finite.
+  if crossBlockFamilyDescriptors.len > 0:
+    var referencedNames = initHashSet[string]()
+    proc collectIdents(node: NimNode) =
+      if node.kind in {nnkIdent, nnkSym}:
+        referencedNames.incl($node)
+      for child in node:
+        collectIdents(child)
+    for st in body:
+      collectIdents(st)
+    var propagatedGroups: seq[seq[string]] = @[]
+    for key, descriptor in crossBlockFamilyDescriptors.pairs:
+      let members = descriptor.members
+      if members in propagatedGroups:
+        continue
+      if not descriptor.triggers.anyIt(it in referencedNames):
+        continue
+      let definingSource = key.rsplit('#', maxsplit = 1)[0]
+      var allPresent = true
+      for member in members:
+        if member in explicitNames or member notin checkedGlobals or
+            checkedGlobals[member].loc.source.len == 0 or
+            normalizedPath(checkedGlobals[member].loc.source) !=
+              definingSource:
+          allPresent = false
+      if not allPresent:
+        continue
+      propagatedGroups.add(members)
+      var decl = newCall(ident(if members.len > 1:
+        "runtimeIndexedFamilyGroup" else: "runtimeIndexedFamily"))
+      for member in members:
+        decl.add(ident(member))
+      if body.len > 0:
+        decl.copyLineInfo(body[0])
+      statements.add(decl)
   for statementIndex in 0 ..< statements.len:
     let st = statements[statementIndex]
     if st.kind == nnkCall and st.len > 0 and st[0].kind == nnkIdent and
