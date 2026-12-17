@@ -3536,6 +3536,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ## must be a direct constructor payload field: descriptor
     ## evaluation reads that stored field, so a compound payload
     ## term (whose value no field holds) fails closed by name.
+    if not term.isNil and term.kind == tV and
+        int(term.idx) < placeholders.len and
+        placeholders[int(term.idx)].forbiddenReason.len > 0:
+      raise newException(ValueError,
+        placeholders[int(term.idx)].forbiddenReason)
     if term.isNil or term.kind != tV or
         int(term.idx) < placeholders.len:
       raise newException(ValueError,
@@ -3594,6 +3599,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         result = result.scope.bdy
     proc scrutPayload(term: Term,
         headName: string): RuntimeNatIndexExpr =
+      if not term.isNil and term.kind == tV and
+          int(term.idx) < placeholders.len and
+          placeholders[int(term.idx)].forbiddenReason.len > 0:
+        raise newException(ValueError,
+          placeholders[int(term.idx)].forbiddenReason)
       if term.isNil or term.kind != tV or
           int(term.idx) < placeholders.len:
         raise newException(ValueError,

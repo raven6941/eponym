@@ -1,0 +1,7 @@
+import "../../lib/nat.ep"
+import "../../lib/list.ep"
+data(BadTailFam, Nat -> Univ) where
+| badTail (xs : List Nat) :
+    BadTailFam (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add (length Nat tl) ih) xs)
