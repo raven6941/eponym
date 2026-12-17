@@ -1,0 +1,26 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+data(Wrap, [A: Univ], Univ) where
+| wEmpty : Wrap A
+| wSome (x : A) : Wrap A
+| wPair (x : A) (y : A) : Wrap A
+| wTag (tag : Nat) (x : A) : Wrap A
+| wNest (w : Wrap A) : Wrap A
+| wFlag (b : Bool) : Wrap A
+
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
+| tOptWrap (n : Nat) (p : Option (Wrap (Tree n))) : Tree (suc n)
+| tWrapOpt (n : Nat) (p : Wrap (Option (Tree n))) : Tree (suc n)
+
+mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| eWrap (n : Nat) (p : Wrap (Pattern n)) : Expr (suc n)
+data(Pattern, Nat -> Univ) where
+| pLeaf : Pattern zero
+| pExpr (n : Nat) (e : Expr n) : Pattern (suc n)

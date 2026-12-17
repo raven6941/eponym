@@ -3416,9 +3416,13 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
             else: nil,
           proc(elem: NimNode): NimNode =
             newTree(nnkDiscardStmt, elem),
-          hoTele))
+          hoTele,
+          containerPayloadWrapperInfosTable(unsafeAddr mapping, ctorIndex,
+            containerIx, unsafeAddr ctx.reps),
+          if nodeType.isNil: copyNimTree(mapping.nimType)
+          else: copyNimTree(nodeType)))
         continue
-      if chain.len > 1:
+      if chain.len > 1 or containerChainHasWrapper(chain):
         # Deep container chain (#581): walk the boxed layers,
         # validating each leaf at the descriptor expected index
         # (Sigma binder leaves are placeholders bound along the
@@ -3453,7 +3457,11 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
             else:
               newCall(validateName,
                 newTree(nnkCast, copyNimTree(castNodeType), elem),
-                copyNimTree(expectedElement))))
+                copyNimTree(expectedElement)),
+          @[],
+          containerPayloadWrapperInfosTable(unsafeAddr mapping, ctorIndex,
+            containerIx, unsafeAddr ctx.reps),
+          castNodeType))
         continue
       let elements = case containerKind
         of containerPayloadSigmaSecond:
@@ -5524,7 +5532,8 @@ proc cgReprFuncValue(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
                      forceClosure = false): NimNode  # forward
 proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
     fieldVar: int, elimName: string,
-    chain: seq[int] = @[], hoTeleLen = 0): bool =
+    chain: seq[int] = @[], hoTeleLen = 0,
+    wrapperNames: seq[string] = @[]): bool =
   ## Validate a nested container induction hypothesis in a
   ## reduction contractum (#581): Option/List/Vec map the target
   ## eliminator over the field through the container eliminator;
@@ -5594,14 +5603,23 @@ proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
         (if layers[layer - 1] == containerPayloadSigmaSecond:
             tSnd else: tFst) and scrutineeOk(t.sub, layer - 1)
     not t.isNil and t.kind == tV
+  proc expectedHeadOf(layer: int): string =
+    case layers[layer]
+    of containerPayloadOption: "optionElim"
+    of containerPayloadList: "listElim"
+    of containerPayloadVec: "vecElim"
+    of containerPayloadWrapper:
+      if layer < wrapperNames.len and
+          wrapperNames[layer].len > 0:
+        var name = wrapperNames[layer]
+        name[0] = name[0].toLowerAscii()
+        name & "Elim"
+      else: ""
+    else: ""
   case layers[0]
   of containerPayloadOption, containerPayloadList,
-      containerPayloadVec:
-    let expectedHead = case layers[0]
-      of containerPayloadOption: "optionElim"
-      of containerPayloadList: "listElim"
-      else: "vecElim"
-    headName == expectedHead and scrutineeOk(args[^1], 0) and
+      containerPayloadVec, containerPayloadWrapper:
+    headName == expectedHeadOf(0) and scrutineeOk(args[^1], 0) and
       containsElim(ihTerm)
   of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
     var scrut = args[^1]
@@ -5611,12 +5629,9 @@ proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
     if layers.len == 1:
       headName == elimName and scrutineeOk(scrut, 1)
     elif layers[1] in {containerPayloadOption,
-        containerPayloadList, containerPayloadVec}:
-      let expectedHead = case layers[1]
-        of containerPayloadOption: "optionElim"
-        of containerPayloadList: "listElim"
-        else: "vecElim"
-      headName == expectedHead and scrutineeOk(args[^1], 1) and
+        containerPayloadList, containerPayloadVec,
+        containerPayloadWrapper}:
+      headName == expectedHeadOf(1) and scrutineeOk(args[^1], 1) and
         containsElim(ihTerm)
     else:
       # Sigma over Sigma: the contractum projects through both;
@@ -5630,11 +5645,7 @@ proc containerIhTermOk(ctx: CodegenCtx, ihTerm: Term, kind: int,
       if layer >= layers.len:
         headName == elimName and scrutineeOk(scrut, layers.len)
       else:
-        let expectedHead = case layers[layer]
-          of containerPayloadOption: "optionElim"
-          of containerPayloadList: "listElim"
-          else: "vecElim"
-        headName == expectedHead and
+        headName == expectedHeadOf(layer) and
           scrutineeOk(args[^1], layer) and containsElim(ihTerm)
   else:
     false
@@ -6207,7 +6218,9 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               containerPayloadChainOf(mapping, ordinal,
                 containerOrdinal),
               containerPayloadHoTeleOf(mapping, ordinal,
-                containerOrdinal).len):
+                containerOrdinal).len,
+              containerPayloadWrapperNamesOf(unsafeAddr mapping, ordinal,
+                containerOrdinal)):
             raise newException(CgUnsupported,
               "runtimeIndexedFamilyGroup nested container induction " &
               "hypothesis must map the target-family eliminator " &
@@ -6618,7 +6631,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   .runtimeIndexedFamilyContainerPayloadIndices[
                     ordinal][containerOrdinal], position, syms,
                 kinds, ordinal)
-          if chain.len > 1 or hoTele.len > 0:
+          if chain.len > 1 or hoTele.len > 0 or
+              containerChainHasWrapper(chain):
             # Deep chain / higher-order leaf (#581): validate
             # boxed structure and Vec lengths before
             # reconstructing; leaves fold (and validate)
@@ -6642,9 +6656,13 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                 else: nil,
               proc(elem: NimNode): NimNode =
                 newTree(nnkDiscardStmt, elem),
-              hoTele))
+              hoTele,
+              containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                containerOrdinal, unsafeAddr ctx.reps),
+              hoNodeType))
           branch.add(newLetStmt(fieldSym,
-            if chain.len > 1 or hoTele.len > 0:
+            if chain.len > 1 or hoTele.len > 0 or
+              containerChainHasWrapper(chain):
               containerPayloadReconstructChainCode(effChain,
                 effOtherKinds, storedSym, hoNodeType,
                 hoNativeBool, hoTele,
@@ -6678,7 +6696,9 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                           "container higher-order payload produced " &
                           "a node of the wrong family or index")))))))
                   body.add(producedSym)
-                  body)
+                  body,
+                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                  containerOrdinal, unsafeAddr ctx.reps))
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -6714,7 +6734,8 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                     "Vec payload length does not match its index")))))))
           let ihSym = genSym(nskLet, "indexedFamilyGroupContainerIh")
           branch.add(newLetStmt(ihSym,
-            if chain.len > 1 or hoTele.len > 0:
+            if chain.len > 1 or hoTele.len > 0 or
+              containerChainHasWrapper(chain):
               containerPayloadIhChainCode(effChain, effOtherKinds,
                 fieldSym, hoNodeType, nimReprType(resultRt),
                 hoNativeBool,
@@ -6734,7 +6755,9 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   body.add(newCall(foldSym, call,
                     newLit(targetFamily),
                     containerExpected(teleSyms)))
-                  body)
+                  body,
+                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                  containerOrdinal, unsafeAddr ctx.reps))
             else:
               containerPayloadIhCode(containerKind, fieldSym,
                 hoNodeType, nimReprType(resultRt),
@@ -9637,7 +9660,9 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             containerPayloadChainOf(mapping, ordinal,
               containerOrdinal),
             containerPayloadHoTeleOf(mapping, ordinal,
-              containerOrdinal).len):
+              containerOrdinal).len,
+            containerPayloadWrapperNamesOf(unsafeAddr mapping, ordinal,
+              containerOrdinal)):
           raise newException(CgUnsupported,
             "runtimeIndexedFamily nested container induction " &
             "hypothesis must map the family eliminator over the field")
@@ -10007,7 +10032,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   .runtimeIndexedFamilyContainerPayloadIndices[
                     ordinal][containerOrdinal], position, syms,
                 kinds, ordinal)
-          if chain.len > 1 or hoTele.len > 0:
+          if chain.len > 1 or hoTele.len > 0 or
+              containerChainHasWrapper(chain):
             let chainVecLengths =
               containerPayloadChainVecLengthsOf(mapping, ordinal,
                 containerOrdinal)
@@ -10027,9 +10053,13 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                 else: nil,
               proc(elem: NimNode): NimNode =
                 newTree(nnkDiscardStmt, elem),
-              hoTele))
+              hoTele,
+              containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                containerOrdinal, unsafeAddr ctx.reps),
+              hoNodeType))
           branch.add(newLetStmt(fieldSym,
-            if chain.len > 1 or hoTele.len > 0:
+            if chain.len > 1 or hoTele.len > 0 or
+              containerChainHasWrapper(chain):
               containerPayloadReconstructChainCode(effChain,
                 effOtherKinds, storedSym, hoNodeType,
                 hoNativeBool, hoTele,
@@ -10063,7 +10093,9 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                           "container higher-order payload produced " &
                           "a node of the wrong index")))))))
                   body.add(producedSym)
-                  body)
+                  body,
+                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                  containerOrdinal, unsafeAddr ctx.reps))
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -10096,7 +10128,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                     "Vec payload length does not match its index")))))))
           let ihSym = genSym(nskLet, "indexedFamilyContainerIh")
           branch.add(newLetStmt(ihSym,
-            if chain.len > 1 or hoTele.len > 0:
+            if chain.len > 1 or hoTele.len > 0 or
+              containerChainHasWrapper(chain):
               containerPayloadIhChainCode(effChain, effOtherKinds,
                 fieldSym, hoNodeType, nimReprType(resultRt),
                 hoNativeBool,
@@ -10114,7 +10147,9 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                       teleSyms, hoNativeBool))
                   body.add(newCall(foldSym, call,
                     containerExpected(teleSyms)))
-                  body)
+                  body,
+                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                  containerOrdinal, unsafeAddr ctx.reps))
             else:
               containerPayloadIhCode(containerKind, fieldSym,
                 hoNodeType, nimReprType(resultRt),
@@ -10981,7 +11016,8 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         let hoTele = containerPayloadHoTeleOf(m, ctorIndex,
           containerIx)
         body.add(newLetStmt(payloadSyms[i],
-          if chain.len > 1 or hoTele.len > 0:
+          if chain.len > 1 or hoTele.len > 0 or
+              containerChainHasWrapper(chain):
             containerPayloadExtractChainCode(
               if chain.len > 0: chain
               else: @[m.runtimeIndexedFamilyContainerPayloadKinds[
@@ -10992,7 +11028,9 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
               else: @[m
                 .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
                   ctorIndex][containerIx]],
-              payloadCode, ctx.hasNativeBoolMapping, hoTele)
+              payloadCode, ctx.hasNativeBoolMapping, hoTele,
+              containerPayloadWrapperInfosTable(unsafeAddr m, ctorIndex,
+                containerIx, unsafeAddr ctx.reps))
           else:
             containerPayloadExtractCode(m.
               runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
