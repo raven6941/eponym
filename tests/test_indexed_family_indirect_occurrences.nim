@@ -11,7 +11,8 @@
 ## (`NegOf A = A -> Nat`) unfolds to a Pi domain mentioning
 ## the family and rejects as not strictly positive; a user
 ## datatype wrapping the member (`Wrap (Tree n)`, nested
-## inductive) stays rejected by name. A container of a
+## inductive) admits as a positive uniform-parameter
+## wrapper (test_indexed_family_nested_inductive_occurrences.nim). A container of a
 ## higher-order occurrence (`Option (Nat -> Tree n)`) admits
 ## (test_indexed_family_container_ho_occurrences.nim).
 ## Wrong-index leaves reject at the typed and direct
@@ -121,8 +122,8 @@ expectReject("wrong-index alias leaf (typed fold)",
 expectReject("wrong-index alias leaf (direct fold)",
   proc() = discard eponymCompiledRepr_count(1, wrong))
 
-# Elaborator: alias forms and container-of-higher-order admit;
-# negative alias and nested user datatype reject by name.
+# Elaborator: alias forms, container-of-higher-order, and
+# nested user datatype admit; negative alias rejects by name.
 let prelude = """
 data(Nat, Univ) where
 | zero : Nat
@@ -170,13 +171,13 @@ data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
 | tBad (n : Nat) (k : NegOf (Tree n)) : Tree (suc n)
 """, "not strictly positive")
-doAssert rejects("""
+doAssert accepts("""
 data(Wrap, [A: Univ], Univ) where
 | wrap (x : A) : Wrap A
 data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
-| tBad (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
-""", "indirect occurrences are not supported")
+| tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
+""")
 doAssert accepts("""
 data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero

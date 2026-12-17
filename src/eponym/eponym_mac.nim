@@ -2107,6 +2107,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         seq[seq[seq[RuntimeNatIndexExpr]]] = @[]
       var indexedFamilyContainerPayloadChainSigmaOtherKinds:
         seq[seq[seq[int]]] = @[]
+      var indexedFamilyContainerPayloadWrapperNames:
+        seq[seq[seq[string]]] = @[]
       var indexedFamilyMaxChildren = 0
       var indexedFamilyHasIndex = false
       var indexedFamilyIndexIsBool = false
@@ -2408,6 +2410,62 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               ctor.containerPayloadChainVecLengths)
             indexedFamilyContainerPayloadChainSigmaOtherKinds.add(
               ctor.containerPayloadChainSigmaOtherKinds)
+            indexedFamilyContainerPayloadWrapperNames.add(
+              ctor.containerPayloadWrapperNames)
+            # Nested-inductive wrapper layers (#581): the
+            # wrapper must already be declared
+            # runtimeIndexedFamily, with member/recursive/
+            # scalar payload fields only -- a wrapper carrying
+            # its own external/container/higher-order/Vec/Mat
+            # payload does not admit yet.
+            for wrapperNames in ctor.containerPayloadWrapperNames:
+              for wrapperName in wrapperNames:
+                if wrapperName.len == 0: continue
+                var wrapperMapping: HostRuntimeType
+                var wrapperFound = false
+                for candidate in result:
+                  if candidate.eponymName == wrapperName and
+                      candidate.isRuntimeIndexedFamily and
+                      not candidate.isRuntimeIndexedFamilyGroup:
+                    wrapperMapping = candidate
+                    wrapperFound = true
+                    break
+                if not wrapperFound:
+                  error("runtimeIndexedFamily constructor `" &
+                    ctor.name & "` nested-inductive wrapper `" &
+                    wrapperName & "` is not declared; declare " &
+                    "runtimeIndexedFamily(" & wrapperName &
+                    ") before this family", st)
+                if wrapperMapping
+                    .runtimeIndexedFamilyParameterCount != 1 or
+                    wrapperMapping.runtimeIndexedFamilyHasIndex:
+                  error("runtimeIndexedFamily constructor `" &
+                    ctor.name & "` nested-inductive wrapper `" &
+                    wrapperName & "` must be an unindexed " &
+                    "datatype with one Univ parameter", st)
+                for wCtor in 0 ..< wrapperMapping
+                    .runtimeIndexedFamilyConstructorNames.len:
+                  if wrapperMapping
+                        .runtimeIndexedFamilyExternalPayloadFieldIndices[
+                          wCtor].len > 0 or
+                      wrapperMapping
+                        .runtimeIndexedFamilyContainerPayloadFieldIndices[
+                          wCtor].len > 0 or
+                      wrapperMapping
+                        .runtimeIndexedFamilyHoPayloadFieldIndices[
+                          wCtor].len > 0 or
+                      wrapperMapping
+                        .runtimeIndexedFamilyVectorPayloadArguments[
+                          wCtor].len > 0 or
+                      wrapperMapping
+                        .runtimeIndexedFamilyMatrixPayloadArguments[
+                          wCtor].len > 0:
+                    error("runtimeIndexedFamily constructor `" &
+                      ctor.name & "` nested-inductive wrapper `" &
+                      wrapperName & "` has a constructor with " &
+                      "an external/container/higher-order/Vec/" &
+                      "Mat payload field, which does not admit " &
+                      "yet", st)
             var product = newNimNode(nnkTupleTy)
             var payloadHostTypes: seq[NimNode] = @[]
             var payloadEponymTypes: seq[NimNode] = @[]
@@ -2805,6 +2863,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyContainerPayloadChainVecLengths,
         runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds:
           indexedFamilyContainerPayloadChainSigmaOtherKinds,
+        runtimeIndexedFamilyContainerPayloadWrapperNames:
+          indexedFamilyContainerPayloadWrapperNames,
         runtimeIndexedFamilyMaxChildren: indexedFamilyMaxChildren,
         runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
@@ -4802,9 +4862,12 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                   else: nil,
                 proc(elem: NimNode): NimNode =
                   newTree(nnkDiscardStmt, elem),
-                hoTele))
+                hoTele,
+                containerPayloadWrapperInfos(mapping, ctorIndex,
+                  containerIx, mappings),
+                guardNodeType))
               continue
-            if chain.len > 1:
+            if chain.len > 1 or containerChainHasWrapper(chain):
               # Deep container chain (#581): walk the boxed
               # layers, validating each leaf at the descriptor
               # expected index (Sigma placeholders bound along
@@ -4840,7 +4903,11 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                     newCall(validateName,
                       newTree(nnkCast,
                         copyNimTree(guardNodeType), elem),
-                      copyNimTree(expectedElement))))
+                      copyNimTree(expectedElement)),
+                @[],
+                containerPayloadWrapperInfos(mapping, ctorIndex,
+                  containerIx, mappings),
+                guardNodeType))
               continue
             let elements = case containerKind
               of containerPayloadSigmaSecond:
@@ -6083,6 +6150,15 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
       mapping.runtimeIndexedFamilyContainerPayloadHoTeleIsBool:
     for hoTele in hoTeles:
       if hoTele.len > 0: return nil
+  # Nested-inductive wrapper payloads (#581) store the wrapper
+  # node type-erased; the Value codec fails closed for now,
+  # like higher-order payloads. Typed and direct boundaries
+  # validate through the descriptor walk.
+  for wrapperNameSeqs in
+      mapping.runtimeIndexedFamilyContainerPayloadWrapperNames:
+    for wrapperNames in wrapperNameSeqs:
+      for wrapperName in wrapperNames:
+        if wrapperName.len > 0: return nil
   proc memberIndexIsBool(memberName: string): bool =
     ## A mutual group may mix Nat- and Bool-indexed members (#867);
     ## codec index conversion follows the constructor's own family,

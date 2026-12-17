@@ -10,9 +10,25 @@
   direct/container/higher-order occurrence it denotes, for
   single families and mutual groups, with wrong-index
   rejection at typed and direct boundaries. A negative alias
-  rejects as not strictly positive; nested-inductive
-  (`Wrap (Tree n)`) occurrences stay rejected by name.
+  rejects as not strictly positive.
   Evidence: `tests/test_indexed_family_indirect_occurrences.nim`.
+
+- Nested-inductive user datatype occurrences admit (#581
+  Gate 3). A constructor field `Wrap (Tree n)` where `Wrap`
+  is a previously declared unindexed datatype with one Univ
+  parameter -- member fields, uniform recursive fields, and
+  scalar payload fields -- elaborates and compiles under
+  strict codegen, at any chain position
+  (`Option (Wrap (Tree n))`, `Wrap (Option (Tree n))`), for
+  single families and mutual groups. The descriptor recurses
+  through the wrapper constructors, boundary validation walks
+  the wrapped member at the descriptor expected index
+  (wrong-index leaves reject at typed and direct boundaries),
+  and the induction hypothesis maps the wrapper over
+  existential packages. The Value codec fails closed for
+  such a field, as for a higher-order field. Evidence:
+  `tests/test_indexed_family_nested_inductive_occurrences.nim`,
+  `tests/test_indexed_family_nested_inductive_fold.nim`.
 
 - Container-of-higher-order occurrences admit (#581 Gate 3).
   A constructor field `Option (Nat -> Tree n)` -- and

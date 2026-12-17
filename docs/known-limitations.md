@@ -464,8 +464,25 @@ and the produced node is validated for family and index on
 every invocation; the Value codec fails closed for such a
 field, as for a direct higher-order field.
 Nested-inductive occurrences through a
-user datatype (`Wrap (Tree n)`), negative
-higher-order, and constructor-index group
+user datatype (`Wrap (Tree n)`) admit where the wrapper is a
+previously declared unindexed datatype with one Univ parameter
+whose constructor fields are the parameter, a uniform recursive
+`Wrap A`, or a payload mentioning neither, declared
+`runtimeIndexedFamily` before the wrapped family; the wrapper
+node stores type-erased, boundary validation walks its member
+fields at the descriptor expected index, and the induction
+hypothesis maps the wrapper over existential packages, at any
+chain position (`Option (Wrap (Tree n))`, `Wrap (Option (Tree
+n))`), for single families and mutual groups, with wrong-index
+rejection at typed and direct boundaries; the Value codec
+fails closed for such a field, as for a higher-order field,
+and a wrapper carrying its own external/container/
+higher-order/Vec/Mat payload, a parameter under a container or
+in a Pi domain inside the wrapper, and multi-parameter
+wrappers fail closed by name
+(`test_indexed_family_nested_inductive_occurrences.nim`,
+`test_indexed_family_nested_inductive_fold.nim`). Negative
+higher-order and constructor-index group
 occurrences fail closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family
 parameter arguments

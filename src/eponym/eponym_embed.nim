@@ -269,6 +269,13 @@ type
       seq[seq[seq[RuntimeNatIndexExpr]]]
     runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds*:
       seq[seq[seq[int]]]
+    ## Nested-inductive wrapper layers (#581): per constructor,
+    ## per container payload, per chain layer, the wrapper
+    ## family name ("" for a container layer). A wrapper layer
+    ## stores the wrapper node itself, type-erased; its member
+    ## fields hold the inner layer's checked representation.
+    runtimeIndexedFamilyContainerPayloadWrapperNames*:
+      seq[seq[seq[string]]]
     runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
@@ -2406,6 +2413,7 @@ type RuntimeIndexedFamilyConstructorShape* = object
   containerPayloadChains*: seq[seq[int]]
   containerPayloadChainVecLengths*: seq[seq[RuntimeNatIndexExpr]]
   containerPayloadChainSigmaOtherKinds*: seq[seq[int]]
+  containerPayloadWrapperNames*: seq[seq[string]]
 
 type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
@@ -2435,6 +2443,170 @@ const
   containerPayloadVec* = 2
   containerPayloadSigmaSecond* = 3
   containerPayloadSigmaFirst* = 4
+  containerPayloadWrapper* = 5
+
+type WrapperLayerInfo* = object
+  ## One nested-inductive wrapper layer's descriptor (#581):
+  ## the wrapper family's mapping (one Univ parameter,
+  ## unindexed), resolved by the call site from the layer's
+  ## recorded name. Empty name for a container layer.
+  name*: string
+  mapping*: ref HostRuntimeType
+
+proc substIndexedFamilyParameters*(node: NimNode,
+    replacements: seq[NimNode]): NimNode
+
+proc wrapperLayerType*(info: WrapperLayerInfo,
+    innerType: NimNode): NimNode =
+  ## Checked host type of a wrapper layer: the wrapper layout
+  ## template with its parameter placeholder replaced by the
+  ## inner layer's checked type.
+  substIndexedFamilyParameters(info.mapping.nimType,
+    @[innerType])
+
+proc wrapperInfoAt*(wrappers: seq[WrapperLayerInfo],
+    layer: int): WrapperLayerInfo =
+  if layer < wrappers.len: wrappers[layer]
+  else: WrapperLayerInfo()
+
+proc containerPayloadWrapperNamesOf*(mapping: HostRuntimeType,
+    ctorIndex, containerIx: int): seq[string] =
+  if ctorIndex < mapping
+        .runtimeIndexedFamilyContainerPayloadWrapperNames.len and
+      containerIx < mapping
+        .runtimeIndexedFamilyContainerPayloadWrapperNames[
+          ctorIndex].len:
+    mapping
+      .runtimeIndexedFamilyContainerPayloadWrapperNames[
+        ctorIndex][containerIx]
+  else:
+    @[]
+
+proc containerChainHasWrapper*(chain: seq[int]): bool =
+  containerPayloadWrapper in chain
+
+proc wrapperLayerInfos*(names: seq[string],
+    mappings: openArray[HostRuntimeType]): seq[WrapperLayerInfo] =
+  ## Resolve recorded wrapper layer names against the block's
+  ## mappings; an unmapped wrapper keeps an empty mapping and
+  ## the generators fail closed by name.
+  for name in names:
+    var info = WrapperLayerInfo(name: name)
+    if name.len > 0:
+      for candidate in mappings:
+        if candidate.eponymName == name and
+            candidate.isRuntimeIndexedFamily and
+            not candidate.isRuntimeIndexedFamilyGroup:
+          info.mapping = new HostRuntimeType
+          info.mapping[] = candidate
+          break
+    result.add(info)
+
+proc containerPayloadWrapperInfos*(mapping: HostRuntimeType,
+    ctorIndex, containerIx: int,
+    mappings: openArray[HostRuntimeType]): seq[WrapperLayerInfo] =
+  wrapperLayerInfos(containerPayloadWrapperNamesOf(mapping,
+    ctorIndex, containerIx), mappings)
+
+proc containerPayloadWrapperInfosTable*(
+    mapping: HostRuntimeType, ctorIndex, containerIx: int,
+    reps: Table[int, HostRuntimeType]): seq[WrapperLayerInfo] =
+  ## Resolve wrapper layers against a representation table
+  ## without copying every mapping (HostRuntimeType copies are
+  ## expensive in the macro VM).
+  for name in containerPayloadWrapperNamesOf(mapping,
+      ctorIndex, containerIx):
+    var info = WrapperLayerInfo(name: name)
+    if name.len > 0:
+      for _, candidate in reps.pairs:
+        if candidate.eponymName == name and
+            candidate.isRuntimeIndexedFamily and
+            not candidate.isRuntimeIndexedFamilyGroup:
+          info.mapping = new HostRuntimeType
+          info.mapping[] = candidate
+          break
+    result.add(info)
+
+proc wrapperPayloadBranchCode*(node: NimNode, ctorIndex,
+    constructorCount: int): NimNode =
+  result = newCall(bindSym"runtimeIndexedFamilyPayload", node)
+  for _ in 0 ..< ctorIndex:
+    result = newDotExpr(result, ident"b")
+  if ctorIndex < constructorCount - 1:
+    result = newDotExpr(result, ident"a")
+
+proc wrapperFieldIsMember*(mapping: ref HostRuntimeType,
+    ctorIndex, fieldIndex: int): bool =
+  ## A wrapper payload field holding the parameter itself.
+  if mapping.runtimeIndexedFamilyParameterNames.len != 1:
+    return false
+  let fieldType = mapping
+    .runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex]
+  not fieldType.isNil and fieldType.kind in {nnkIdent, nnkSym} and
+    $fieldType == mapping.runtimeIndexedFamilyParameterNames[0]
+
+proc wrapperShallowCheckCode*(info: WrapperLayerInfo,
+    node: NimNode): NimNode =
+  ## Identity/tag/constructor/index/child-count check for one
+  ## wrapper node (unindexed: fixed index 0).
+  var fixed = newNimNode(nnkBracket)
+  for value in info.mapping.runtimeIndexedFamilyFixedIndices:
+    fixed.add(newLit(value))
+  var childCounts = newNimNode(nnkBracket)
+  for positions in info.mapping
+      .runtimeIndexedFamilyRecursiveArgumentPositions:
+    childCounts.add(newLit(positions.len))
+  newCall(bindSym"validateRuntimeIndexedFamilyValueShallow",
+    node, newLit(0), fixed, childCounts)
+
+proc wrapperNodeConstructCode*(info: WrapperLayerInfo,
+    nodeType: NimNode, ctorIndex: int, sourceNode: NimNode,
+    payloadFields, children: seq[NimNode]): NimNode =
+  ## Rebuild a wrapper node of `nodeType` (the wrapper layout
+  ## at a new parameter instantiation) from mapped payload
+  ## fields and recursive children, carrying the source node's
+  ## scalar arguments.
+  let mapping = info.mapping
+  var tupleExpr = newNimNode(nnkTupleConstr)
+  for field in payloadFields: tupleExpr.add(field)
+  var layoutTypes: seq[NimNode] = @[]
+  var layoutType = nodeType[2]
+  while layoutType.kind == nnkBracketExpr and
+      layoutType.len == 3 and
+      layoutType[0].kind in {nnkIdent, nnkSym} and
+      $layoutType[0] == "RuntimeEither":
+    layoutTypes.add(layoutType)
+    layoutType = layoutType[2]
+  var payloadExpr = tupleExpr
+  if ctorIndex < layoutTypes.len:
+    payloadExpr = newTree(nnkObjConstr, layoutTypes[ctorIndex],
+      newTree(nnkExprColonExpr, ident"isA", newLit(true)),
+      newTree(nnkExprColonExpr, ident"a", tupleExpr))
+  for layer in countdown(ctorIndex - 1, 0):
+    payloadExpr = newTree(nnkObjConstr, layoutTypes[layer],
+      newTree(nnkExprColonExpr, ident"isA", newLit(false)),
+      newTree(nnkExprColonExpr, ident"b", payloadExpr))
+  var natArguments = newNimNode(nnkBracket)
+  for position in 0 ..< mapping
+      .runtimeIndexedFamilyArgumentCounts[ctorIndex]:
+    if position in mapping
+        .runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+      natArguments.add(newCall(
+        bindSym"runtimeIndexedFamilyNatArgument",
+        copyNimTree(sourceNode), newLit(position)))
+    else:
+      natArguments.add(newLit(-1))
+  var childIndices = newNimNode(nnkBracket)
+  for _ in children: childIndices.add(newLit(0))
+  var init = newCall(newTree(nnkBracketExpr,
+    bindSym"initRuntimeIndexedFamilyWithChildIndices",
+    newLit(mapping.runtimeFamilyKey), copyNimTree(nodeType[2]),
+    newLit(mapping.runtimeIndexedFamilyMaxChildren)),
+    newLit(ctorIndex), newLit(0), payloadExpr,
+    newTree(nnkPrefix, ident"@", natArguments),
+    newTree(nnkPrefix, ident"@", childIndices))
+  for child in children: init.add(child)
+  init
 
 proc containerPayloadExtractCode*(kind: int, raw: NimNode): NimNode =
   ## Erase a checked container value into its layout storage
@@ -2769,7 +2941,8 @@ proc containerOtherCarrier*(otherKind: int, nativeBool: bool): NimNode =
 
 proc containerChainLayerType*(chain, otherKinds: seq[int],
     layer: int, nodeType: NimNode, nativeBool: bool,
-    hoTeleIsBool: seq[bool] = @[]): NimNode =
+    hoTeleIsBool: seq[bool] = @[],
+    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
   ## Checked host type of the value at `layer` of a container
   ## chain (layer == chain.len is the leaf node type, or the
   ## higher-order leaf closure type).
@@ -2779,8 +2952,16 @@ proc containerChainLayerType*(chain, otherKinds: seq[int],
         nativeBool)
     return copyNimTree(nodeType)
   let inner = containerChainLayerType(chain, otherKinds,
-    layer + 1, nodeType, nativeBool, hoTeleIsBool)
+    layer + 1, nodeType, nativeBool, hoTeleIsBool, wrappers)
   case chain[layer]
+  of containerPayloadWrapper:
+    let info = wrapperInfoAt(wrappers, layer)
+    if info.name.len == 0 or info.mapping.isNil or info.mapping.eponymName.len == 0:
+      raise newException(ValueError,
+        "runtimeIndexedFamily nested-inductive wrapper layer " &
+        "has no mapped wrapper family; declare " &
+        "runtimeIndexedFamily for the wrapper before this family")
+    wrapperLayerType(info, inner)
   of containerPayloadOption:
     newTree(nnkBracketExpr, bindSym"Option", inner)
   of containerPayloadList, containerPayloadVec:
@@ -2803,7 +2984,8 @@ proc containerChainLayerType*(chain, otherKinds: seq[int],
 
 proc containerChainIhType*(chain, otherKinds: seq[int],
     layer: int, nodeType, resultType: NimNode,
-    nativeBool: bool, hoTeleIsBool: seq[bool] = @[]): NimNode =
+    nativeBool: bool, hoTeleIsBool: seq[bool] = @[],
+    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
   ## Induction-hypothesis host type at `layer`: Option/List/Vec
   ## layers map over packages of the inner value and its
   ## hypothesis; a Sigma layer is the inner hypothesis; a
@@ -2816,22 +2998,32 @@ proc containerChainIhType*(chain, otherKinds: seq[int],
     return copyNimTree(resultType)
   case chain[layer]
   of containerPayloadOption, containerPayloadList,
-      containerPayloadVec:
+      containerPayloadVec, containerPayloadWrapper:
     let packageType = newTree(nnkTupleTy,
       newIdentDefs(ident"field0",
         containerChainLayerType(chain, otherKinds, layer + 1,
-          nodeType, nativeBool, hoTeleIsBool), newEmptyNode()),
+          nodeType, nativeBool, hoTeleIsBool, wrappers),
+        newEmptyNode()),
       newIdentDefs(ident"field1",
         containerChainIhType(chain, otherKinds, layer + 1,
-          nodeType, resultType, nativeBool, hoTeleIsBool),
+          nodeType, resultType, nativeBool, hoTeleIsBool,
+          wrappers),
         newEmptyNode()))
-    if chain[layer] == containerPayloadOption:
+    if chain[layer] == containerPayloadWrapper:
+      let info = wrapperInfoAt(wrappers, layer)
+      if info.name.len == 0 or info.mapping.isNil or info.mapping.eponymName.len == 0:
+        raise newException(ValueError,
+          "runtimeIndexedFamily nested-inductive wrapper layer " &
+          "has no mapped wrapper family; declare " &
+          "runtimeIndexedFamily for the wrapper before this family")
+      wrapperLayerType(info, packageType)
+    elif chain[layer] == containerPayloadOption:
       newTree(nnkBracketExpr, bindSym"Option", packageType)
     else:
       newTree(nnkBracketExpr, ident"seq", packageType)
   of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
     containerChainIhType(chain, otherKinds, layer + 1,
-      nodeType, resultType, nativeBool, hoTeleIsBool)
+      nodeType, resultType, nativeBool, hoTeleIsBool, wrappers)
   else:
     raise newException(ValueError,
       "unknown nested container payload kind " & $chain[layer])
@@ -2872,7 +3064,8 @@ proc containerOtherFromCanonicalCode(otherKind: int,
 
 proc containerPayloadExtractChainCode*(chain, otherKinds: seq[int],
     raw: NimNode, nativeBool: bool,
-    hoTeleIsBool: seq[bool] = @[]): NimNode =
+    hoTeleIsBool: seq[bool] = @[],
+    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
   ## Erase a checked deep container value into layout storage
   ## (#581): the outermost layer as `seq[RootRef]` (Sigma: a
   ## tuple of the other component and that seq), deeper layers
@@ -2909,6 +3102,11 @@ proc containerPayloadExtractChainCode*(chain, otherKinds: seq[int],
             newTree(nnkPragma, ident"closure"), newEmptyNode(),
             newStmtList(newTree(nnkCast, ident"RootRef", call)))),
         newTree(nnkCast, ident"RootRef", boxSym)))
+    if chain[layer] == containerPayloadWrapper:
+      # Nested-inductive wrapper (#581): the wrapper node is
+      # stored as-is, type-erased; its member fields hold the
+      # inner layer's checked representation.
+      return newTree(nnkCast, ident"RootRef", value)
     let rawSym = genSym(nskLet, "containerChainRaw")
     var body = newStmtList(newLetStmt(rawSym, value))
     let boxSym = genSym(nskVar, "containerChainBox")
@@ -2949,6 +3147,10 @@ proc containerPayloadExtractChainCode*(chain, otherKinds: seq[int],
   let rawSym = genSym(nskLet, "containerChainRaw")
   var body = newStmtList(newLetStmt(rawSym, raw))
   case chain[0]
+  of containerPayloadWrapper:
+    body.add(newTree(nnkPrefix, ident"@",
+      newTree(nnkBracket,
+        newTree(nnkCast, ident"RootRef", copyNimTree(rawSym)))))
   of containerPayloadOption:
     body.add(newTree(nnkIfExpr,
       newTree(nnkElifBranch,
@@ -3000,7 +3202,8 @@ proc containerPayloadReconstructChainCode*(chain,
     otherKinds: seq[int], stored, nodeType: NimNode,
     nativeBool: bool, hoTeleIsBool: seq[bool] = @[],
     wrapLeaf: proc(produced: NimNode,
-      teleSyms: seq[NimNode]): NimNode = nil): NimNode =
+      teleSyms: seq[NimNode]): NimNode = nil,
+    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
   ## Rebuild the checked deep container value from layout
   ## storage (#581), rejecting forged counts and noncanonical
   ## Sigma other components. Element family/index validation
@@ -3059,6 +3262,13 @@ proc containerPayloadReconstructChainCode*(chain,
           newTree(nnkPragma, ident"closure"), newEmptyNode(),
           if body.kind == nnkStmtList: body
           else: newStmtList(body))))
+    if chain[layer] == containerPayloadWrapper:
+      # Nested-inductive wrapper (#581): the stored node is
+      # the checked wrapper value itself.
+      return newTree(nnkCast,
+        containerChainLayerType(chain, otherKinds, layer,
+          nodeType, nativeBool, hoTeleIsBool, wrappers),
+        erasedExpr)
     let (boxSym, boxBody) = boxOf(erasedExpr)
     var body = boxBody
     let items = newDotExpr(copyNimTree(boxSym), ident"items")
@@ -3074,7 +3284,7 @@ proc containerPayloadReconstructChainCode*(chain,
             newDotExpr(copyNimTree(items), ident"len"), newLit(0)),
           newCall(newTree(nnkBracketExpr, ident"none",
             containerChainLayerType(chain, otherKinds, layer + 1,
-              nodeType, nativeBool, hoTeleIsBool)))),
+              nodeType, nativeBool, hoTeleIsBool, wrappers)))),
         newTree(nnkElse, newCall(ident"some",
           rebuilt(layer + 1, newTree(nnkBracketExpr,
             copyNimTree(items), newLit(0)))))))
@@ -3083,7 +3293,7 @@ proc containerPayloadReconstructChainCode*(chain,
       let elemSym = genSym(nskForVar, "containerChainElement")
       body.add(newTree(nnkVarSection, newIdentDefs(accSym,
         containerChainLayerType(chain, otherKinds, layer,
-          nodeType, nativeBool, hoTeleIsBool),
+          nodeType, nativeBool, hoTeleIsBool, wrappers),
         newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
       body.add(newTree(nnkForStmt, elemSym, copyNimTree(items),
         newStmtList(newCall(newDotExpr(accSym, ident"add"),
@@ -3125,6 +3335,13 @@ proc containerPayloadReconstructChainCode*(chain,
   let storedSym = genSym(nskLet, "containerChainStored")
   var body = newStmtList(newLetStmt(storedSym, stored))
   case chain[0]
+  of containerPayloadWrapper:
+    body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, ident"!=",
+        newDotExpr(copyNimTree(storedSym), ident"len"), newLit(1)),
+      newStmtList(containerWrongCountRaise()))))
+    body.add(rebuilt(0, newTree(nnkBracketExpr,
+      copyNimTree(storedSym), newLit(0))))
   of containerPayloadOption:
     body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
       newTree(nnkInfix, ident">",
@@ -3136,7 +3353,7 @@ proc containerPayloadReconstructChainCode*(chain,
           newDotExpr(copyNimTree(storedSym), ident"len"), newLit(0)),
         newCall(newTree(nnkBracketExpr, ident"none",
           containerChainLayerType(chain, otherKinds, 1,
-            nodeType, nativeBool, hoTeleIsBool)))),
+            nodeType, nativeBool, hoTeleIsBool, wrappers)))),
       newTree(nnkElse, newCall(ident"some",
         rebuilt(1, newTree(nnkBracketExpr, copyNimTree(storedSym),
           newLit(0)))))))
@@ -3145,7 +3362,7 @@ proc containerPayloadReconstructChainCode*(chain,
     let elemSym = genSym(nskForVar, "containerChainElement")
     body.add(newTree(nnkVarSection, newIdentDefs(accSym,
       containerChainLayerType(chain, otherKinds, 0,
-        nodeType, nativeBool, hoTeleIsBool),
+        nodeType, nativeBool, hoTeleIsBool, wrappers),
       newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
     body.add(newTree(nnkForStmt, elemSym, copyNimTree(storedSym),
       newStmtList(newCall(newDotExpr(accSym, ident"add"),
@@ -3191,7 +3408,8 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
     foldLeaf: proc(elem: NimNode): NimNode,
     hoTeleIsBool: seq[bool] = @[],
     foldHoLeaf: proc(elem: NimNode,
-      teleSyms: seq[NimNode]): NimNode = nil): NimNode =
+      teleSyms: seq[NimNode]): NimNode = nil,
+    wrappers: seq[WrapperLayerInfo] = @[]): NimNode =
   ## Induction hypothesis for a deep container payload (#581):
   ## each Option/List/Vec layer maps over packages of the inner
   ## value and its hypothesis; a Sigma layer binds its other
@@ -3243,24 +3461,104 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
             newTree(nnkTupleTy,
               newIdentDefs(ident"field0",
                 containerChainLayerType(chain, otherKinds,
-                  layer + 1, nodeType, nativeBool, hoTeleIsBool),
+                  layer + 1, nodeType, nativeBool, hoTeleIsBool,
+                  wrappers),
                 newEmptyNode()),
               newIdentDefs(ident"field1",
                 containerChainIhType(chain, otherKinds, layer + 1,
-                  nodeType, resultType, nativeBool, hoTeleIsBool),
+                  nodeType, resultType, nativeBool, hoTeleIsBool,
+                  wrappers),
                 newEmptyNode())))))))
     of containerPayloadList, containerPayloadVec:
       let accSym = genSym(nskVar, "containerChainIhPackages")
       let elemSym = genSym(nskForVar, "containerChainIhElement")
       body.add(newTree(nnkVarSection, newIdentDefs(accSym,
         containerChainIhType(chain, otherKinds, layer,
-          nodeType, resultType, nativeBool, hoTeleIsBool),
+          nodeType, resultType, nativeBool, hoTeleIsBool,
+          wrappers),
         newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
       body.add(newTree(nnkForStmt, elemSym, copyNimTree(fieldSym),
         newStmtList(newCall(newDotExpr(accSym, ident"add"),
           newTree(nnkTupleConstr, copyNimTree(elemSym),
             ih(layer + 1, copyNimTree(elemSym)))))))
       body.add(accSym)
+    of containerPayloadWrapper:
+      # Nested-inductive wrapper (#581): map the wrapper node
+      # over packages -- member fields package the inner value
+      # with its hypothesis, recursive fields map recursively,
+      # payload fields copy. The shallow check rejects a
+      # forged tag/identity before the method consumes the IH.
+      let info = wrapperInfoAt(wrappers, layer)
+      if info.name.len == 0 or info.mapping.isNil or info.mapping.eponymName.len == 0:
+        raise newException(ValueError,
+          "runtimeIndexedFamily nested-inductive wrapper layer " &
+          "has no mapped wrapper family; declare " &
+          "runtimeIndexedFamily for the wrapper before this family")
+      let mapping = info.mapping
+      let packageType = newTree(nnkTupleTy,
+        newIdentDefs(ident"field0",
+          containerChainLayerType(chain, otherKinds, layer + 1,
+            nodeType, nativeBool, hoTeleIsBool, wrappers),
+          newEmptyNode()),
+        newIdentDefs(ident"field1",
+          containerChainIhType(chain, otherKinds, layer + 1,
+            nodeType, resultType, nativeBool, hoTeleIsBool,
+            wrappers),
+          newEmptyNode()))
+      let mappedType = wrapperLayerType(info, packageType)
+      let helperSym = genSym(nskProc, "containerWrapperMap")
+      let nodeSym = genSym(nskParam, "containerWrapperNode")
+      var helperBody = newStmtList(wrapperShallowCheckCode(info,
+        copyNimTree(nodeSym)))
+      var dispatch = newNimNode(nnkCaseStmt)
+      dispatch.add(newCall(
+        bindSym"runtimeIndexedFamilyConstructor",
+        copyNimTree(nodeSym)))
+      for ctorIndex in 0 ..<
+          mapping.runtimeIndexedFamilyConstructorNames.len:
+        var branch = newStmtList()
+        let payload = wrapperPayloadBranchCode(
+          copyNimTree(nodeSym), ctorIndex,
+          mapping.runtimeIndexedFamilyConstructorNames.len)
+        var payloadFields: seq[NimNode] = @[]
+        for fieldIndex in 0 ..< mapping
+            .runtimeIndexedFamilyPayloadArgumentPositions[
+              ctorIndex].len:
+          let field = newDotExpr(copyNimTree(payload),
+            ident("field" & $fieldIndex))
+          if wrapperFieldIsMember(mapping, ctorIndex, fieldIndex):
+            payloadFields.add(newTree(nnkTupleConstr,
+              copyNimTree(field),
+              ih(layer + 1, copyNimTree(field))))
+          else:
+            payloadFields.add(field)
+        var children: seq[NimNode] = @[]
+        for childIndex in 0 ..< mapping
+            .runtimeIndexedFamilyRecursiveArgumentPositions[
+              ctorIndex].len:
+          children.add(newCall(helperSym, newCall(
+            bindSym"runtimeIndexedFamilyChild",
+            copyNimTree(nodeSym), newLit(childIndex))))
+        branch.add(wrapperNodeConstructCode(info, mappedType,
+          ctorIndex, nodeSym, payloadFields, children))
+        dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex),
+          branch))
+      dispatch.add(newTree(nnkElse, newStmtList(
+        newTree(nnkRaiseStmt, newCall(bindSym"newException",
+          ident"ValueError",
+          newLit("runtime indexed-family nested-inductive " &
+            "wrapper payload has an unknown constructor"))))))
+      helperBody.add(dispatch)
+      var formal = newNimNode(nnkFormalParams)
+      formal.add(copyNimTree(mappedType))
+      formal.add(newIdentDefs(nodeSym,
+        containerChainLayerType(chain, otherKinds, layer,
+          nodeType, nativeBool, hoTeleIsBool, wrappers),
+        newEmptyNode()))
+      body.add(newTree(nnkProcDef, helperSym, newEmptyNode(),
+        newEmptyNode(), formal, newEmptyNode(), newEmptyNode(),
+        helperBody))
+      body.add(newCall(helperSym, copyNimTree(fieldSym)))
     of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
       let memberIx = if chain[layer] == containerPayloadSigmaSecond:
           1 else: 0
@@ -3283,7 +3581,9 @@ proc containerPayloadValidateChainCode*(chain,
     otherKinds: seq[int], stored: NimNode, nativeBool: bool,
     vecLengthCode: proc(layer: int): NimNode,
     validateLeaf: proc(elem: NimNode): NimNode,
-    hoTeleIsBool: seq[bool] = @[]): NimNode =
+    hoTeleIsBool: seq[bool] = @[],
+    wrappers: seq[WrapperLayerInfo] = @[],
+    nodeType: NimNode = nil): NimNode =
   ## Boundary walk of a deep container payload's erased storage
   ## (#581): forged counts, nil or non-box elements, Vec length
   ## mismatches, and noncanonical Sigma other components reject;
@@ -3313,6 +3613,179 @@ proc containerPayloadValidateChainCode*(chain,
         newCall(bindSym"newException", ident"ValueError",
           newLit("runtime indexed-family nested container Vec " &
             "payload length does not match its index"))))))
+  proc validateWrapperNode(layer: int,
+      nodeExpr: NimNode): NimNode
+  proc validateChecked(layer: int, value: NimNode): NimNode =
+    ## Walk a checked-representation value below a wrapper
+    ## layer (#581): member fields hold the inner layer's
+    ## checked value, not erased storage.
+    if layer >= chain.len:
+      if hoTeleIsBool.len > 0:
+        return newStmtList(newTree(nnkIfStmt,
+          newTree(nnkElifBranch,
+            newCall(ident"isNil", copyNimTree(value)),
+            newStmtList(newTree(nnkRaiseStmt,
+              newCall(bindSym"newException", ident"ValueError",
+                newLit("runtime indexed-family nested container " &
+                  "higher-order payload element is nil")))))))
+      return newStmtList(
+        newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newCall(ident"isNil", copyNimTree(value)),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(bindSym"newException", ident"ValueError",
+              newLit("runtime indexed-family nested container " &
+                "payload element is nil")))))),
+        validateLeaf(newTree(nnkCast, ident"RootRef", value)))
+    let valueSym = genSym(nskLet, "containerCheckedValue")
+    var body = newStmtList(newLetStmt(valueSym, value))
+    case chain[layer]
+    of containerPayloadWrapper:
+      body.add(validateWrapperNode(layer, copyNimTree(valueSym)))
+    of containerPayloadOption:
+      body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newDotExpr(copyNimTree(valueSym), ident"isSome"),
+        validateChecked(layer + 1,
+          newDotExpr(copyNimTree(valueSym), ident"get")))))
+    of containerPayloadList, containerPayloadVec:
+      if chain[layer] == containerPayloadVec:
+        body.add(vecLengthCheck(layer, copyNimTree(valueSym)))
+      let elemSym = genSym(nskForVar, "containerCheckedElement")
+      body.add(newTree(nnkForStmt, elemSym, copyNimTree(valueSym),
+        validateChecked(layer + 1, copyNimTree(elemSym))))
+    of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+      let memberIx = if chain[layer] ==
+          containerPayloadSigmaSecond: 1 else: 0
+      if chain[layer] == containerPayloadSigmaSecond and
+          otherKinds[layer] >= 0:
+        body.add(newLetStmt(
+          ident(containerSigmaPlaceholder(layer)),
+          containerOtherCanonicalCode(otherKinds[layer],
+            nativeBool, newTree(nnkBracketExpr,
+              copyNimTree(valueSym), newLit(0)))))
+      elif otherKinds[layer] >= 0:
+        body.add(newTree(nnkDiscardStmt,
+          containerOtherCanonicalCode(otherKinds[layer],
+            nativeBool, newTree(nnkBracketExpr,
+              copyNimTree(valueSym), newLit(1 - memberIx)))))
+      body.add(validateChecked(layer + 1,
+        newTree(nnkBracketExpr, copyNimTree(valueSym),
+          newLit(memberIx))))
+    else:
+      raise newException(ValueError,
+        "unknown nested container payload kind " & $chain[layer])
+    newTree(nnkBlockStmt, newEmptyNode(), body)
+  proc validateWrapperNode(layer: int,
+      nodeExpr: NimNode): NimNode =
+    ## Walk one wrapper node (#581): shallow identity/tag/
+    ## index check, scalar argument and payload domains,
+    ## member fields at the inner layer, recursive fields
+    ## recursively.
+    let info = wrapperInfoAt(wrappers, layer)
+    if info.name.len == 0 or info.mapping.isNil or info.mapping.eponymName.len == 0:
+      raise newException(ValueError,
+        "runtimeIndexedFamily nested-inductive wrapper layer " &
+        "has no mapped wrapper family; declare " &
+        "runtimeIndexedFamily for the wrapper before this family")
+    let mapping = info.mapping
+    if nodeType.isNil:
+      raise newException(ValueError,
+        "runtimeIndexedFamily nested-inductive wrapper " &
+        "validation needs the leaf node type")
+    let helperSym = genSym(nskProc, "containerWrapperValidate")
+    let nodeSym = genSym(nskParam, "containerWrapperNode")
+    var helperBody = newStmtList(
+      wrapperShallowCheckCode(info, copyNimTree(nodeSym)))
+    var dispatch = newNimNode(nnkCaseStmt)
+    dispatch.add(newCall(
+      bindSym"runtimeIndexedFamilyConstructor",
+      copyNimTree(nodeSym)))
+    for ctorIndex in 0 ..<
+        mapping.runtimeIndexedFamilyConstructorNames.len:
+      var branch = newStmtList()
+      for position in mapping
+          .runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+        let argument = newCall(
+          bindSym"runtimeIndexedFamilyNatArgument",
+          copyNimTree(nodeSym), newLit(position))
+        if position in mapping
+            .runtimeIndexedFamilyBoolArgumentPositions[ctorIndex]:
+          branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+            newTree(nnkInfix, ident">", argument, newLit(1)),
+            newStmtList(newTree(nnkRaiseStmt,
+              newCall(bindSym"newException", ident"ValueError",
+                newLit("runtime indexed-family nested-inductive " &
+                  "wrapper Bool argument is not canonical")))))))
+        else:
+          branch.add(newTree(nnkDiscardStmt, argument))
+      let payload = wrapperPayloadBranchCode(
+        copyNimTree(nodeSym), ctorIndex,
+        mapping.runtimeIndexedFamilyConstructorNames.len)
+      for fieldIndex in 0 ..< mapping
+          .runtimeIndexedFamilyPayloadArgumentPositions[
+            ctorIndex].len:
+        let field = newDotExpr(copyNimTree(payload),
+          ident("field" & $fieldIndex))
+        if wrapperFieldIsMember(mapping, ctorIndex, fieldIndex):
+          branch.add(validateChecked(layer + 1, field))
+        else:
+          let fieldType = mapping
+            .runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][
+              fieldIndex]
+          if not fieldType.isNil and
+              fieldType.kind in {nnkIdent, nnkSym} and
+              $fieldType == "Nat":
+            branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+              newTree(nnkInfix, ident"<", field, newLit(0)),
+              newStmtList(newTree(nnkRaiseStmt,
+                newCall(bindSym"newException", ident"ValueError",
+                  newLit("runtime indexed-family nested-inductive " &
+                    "wrapper Nat payload is negative")))))))
+          elif not fieldType.isNil and
+              fieldType.kind in {nnkIdent, nnkSym} and
+              $fieldType == "Bool" and not nativeBool:
+            branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+              newTree(nnkInfix, ident"notin", field,
+                newTree(nnkCurly, newLit(0), newLit(1))),
+              newStmtList(newTree(nnkRaiseStmt,
+                newCall(bindSym"newException", ident"ValueError",
+                  newLit("runtime indexed-family nested-inductive " &
+                    "wrapper Bool payload is not canonical")))))))
+      for childIndex in 0 ..< mapping
+          .runtimeIndexedFamilyRecursiveArgumentPositions[
+            ctorIndex].len:
+        branch.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newTree(nnkInfix, ident"!=",
+            newCall(
+              bindSym"runtimeIndexedFamilyChildExpectedIndex",
+              copyNimTree(nodeSym), newLit(childIndex)),
+            newLit(0)),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(bindSym"newException", ident"ValueError",
+              newLit("runtime indexed-family nested-inductive " &
+                "wrapper child index does not match its " &
+                "descriptor")))))))
+        branch.add(newCall(helperSym, newCall(
+          bindSym"runtimeIndexedFamilyChild",
+          copyNimTree(nodeSym), newLit(childIndex))))
+      dispatch.add(newTree(nnkOfBranch, newLit(ctorIndex),
+        branch))
+    dispatch.add(newTree(nnkElse, newStmtList(
+      newTree(nnkRaiseStmt, newCall(bindSym"newException",
+        ident"ValueError",
+        newLit("runtime indexed-family nested-inductive " &
+          "wrapper payload has an unknown constructor"))))))
+    helperBody.add(dispatch)
+    var formal = newNimNode(nnkFormalParams)
+    formal.add(newEmptyNode())
+    formal.add(newIdentDefs(nodeSym,
+      containerChainLayerType(chain, otherKinds, layer,
+        nodeType, nativeBool, hoTeleIsBool, wrappers),
+      newEmptyNode()))
+    newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
+      newTree(nnkProcDef, helperSym, newEmptyNode(),
+        newEmptyNode(), formal, newEmptyNode(), newEmptyNode(),
+        helperBody),
+      newCall(helperSym, nodeExpr)))
   proc walk(layer: int, erasedExpr: NimNode): NimNode =
     if layer >= chain.len:
       if hoTeleIsBool.len > 0:
@@ -3329,6 +3802,16 @@ proc containerPayloadValidateChainCode*(chain,
               newLit("runtime indexed-family nested container " &
                 "payload element is nil")))))),
         validateLeaf(erasedExpr))
+    if chain[layer] == containerPayloadWrapper:
+      # The erased element is the wrapper node itself.
+      if nodeType.isNil:
+        raise newException(ValueError,
+          "runtimeIndexedFamily nested-inductive wrapper " &
+          "validation needs the leaf node type")
+      return validateWrapperNode(layer, newTree(nnkCast,
+        containerChainLayerType(chain, otherKinds, layer,
+          nodeType, nativeBool, hoTeleIsBool, wrappers),
+        erasedExpr))
     let boxSym = genSym(nskLet, "containerChainBox")
     var body = newStmtList(
       newTree(nnkIfStmt, newTree(nnkElifBranch,
@@ -3375,6 +3858,17 @@ proc containerPayloadValidateChainCode*(chain,
   let storedSym = genSym(nskLet, "containerChainStored")
   var body = newStmtList(newLetStmt(storedSym, stored))
   case chain[0]
+  of containerPayloadWrapper:
+    if nodeType.isNil:
+      raise newException(ValueError,
+        "runtimeIndexedFamily nested-inductive wrapper " &
+        "validation needs the leaf node type")
+    body.add(countCheck(storedSym, 1))
+    body.add(validateWrapperNode(0, newTree(nnkCast,
+      containerChainLayerType(chain, otherKinds, 0,
+        nodeType, nativeBool, hoTeleIsBool, wrappers),
+      newTree(nnkBracketExpr, copyNimTree(storedSym),
+        newLit(0)))))
   of containerPayloadOption:
     body.add(countCheck(storedSym, 1, atMost = true))
     let elemSym = genSym(nskForVar, "containerChainElement")
@@ -4254,13 +4748,110 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
               opaqueTypeHeadId(ret) == globals[name].tm.refId:
             return true
       false
-    # Strip container layers outermost-first until the element
-    # is a family application. A Sigma layer's member side is
-    # the side that continues the chain (or is the family); the
-    # other side must not continue it.
+    proc mentionsRef(t: Term, refId: int, depth: int): bool =
+      if t.isNil: return false
+      case t.kind
+      of tV: false
+      of tR: t.refId == refId
+      of tApp: mentionsRef(t.fn, refId, depth) or
+        mentionsRef(t.arg, refId, depth)
+      of tPi, tSi, tLam:
+        mentionsRef(t.dom, refId, depth) or
+          mentionsRef(t.scope.bdy, refId, depth + 1)
+      of tPair:
+        mentionsRef(t.pFst, refId, depth) or
+          mentionsRef(t.pSnd, refId, depth + 1)
+      of tFst, tSnd, tAbsurd:
+        mentionsRef(t.sub, refId, depth)
+      of tLet:
+        mentionsRef(t.letVal, refId, depth) or
+          mentionsRef(t.letTy, refId, depth) or
+          mentionsRef(t.letScope.bdy, refId, depth + 1)
+      else: false
+    proc isWrapperName(name: string): bool =
+      ## A nested-inductive wrapper candidate (#581): an
+      ## unindexed datatype with one Univ parameter whose
+      ## constructor fields are the parameter, a uniform
+      ## recursive application, or a payload mentioning
+      ## neither (strict positivity by construction).
+      if not isFamilyName(name): return false
+      let entry = globals[name]
+      if entry.ty.isNil or entry.ty.kind != tPi or
+          entry.ty.dom.isNil or entry.ty.dom.kind != tType or
+          entry.ty.qty == q0 or entry.ty.impl:
+        return false
+      let resultTy = entry.ty.scope.bdy
+      if resultTy.isNil or resultTy.kind != tType:
+        return false
+      var ctorCount = 0
+      for _, candidate in globals.pairs:
+        if not candidate.isDataConstructor or candidate.ty.isNil:
+          continue
+        var ret = candidate.ty
+        var tele: seq[Term] = @[]
+        while not ret.isNil and ret.kind == tPi:
+          tele.add(ret.dom)
+          if ret.qty == q0 or ret.impl:
+            tele = @[]
+            break
+          ret = ret.scope.bdy
+        if ret.isNil or opaqueTypeHeadId(ret) != entry.tm.refId:
+          continue
+        inc ctorCount
+        # Telescope: the parameter binder, then fields. The
+        # parameter's de Bruijn index in field i's domain is i
+        # (binders before it: parameter + earlier fields).
+        if tele.len == 0 or tele[0].kind != tType:
+          return false
+        let fieldCount = tele.len - 1
+        let (retHead, retArgs) = familyHead(ret)
+        if retHead != name or retArgs.len != 1 or
+            retArgs[0].kind != tV or
+            int(retArgs[0].idx) != fieldCount:
+          return false
+        for i in 1 ..< tele.len:
+          let fieldTy = tele[i]
+          let fieldIndex = i - 1
+          let isMember = fieldTy.kind == tV and
+            int(fieldTy.idx) == fieldIndex
+          let (fieldHead, fieldArgs) = familyHead(fieldTy)
+          let isRecursive = fieldHead == name and
+            fieldArgs.len == 1 and fieldArgs[0].kind == tV and
+            int(fieldArgs[0].idx) == fieldIndex
+          if not isMember and not isRecursive and
+              (mentionsBinder(fieldTy, fieldIndex) or
+                mentionsRef(fieldTy, entry.tm.refId, 0)):
+            return false
+      ctorCount > 0
+    proc continuesChain(t: Term): bool =
+      ## Whether `t` is a container/wrapper occurrence ending
+      ## in a family application.
+      if t.isNil: return false
+      if t.kind == tPi:
+        var head = t
+        while not head.isNil and head.kind == tPi:
+          head = head.scope.bdy
+        let (headName, _) = familyHead(head)
+        return isFamilyName(headName)
+      if t.kind == tSi:
+        return continuesChain(t.dom) xor
+          continuesChain(t.scope.bdy)
+      let (headName, headArgs) = familyHead(t)
+      if headName in ["Option", "List"] and headArgs.len == 1:
+        return continuesChain(headArgs[0])
+      if headName == "Vec" and headArgs.len == 2:
+        return continuesChain(headArgs[0])
+      if headArgs.len == 1 and isWrapperName(headName):
+        return continuesChain(headArgs[0])
+      isFamilyName(headName)
+    # Strip container/wrapper layers outermost-first until the
+    # element is a family application. A Sigma layer's member
+    # side is the side that continues the chain (or is the
+    # family); the other side must not continue it.
     var chain: seq[int] = @[]
     var chainVecLens: seq[Term] = @[]
     var chainSigmaOthers: seq[Term] = @[]
+    var chainWrapperNames: seq[string] = @[]
     var hoTeleIsBool: seq[bool] = @[]
     var elem = dom
     while true:
@@ -4289,34 +4880,23 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           break
         return
       let (headName, headArgs) = familyHead(elem)
+      if headArgs.len == 1 and isWrapperName(headName) and
+          continuesChain(headArgs[0]):
+        # Nested-inductive wrapper layer (#581).
+        chain.add(containerPayloadWrapper)
+        chainVecLens.add(nil)
+        chainSigmaOthers.add(nil)
+        chainWrapperNames.add(headName)
+        elem = headArgs[0]
+        continue
       if isFamilyName(headName):
         break
       if elem.kind == tSi:
-        proc continuesChain(t: Term): bool =
-          ## Whether `t` is a container occurrence ending in a
-          ## family application (a Sigma other component that is
-          ## itself a Sigma of scalars does not continue).
-          if t.isNil: return false
-          if t.kind == tPi:
-            var head = t
-            while not head.isNil and head.kind == tPi:
-              head = head.scope.bdy
-            let (headName, _) = familyHead(head)
-            return isFamilyName(headName)
-          if t.kind == tSi:
-            return continuesChain(t.dom) xor
-              continuesChain(t.scope.bdy)
-          let (headName, headArgs) = familyHead(t)
-          if isFamilyName(headName): return true
-          if headName in ["Option", "List"] and headArgs.len == 1:
-            return continuesChain(headArgs[0])
-          if headName == "Vec" and headArgs.len == 2:
-            return continuesChain(headArgs[0])
-          false
         let firstContinues = continuesChain(elem.dom)
         let secondContinues = continuesChain(elem.scope.bdy)
         if secondContinues and not firstContinues:
           chain.add(containerPayloadSigmaSecond)
+          chainWrapperNames.add("")
           chainVecLens.add(nil)
           chainSigmaOthers.add(elem.dom)
           elem = elem.scope.bdy
@@ -4324,6 +4904,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           if mentionsBinder(elem.scope.bdy, 0):
             return
           chain.add(containerPayloadSigmaFirst)
+          chainWrapperNames.add("")
           chainVecLens.add(nil)
           chainSigmaOthers.add(elem.scope.bdy)
           elem = elem.dom
@@ -4331,16 +4912,19 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           return
       elif headName == "Option" and headArgs.len == 1:
         chain.add(containerPayloadOption)
+        chainWrapperNames.add("")
         chainVecLens.add(nil)
         chainSigmaOthers.add(nil)
         elem = headArgs[0]
       elif headName == "List" and headArgs.len == 1:
         chain.add(containerPayloadList)
+        chainWrapperNames.add("")
         chainVecLens.add(nil)
         chainSigmaOthers.add(nil)
         elem = headArgs[0]
       elif headName == "Vec" and headArgs.len == 2:
         chain.add(containerPayloadVec)
+        chainWrapperNames.add("")
         chainVecLens.add(headArgs[1])
         chainSigmaOthers.add(nil)
         elem = headArgs[0]
@@ -4410,6 +4994,18 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ctor.containerPayloadSigmaOtherKinds.add(chainSigmaOtherKinds[0])
     ctor.containerPayloadHoTeleIsBool.add(hoTeleIsBool)
     ctor.containerPayloadChains.add(chain)
+    ctor.containerPayloadWrapperNames.add(chainWrapperNames)
+    # A wrapper-headed field also matches the external-family
+    # recording; the container recording owns it.
+    let externalIx = ctor.externalIndexedFamilyArguments.find(
+      position)
+    if externalIx >= 0:
+      ctor.externalIndexedFamilyArguments.delete(externalIx)
+      ctor.externalIndexedFamilyNames.delete(externalIx)
+      ctor.externalIndexedFamilyIndices.delete(externalIx)
+      ctor.externalIndexedFamilyIndexExprs.delete(externalIx)
+      ctor.externalIndexedFamilyIndexIsBool.delete(externalIx)
+      ctor.externalIndexedFamilyParameterArgs.delete(externalIx)
     ctor.containerPayloadChainSigmaOtherKinds.add(
       chainSigmaOtherKinds)
     var vecLengthExprs: seq[RuntimeNatIndexExpr] = @[]
