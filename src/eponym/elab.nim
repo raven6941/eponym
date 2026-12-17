@@ -6853,15 +6853,27 @@ data(HNat113, Univ) where
 data(Bad, Univ) where
 | bad (k : (Bad -> HNat113) -> Bad) : Bad
 """, "not strictly positive")
-  # Nested occurrence: family under another type former, not a direct
-  # application to indices.
-  expectElabErr("""
+  # Nested-inductive occurrence under a positive uniform-parameter
+  # wrapper datatype admits (#581): the IH maps the wrapper.
+  discard elabCheck("""
 data(Box113, [A: Univ], Univ) where
 | box113 (x : A) : Box113 A
 data(Nest, Univ) where
 | nnil : Nest
 | ncons (b : Box113 Nest) : Nest
-""", "direct application to indices")
+""")
+  # A wrapper whose parameter sits under a container inside the
+  # wrapper stays rejected by name.
+  expectElabErr("""
+data(Opt113, [A: Univ], Univ) where
+| none113 : Opt113 A
+| some113 (x : A) : Opt113 A
+data(BadBox113, [A: Univ], Univ) where
+| badBox113 (x : Opt113 A) : BadBox113 A
+data(NestBad, Univ) where
+| nnilBad : NestBad
+| nconsBad (b : BadBox113 NestBad) : NestBad
+""", "indirect occurrences are not supported")
   echo "ok: positivity violations rejected with accurate messages (#113)"
 
   # --- Issue #33: family occurrences in index positions ---------------------
