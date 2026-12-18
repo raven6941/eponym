@@ -2970,13 +2970,16 @@ proc wrapperHoFieldAdmitted*(mapping: ref HostRuntimeType,
 proc nimNodeMentionsName*(node: NimNode, name: string): bool
 
 proc wrapperPayloadNeedsValidation*(
-    mapping: ref HostRuntimeType, ctorIndex: int): bool =
+    mapping: ref HostRuntimeType, ctorIndex: int,
+    memberPos: int = -1): bool =
   ## Whether one wrapper constructor carries any payload
   ## field the wrapper-payload validation walk can check
   ## (#581): container/external/Vec/Mat/higher-order fields,
   ## or a field type mentioning Nat/Bool (scalar domains,
-  ## including through containers/Sigma) or Vec (member-
-  ## container lengths). The walk's callers run per wrapper
+  ## including through containers/Sigma), Vec (member-
+  ## container lengths), or a non-member parameter (its
+  ## instantiation's scalar domains, e.g. a `B` field at
+  ## `WrapM (Tree n) Nat`). The walk's callers run per wrapper
   ## constructor inside the macro VM, so the common
   ## member/recursive-only wrapper exits before copying the
   ## mapping or walking field types.
@@ -2998,6 +3001,11 @@ proc wrapperPayloadNeedsValidation*(
         nimNodeMentionsName(fieldType, "Bool") or
         nimNodeMentionsName(fieldType, "Vec"):
       return true
+    for paramIx, paramName in mapping
+        .runtimeIndexedFamilyParameterNames:
+      if paramIx != memberPos and
+          nimNodeMentionsName(fieldType, paramName):
+        return true
   false
 
 proc wrapperHasHoFields*(mapping: ref HostRuntimeType): bool =
