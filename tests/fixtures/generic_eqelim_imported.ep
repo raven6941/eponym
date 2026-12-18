@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+proc transportImp (A : Univ) (x : A) : A =
+  eqElim A x (lam(y: A) => lam(q: Eq A x y) => A) x x (refl A x)
+
+proc transportVecImp (A : Univ) (n : Nat) (xs : Vec A n) : Vec A n =
+  eqElim Nat n (lam(i: Nat) => lam(q: Eq Nat n i) => Vec A i)
+    xs n (refl Nat n)

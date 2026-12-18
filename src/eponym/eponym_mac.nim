@@ -12295,6 +12295,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
   let (gatedNames, gatedReasons) = computeGated(defs, checkedGlobals, ms,
     sheds, draftErrors, forceGated)
   var compileTimeOnlyDefs = initTable[string, string]()
+  var genericProbeSuccess = initHashSet[string]()
   var codegenDefs = if requireCompiled:
     let closureCtx = buildCodegenCtx(checkedGlobals, baseDir, src,
       runtimeTypes, allDefs)
@@ -12305,13 +12306,15 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
     let runtimeSeeds = defs.filterIt(it.name notin gatedNames)
     let runtimeAllDefs = allDefs.filterIt(it.name notin gatedNames)
     var closure: tuple[runtimeDefs: seq[ElabDef],
-                       compileTimeOnly: Table[string, string]]
+                       compileTimeOnly: Table[string, string],
+                       genericProbeSuccess: HashSet[string]]
     try:
       closure = classifyRuntimeClosure(closureCtx, runtimeSeeds,
         runtimeAllDefs, checkedGlobals, compileTimeOnlyNames)
     except CgUnsupported as e:
       error("eponymBlock requireCompiled: " & e.msg, body)
     compileTimeOnlyDefs = closure.compileTimeOnly
+    genericProbeSuccess = closure.genericProbeSuccess
     closure.runtimeDefs
   else:
     defs.filterIt(it.name notin gatedNames)
@@ -12612,7 +12615,8 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       reprProcName: inst.reprProcName))
   var cgBlock = compileBlockProcs(codegenDefs, checkedGlobals, baseDir, src,
     cgLocFile, cgUserLines, runtimeTypes, postulateReprs, allDefs,
-    adapterSpecs, crossBlockExports, withheldReprNames522)
+    adapterSpecs, crossBlockExports, withheldReprNames522,
+    genericProbeSuccess)
   # Issue #805: register this block's compiled helpers for typed
   # index lowering (see indexHelperReprProcs). Reset per block so a
   # later block never lowers through a proc it did not compile or
@@ -12803,6 +12807,11 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
       unboundPostulates.incl(p)
     for d in codegenDefs:
       let codegen = cgBlock.report.getOrDefault(d.name)
+      if d.name in cgBlock.specializedGenericFallback:
+        # Imported generic helper whose standalone emission failed
+        # in this block: checked call sites specialize it (#581),
+        # so the block still compiles strictly.
+        continue
       if d.name notin cgBlock.compiledRepr:
         let roots = unboundPostulateRoots(d.name, unboundPostulates,
           allDefs, checkedGlobals)

@@ -492,10 +492,12 @@ checked callers and fail closed by name standalone. A type parameter
 mentioned only in the body admits standalone with explicit
 instantiation at the typed wrapper and direct entry
 (`tests/test_generic_body_only_type_param.nim`). Equality elimination over a generic type parameter admits
-standalone for a block-local definition (the erased proof passes the base
-value through at the abstract carrier, dependent motive results included;
-`tests/test_generic_eqelim.nim`); imported generic helpers keep call-site
-specialization. Checked call sites still specialize, preserving concrete
+standalone for a block-local or imported definition (the erased proof passes
+the base value through at the abstract carrier, dependent motive results
+included; `tests/test_generic_eqelim.nim`). An imported eqElim helper whose
+erased body calls a generic helper with no standalone lowering keeps
+call-site specialization without a doomed probe, preserving the
+logistic_lbfgs macro VM budget. Checked call sites still specialize, preserving concrete
 scalar validation; a phantom or erased-only type parameter is dropped
 from the direct proc while the typed wrapper keeps the checked
 interface. Generic structural witnesses support closed Eponym types for which the

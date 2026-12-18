@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Imported generic equality elimination admits standalone
+  (#581 Gate 3). An imported generic helper whose body
+  eliminates an equality over its type parameter now emits
+  one Nim generic proc at the direct entry, exactly as a
+  block-local definition does; checked call sites still
+  specialize, dependent motive results compose, and a
+  wrong-length Vec rejects at the direct entry. The earlier
+  imported exclusion was a macro-budget workaround for large
+  blocks: the classify probe verdict is now recorded for
+  emission instead of probing twice, an imported inline
+  generic's dead private body entry is no longer compiled,
+  and an imported eqElim helper whose erased body calls a
+  generic helper with no standalone lowering (lib/vec.ep's
+  `vzipWith` through `vzipWithAny`) keeps call-site
+  specialization without a doomed probe. The logistic_lbfgs
+  block's Nim VM iteration requirement stays in its previous
+  9.5-9.8M bracket under the 10M default limit. Evidence:
+  `tests/test_generic_eqelim.nim`,
+  `tests/test_logistic_lbfgs.nim`.
+
 - Body-only type parameter admits standalone (#581 Gate 3). A
   generic definition whose type parameter is mentioned only in
   the body (`ghide[A, B](x: A): A` with `none[B]()` discarded)
