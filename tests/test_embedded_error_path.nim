@@ -171,6 +171,8 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_clause_mutual_incomplete.nim",
      "joint clause compilation over the mutual group " &
      "(Expr, Pattern) needs one clause def per member"),
+    ("tests/fixtures/embedded_err_clause_element_subfield.nim",
+     "non-structurally-recursive call in 'def chead'"),
     ("tests/fixtures/embedded_err_dependent_sigma_runtime.nim",
      "checked successfully, but checking is not code generation"),
     ("tests/fixtures/embedded_err_generic_dependent_record_untrusted.nim",

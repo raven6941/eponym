@@ -468,7 +468,13 @@ Clause definitions compile through the scrutinee family's
 eliminator, including over higher-order, container, and wrapper
 recursive fields of a single family: recursive calls on a
 higher-order application (`f (k a...)`) or a Sigma projection
-(`f (snd s)`) become induction-hypothesis applications. Over a
+(`f (snd s)`) become induction-hypothesis applications, as does
+recursion on an element matched by a nested container pattern
+(`tOpt(m, some(t))`, `tList(m, cons(t, ts))`) through the
+field's package induction hypothesis. Pattern arguments are
+the constructor telescope only, so nested container patterns
+spell `some(t)` / `cons(t, ts)` / `nil` embedded exactly as in
+`.ep` source (bracket family-parameter arguments drop out). Over a
 mutual-group family, clause definitions compile jointly from a
 `mutual` block holding exactly one clause def per member; each
 member's motive is its def's clause motive, and cross-family
