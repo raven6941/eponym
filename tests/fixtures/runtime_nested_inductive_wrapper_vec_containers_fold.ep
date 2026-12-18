@@ -1,0 +1,12 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+
+data(WrapG, [A: Univ], Univ) where
+| wgVec (m : Nat) (xs : Vec A m) : WrapG A
+| wgRecVec (m : Nat) (xs : Vec (WrapG A) m) : WrapG A
+| wgSome (x : A) : WrapG A
+
+data(TreeG, Nat -> Univ) where
+| tgLeaf : TreeG zero
+| tgWrap (n : Nat) (p : WrapG (TreeG n)) : TreeG (suc n)

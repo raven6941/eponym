@@ -85,9 +85,9 @@ expectReject("wrong-index wrapped leaf (direct pass)",
 
 
 # Elaborator: positive uniform wrapper admits (single and
-# mutual); parameter under a container or in a Pi domain inside
-# the wrapper, and a two-parameter wrapper reject
-# by name.
+# mutual), including the parameter under a container; a
+# parameter in a Pi domain/codomain inside the wrapper and a
+# two-parameter wrapper reject by name.
 let prelude = """
 data(Nat, Univ) where
 | zero : Nat
@@ -130,9 +130,17 @@ data(Pattern, Nat -> Univ) where
 | pLeaf : Pattern zero
 | pExpr (n : Nat) (e : Expr n) : Pattern (suc n)
 """)
-doAssert rejects("""
+doAssert accepts("""
 data(Wrap, [A: Univ], Univ) where
 | wOpt (x : Option A) : Wrap A
+| wRec (x : Option (Wrap A)) : Wrap A
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
+""")
+doAssert rejects("""
+data(Wrap, [A: Univ], Univ) where
+| wFun (f : Nat -> A) : Wrap A
 data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
 | tBad (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)

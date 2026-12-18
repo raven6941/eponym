@@ -1,0 +1,31 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+# Wrapper parameter positions (#581): the parameter and a
+# uniform recursive occurrence under Option/List/Sigma
+# container layers inside the wrapper. Vec layers live in
+# runtime_nested_inductive_wrapper_vec_containers.ep (lib/vec.ep
+# and lib/list.ep both declare nil/cons).
+data(WrapC, [A: Univ], Univ) where
+| wcNone : WrapC A
+| wcOpt (x : Option A) : WrapC A
+| wcList (xs : List A) : WrapC A
+| wcSig (p : Sig(m: Nat, A)) : WrapC A
+| wcDeep (x : Option (List A)) : WrapC A
+| wcRecOpt (x : Option (WrapC A)) : WrapC A
+| wcRecList (xs : List (WrapC A)) : WrapC A
+| wcSome (x : A) : WrapC A
+
+data(TreeC, Nat -> Univ) where
+| tcLeaf : TreeC zero
+| tcWrap (n : Nat) (p : WrapC (TreeC n)) : TreeC (suc n)
+
+mutual
+data(ExprC, Nat -> Univ) where
+| ecLeaf : ExprC zero
+| ecWrap (n : Nat) (p : WrapC (PatternC n)) : ExprC (suc n)
+data(PatternC, Nat -> Univ) where
+| pcLeaf : PatternC zero
+| pcExpr (n : Nat) (e : ExprC n) : PatternC (suc n)

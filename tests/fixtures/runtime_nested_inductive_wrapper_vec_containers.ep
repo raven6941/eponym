@@ -1,0 +1,20 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+
+# Wrapper parameter under Vec layers (#581), including a Vec
+# length mentioning an earlier constructor field and a deep
+# Option-over-Vec layer; separate fixture because lib/vec.ep
+# and lib/list.ep both declare nil/cons.
+data(WrapV, [A: Univ], Univ) where
+| wvNone : WrapV A
+| wvVec (m : Nat) (xs : Vec A m) : WrapV A
+| wvSigF (p : Sig(x: A, Bool)) : WrapV A
+| wvDeep (x : Option (Vec A (suc (suc zero)))) : WrapV A
+| wvRecVec (m : Nat) (xs : Vec (WrapV A) m) : WrapV A
+| wvSome (x : A) : WrapV A
+
+data(TreeV, Nat -> Univ) where
+| tvLeaf : TreeV zero
+| tvWrap (n : Nat) (p : WrapV (TreeV n)) : TreeV (suc n)
