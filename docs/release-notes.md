@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Indexed-tree demonstration (#925) plus the generic
+  clause-definition codegen gaps it exposed (#581): a generic
+  clause definition over a parameterized indexed family whose
+  motive result is a function of a rest argument
+  (`Tree[A, n] -> (A -> B) -> Vec[B, n]`) now compiles standalone
+  as one Nim generic proc. The indexed-family motive-result
+  classification, the dependent-motive callback adapter, and the
+  `vecElim` element-domain check now pad type-variable slots for
+  the motive/method binders they classify under, local-binder
+  padding counts from the definition body's runtime environment,
+  and the Value tier applies an over-applied eliminator's extra
+  spine arguments through the uniform fold instead of rejecting.
+  The demo (`examples/indexed_tree/`) is a leaf-count-indexed tree
+  library consumed by an ordinary Nim job-plan application, with
+  adversarial boundary tests and recorded measurements.
+
 - Higher-order payload fields admit (#581 Gate 3). A
   constructor field with a scalar (Nat/Bool/unit)
   telescope whose target is a wrapper's member parameter

@@ -96,6 +96,12 @@ These are ordinary Nim programs that embed dependently-typed code via
 the `eponymBlock` macro. This is the *primary* use case: Eponym as a library
 for verified components inside a larger Nim application.
 
+- **indexed_tree/** — Leaf-count-indexed tree library and job-plan
+  application (issue #925): one generic checked `flattenMap`
+  (`Tree[A, n] -> (A -> B) -> Vec[B, n]`) consumed from ordinary Nim
+  across a module boundary, with adversarial boundary tests, a
+  deliberate-mistake diagnostic, and recorded measurements. See
+  `indexed_tree/README.md`.
 - **sensor_fusion.nim** — Verified 3-element vector dot product for sensor
   fusion. The `eponymBlock` elaborates at compile time; the surrounding Nim
   handles IO and orchestration.
