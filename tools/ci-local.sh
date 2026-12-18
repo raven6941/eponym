@@ -219,10 +219,7 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_deep_containers.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_indirect_occurrences.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_occurrences.nim"
-# The fold compilation sits at the macro VM iteration limit;
-# container-of-other-family payload checks in the wrapper
-# callback pushed it just over the default.
-run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off --maxLoopIterationsVM:11000000 $P "tests/test_indexed_family_nested_inductive_fold.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_ho_scalar_external_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_ho_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_payloads.nim"
@@ -230,6 +227,7 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_vec_containers.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers_mutual.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_mutual_wrapper_ho_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_multi_param.nim"

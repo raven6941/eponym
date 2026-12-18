@@ -1,0 +1,15 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+
+data(Fam, Nat -> Univ) where
+| fLeaf : Fam zero
+| fSuc (n : Nat) (c : Fam n) : Fam (suc n)
+
+data(Wrap, [A: Univ], Univ) where
+| wRec (k : Nat -> Wrap A) : Wrap A
+| wOne (x : A) : Wrap A
+
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)

@@ -3377,7 +3377,21 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
           if ctors.len == 0:
             continue
           let (ok, innerOcc) = element(spine[memberIdx + 1])
-          if ok:
+          # A higher-order member field (`Nat -> A`, #581)
+          # admits only directly over the leaf: above a
+          # container or higher-order layer the produced
+          # value is not a family node, so the occurrence
+          # does not classify (named indirect-occurrence
+          # rejection at the caller, mirrored by the runtime
+          # admission check).
+          var hasMemberHo = false
+          for ctor in ctors:
+            for field in ctor.fields:
+              if field.kind == "memberHo":
+                hasMemberHo = true
+          if ok and not (hasMemberHo and
+              (innerOcc.kind.len > 0 or
+                innerOcc.hoTele.len > 0)):
             inc memberCount
             var paramNames: seq[string] = @[]
             for param in decl.params:

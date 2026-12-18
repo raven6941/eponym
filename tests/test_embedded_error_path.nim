@@ -200,6 +200,36 @@ for (path, expected) in [
     ("tests/fixtures/embedded_err_external_container_wrapper_layer.nim",
      "nested-inductive wrapper layer over other family `Fam` " &
      "does not admit yet"),
+    # Higher-order payload fields (#581): the admitted forms
+    # are a member/scalar/external target with a scalar
+    # telescope; container-of-member-HO, recursive HO, and a
+    # member parameter in a Pi domain inside the wrapper do
+    # not classify as a wrapper occurrence, an erased or
+    # compound-telescope HO field and a mutual-group
+    # external HO target reject by name at declaration, a
+    # member-HO wrapper above a container layer does not
+    # classify, and an other-parameter HO target inside the
+    # wrapper rejects by name at the wrapped family's
+    # declaration.
+    ("tests/fixtures/embedded_err_wrapper_container_member_ho.nim",
+     "indirect occurrences are not supported"),
+    ("tests/fixtures/embedded_err_wrapper_recursive_ho.nim",
+     "indirect occurrences are not supported"),
+    ("tests/fixtures/embedded_err_wrapper_member_domain_ho.nim",
+     "indirect occurrences are not supported"),
+    ("tests/fixtures/embedded_err_erased_ho_payload.nim",
+     "erased higher-order payloads do not admit"),
+    ("tests/fixtures/embedded_err_compound_tele_scalar_ho.nim",
+     "non-recursive higher-order payload telescopes must be " &
+     "Nat, Bool, or unit domains"),
+    ("tests/fixtures/embedded_err_external_ho_group.nim",
+     "parameter, scalar, and external higher-order payloads " &
+     "do not admit in a mutual group"),
+    ("tests/fixtures/embedded_err_wrapper_member_ho_above_container.nim",
+     "indirect occurrences are not supported"),
+    ("tests/fixtures/embedded_err_wrapper_other_param_ho.nim",
+     "higher-order payload target `B` is not the member " &
+     "parameter"),
     ("tests/fixtures/embedded_err_clause_mutual_family.nim",
      "clause-style definitions over mutual-group families " &
      "need every member's clauses jointly"),

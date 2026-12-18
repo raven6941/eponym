@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+
+import "../../lib/list.ep"
+
+data(Plain, Nat -> Univ) where
+| pLeaf : Plain zero
+| pComp (h : List Nat -> Nat) : Plain zero

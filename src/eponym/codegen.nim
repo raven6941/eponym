@@ -3827,6 +3827,9 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
   ## other-parameter higher-order payload inside the
   ## wrapper), failing closed.
   if info.mapping.isNil: return nil
+  if not wrapperPayloadNeedsValidation(info.mapping,
+      ctorIndex):
+    return newStmtList()
   let mapping = info.mapping[]
   let hasContainerFields = mapping
     .runtimeIndexedFamilyContainerPayloadFieldIndices[

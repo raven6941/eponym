@@ -1,0 +1,15 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+data(Wrap, [A: Univ], Univ) where
+| wFun (k : Nat -> A) : Wrap A
+| wHo (h : Nat -> Nat) (x : A) : Wrap A
+| wOne (x : A) : Wrap A
+
+mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| eWrap (n : Nat) (p : Wrap (Pattern n)) : Expr (suc n)
+data(Pattern, Nat -> Univ) where
+| pLeaf : Pattern zero
+| pExpr (n : Nat) (e : Expr n) : Pattern n

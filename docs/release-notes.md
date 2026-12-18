@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- Higher-order payload fields admit (#581 Gate 3). A
+  constructor field with a scalar (Nat/Bool/unit)
+  telescope whose target is a wrapper's member parameter
+  (`wFun (k : Nat -> A) : Wrap A` at
+  `Tree tWrap (n) (p : Wrap (Tree n))`, only directly over
+  the leaf), a scalar (`h : Nat -> Nat`, `h : Nat -> Bool`),
+  or another declared unparameterized family
+  (`g : Nat -> Fam (suc zero)`, declared
+  `runtimeIndexedFamily` before the containing family) now
+  elaborates and compiles under strict codegen, inside the
+  wrapper (including under recursive and
+  recursive-container wrapper fields) and in a plain
+  family. The fold presents each stored closure as a
+  validating closure: the member closure's produced node
+  checks family and index per invocation through both the
+  induction-hypothesis package and direct application in
+  the method, the scalar closure's arguments and result
+  check their canonical domains per invocation (including
+  escaping closures), and the external closure's produced
+  node validates through the target family's own walk at
+  the descriptor index. A nil stored closure rejects at
+  the typed and direct boundaries; forged wrong-index and
+  negative-result closures reject at the typed and direct
+  fold entries. A standalone `wrapElim` presents the
+  member closure without produced-node validation (no
+  expected leaf index there). The Value codec fails closed
+  for such a field, as for a higher-order field. A
+  container-of-higher-order field inside the wrapper
+  (`Option (Nat -> A)`), a recursive higher-order field
+  (`Nat -> Wrap A`), a member parameter in a Pi domain, an
+  other-parameter target, a member-HO wrapper above a
+  container layer, a parameterized external target, a
+  compound telescope for a non-recursive target, an erased
+  higher-order field, and a parameter/scalar/external
+  higher-order field in a mutual group fail closed by
+  name. Evidence:
+  `tests/test_indexed_family_ho_scalar_external_payloads.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_ho_payloads.nim`,
+  `tests/test_clause_wrapper_ho_payloads.nim`, error
+  fixtures in `tests/test_embedded_error_path.nim`.
+
 - Container-of-other-family payload fields admit (#581
   Gate 3). A constructor field that is a container of
   another indexed family -- `Option (Fam (suc zero))`,
