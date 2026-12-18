@@ -388,7 +388,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+8ximported-generic-List.map(identity;typed/direct)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+8ximported-generic-List.map(identity;Option[Nat]-result;typed/direct)+imported-generic-map-chain(heterogeneous;4096-values)"',
     ]
     return "\n".join(lines) + "\n"
 
@@ -527,6 +527,12 @@ def imported_producer_source() -> str:
         "  proc importedGenericChain[A: Univ](f: Pi(x: A, A),",
         "      xs: List[A]): List[A] =",
         "    append A (map A A f xs) xs",
+        "  proc importedGenericMapThen[A: Univ, B: Univ, C: Univ](",
+        "      f: Pi(x: A, B), g: Pi(x: B, C), xs: List[A]): List[C] =",
+        "    map B C g (map A B f xs)",
+        "  proc importedGenericMapThenAgain[A: Univ, B: Univ, C: Univ](",
+        "      f: Pi(x: A, B), g: Pi(x: B, C), xs: List[A]): List[C] =",
+        "    importedGenericMapThen[A, B, C](f, g, xs)",
         "  proc importedGenericListMap[A: Univ, B: Univ](f: Pi(x: A, B),",
         "      xs: List[A]): List[B] =",
         "    listElim[A, lam(ys: List[A]) => List[B]](",
@@ -538,6 +544,9 @@ def imported_producer_source() -> str:
         "",
         "export importedGenericListMap,",
         "  eponymCompiledRepr_importedGenericListMap,",
+        "  importedGenericMapThen, eponymCompiledRepr_importedGenericMapThen,",
+        "  importedGenericMapThenAgain,",
+        "  eponymCompiledRepr_importedGenericMapThenAgain,",
         "  importedListChain, eponymCompiledRepr_importedListChain,",
         "  importedOptChain, eponymCompiledRepr_importedOptChain,",
         "  importedListOptChain, eponymCompiledRepr_importedListOptChain,",
@@ -549,7 +558,7 @@ def imported_producer_source() -> str:
 def imported_consumer_source() -> str:
     """Exercise typed and direct generic callback exports from another module."""
     return "\n".join([
-        "import std/options",
+        "import std/[options, strutils]",
         "import imported_producer",
         "",
         'let pairs = @[(1, "one"), (2, "two")]',
@@ -558,6 +567,25 @@ def imported_consumer_source() -> str:
         '  @["one", "two"]',
         "doAssert eponymCompiledRepr_importedGenericListMap[(int, string), string](",
         "  labels, pairs) == @[\"one\", \"two\"]",
+        "let increment = proc(x: int): int = x + 1",
+        "let double = proc(x: int): int = x * 2",
+        "let render = proc(x: int): string = \"value:\" & $x",
+        "let parseValue = proc(x: string): int = parseInt(x[6 .. ^1])",
+        "doAssert importedGenericMapThen[int, string, int](render, parseValue, @[10, 20]) == @[10, 20]",
+        "doAssert eponymCompiledRepr_importedGenericMapThen[int, string, int](render, parseValue, @[10, 20]) == @[10, 20]",
+        "var appValues: seq[int] = @[]",
+        "for i in 0 ..< 4096: appValues.add(i)",
+        "for call in 0 .. 3:",
+        "  var mapped: seq[int]",
+        "  case call",
+        "  of 0: mapped = importedGenericMapThen[int, int, int](increment, double, appValues)",
+        "  of 1: mapped = eponymCompiledRepr_importedGenericMapThen[int, int, int](increment, double, appValues)",
+        "  of 2: mapped = importedGenericMapThenAgain[int, int, int](increment, double, appValues)",
+        "  else: mapped = eponymCompiledRepr_importedGenericMapThenAgain[int, int, int](increment, double, appValues)",
+        "  doAssert mapped.len == 4096 and mapped[0] == 2 and mapped[^1] == 8192",
+        "  var mappedTotal = 0",
+        "  for value in mapped: mappedTotal += value",
+        "  doAssert mappedTotal == 16_781_312",
         "doAssert importedListChain(@[1, 2]) == 4",
         "doAssert eponymCompiledRepr_importedListChain(@[1, 2]) == 4",
         "doAssert importedOptChain(some(5)) == some(6)",
@@ -593,9 +621,7 @@ def imported_consumer_source() -> str:
 def imported_map_shape_source(ty: Ty) -> str:
     """Exercise an imported generic List map at one selected element shape."""
     elem = ty.args[0]
-    lines = ["import imported_producer", "", "when isMainModule:"]
-    if elem.has("Option"):
-        lines.insert(0, "import std/options")
+    lines = ["import std/options", "import imported_producer", "", "when isMainModule:"]
     for direct in (False, True):
         boundary = "direct" if direct else "typed"
         host_type = elem.nim_type(direct)
@@ -607,9 +633,11 @@ def imported_map_shape_source(ty: Ty) -> str:
             f"  let imported_{boundary}_values: seq[{host_type}] = @[{item}]",
             f"  let imported_{boundary}_callback: proc(x: {host_type}): {host_type} {{.closure.}} = proc(x: {host_type}): {host_type} = x",
             f"  doAssert {call}[{host_type}, {host_type}](imported_{boundary}_callback, imported_{boundary}_values) == imported_{boundary}_values",
+            f"  let imported_{boundary}_result_callback: proc(x: {host_type}): Option[int] {{.closure.}} = proc(x: {host_type}): Option[int] = some(1)",
+            f"  doAssert {call}[{host_type}, Option[int]](imported_{boundary}_result_callback, imported_{boundary}_values) == @[some(1)]",
         ]
     lines.append(
-        f'  echo "imported generic List.map passed: seed={SEED}, A={elem.eponym()}, typed/direct"')
+        f'  echo "imported generic List.map passed: seed={SEED}, A={elem.eponym()}, valid-callback-result=Option[Nat], typed/direct"')
     return "\n".join(lines) + "\n"
 
 
@@ -1231,7 +1259,8 @@ def main() -> int:
         print("rejected-form diagnostic check passed: array Vec into seq "
               "callback names the no-O(n)-conversion rule and plan path")
     print("closure coverage: base grammar depth<=3 identity/append/map/"
-          "length/generic/imported + cross-product specimens x operations "
+          "length/generic/imported + imported generic callback chains "
+          "(heterogeneous;4096-value pipeline) + cross-product specimens x operations "
           "x contexts x typed/direct + imported list/option/vec helper "
           "chains + dependent Vec/Sigma/record/callable/"
           "closure/fold + indexed family container/HO/eliminator-index + "
