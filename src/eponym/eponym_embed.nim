@@ -2655,6 +2655,139 @@ proc wrapperFieldIsMember*(mapping: ref HostRuntimeType,
   not fieldType.isNil and fieldType.kind in {nnkIdent, nnkSym} and
     $fieldType == mapping.runtimeIndexedFamilyParameterNames[0]
 
+type WrapperFieldShape* = object
+  ## One wrapper constructor payload field's position of the
+  ## parameter (#581): "member" (the parameter itself),
+  ## "memberContainer" (the parameter under Option/List/Vec/
+  ## Sigma layers), "recursiveContainer" (a uniform recursive
+  ## `Wrap A` under those layers), or "payload". `chain` holds
+  ## the container layer kinds outermost first; `vecLens` and
+  ## `sigmaBinders` align with it.
+  kind*: string
+  chain*: seq[int]
+  otherKinds*: seq[int]
+  vecLens*: seq[NimNode]
+  sigmaBinders*: seq[string]
+
+proc wrapperFieldShape*(mapping: ref HostRuntimeType,
+    ctorIndex, fieldIndex: int): WrapperFieldShape =
+  ## Classify a wrapper payload field from its recorded
+  ## surface type, mirroring the elaborator's wrapper
+  ## classification. Anything unrecognized is "payload" (the
+  ## payload validation callback owns it, failing closed where
+  ## it cannot thread the shape).
+  result.kind = "payload"
+  if mapping.runtimeIndexedFamilyParameterNames.len != 1:
+    return
+  let paramName = mapping.runtimeIndexedFamilyParameterNames[0]
+  let fieldType = mapping
+    .runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex]
+  if fieldType.isNil:
+    return
+  proc parse(node: NimNode, chain: var seq[int],
+      otherKinds: var seq[int], vecLens: var seq[NimNode],
+      sigmaBinders: var seq[string]): string =
+    if node.isNil:
+      return ""
+    if node.kind in {nnkIdent, nnkSym}:
+      if $node == paramName:
+        return "member"
+      return ""
+    var head = node
+    var args: seq[NimNode] = @[]
+    if head.kind == nnkBracketExpr and head.len >= 2:
+      for i in 1 ..< head.len: args.add(head[i])
+      head = head[0]
+    elif head.kind in {nnkCall, nnkCommand, nnkObjConstr} and
+        head.len >= 2:
+      for i in 1 ..< head.len: args.add(head[i])
+      head = head[0]
+    else:
+      return ""
+    if head.kind notin {nnkIdent, nnkSym}:
+      return ""
+    let name = $head
+    if name == mapping.eponymName and args.len == 1 and
+        args[0].kind in {nnkIdent, nnkSym} and
+        $args[0] == paramName:
+      return "recursive"
+    if name in ["Option", "List"] and args.len == 1:
+      let leaf = parse(args[0], chain, otherKinds, vecLens,
+        sigmaBinders)
+      if leaf.len == 0:
+        return ""
+      chain.insert(if name == "Option": containerPayloadOption
+        else: containerPayloadList, 0)
+      otherKinds.insert(-1, 0)
+      vecLens.insert(nil, 0)
+      sigmaBinders.insert("", 0)
+      return leaf
+    if name == "Vec" and args.len == 2:
+      let leaf = parse(args[0], chain, otherKinds, vecLens,
+        sigmaBinders)
+      if leaf.len == 0:
+        return ""
+      chain.insert(containerPayloadVec, 0)
+      otherKinds.insert(-1, 0)
+      vecLens.insert(args[1], 0)
+      sigmaBinders.insert("", 0)
+      return leaf
+    if name == "Sig" and args.len == 2:
+      var binder = ""
+      var first = args[0]
+      if first.kind == nnkExprColonExpr and first.len == 2:
+        if first[0].kind in {nnkIdent, nnkSym}:
+          binder = $first[0]
+        first = first[1]
+      let second = args[1]
+      proc otherKind(node: NimNode): int =
+        if node.kind in {nnkIdent, nnkSym} and $node == "Nat": 0
+        elif node.kind in {nnkIdent, nnkSym} and $node == "Bool": 1
+        else: -2
+      var savedChain = chain
+      var savedOther = otherKinds
+      var savedLens = vecLens
+      var savedBinders = sigmaBinders
+      let firstLeaf = parse(first, chain, otherKinds, vecLens,
+        sigmaBinders)
+      if firstLeaf.len > 0 and otherKind(second) >= 0:
+        chain.insert(containerPayloadSigmaFirst, 0)
+        otherKinds.insert(otherKind(second), 0)
+        vecLens.insert(nil, 0)
+        sigmaBinders.insert(binder, 0)
+        return firstLeaf
+      chain = savedChain
+      otherKinds = savedOther
+      vecLens = savedLens
+      sigmaBinders = savedBinders
+      let secondLeaf = parse(second, chain, otherKinds, vecLens,
+        sigmaBinders)
+      if secondLeaf.len > 0 and otherKind(first) >= 0:
+        chain.insert(containerPayloadSigmaSecond, 0)
+        otherKinds.insert(otherKind(first), 0)
+        vecLens.insert(nil, 0)
+        sigmaBinders.insert(binder, 0)
+        return secondLeaf
+      return ""
+    ""
+  var chain: seq[int] = @[]
+  var otherKinds: seq[int] = @[]
+  var vecLens: seq[NimNode] = @[]
+  var sigmaBinders: seq[string] = @[]
+  let leaf = parse(fieldType, chain, otherKinds, vecLens,
+    sigmaBinders)
+  if leaf == "member":
+    result.kind = if chain.len == 0: "member"
+      else: "memberContainer"
+  elif leaf == "recursive" and chain.len > 0:
+    result.kind = "recursiveContainer"
+  else:
+    return
+  result.chain = chain
+  result.otherKinds = otherKinds
+  result.vecLens = vecLens
+  result.sigmaBinders = sigmaBinders
+
 proc wrapperShallowCheckCode*(info: WrapperLayerInfo,
     node: NimNode): NimNode =
   ## Identity/tag/constructor/index/child-count check for one
@@ -2968,6 +3101,146 @@ proc containerSigmaPlaceholder*(layer: int): string =
   ## (canonical int) wherever a deep container's element index
   ## or Vec length expression is evaluated.
   "eponymContainerSigma" & $layer
+
+proc wrapperFieldVecLengthCode*(shape: WrapperFieldShape,
+    layer: int, mapping: ref HostRuntimeType, ctorIndex: int,
+    wrapperNode: NimNode): NimNode =
+  ## Evaluate a wrapper container field's Vec length from the
+  ## wrapper node's stored scalar arguments (or an enclosing
+  ## Sigma layer's placeholder). Nil when the length shape
+  ## cannot be evaluated here; the caller fails closed.
+  proc eval(node: NimNode): NimNode =
+    if node.isNil:
+      return nil
+    if node.kind == nnkIntLit:
+      return newLit(int(node.intVal))
+    if node.kind in {nnkIdent, nnkSym}:
+      if $node == "zero":
+        return newLit(0)
+      for sigmaLayer in 0 ..< layer:
+        if shape.sigmaBinders[sigmaLayer] == $node and
+            shape.chain[sigmaLayer] ==
+              containerPayloadSigmaSecond:
+          return ident(containerSigmaPlaceholder(sigmaLayer))
+      for position, binderName in mapping
+          .runtimeIndexedFamilyNatArgumentBinderNames[ctorIndex]:
+        if binderName == $node and position in mapping
+            .runtimeIndexedFamilyNatArgumentPositions[ctorIndex]:
+          return newCall(
+            bindSym"runtimeIndexedFamilyNatArgument",
+            copyNimTree(wrapperNode), newLit(position))
+      return nil
+    var head = node
+    var args: seq[NimNode] = @[]
+    if head.kind in {nnkCall, nnkCommand} and head.len >= 2:
+      for i in 1 ..< head.len: args.add(head[i])
+      head = head[0]
+    elif head.kind == nnkInfix and head.len == 3:
+      args = @[head[1], head[2]]
+      head = head[0]
+    else:
+      return nil
+    if head.kind notin {nnkIdent, nnkSym}:
+      return nil
+    if $head == "suc" and args.len == 1:
+      let inner = eval(args[0])
+      if inner.isNil: return nil
+      return newTree(nnkInfix, ident"+", inner, newLit(1))
+    if $head in ["add", "+"] and args.len == 2:
+      let left = eval(args[0])
+      let right = eval(args[1])
+      if left.isNil or right.isNil: return nil
+      return newTree(nnkInfix, ident"+", left, right)
+    if $head in ["mul", "*"] and args.len == 2:
+      let left = eval(args[0])
+      let right = eval(args[1])
+      if left.isNil or right.isNil: return nil
+      return newTree(nnkInfix, ident"*", left, right)
+    nil
+  eval(shape.vecLens[layer])
+
+proc wrapperFieldMappedType*(shape: WrapperFieldShape,
+    layer: int, leafType: NimNode, nativeBool: bool): NimNode =
+  ## Checked type of a wrapper container field after mapping
+  ## its leaves to `leafType` (packages for a member field,
+  ## mapped wrapper nodes for a recursive field).
+  if layer >= shape.chain.len:
+    return copyNimTree(leafType)
+  let inner = wrapperFieldMappedType(shape, layer + 1, leafType,
+    nativeBool)
+  case shape.chain[layer]
+  of containerPayloadOption:
+    newTree(nnkBracketExpr, bindSym"Option", inner)
+  of containerPayloadList, containerPayloadVec:
+    newTree(nnkBracketExpr, ident"seq", inner)
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    let otherType = if shape.otherKinds[layer] == 1 and
+        nativeBool: ident"bool"
+      else: ident"int"
+    if shape.chain[layer] == containerPayloadSigmaSecond:
+      newTree(nnkTupleTy,
+        newIdentDefs(ident"field0", otherType, newEmptyNode()),
+        newIdentDefs(ident"field1", inner, newEmptyNode()))
+    else:
+      newTree(nnkTupleTy,
+        newIdentDefs(ident"field0", inner, newEmptyNode()),
+        newIdentDefs(ident"field1", otherType, newEmptyNode()))
+  else:
+    raise newException(ValueError,
+      "unknown wrapper container field kind " & $shape.chain[layer])
+
+proc wrapperFieldMapCheckedCode*(shape: WrapperFieldShape,
+    layer: int, value, leafType: NimNode, nativeBool: bool,
+    mapLeaf: proc(elem: NimNode): NimNode): NimNode =
+  ## Map a checked wrapper container field value leaf-wise
+  ## (#581): Option/List/Vec layers rebuild around mapped
+  ## elements, Sigma other components copy.
+  if layer >= shape.chain.len:
+    return mapLeaf(value)
+  let valueSym = genSym(nskLet, "wrapperFieldValue")
+  var body = newStmtList(newLetStmt(valueSym, value))
+  case shape.chain[layer]
+  of containerPayloadOption:
+    body.add(newTree(nnkIfExpr,
+      newTree(nnkElifBranch,
+        newDotExpr(copyNimTree(valueSym), ident"isSome"),
+        newCall(ident"some", wrapperFieldMapCheckedCode(shape,
+          layer + 1, newDotExpr(copyNimTree(valueSym),
+            ident"get"), leafType, nativeBool, mapLeaf))),
+      newTree(nnkElse, newCall(newTree(nnkBracketExpr,
+        ident"none", wrapperFieldMappedType(shape, layer + 1,
+          leafType, nativeBool))))))
+  of containerPayloadList, containerPayloadVec:
+    let accSym = genSym(nskVar, "wrapperFieldMapped")
+    let elemSym = genSym(nskForVar, "wrapperFieldElement")
+    body.add(newTree(nnkVarSection, newIdentDefs(accSym,
+      wrapperFieldMappedType(shape, layer, leafType, nativeBool),
+      newTree(nnkPrefix, ident"@", newNimNode(nnkBracket)))))
+    body.add(newTree(nnkForStmt, elemSym, copyNimTree(valueSym),
+      newStmtList(newCall(newDotExpr(accSym, ident"add"),
+        wrapperFieldMapCheckedCode(shape, layer + 1,
+          copyNimTree(elemSym), leafType, nativeBool, mapLeaf)))))
+    body.add(accSym)
+  of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+    let memberIx = if shape.chain[layer] ==
+        containerPayloadSigmaSecond: 1 else: 0
+    let mapped = wrapperFieldMapCheckedCode(shape, layer + 1,
+      newTree(nnkBracketExpr, copyNimTree(valueSym),
+        newLit(memberIx)), leafType, nativeBool, mapLeaf)
+    let other = newTree(nnkBracketExpr, copyNimTree(valueSym),
+      newLit(1 - memberIx))
+    var tupleExpr = newNimNode(nnkTupleConstr)
+    if memberIx == 0:
+      tupleExpr.add(mapped)
+      tupleExpr.add(other)
+    else:
+      tupleExpr.add(other)
+      tupleExpr.add(mapped)
+    body.add(tupleExpr)
+  else:
+    raise newException(ValueError,
+      "unknown wrapper container field kind " & $shape.chain[layer])
+  newTree(nnkBlockExpr, newEmptyNode(), body)
 
 proc containerHoTelePlaceholder*(index: int): string =
   ## Placeholder name binding a container-of-higher-order leaf
@@ -3991,10 +4264,62 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
               ctorIndex].len:
           let field = newDotExpr(copyNimTree(payload),
             ident("field" & $fieldIndex))
-          if wrapperFieldIsMember(mapping, ctorIndex, fieldIndex):
+          let shape = wrapperFieldShape(mapping, ctorIndex,
+            fieldIndex)
+          if shape.kind == "member":
             payloadFields.add(newTree(nnkTupleConstr,
               copyNimTree(field),
               ih(layer + 1, copyNimTree(field))))
+          elif shape.kind == "memberContainer":
+            # Parameter under container layers (#581): map
+            # each element to its package.
+            payloadFields.add(wrapperFieldMapCheckedCode(shape,
+              0, field, packageType, nativeBool,
+              proc(elem: NimNode): NimNode =
+                newTree(nnkTupleConstr, copyNimTree(elem),
+                  ih(layer + 1, copyNimTree(elem)))))
+          elif shape.kind == "recursiveContainer":
+            # Uniform recursive occurrence under container
+            # layers (#581): reconstruct the checked container
+            # from erased storage, mapping each wrapper node
+            # through this helper.
+            let containerIx = mapping
+              .runtimeIndexedFamilyContainerPayloadFieldIndices[
+                ctorIndex].find(fieldIndex)
+            if containerIx < 0:
+              raise newException(ValueError,
+                "runtimeIndexedFamily nested-inductive wrapper `" &
+                info.name & "` recursive container field has no " &
+                "descriptor container payload")
+            var fieldChain = containerPayloadChainOf(mapping[],
+              ctorIndex, containerIx)
+            var fieldOtherKinds =
+              containerPayloadChainOtherKindsOf(mapping[],
+                ctorIndex, containerIx)
+            if fieldChain.len == 0:
+              fieldChain = @[mapping
+                .runtimeIndexedFamilyContainerPayloadKinds[
+                  ctorIndex][containerIx]]
+              fieldOtherKinds = @[mapping
+                .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+                  ctorIndex][containerIx]]
+            let wrapperCheckedType = containerChainLayerType(
+              chain, otherKinds, layer, nodeType, nativeBool,
+              hoTeleIsBool, wrappers, hoTeleCarriers)
+            let reconstructed =
+              containerPayloadReconstructChainCode(fieldChain,
+                fieldOtherKinds, field, wrapperCheckedType,
+                nativeBool)
+            # The mapped node's field keeps the descriptor's
+            # erased container storage, so extract the mapped
+            # checked container back into it.
+            payloadFields.add(containerPayloadExtractChainCode(
+              fieldChain, fieldOtherKinds,
+              wrapperFieldMapCheckedCode(shape, 0, reconstructed,
+                mappedType, nativeBool,
+                proc(elem: NimNode): NimNode =
+                  newCall(helperSym, elem)),
+              nativeBool))
           else:
             payloadFields.add(field)
         var children: seq[NimNode] = @[]
@@ -4168,6 +4493,114 @@ proc containerPayloadValidateChainCode*(chain,
     let nodeSym = genSym(nskParam, "containerWrapperNode")
     var helperBody = newStmtList(
       wrapperShallowCheckCode(info, copyNimTree(nodeSym)))
+    proc validateMemberContainer(shape: WrapperFieldShape,
+        fieldLayer: int, value: NimNode,
+        ctorIndex: int): NimNode =
+      ## Walk a checked member-container field (`Option A`,
+      ## #581): container layers rebuild the walk, Vec lengths
+      ## check against the node's stored scalar arguments,
+      ## Sigma other components check canonical, and each leaf
+      ## validates at the inner layer.
+      if fieldLayer >= shape.chain.len:
+        return validateChecked(layer + 1, value)
+      let valueSym = genSym(nskLet, "wrapperMemberContainer")
+      var body = newStmtList(newLetStmt(valueSym, value))
+      case shape.chain[fieldLayer]
+      of containerPayloadOption:
+        body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newDotExpr(copyNimTree(valueSym), ident"isSome"),
+          validateMemberContainer(shape, fieldLayer + 1,
+            newDotExpr(copyNimTree(valueSym), ident"get"),
+            ctorIndex))))
+      of containerPayloadList, containerPayloadVec:
+        if shape.chain[fieldLayer] == containerPayloadVec:
+          let lengthCode = wrapperFieldVecLengthCode(shape,
+            fieldLayer, mapping, ctorIndex, nodeSym)
+          if lengthCode.isNil:
+            raise newException(ValueError,
+              "runtimeIndexedFamily nested-inductive wrapper `" &
+              info.name & "` Vec member-container length cannot " &
+              "be evaluated at this boundary")
+          body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+            newTree(nnkInfix, ident"!=",
+              newDotExpr(copyNimTree(valueSym), ident"len"),
+              lengthCode),
+            newStmtList(newTree(nnkRaiseStmt,
+              newCall(bindSym"newException", ident"ValueError",
+                newLit("runtime indexed-family nested-inductive " &
+                  "wrapper Vec member-container length does not " &
+                  "match its index")))))))
+        let elemSym = genSym(nskForVar, "wrapperMemberElement")
+        body.add(newTree(nnkForStmt, elemSym,
+          copyNimTree(valueSym),
+          validateMemberContainer(shape, fieldLayer + 1,
+            copyNimTree(elemSym), ctorIndex)))
+      of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+        let memberIx = if shape.chain[fieldLayer] ==
+            containerPayloadSigmaSecond: 1 else: 0
+        let other = newTree(nnkBracketExpr,
+          copyNimTree(valueSym), newLit(1 - memberIx))
+        if shape.otherKinds[fieldLayer] == 0:
+          body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+            newTree(nnkInfix, ident"<", other, newLit(0)),
+            newStmtList(newTree(nnkRaiseStmt,
+              newCall(bindSym"newException", ident"ValueError",
+                newLit("runtime indexed-family nested-inductive " &
+                  "wrapper Sigma Nat component is negative")))))))
+        elif shape.otherKinds[fieldLayer] == 1 and
+            not nativeBool:
+          body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+            newTree(nnkInfix, ident"notin", other,
+              newTree(nnkCurly, newLit(0), newLit(1))),
+            newStmtList(newTree(nnkRaiseStmt,
+              newCall(bindSym"newException", ident"ValueError",
+                newLit("runtime indexed-family nested-inductive " &
+                  "wrapper Sigma Bool component is not " &
+                  "canonical")))))))
+        body.add(validateMemberContainer(shape, fieldLayer + 1,
+          newTree(nnkBracketExpr, copyNimTree(valueSym),
+            newLit(memberIx)), ctorIndex))
+      else:
+        raise newException(ValueError,
+          "unknown wrapper member-container kind " &
+          $shape.chain[fieldLayer])
+      newTree(nnkBlockStmt, newEmptyNode(), body)
+    proc validateRecursiveContainer(shape: WrapperFieldShape,
+        field: NimNode, ctorIndex, fieldIndex: int): NimNode =
+      ## Walk a recursive-container field (`Option (Wrap A)`,
+      ## #581) in its erased container storage, validating
+      ## each wrapper node through this helper.
+      let containerIx = mapping
+        .runtimeIndexedFamilyContainerPayloadFieldIndices[
+          ctorIndex].find(fieldIndex)
+      if containerIx < 0:
+        raise newException(ValueError,
+          "runtimeIndexedFamily nested-inductive wrapper `" &
+          info.name & "` recursive container field has no " &
+          "descriptor container payload")
+      var fieldChain = containerPayloadChainOf(mapping[],
+        ctorIndex, containerIx)
+      var fieldOtherKinds = containerPayloadChainOtherKindsOf(
+        mapping[], ctorIndex, containerIx)
+      if fieldChain.len == 0:
+        fieldChain = @[mapping
+          .runtimeIndexedFamilyContainerPayloadKinds[
+            ctorIndex][containerIx]]
+        fieldOtherKinds = @[mapping
+          .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+            ctorIndex][containerIx]]
+      let wrapperCheckedType = containerChainLayerType(chain,
+        otherKinds, layer, nodeType, nativeBool, hoTeleIsBool,
+        wrappers, hoTeleCarriers)
+      containerPayloadValidateChainCode(fieldChain,
+        fieldOtherKinds, field, nativeBool,
+        proc(fieldLayer: int): NimNode =
+          wrapperFieldVecLengthCode(shape, fieldLayer, mapping,
+            ctorIndex, nodeSym),
+        proc(elem: NimNode): NimNode =
+          newCall(helperSym, newTree(nnkCast,
+            copyNimTree(wrapperCheckedType), elem)),
+        nodeType = wrapperCheckedType)
     var dispatch = newNimNode(nnkCaseStmt)
     dispatch.add(newCall(
       bindSym"runtimeIndexedFamilyConstructor",
@@ -4198,8 +4631,16 @@ proc containerPayloadValidateChainCode*(chain,
             ctorIndex].len:
         let field = newDotExpr(copyNimTree(payload),
           ident("field" & $fieldIndex))
-        if wrapperFieldIsMember(mapping, ctorIndex, fieldIndex):
+        let shape = wrapperFieldShape(mapping, ctorIndex,
+          fieldIndex)
+        if shape.kind == "member":
           branch.add(validateChecked(layer + 1, field))
+        elif shape.kind == "memberContainer":
+          branch.add(validateMemberContainer(shape, 0, field,
+            ctorIndex))
+        elif shape.kind == "recursiveContainer":
+          branch.add(validateRecursiveContainer(shape, field,
+            ctorIndex, fieldIndex))
         else:
           let fieldType = mapping
             .runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][
@@ -4237,7 +4678,9 @@ proc containerPayloadValidateChainCode*(chain,
               ctorIndex].len > 0 or
           mapping
             .runtimeIndexedFamilyContainerPayloadFieldIndices[
-              ctorIndex].len > 0 or
+              ctorIndex].anyIt(
+                wrapperFieldShape(mapping, ctorIndex, it).kind !=
+                  "recursiveContainer") or
           mapping
             .runtimeIndexedFamilyHoPayloadFieldIndices[
               ctorIndex].len > 0 or
@@ -5459,7 +5902,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       ## A nested-inductive wrapper candidate (#581): an
       ## unindexed datatype with one Univ parameter whose
       ## constructor fields are the parameter, a uniform
-      ## recursive application, or a payload mentioning
+      ## recursive application, either under Option/List/Vec/
+      ## Sigma container layers, or a payload mentioning
       ## neither (strict positivity by construction).
       # Cheap rejects first: this runs per container layer, and
       # the constructor scan below is over every global.
@@ -5511,7 +5955,51 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           let isRecursive = fieldHead == name and
             fieldArgs.len == 1 and fieldArgs[0].kind == tV and
             int(fieldArgs[0].idx) == fieldIndex
+          proc isContainerField(t: Term, depth: int,
+              recursive: bool): bool =
+            ## The parameter (or a uniform recursive `Wrap A`)
+            ## under Option/List/Vec/Sigma layers, mirroring
+            ## the elaborator's wrapper classification: Sigma
+            ## other components Nat/Bool, Vec lengths mentioning
+            ## neither the parameter nor the wrapper.
+            if t.isNil:
+              return false
+            if recursive:
+              let (head, args) = familyHead(t)
+              if head == name and args.len == 1 and
+                  args[0].kind == tV and
+                  int(args[0].idx) == fieldIndex + depth:
+                return true
+            elif t.kind == tV and
+                int(t.idx) == fieldIndex + depth:
+              return true
+            if t.kind == tSi:
+              if t.qty == q0 or t.impl:
+                return false
+              let firstOther = isNat(t.dom) or isBool(t.dom)
+              let secondOther = isNat(t.scope.bdy) or
+                isBool(t.scope.bdy)
+              if firstOther and
+                  isContainerField(t.scope.bdy, depth + 1,
+                    recursive):
+                return true
+              if secondOther and not mentionsBinder(
+                    t.scope.bdy, 0) and
+                  isContainerField(t.dom, depth, recursive):
+                return true
+              return false
+            let (head, args) = familyHead(t)
+            if head in ["Option", "List"] and args.len == 1:
+              return isContainerField(args[0], depth, recursive)
+            if head == "Vec" and args.len == 2:
+              return not mentionsBinder(args[1],
+                  fieldIndex + depth) and
+                not mentionsRef(args[1], entry.tm.refId, 0) and
+                isContainerField(args[0], depth, recursive)
+            false
           if not isMember and not isRecursive and
+              not isContainerField(fieldTy, 0, false) and
+              not isContainerField(fieldTy, 0, true) and
               (mentionsBinder(fieldTy, fieldIndex) or
                 mentionsRef(fieldTy, entry.tm.refId, 0)):
             return false

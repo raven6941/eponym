@@ -1,0 +1,13 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+data(WrapF, [A: Univ], Univ) where
+| wfOpt (x : Option A) : WrapF A
+| wfList (xs : List A) : WrapF A
+| wfRecOpt (x : Option (WrapF A)) : WrapF A
+| wfSome (x : A) : WrapF A
+
+data(TreeF, Nat -> Univ) where
+| tfLeaf : TreeF zero
+| tfWrap (n : Nat) (p : WrapF (TreeF n)) : TreeF (suc n)

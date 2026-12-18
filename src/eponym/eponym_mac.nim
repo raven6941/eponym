@@ -1823,6 +1823,13 @@ proc runtimeFamilyParameterHostType(n: NimNode,
   ## layout derivation substitutes concrete payload instantiations
   ## through it (#867).
 
+proc parameterContainerHostType(n: NimNode,
+    mappings: seq[HostRuntimeType],
+    parameterNames: seq[string]): NimNode
+  ## Forward: defined with `runtimeSigmaComponents` below; the
+  ## indexed-family layout derivation spells a parameter under
+  ## container layers through it (#581).
+
 proc hostRecords(body: NimNode,
                  trustedDependent: HashSet[string]): seq[HostRecord] =
   for st in body:
@@ -2544,9 +2551,12 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             # runtimeIndexedFamily. Its own payload fields --
             # scalar, container, Sigma, Vec/Mat, external
             # family -- validate in the chain walk through the
-            # caller's wrapper-payload callback; a
-            # container-of-family or higher-order payload
-            # inside the wrapper does not admit yet.
+            # caller's wrapper-payload callback, and a uniform
+            # recursive occurrence under container layers
+            # (`Option (Wrap A)`) validates through the chain
+            # walk itself; a container-of-other-family or
+            # higher-order payload inside the wrapper does not
+            # admit yet.
             for wrapperNames in ctor.containerPayloadWrapperNames:
               for wrapperName in wrapperNames:
                 if wrapperName.len == 0: continue
@@ -2572,18 +2582,23 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     ctor.name & "` nested-inductive wrapper `" &
                     wrapperName & "` must be an unindexed " &
                     "datatype with one Univ parameter", st)
+                var wrapperMappingRef = new HostRuntimeType
+                wrapperMappingRef[] = wrapperMapping
                 for wCtor in 0 ..< wrapperMapping
                     .runtimeIndexedFamilyConstructorNames.len:
                   if wrapperMapping
                         .runtimeIndexedFamilyContainerPayloadFieldIndices[
-                          wCtor].len > 0 or
+                          wCtor].anyIt(
+                            wrapperFieldShape(wrapperMappingRef,
+                              wCtor, it).kind !=
+                              "recursiveContainer") or
                       wrapperMapping
                         .runtimeIndexedFamilyHoPayloadFieldIndices[
                           wCtor].len > 0:
                     error("runtimeIndexedFamily constructor `" &
                       ctor.name & "` nested-inductive wrapper `" &
                       wrapperName & "` has a constructor with " &
-                      "a container-of-family or higher-order " &
+                      "a container-of-other-family or higher-order " &
                       "payload field, which does not admit yet", st)
             var product = newNimNode(nnkTupleTy)
             var payloadHostTypes: seq[NimNode] = @[]
@@ -2727,6 +2742,12 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                 hostFieldType = runtimeNimType(fieldEponymType,
                   result, @[])
                 if hostFieldType.isNil:
+                  # A parameter component (`Sig(m: Nat, A)`,
+                  # #581) spells its placeholder in the tuple.
+                  hostFieldType = parameterContainerHostType(
+                    fieldEponymType, result,
+                    indexedFamilyParameterNames)
+                if hostFieldType.isNil:
                   error("runtimeIndexedFamily constructor `" &
                     ctor.name & "` Sigma payload has no mapped " &
                     "host representation", st)
@@ -2761,9 +2782,17 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     else:
                       newTree(nnkBracketExpr, ident"seq", placeholder)
                 elif head.kind == tR and head.refId in reps and
-                    (reps[head.refId].isRuntimeList or
+                    (reps[head.refId].isRuntimeVector or
+                     reps[head.refId].isRuntimeList or
                      reps[head.refId].isRuntimeOption):
                   hostFieldType = runtimeNimType(fieldEponymType, result, @[])
+                  if hostFieldType.isNil:
+                    # A parameter under deeper container layers
+                    # (`Option (List A)`, `Vec (Option A) k`,
+                    # #581) spells its placeholder at the leaf.
+                    hostFieldType = parameterContainerHostType(
+                      fieldEponymType, result,
+                      indexedFamilyParameterNames)
                   if hostFieldType.isNil:
                     error("runtimeIndexedFamily constructor `" & ctor.name &
                       "` container payload has no mapped host representation", st)
@@ -3610,6 +3639,68 @@ proc runtimeSigmaComponents(n: NimNode, allowDependent = false):
       return
     return (n[1][1], n[2], $n[1][0])
   (n[1], n[2], "")
+
+proc parameterContainerHostType(n: NimNode,
+    mappings: seq[HostRuntimeType],
+    parameterNames: seq[string]): NimNode =
+  ## Host carrier of a payload type mentioning a family
+  ## parameter under Option/List/Vec/Sigma layers (#581):
+  ## `Option (List A)` spells `Option[seq[placeholder]]`,
+  ## `Sig(m: Nat, A)` the tuple of the other component's
+  ## carrier and the placeholder. A dependent Sigma (second
+  ## component mentioning the binder) returns nil, keeping
+  ## the layout derivation's named rejection.
+  if n.isNil:
+    return nil
+  if n.kind in {nnkIdent, nnkSym}:
+    for parameterIx, parameterName in parameterNames:
+      if $n == parameterName:
+        return ident(indexedFamilyParameterPlaceholder(
+          parameterIx))
+    return runtimeNimType(n, mappings, @[])
+  var head = n
+  var args: seq[NimNode] = @[]
+  if head.kind == nnkBracketExpr and head.len >= 2:
+    for i in 1 ..< head.len: args.add(head[i])
+    head = head[0]
+  elif head.kind in {nnkCall, nnkCommand, nnkObjConstr} and
+      head.len >= 2:
+    for i in 1 ..< head.len: args.add(head[i])
+    head = head[0]
+  else:
+    return nil
+  if head.kind notin {nnkIdent, nnkSym}:
+    return nil
+  let name = $head
+  if name in ["Option", "List"] and args.len == 1:
+    let inner = parameterContainerHostType(args[0], mappings,
+      parameterNames)
+    if inner.isNil:
+      return nil
+    return if name == "Option":
+        newTree(nnkBracketExpr, bindSym"Option", inner)
+      else:
+        newTree(nnkBracketExpr, ident"seq", inner)
+  if name == "Vec" and args.len == 2:
+    let inner = parameterContainerHostType(args[0], mappings,
+      parameterNames)
+    if inner.isNil:
+      return nil
+    return newTree(nnkBracketExpr, ident"seq", inner)
+  if name == "Sig" and args.len == 2:
+    let sigma = runtimeSigmaComponents(n)
+    if sigma.first.isNil:
+      return nil
+    let first = parameterContainerHostType(sigma.first, mappings,
+      parameterNames)
+    let second = parameterContainerHostType(sigma.second,
+      mappings, parameterNames)
+    if first.isNil or second.isNil:
+      return nil
+    return newTree(nnkTupleTy,
+      newIdentDefs(ident"field0", first, newEmptyNode()),
+      newIdentDefs(ident"field1", second, newEmptyNode()))
+  nil
 
 proc containsDependentSigma(n: NimNode): bool =
   if n.kind in {nnkCall, nnkObjConstr} and n.len == 3 and
@@ -5375,13 +5466,15 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
   ## with the wrapper node's stored scalar binders as index
   ## overrides. Member fields are the chain walk's job.
   ## Returns nil when a payload shape cannot be threaded
-  ## (container-of-family or higher-order payload inside the
+  ## (container-of-other-family or higher-order payload inside the
   ## wrapper), failing closed.
   if info.mapping.isNil: return nil
   let mapping = info.mapping[]
   if mapping
         .runtimeIndexedFamilyContainerPayloadFieldIndices[
-          ctorIndex].len > 0 or
+          ctorIndex].anyIt(
+            wrapperFieldShape(info.mapping, ctorIndex, it).kind !=
+              "recursiveContainer") or
       mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
           ctorIndex].len > 0:
     return nil

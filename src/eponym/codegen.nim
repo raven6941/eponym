@@ -3709,13 +3709,15 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
   ## recursed at their descriptor index -- the same walk the
   ## wrapper family's own boundary performs. Member fields are
   ## the chain walk's job. Returns nil when a payload shape
-  ## cannot be threaded (container-of-family or higher-order
+  ## cannot be threaded (container-of-other-family or higher-order
   ## payload inside the wrapper), failing closed.
   if info.mapping.isNil: return nil
   let mapping = info.mapping[]
   if mapping
         .runtimeIndexedFamilyContainerPayloadFieldIndices[
-          ctorIndex].len > 0 or
+          ctorIndex].anyIt(
+            wrapperFieldShape(info.mapping, ctorIndex, it).kind !=
+              "recursiveContainer") or
       mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
           ctorIndex].len > 0:
     return nil

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Wrapper parameter container positions admit (#581 Gate 3).
+  A nested-inductive wrapper whose constructor fields put the
+  parameter or a uniform recursive occurrence under
+  Option/List/Vec/Sigma layers (`Option A`, `List A`,
+  `Vec A m` with the length mentioning an earlier field,
+  `Sig(m: Nat, A)`, deep `Option (List A)`, `Option (Wrap A)`,
+  `Vec (Wrap A) m`) now elaborates and compiles under strict
+  codegen for single families and mutual groups. Boundary
+  validation walks member-container leaves at the descriptor
+  expected index (Vec lengths check against the wrapper
+  node's stored scalar arguments) and recursive-container
+  wrapper nodes recursively in erased container storage; the
+  induction hypothesis maps member elements to existential
+  packages and recursive containers through the wrapper map,
+  so folds compute through such fields and wrong-index leaves
+  reject at typed and direct boundaries. A parameter in a Pi
+  domain or codomain inside the wrapper, a
+  container-of-other-family or higher-order payload, and
+  multi-parameter wrappers still fail closed by name.
+  Evidence:
+  `tests/test_indexed_family_nested_inductive_wrapper_containers.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`.
+
 - Clause recursion through nested container element patterns
   admits (#581 Gate 3). A clause matching `tOpt(m, some(t))` or
   `tList(m, cons(t, ts))` (deeper tail patterns included) now
