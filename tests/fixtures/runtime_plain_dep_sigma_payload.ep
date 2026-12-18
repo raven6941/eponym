@@ -1,0 +1,7 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+-- Plain dependent-Sigma payload with no member leaf
+-- (#581): stays rejected by name at the runtime boundary.
+data(BoxP, Univ) where
+| boxP (s : Sig(m: Nat, Vec Nat m)) : BoxP

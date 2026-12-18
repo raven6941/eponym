@@ -1825,10 +1825,16 @@ proc runtimeFamilyParameterHostType(n: NimNode,
 
 proc parameterContainerHostType(n: NimNode,
     mappings: seq[HostRuntimeType],
-    parameterNames: seq[string]): NimNode
+    parameterNames: seq[string],
+    allowDependent = false): NimNode
   ## Forward: defined with `runtimeSigmaComponents` below; the
   ## indexed-family layout derivation spells a parameter under
   ## container layers through it (#581).
+proc dependentMemberContainerShape(n: NimNode,
+    parameterNames, earlierBinders: seq[string]): bool
+  ## Forward: defined with `parameterContainerHostType` below;
+  ## the layout derivation gates dependent-Sigma admission
+  ## on it (#581).
 
 proc hostRecords(body: NimNode,
                  trustedDependent: HashSet[string]): seq[HostRecord] =
@@ -2786,22 +2792,32 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                 # stores as the host tuple of its components;
                 # scalar domains validate at both boundaries. A
                 # dependent Sigma payload (second component
-                # mentioning the binder) fails closed by name --
-                # its length/index obligations are not recorded
-                # in the descriptor.
+                # mentioning the binder) admits only for the
+                # gated member-container shape (`Sig(m: Nat,
+                # Vec A m)`, multi-Sigma included), whose length
+                # obligation the boundary walk reads from the
+                # stored Sigma component; a plain dependent
+                # Sigma payload with no parameter leaf fails
+                # closed by name.
                 let sigma = runtimeSigmaComponents(fieldEponymType)
-                if sigma.first.isNil:
+                let depMember = sigma.first.isNil and
+                  dependentMemberContainerShape(fieldEponymType,
+                    indexedFamilyParameterNames, binderContext)
+                if sigma.first.isNil and not depMember:
                   error("runtimeIndexedFamily constructor `" &
                     ctor.name & "` dependent Sigma payload does " &
                     "not admit yet", st)
-                hostFieldType = runtimeNimType(fieldEponymType,
-                  result, @[])
+                hostFieldType = if depMember: nil
+                  else: runtimeNimType(fieldEponymType, result, @[])
                 if hostFieldType.isNil:
                   # A parameter component (`Sig(m: Nat, A)`,
-                  # #581) spells its placeholder in the tuple.
+                  # #581) spells its placeholder in the tuple;
+                  # the dependent member-container shape spells
+                  # `tuple[int, seq[placeholder]]`.
                   hostFieldType = parameterContainerHostType(
                     fieldEponymType, result,
-                    indexedFamilyParameterNames)
+                    indexedFamilyParameterNames,
+                    allowDependent = depMember)
                 if hostFieldType.isNil:
                   error("runtimeIndexedFamily constructor `" &
                     ctor.name & "` Sigma payload has no mapped " &
@@ -2844,10 +2860,18 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                   if hostFieldType.isNil:
                     # A parameter under deeper container layers
                     # (`Option (List A)`, `Vec (Option A) k`,
-                    # #581) spells its placeholder at the leaf.
+                    # #581) spells its placeholder at the leaf;
+                    # a deep dependent Sigma (`Option (Sig(m:
+                    # Nat, Vec A m))`) admits only for the gated
+                    # member-container shape.
                     hostFieldType = parameterContainerHostType(
                       fieldEponymType, result,
-                      indexedFamilyParameterNames)
+                      indexedFamilyParameterNames,
+                      allowDependent =
+                        dependentMemberContainerShape(
+                          fieldEponymType,
+                          indexedFamilyParameterNames,
+                          binderContext))
                   if hostFieldType.isNil:
                     error("runtimeIndexedFamily constructor `" & ctor.name &
                       "` container payload has no mapped host representation", st)
@@ -3705,16 +3729,102 @@ proc runtimeSigmaComponents(n: NimNode, allowDependent = false):
     return (n[1][1], n[2], $n[1][0])
   (n[1], n[2], "")
 
+proc dependentMemberContainerShape(n: NimNode,
+    parameterNames, earlierBinders: seq[string]): bool =
+  ## The narrow dependent-Sigma admission gate (#581): a
+  ## parameter leaf under Option/List/Vec/Sigma layers where
+  ## every Sigma other component is Nat/Bool and every Vec
+  ## length is evaluable from the enclosing Sigma binders or
+  ## earlier constructor scalar fields. A plain dependent
+  ## Sigma payload with no parameter leaf (`Sig(m: Nat,
+  ## Vec Nat m)`) is not this shape and keeps its named
+  ## rejection; the boundary walk records no obligation for
+  ## it.
+  proc lenEvaluable(node: NimNode,
+      sigmaBinders: seq[string]): bool =
+    if node.isNil: return false
+    if node.kind == nnkIntLit: return true
+    if node.kind in {nnkIdent, nnkSym}:
+      return $node == "zero" or $node in sigmaBinders or
+        $node in earlierBinders
+    var head = node
+    var args: seq[NimNode] = @[]
+    if head.kind in {nnkCall, nnkCommand} and head.len >= 2:
+      for i in 1 ..< head.len: args.add(head[i])
+      head = head[0]
+    elif head.kind == nnkInfix and head.len == 3:
+      args = @[head[1], head[2]]
+      head = head[0]
+    else:
+      return false
+    if head.kind notin {nnkIdent, nnkSym}: return false
+    if $head == "suc" and args.len == 1:
+      return lenEvaluable(args[0], sigmaBinders)
+    if $head in ["add", "mul", "+", "*"] and args.len == 2:
+      return lenEvaluable(args[0], sigmaBinders) and
+        lenEvaluable(args[1], sigmaBinders)
+    false
+  proc parse(node: NimNode, sigmaBinders: seq[string]): bool =
+    if node.isNil: return false
+    if node.kind in {nnkIdent, nnkSym}:
+      return $node in parameterNames
+    var head = node
+    var args: seq[NimNode] = @[]
+    if head.kind == nnkBracketExpr and head.len >= 2:
+      for i in 1 ..< head.len: args.add(head[i])
+      head = head[0]
+    elif head.kind in {nnkCall, nnkCommand, nnkObjConstr} and
+        head.len >= 2:
+      for i in 1 ..< head.len: args.add(head[i])
+      head = head[0]
+    else:
+      return false
+    if head.kind notin {nnkIdent, nnkSym}: return false
+    let name = $head
+    if name in ["Option", "List"] and args.len == 1:
+      return parse(args[0], sigmaBinders)
+    if name == "Vec" and args.len == 2:
+      return lenEvaluable(args[1], sigmaBinders) and
+        parse(args[0], sigmaBinders)
+    if name == "Sig" and args.len == 2:
+      var binder = ""
+      var first = args[0]
+      if first.kind == nnkExprColonExpr and first.len == 2:
+        if first[0].kind in {nnkIdent, nnkSym}:
+          binder = $first[0]
+        first = first[1]
+      let second = args[1]
+      proc isScalarOther(node: NimNode): bool =
+        node.kind in {nnkIdent, nnkSym} and
+          $node in ["Nat", "Bool"]
+      if isScalarOther(first):
+        var innerBinders = sigmaBinders
+        if binder.len > 0: innerBinders.add(binder)
+        if parse(second, innerBinders): return true
+      if isScalarOther(second):
+        # Member first: the binder scopes over the scalar
+        # second component only, never the member component.
+        return parse(first, sigmaBinders)
+      return false
+    false
+  parse(n, @[])
+
 proc parameterContainerHostType(n: NimNode,
     mappings: seq[HostRuntimeType],
-    parameterNames: seq[string]): NimNode =
+    parameterNames: seq[string],
+    allowDependent = false): NimNode =
   ## Host carrier of a payload type mentioning a family
   ## parameter under Option/List/Vec/Sigma layers (#581):
   ## `Option (List A)` spells `Option[seq[placeholder]]`,
   ## `Sig(m: Nat, A)` the tuple of the other component's
   ## carrier and the placeholder. A dependent Sigma (second
-  ## component mentioning the binder) returns nil, keeping
-  ## the layout derivation's named rejection.
+  ## component mentioning the binder) returns nil unless
+  ## `allowDependent` -- the layout derivation passes it
+  ## only for the gated member-container shape
+  ## (`dependentMemberContainerShape`), spelling
+  ## `Sig(m: Nat, Vec A m)` as `tuple[int, seq[placeholder]]`
+  ## and a deep `Option (Sig(m: Nat, Vec A m))` likewise
+  ## under `Option`.
   if n.isNil:
     return nil
   if n.kind in {nnkIdent, nnkSym}:
@@ -3739,7 +3849,7 @@ proc parameterContainerHostType(n: NimNode,
   let name = $head
   if name in ["Option", "List"] and args.len == 1:
     let inner = parameterContainerHostType(args[0], mappings,
-      parameterNames)
+      parameterNames, allowDependent)
     if inner.isNil:
       return nil
     return if name == "Option":
@@ -3748,18 +3858,18 @@ proc parameterContainerHostType(n: NimNode,
         newTree(nnkBracketExpr, ident"seq", inner)
   if name == "Vec" and args.len == 2:
     let inner = parameterContainerHostType(args[0], mappings,
-      parameterNames)
+      parameterNames, allowDependent)
     if inner.isNil:
       return nil
     return newTree(nnkBracketExpr, ident"seq", inner)
   if name == "Sig" and args.len == 2:
-    let sigma = runtimeSigmaComponents(n)
+    let sigma = runtimeSigmaComponents(n, allowDependent)
     if sigma.first.isNil:
       return nil
     let first = parameterContainerHostType(sigma.first, mappings,
-      parameterNames)
+      parameterNames, allowDependent)
     let second = parameterContainerHostType(sigma.second,
-      mappings, parameterNames)
+      mappings, parameterNames, allowDependent)
     if first.isNil or second.isNil:
       return nil
     return newTree(nnkTupleTy,
@@ -4939,6 +5049,13 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
     mappings: seq[HostRuntimeType],
     records: seq[HostRecord]): NimNode
 
+proc runtimeIndexedFamilyGuardExpr(eponymType, value: NimNode,
+    mappings: seq[HostRuntimeType],
+    records: seq[HostRecord],
+    overrides: seq[tuple[name: string, value: NimNode]]): NimNode
+  ## Forward: defined below; the standalone wrapper guard
+  ## validates member-container leaves through it (#581).
+
 proc descriptorStoredIndexCode(mapping: HostRuntimeType,
     mappings: seq[HostRuntimeType], node: NimNode,
     expr: RuntimeNatIndexExpr,
@@ -5116,6 +5233,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
       let guardNodeType = indexedFamilyNodeType(mapping, eponymType,
         mappings, records)
       if guardNodeType.isNil: return nil
+      var guardMappingRef: ref HostRuntimeType
       var dispatch = newNimNode(nnkCaseStmt)
       dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
       for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
@@ -5188,6 +5306,61 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
             instantiatedFieldType, field, mappings, records)
           if not scalarValidation.isNil:
             branch.add(scalarValidation)
+          # Standalone wrapper boundary (#581 dependent
+          # Sigma): a member/member-container payload field
+          # (`Sig(m: Nat, Vec A m)` at `Wrap (Tree n)`) is
+          # not a container payload and no chain walk runs
+          # here, so this guard owns its Vec length /
+          # canonical obligation and its leaves at the
+          # instantiated parameter type.
+          if mapping.runtimeIndexedFamilyParameterCount > 0 and
+              (nimNodeMentionsName(fieldType, "Vec") or
+                containsDependentSigma(instantiatedFieldType)):
+            if guardMappingRef.isNil:
+              guardMappingRef = new HostRuntimeType
+              guardMappingRef[] = mapping
+            for memberPos in 0 ..<
+                mapping.runtimeIndexedFamilyParameterNames.len:
+              let shape = wrapperFieldShape(guardMappingRef,
+                ctorIndex, fieldIndex, memberPos)
+              if shape.kind notin ["member",
+                  "memberContainer"]:
+                continue
+              if shape.kind == "memberContainer":
+                let check = wrapperMemberContainerCheckCode(
+                  shape, field, guardMappingRef, ctorIndex,
+                  nodeSym, hasNativeBoolMapping(mappings))
+                if check.isNil: return nil
+                branch.add(check)
+              var fieldOverrides = overrides
+              for position, binderName in
+                  mapping.runtimeIndexedFamilyNatArgumentBinderNames[
+                    ctorIndex]:
+                if binderName.len == 0: continue
+                if position ==
+                    mapping.runtimeIndexedFamilyIndexArgumentPositions[
+                      ctorIndex]:
+                  fieldOverrides.add((binderName, newCall(
+                    bindSym"runtimeIndexedFamilyIndex", nodeSym)))
+                elif position in
+                    mapping.runtimeIndexedFamilyNatArgumentPositions[
+                      ctorIndex]:
+                  fieldOverrides.add((binderName, newCall(
+                    bindSym"runtimeIndexedFamilyNatArgument",
+                    nodeSym, newLit(position))))
+              # Leaf validation only for the dependent-Sigma
+              # shape this slice admits: embedding the leaf
+              # family's validator in every wrapper guard
+              # would blow the macro VM budget of blocks that
+              # merely construct wrapper values, and other
+              # member shapes keep their existing boundary.
+              if containsDependentSigma(instantiatedFieldType):
+                let leafGuard = runtimeIndexedFamilyGuardExpr(
+                  instantiatedFieldType, field, mappings, records,
+                  fieldOverrides)
+                if not leafGuard.isNil:
+                  branch.add(leafGuard)
+              break
         let payloadPositions =
           mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
         for position in mapping.runtimeIndexedFamilyVectorPayloadArguments[
@@ -5556,6 +5729,25 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
       mappings, records)
     if not scalarValidation.isNil:
       result.add(scalarValidation)
+    # Member-container length/canonical obligation (#581
+    # dependent Sigma): a field that is a member container
+    # for some parameter position (`Sig(m: Nat, Vec A m)`,
+    # deep/multi-Sigma included) checks its Vec lengths
+    # against its Sigma binders here too -- the chain walk
+    # owns the leaves, but a payload-parameter container
+    # (`Sig(m: Nat, Vec B m)`) has no chain walk.
+    if nimNodeMentionsName(fieldType, "Vec"):
+      for memberPos in 0 ..<
+          mapping.runtimeIndexedFamilyParameterNames.len:
+        let shape = wrapperFieldShape(info.mapping, ctorIndex,
+          fieldIndex, memberPos)
+        if shape.kind == "memberContainer":
+          let check = wrapperMemberContainerCheckCode(shape,
+            field, info.mapping, ctorIndex, node,
+            hasNativeBoolMapping(mappings))
+          if check.isNil: return nil
+          result.add(check)
+          break
   let payloadPositions =
     mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
   for vecIx, position in

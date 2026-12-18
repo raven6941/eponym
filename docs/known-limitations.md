@@ -485,7 +485,16 @@ leaves through Option/List/Vec/Sigma layers, mentioning no
 binder), whose constructor fields are the member parameter, a
 uniform recursive `Wrap A B`, either of those under
 Option/List/Vec/Sigma container layers (`Option A`,
-`Vec A m`, `Sig(m: Nat, A)`, `Option (Wrap A B)`), or a
+`Vec A m`, `Sig(m: Nat, A)`, `Option (Wrap A B)`, and the
+dependent-Sigma forms `Sig(m: Nat, Vec A m)`,
+`Sig(m: Nat, Vec (Wrap A) m)`,
+`Option (Sig(m: Nat, Vec A m))`, and
+`Sig(m: Nat, Sig(k: Nat, Vec A (add m k)))`, whose Vec
+lengths check against their own Sigma binders at typed and
+direct boundaries, the standalone wrapper boundary, and in
+folds/clauses, while a plain dependent-Sigma payload with
+no member leaf, `Sig(m: Nat, Vec Nat m)`, fails closed by
+name), or a
 payload mentioning neither the member parameter nor the
 wrapper (other parameters may occur, and payload-parameter
 fields validate against their instantiation), declared

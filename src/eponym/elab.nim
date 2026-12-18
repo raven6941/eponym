@@ -3173,9 +3173,10 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
     ## higher-order
     ## leaf (a Pi codomain stays rejected), Sigma other
     ## components Nat/Bool mentioning neither the parameter
-    ## nor the wrapper, Vec lengths evaluable at the boundary,
-    ## and no dependent Sigma length for a member occurrence
-    ## (the descriptor records no such obligation).
+    ## nor the wrapper, and Vec lengths evaluable at the
+    ## boundary -- including a dependent Sigma length
+    ## (`Sig(m: Nat, Vec A m)`), whose obligation the boundary
+    ## walk reads from the stored Sigma component.
     if occ.kind.len == 0 or occ.hoTele.len > 0:
       return false
     var layer = occ
@@ -3188,11 +3189,6 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
         if layer.sigmaOther.isNil or
             layer.sigmaOther.kind != pkVar or
             layer.sigmaOther.name notin ["Nat", "Bool"]:
-          return false
-        if not recursive and not layer.sigmaMemberFirst and
-            not layer.inner.isNil and
-            layer.inner[].kind == "Vec" and
-            mentionsFam(layer.inner[].vecLen, layer.sigmaBinder):
           return false
       if layer.inner.isNil:
         break
@@ -4014,8 +4010,18 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
           let otherVal = if fieldOcc.sigmaMemberFirst:
               mkSnd(fieldVal, loc)
             else: mkFst(fieldVal, loc)
+          # A dependent inner Vec length reads the Sigma
+          # binder (`Sig(m: Nat, Vec A m)`): substitute the
+          # stored other component before recursing, or the
+          # binder is free in the contractum.
+          var innerSubs = subs
+          if not fieldOcc.sigmaMemberFirst and
+              fieldOcc.sigmaBinder.len > 0:
+            # Innermost binder first: a nested Sigma reusing
+            # the name shadows the outer substitution.
+            innerSubs = @[(fieldOcc.sigmaBinder, otherVal)] & subs
           let mapped = fieldMap(innerOcc, memberVal, ihVal,
-            recursive, subs, taken)
+            recursive, innerSubs, taken)
           result = if fieldOcc.sigmaMemberFirst:
               mkPair(mapped, otherVal, loc)
             else:

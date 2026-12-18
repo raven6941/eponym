@@ -174,6 +174,13 @@ for (path, expected) in [
      "indirect occurrences are not supported"),
     ("tests/fixtures/embedded_err_erased_index.nim",
      "index or dimension mentions an erased field"),
+    # Plain dependent-Sigma payload with no member leaf
+    # stays rejected by name, in an arbitrary family and
+    # beside a wrapper member field (#581).
+    ("tests/fixtures/embedded_err_plain_dep_sigma_payload.nim",
+     "dependent Sigma payload does not admit yet"),
+    ("tests/fixtures/embedded_err_wrapper_plain_dep_sigma_payload.nim",
+     "dependent Sigma payload does not admit yet"),
     ("tests/fixtures/embedded_err_clause_mutual_family.nim",
      "clause-style definitions over mutual-group families " &
      "need every member's clauses jointly"),

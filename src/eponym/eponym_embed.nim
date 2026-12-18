@@ -3282,12 +3282,38 @@ proc containerSigmaPlaceholder*(layer: int): string =
   ## or Vec length expression is evaluated.
   "eponymContainerSigma" & $layer
 
+proc nimNodeMentionsName*(node: NimNode, name: string): bool =
+  ## Cheap pre-filter for shape-derived wrapper checks: most
+  ## payload fields mention no Vec layer and need no shape
+  ## parse at every guard generation (macro VM budget).
+  if node.isNil: return false
+  if node.kind in {nnkIdent, nnkSym} and $node == name:
+    return true
+  for child in node:
+    if nimNodeMentionsName(child, name): return true
+  false
+
+proc wrapperSigmaPlaceholder*(layer: int): string =
+  ## Placeholder name binding a wrapper member-container
+  ## field's Sigma other component (canonical int) wherever
+  ## an inner Vec length is evaluated (#581 dependent Sigma).
+  ## A distinct namespace from `containerSigmaPlaceholder`:
+  ## the leaf expected-index code inside the wrapper walk may
+  ## read an enclosing container Sigma placeholder, and the
+  ## field's own binder must not capture it.
+  "eponymWrapperSigma" & $layer
+
 proc wrapperFieldVecLengthCode*(shape: WrapperFieldShape,
     layer: int, mapping: ref HostRuntimeType, ctorIndex: int,
-    wrapperNode: NimNode): NimNode =
+    wrapperNode: NimNode,
+    sigmaPlaceholder: proc(layer: int): string =
+      containerSigmaPlaceholder): NimNode =
   ## Evaluate a wrapper container field's Vec length from the
   ## wrapper node's stored scalar arguments (or an enclosing
-  ## Sigma layer's placeholder). Nil when the length shape
+  ## Sigma layer's placeholder, in the caller's placeholder
+  ## namespace: erased recursive-container storage binds the
+  ## container namespace, a checked member-container field
+  ## the wrapper namespace). Nil when the length shape
   ## cannot be evaluated here; the caller fails closed.
   proc eval(node: NimNode): NimNode =
     if node.isNil:
@@ -3297,11 +3323,13 @@ proc wrapperFieldVecLengthCode*(shape: WrapperFieldShape,
     if node.kind in {nnkIdent, nnkSym}:
       if $node == "zero":
         return newLit(0)
-      for sigmaLayer in 0 ..< layer:
+      # Innermost enclosing Sigma binder wins: a nested
+      # Sigma reusing the name shadows the outer binder.
+      for sigmaLayer in countdown(layer - 1, 0):
         if shape.sigmaBinders[sigmaLayer] == $node and
             shape.chain[sigmaLayer] ==
               containerPayloadSigmaSecond:
-          return ident(containerSigmaPlaceholder(sigmaLayer))
+          return ident(sigmaPlaceholder(sigmaLayer))
       for position, binderName in mapping
           .runtimeIndexedFamilyNatArgumentBinderNames[ctorIndex]:
         if binderName == $node and position in mapping
@@ -3338,6 +3366,90 @@ proc wrapperFieldVecLengthCode*(shape: WrapperFieldShape,
       return newTree(nnkInfix, ident"*", left, right)
     nil
   eval(shape.vecLens[layer])
+
+proc wrapperMemberContainerCheckCode*(shape: WrapperFieldShape,
+    field: NimNode, mapping: ref HostRuntimeType,
+    ctorIndex: int, wrapperNode: NimNode,
+    nativeBool: bool): NimNode =
+  ## Shape-derived length/canonical check of one checked
+  ## member-container wrapper field (#581): Sigma other
+  ## components bind their wrapper-namespace placeholder
+  ## (canonical int) and each Vec layer's length checks
+  ## against the enclosing Sigma binders and the wrapper
+  ## node's stored scalar arguments. Leaves are not walked
+  ## (the chain walk / typed guard owns them); this is the
+  ## obligation the standalone wrapper boundary and the
+  ## wrapper-payload callback must not skip for a dependent
+  ## Sigma field (`Sig(m: Nat, Vec A m)`). Nil when a Vec
+  ## length cannot be evaluated; the caller fails closed.
+  ## A shape with no Vec layer has no length obligation
+  ## (Sigma canonical domains are the scalar walk's job), so
+  ## it emits nothing.
+  if containerPayloadVec notin shape.chain:
+    return newStmtList()
+  proc canonical(otherKind: int, other: NimNode): NimNode =
+    if otherKind == 1:
+      if nativeBool:
+        newCall(ident"ord", other)
+      else:
+        newCall(bindSym"runtimeBoolIndexValue", other)
+    else:
+      newCall(bindSym"natIndexAdd", other, newLit(0))
+  proc walk(layer: int, value: NimNode): NimNode =
+    if layer >= shape.chain.len:
+      return newStmtList()
+    let valueSym = genSym(nskLet, "wrapperMemberContainerCheck")
+    var body = newStmtList(newLetStmt(valueSym, value))
+    case shape.chain[layer]
+    of containerPayloadOption:
+      let inner = walk(layer + 1,
+        newDotExpr(copyNimTree(valueSym), ident"get"))
+      if inner.isNil: return nil
+      body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+        newDotExpr(copyNimTree(valueSym), ident"isSome"),
+        inner)))
+    of containerPayloadList, containerPayloadVec:
+      if shape.chain[layer] == containerPayloadVec:
+        let lengthCode = wrapperFieldVecLengthCode(shape,
+          layer, mapping, ctorIndex, wrapperNode,
+          wrapperSigmaPlaceholder)
+        if lengthCode.isNil: return nil
+        body.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+          newTree(nnkInfix, ident"!=",
+            newDotExpr(copyNimTree(valueSym), ident"len"),
+            lengthCode),
+          newStmtList(newTree(nnkRaiseStmt,
+            newCall(bindSym"newException", ident"ValueError",
+              newLit("runtime indexed-family nested-inductive " &
+                "wrapper Vec member-container length does not " &
+                "match its index")))))))
+      let elemSym = genSym(nskForVar,
+        "wrapperMemberContainerCheckElement")
+      let inner = walk(layer + 1, copyNimTree(elemSym))
+      if inner.isNil: return nil
+      body.add(newTree(nnkForStmt, elemSym,
+        copyNimTree(valueSym), inner))
+    of containerPayloadSigmaSecond, containerPayloadSigmaFirst:
+      let memberIx = if shape.chain[layer] ==
+          containerPayloadSigmaSecond: 1 else: 0
+      let other = newTree(nnkBracketExpr,
+        copyNimTree(valueSym), newLit(1 - memberIx))
+      if shape.chain[layer] == containerPayloadSigmaSecond:
+        body.add(newLetStmt(
+          ident(wrapperSigmaPlaceholder(layer)),
+          canonical(shape.otherKinds[layer], other)))
+      elif shape.otherKinds[layer] >= 0:
+        body.add(newTree(nnkDiscardStmt,
+          canonical(shape.otherKinds[layer], other)))
+      let inner = walk(layer + 1,
+        newTree(nnkBracketExpr, copyNimTree(valueSym),
+          newLit(memberIx)))
+      if inner.isNil: return nil
+      body.add(inner)
+    else:
+      return nil
+    newTree(nnkBlockStmt, newEmptyNode(), body)
+  walk(0, field)
 
 proc wrapperFieldMappedType*(shape: WrapperFieldShape,
     layer: int, leafType: NimNode, nativeBool: bool): NimNode =
@@ -4678,9 +4790,14 @@ proc containerPayloadValidateChainCode*(chain,
         ctorIndex: int): NimNode =
       ## Walk a checked member-container field (`Option A`,
       ## #581): container layers rebuild the walk, Vec lengths
-      ## check against the node's stored scalar arguments,
-      ## Sigma other components check canonical, and each leaf
-      ## validates at the inner layer.
+      ## check against the node's stored scalar arguments and
+      ## enclosing Sigma binders (bound in the wrapper
+      ## placeholder namespace, so a dependent Sigma length
+      ## `Sig(m: Nat, Vec A m)` reads its own binder and never
+      ## captures an enclosing container Sigma placeholder the
+      ## leaf expected index may read), Sigma other components
+      ## check canonical, and each leaf validates at the inner
+      ## layer.
       if fieldLayer >= shape.chain.len:
         return validateChecked(layer + 1, value)
       let valueSym = genSym(nskLet, "wrapperMemberContainer")
@@ -4695,7 +4812,8 @@ proc containerPayloadValidateChainCode*(chain,
       of containerPayloadList, containerPayloadVec:
         if shape.chain[fieldLayer] == containerPayloadVec:
           let lengthCode = wrapperFieldVecLengthCode(shape,
-            fieldLayer, mapping, ctorIndex, nodeSym)
+            fieldLayer, mapping, ctorIndex, nodeSym,
+            wrapperSigmaPlaceholder)
           if lengthCode.isNil:
             raise newException(ValueError,
               "runtimeIndexedFamily nested-inductive wrapper `" &
@@ -4737,6 +4855,20 @@ proc containerPayloadValidateChainCode*(chain,
                 newLit("runtime indexed-family nested-inductive " &
                   "wrapper Sigma Bool component is not " &
                   "canonical")))))))
+        if shape.chain[fieldLayer] ==
+            containerPayloadSigmaSecond:
+          # Bind the dependent-length placeholder (canonical
+          # int: the checks above reject a negative Nat /
+          # noncanonical Bool-as-int; a native Bool reads
+          # through `ord`).
+          let canonicalOther = if shape.otherKinds[fieldLayer] ==
+                1 and nativeBool:
+              newCall(ident"ord", copyNimTree(other))
+            else:
+              copyNimTree(other)
+          body.add(newLetStmt(
+            ident(wrapperSigmaPlaceholder(fieldLayer)),
+            canonicalOther))
         body.add(validateMemberContainer(shape, fieldLayer + 1,
           newTree(nnkBracketExpr, copyNimTree(valueSym),
             newLit(memberIx)), ctorIndex))

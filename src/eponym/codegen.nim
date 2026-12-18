@@ -3319,6 +3319,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     newStmtList(newCall(
       bindSym"validateRuntimeIndexedFamilyValueShallow", nodeSym,
       expectedSym, fixedIndices, childCountsAst))
+  var validatorMappingRef: ref HostRuntimeType
   var dispatch = newNimNode(nnkCaseStmt)
   dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
   for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
@@ -3362,6 +3363,29 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       let scalarCheck = ctx.indexedPayloadScalarCheck(
         instantiatedFieldType, field)
       if not scalarCheck.isNil: branch.add(scalarCheck)
+      # Standalone wrapper boundary (#581 dependent Sigma):
+      # a member-container payload field (`Sig(m: Nat,
+      # Vec A m)`) is not a container payload and no chain
+      # walk runs here, so this validator owns its Vec
+      # length / canonical obligation. (Leaf indices at the
+      # instantiated parameter type are the typed guard's
+      # job: the direct entry has no binder for them.)
+      if mapping.runtimeIndexedFamilyParameterCount > 0 and
+          nimNodeMentionsName(fieldType, "Vec"):
+        if validatorMappingRef.isNil:
+          validatorMappingRef = new HostRuntimeType
+          validatorMappingRef[] = mapping
+        for memberPos in 0 ..<
+            mapping.runtimeIndexedFamilyParameterNames.len:
+          let shape = wrapperFieldShape(validatorMappingRef,
+            ctorIndex, fieldIndex, memberPos)
+          if shape.kind == "memberContainer":
+            let check = wrapperMemberContainerCheckCode(shape,
+              field, validatorMappingRef, ctorIndex, nodeSym,
+              nativeBool)
+            if check.isNil: return nil
+            branch.add(check)
+            break
     let payloadPositions =
       mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
     for position in mapping.runtimeIndexedFamilyVectorPayloadArguments[
@@ -3735,6 +3759,25 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
     let scalarCheck = ctx[].indexedPayloadScalarCheck(
       substWrapperPayloadParams(info, fieldType), field)
     if not scalarCheck.isNil: result.add(scalarCheck)
+    # Member-container length/canonical obligation (#581
+    # dependent Sigma), mirroring the typed boundary: a
+    # field that is a member container for some parameter
+    # position (`Sig(m: Nat, Vec A m)`, deep/multi-Sigma
+    # included) checks its Vec lengths against its Sigma
+    # binders; the chain walk owns the leaves, but a
+    # payload-parameter container has no chain walk.
+    if nimNodeMentionsName(fieldType, "Vec"):
+      for memberPos in 0 ..<
+          mapping.runtimeIndexedFamilyParameterNames.len:
+        let shape = wrapperFieldShape(info.mapping, ctorIndex,
+          fieldIndex, memberPos)
+        if shape.kind == "memberContainer":
+          let check = wrapperMemberContainerCheckCode(shape,
+            field, info.mapping, ctorIndex, node,
+            ctx[].hasNativeBoolMapping)
+          if check.isNil: return nil
+          result.add(check)
+          break
   let payloadPositions =
     mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
   for vecIx, position in

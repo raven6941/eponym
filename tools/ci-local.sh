@@ -227,6 +227,13 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_multi_param.nim"
+# Dependent-Sigma member Vec wrapper fields (#581):
+# Sig(m: Nat, Vec A m) member/recursive/deep/multi forms;
+# fold and clause forms separate files (macro VM limit).
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_fold.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_fold_deep.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_clause.nim"
 # Erased/implicit wrapper fields (#581): erased payload dropped,
 # implicit stored/validated; fold and clause forms separate files
 # (macro VM iteration limit), plus plain/mutual fields.

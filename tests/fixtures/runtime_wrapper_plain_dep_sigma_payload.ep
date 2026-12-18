@@ -1,0 +1,12 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+-- Plain dependent-Sigma payload beside a member field
+-- inside a wrapper (#581): no parameter leaf in the
+-- Sigma field, so it stays rejected by name.
+data(WrapP, [A: Univ], Univ) where
+| wpPlain (s : Sig(m: Nat, Vec Nat m)) (x : A) : WrapP A
+
+data(TreeP, Nat -> Univ) where
+| tpLeaf : TreeP zero
+| tpWrap (n : Nat) (p : WrapP (TreeP n)) : TreeP (suc n)

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Dependent-Sigma member Vec wrapper fields admit (#581
+  Gate 3). A nested-inductive wrapper constructor field
+  `Sig(m: Nat, Vec A m)` -- and the recursive
+  `Sig(m: Nat, Vec (Wrap A) m)`, deep
+  `Option (Sig(m: Nat, Vec A m))`, and multi-Sigma
+  `Sig(m: Nat, Sig(k: Nat, Vec A (add m k)))` forms -- now
+  elaborates and compiles under strict codegen. Boundary
+  validation checks each Vec length against its own Sigma
+  binder (never an enclosing Sigma binder) and walks leaves
+  at the descriptor expected index, at typed and direct
+  Tree boundaries, the standalone Wrap boundary, and in
+  folds and clause definitions; forged lengths and
+  wrong-index leaves reject. A plain dependent-Sigma
+  payload with no member leaf (`Sig(m: Nat, Vec Nat m)`)
+  still fails closed by name. Evidence:
+  `tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_fold.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_fold_deep.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_clause.nim`.
+
 - Erased/implicit wrapper fields admit (#581 Gate 3).
   A nested-inductive wrapper (and, generally, a plain
   indexed family or mutual group) may declare erased
