@@ -175,6 +175,19 @@ type
     ## lowering and mentionable only in payload position), and
     ## why mentioning it fails closed when non-empty.
 
+  WrapperLayerEntry* = object
+    ## One nested-inductive wrapper layer's recorded
+    ## instantiation (#581): which constructor/container/layer
+    ## of the enclosing family, the member parameter position,
+    ## and the surface types of all parameter arguments (the
+    ## member entry is the inner occurrence's surface type).
+    ## Sparse: only wrapper layers record an entry.
+    ctorIndex*: int
+    containerIndex*: int
+    layer*: int
+    member*: int
+    args*: seq[NimNode]
+
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeTypeWitness`/`runtimeVector`/`runtimeList`/`runtimeOption`/
     ## `runtimeVariant`/`runtimeIndexedNat`/`runtimeCodec` declaration from an `eponymBlock` body:
@@ -327,6 +340,11 @@ type
     ## layer's checked representation.
     runtimeIndexedFamilyContainerPayloadWrapperNames*:
       seq[string]
+    ## Multi-parameter wrapper layers (#581): sparse recorded
+    ## instantiations (member position + parameter argument
+    ## surface types) for each wrapper layer above.
+    runtimeIndexedFamilyContainerPayloadWrapperLayers*:
+      seq[WrapperLayerEntry]
     runtimeIndexedFamilyMaxChildren*: int
     runtimeFamilyKey*: string
     runtimeConstructorName*: string
@@ -2514,6 +2532,11 @@ type RuntimeIndexedFamilyConstructorShape* = object
   containerPayloadChainVecLengths*: seq[seq[RuntimeNatIndexExpr]]
   containerPayloadChainSigmaOtherKinds*: seq[seq[int]]
   containerPayloadWrapperNames*: seq[seq[string]]
+  ## Multi-parameter wrapper layers (#581): per container
+  ## payload, per layer, the member parameter position (-1
+  ## for a container layer) and the parameter argument terms.
+  containerPayloadWrapperMembers*: seq[seq[int]]
+  containerPayloadWrapperArgs*: seq[seq[seq[Term]]]
 
 type RuntimeIndexedFamilyShape* = object
   constructors*: seq[RuntimeIndexedFamilyConstructorShape]
@@ -2547,22 +2570,127 @@ const
 
 type WrapperLayerInfo* = object
   ## One nested-inductive wrapper layer's descriptor (#581):
-  ## the wrapper family's mapping (one Univ parameter,
+  ## the wrapper family's mapping (Univ parameters,
   ## unindexed), resolved by the call site from the layer's
-  ## recorded name. Empty name for a container layer.
+  ## recorded name, plus the recorded instantiation: the
+  ## member parameter position and the parameter arguments'
+  ## surface types. Empty name for a container layer.
   name*: string
   mapping*: ref HostRuntimeType
+  member*: int
+  args*: seq[NimNode]
 
 proc substIndexedFamilyParameters*(node: NimNode,
     replacements: seq[NimNode]): NimNode
 
+proc wrapperArgCarrier*(surface: NimNode,
+    nativeBool: bool): NimNode =
+  ## Host carrier of a structural payload parameter
+  ## instantiation (#581): Nat/Bool leaves through
+  ## Option/List/Vec/Sigma layers. Nil for anything else;
+  ## the caller fails closed by name.
+  if surface.isNil:
+    return nil
+  var head = surface
+  var args: seq[NimNode] = @[]
+  if head.kind == nnkBracketExpr and head.len >= 2:
+    for i in 1 ..< head.len: args.add(head[i])
+    head = head[0]
+  elif head.kind in {nnkCall, nnkCommand, nnkObjConstr} and
+      head.len >= 2:
+    for i in 1 ..< head.len: args.add(head[i])
+    head = head[0]
+  if head.kind notin {nnkIdent, nnkSym}:
+    return nil
+  case $head
+  of "Nat":
+    if args.len == 0: ident"int" else: nil
+  of "Bool":
+    if args.len == 0:
+      if nativeBool: ident"bool" else: ident"int"
+    else: nil
+  of "unitTy":
+    if args.len == 0: newTree(nnkTupleTy) else: nil
+  of "Option":
+    if args.len != 1: return nil
+    let inner = wrapperArgCarrier(args[0], nativeBool)
+    if inner.isNil: nil
+    else: newTree(nnkBracketExpr, bindSym"Option", inner)
+  of "List":
+    if args.len != 1: return nil
+    let inner = wrapperArgCarrier(args[0], nativeBool)
+    if inner.isNil: nil
+    else: newTree(nnkBracketExpr, ident"seq", inner)
+  of "Vec":
+    if args.len != 2: return nil
+    let inner = wrapperArgCarrier(args[0], nativeBool)
+    if inner.isNil: nil
+    else: newTree(nnkBracketExpr, ident"seq", inner)
+  of "Sig":
+    if args.len != 2: return nil
+    let firstType = if args[0].kind == nnkExprColonExpr and
+        args[0].len == 2: args[0][1] else: args[0]
+    let first = wrapperArgCarrier(firstType, nativeBool)
+    let second = wrapperArgCarrier(args[1], nativeBool)
+    if first.isNil or second.isNil: return nil
+    newTree(nnkTupleTy,
+      newIdentDefs(ident"field0", first, newEmptyNode()),
+      newIdentDefs(ident"field1", second, newEmptyNode()))
+  else:
+    nil
+
 proc wrapperLayerType*(info: WrapperLayerInfo,
-    innerType: NimNode): NimNode =
+    innerType: NimNode, nativeBool: bool = false): NimNode =
   ## Checked host type of a wrapper layer: the wrapper layout
-  ## template with its parameter placeholder replaced by the
-  ## inner layer's checked type.
+  ## template with its member parameter placeholder replaced
+  ## by the inner layer's checked type and payload parameter
+  ## placeholders by their instantiations' carriers.
+  if info.args.len <= 1:
+    return substIndexedFamilyParameters(info.mapping.nimType,
+      @[innerType])
+  var replacements: seq[NimNode] = @[]
+  for index, arg in info.args:
+    if index == info.member:
+      replacements.add(innerType)
+    else:
+      let carrier = wrapperArgCarrier(arg, nativeBool)
+      if carrier.isNil:
+        raise newException(ValueError,
+          "runtimeIndexedFamily nested-inductive wrapper `" &
+          info.name & "` payload parameter instantiation has " &
+          "no structural host carrier")
+      replacements.add(carrier)
   substIndexedFamilyParameters(info.mapping.nimType,
-    @[innerType])
+    replacements)
+
+proc substWrapperPayloadParams*(info: WrapperLayerInfo,
+    fieldType: NimNode): NimNode =
+  ## A wrapper payload field's surface type at the recorded
+  ## instantiation (#581): payload parameter names replaced
+  ## by their argument surface types, so scalar-domain
+  ## validation sees `Nat` for a field declared `y : B` under
+  ## `WrapM (Tree n) Nat`. The member parameter is left
+  ## alone; member fields are the chain walk's job.
+  if fieldType.isNil or info.mapping.isNil or
+      info.args.len == 0:
+    return fieldType
+  proc subst(node: NimNode): NimNode =
+    if node.isNil:
+      return nil
+    if node.kind in {nnkIdent, nnkSym}:
+      for index, paramName in info.mapping
+          .runtimeIndexedFamilyParameterNames:
+        if index != info.member and $node == paramName and
+            index < info.args.len:
+          return copyNimTree(info.args[index])
+      return copyNimTree(node)
+    result = newNimNode(node.kind)
+    for i in 0 ..< node.len:
+      if node.kind == nnkExprColonExpr and i == 0:
+        result.add(copyNimTree(node[i]))
+      else:
+        result.add(subst(node[i]))
+  subst(fieldType)
 
 proc wrapperInfoAt*(wrappers: seq[WrapperLayerInfo],
     layer: int): WrapperLayerInfo =
@@ -2595,13 +2723,33 @@ proc containerPayloadWrapperNamesOf*(mapping: ptr HostRuntimeType,
 proc containerChainHasWrapper*(chain: seq[int]): bool =
   containerPayloadWrapper in chain
 
+proc wrapperLayerEntryOf*(mapping: ptr HostRuntimeType,
+    ctorIndex, containerIx, layer: int): WrapperLayerEntry =
+  ## The recorded instantiation of one wrapper layer (#581),
+  ## or a default entry (member 0, no arguments) when the
+  ## mapping predates multi-parameter recording.
+  for entry in mapping[]
+      .runtimeIndexedFamilyContainerPayloadWrapperLayers:
+    if entry.ctorIndex == ctorIndex and
+        entry.containerIndex == containerIx and
+        entry.layer == layer:
+      return entry
+  WrapperLayerEntry(ctorIndex: ctorIndex,
+    containerIndex: containerIx, layer: layer)
+
 proc wrapperLayerInfos*(names: seq[string],
-    mappings: openArray[HostRuntimeType]): seq[WrapperLayerInfo] =
+    mappings: openArray[HostRuntimeType],
+    entries: seq[WrapperLayerEntry] = @[]):
+    seq[WrapperLayerInfo] =
   ## Resolve recorded wrapper layer names against the block's
   ## mappings; an unmapped wrapper keeps an empty mapping and
   ## the generators fail closed by name.
-  for name in names:
+  for layer, name in names:
     var info = WrapperLayerInfo(name: name)
+    for entry in entries:
+      if entry.layer == layer:
+        info.member = entry.member
+        info.args = entry.args
     if name.len > 0:
       for candidate in mappings:
         if candidate.eponymName == name and
@@ -2615,8 +2763,13 @@ proc wrapperLayerInfos*(names: seq[string],
 proc containerPayloadWrapperInfos*(mapping: ptr HostRuntimeType,
     ctorIndex, containerIx: int,
     mappings: openArray[HostRuntimeType]): seq[WrapperLayerInfo] =
-  wrapperLayerInfos(containerPayloadWrapperNamesOf(mapping,
-    ctorIndex, containerIx), mappings)
+  let names = containerPayloadWrapperNamesOf(mapping,
+    ctorIndex, containerIx)
+  var entries: seq[WrapperLayerEntry] = @[]
+  for layer in 0 ..< names.len:
+    entries.add(wrapperLayerEntryOf(mapping, ctorIndex,
+      containerIx, layer))
+  wrapperLayerInfos(names, mappings, entries)
 
 proc containerPayloadWrapperInfosTable*(
     mapping: ptr HostRuntimeType, ctorIndex, containerIx: int,
@@ -2624,9 +2777,13 @@ proc containerPayloadWrapperInfosTable*(
   ## Resolve wrapper layers against a representation table
   ## without copying every mapping (HostRuntimeType copies are
   ## expensive in the macro VM).
-  for name in containerPayloadWrapperNamesOf(mapping,
+  for layer, name in containerPayloadWrapperNamesOf(mapping,
       ctorIndex, containerIx):
     var info = WrapperLayerInfo(name: name)
+    let entry = wrapperLayerEntryOf(mapping, ctorIndex,
+      containerIx, layer)
+    info.member = entry.member
+    info.args = entry.args
     if name.len > 0:
       for _, candidate in reps[].pairs:
         if candidate.eponymName == name and
@@ -2646,21 +2803,25 @@ proc wrapperPayloadBranchCode*(node: NimNode, ctorIndex,
     result = newDotExpr(result, ident"a")
 
 proc wrapperFieldIsMember*(mapping: ref HostRuntimeType,
-    ctorIndex, fieldIndex: int): bool =
-  ## A wrapper payload field holding the parameter itself.
-  if mapping.runtimeIndexedFamilyParameterNames.len != 1:
+    ctorIndex, fieldIndex: int, memberPos: int = 0): bool =
+  ## A wrapper payload field holding the member parameter
+  ## itself.
+  if memberPos < 0 or memberPos >=
+      mapping.runtimeIndexedFamilyParameterNames.len:
     return false
   let fieldType = mapping
     .runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex]
   not fieldType.isNil and fieldType.kind in {nnkIdent, nnkSym} and
-    $fieldType == mapping.runtimeIndexedFamilyParameterNames[0]
+    $fieldType ==
+      mapping.runtimeIndexedFamilyParameterNames[memberPos]
 
 type WrapperFieldShape* = object
   ## One wrapper constructor payload field's position of the
-  ## parameter (#581): "member" (the parameter itself),
-  ## "memberContainer" (the parameter under Option/List/Vec/
-  ## Sigma layers), "recursiveContainer" (a uniform recursive
-  ## `Wrap A` under those layers), or "payload". `chain` holds
+  ## member parameter (#581): "member" (the parameter
+  ## itself), "memberContainer" (the parameter under
+  ## Option/List/Vec/Sigma layers), "recursiveContainer" (a
+  ## uniform recursive `Wrap A B` under those layers), or
+  ## "payload". `chain` holds
   ## the container layer kinds outermost first; `vecLens` and
   ## `sigmaBinders` align with it.
   kind*: string
@@ -2670,16 +2831,19 @@ type WrapperFieldShape* = object
   sigmaBinders*: seq[string]
 
 proc wrapperFieldShape*(mapping: ref HostRuntimeType,
-    ctorIndex, fieldIndex: int): WrapperFieldShape =
+    ctorIndex, fieldIndex: int,
+    memberPos: int = 0): WrapperFieldShape =
   ## Classify a wrapper payload field from its recorded
   ## surface type, mirroring the elaborator's wrapper
   ## classification. Anything unrecognized is "payload" (the
   ## payload validation callback owns it, failing closed where
   ## it cannot thread the shape).
   result.kind = "payload"
-  if mapping.runtimeIndexedFamilyParameterNames.len != 1:
+  if memberPos < 0 or memberPos >=
+      mapping.runtimeIndexedFamilyParameterNames.len:
     return
-  let paramName = mapping.runtimeIndexedFamilyParameterNames[0]
+  let paramName =
+    mapping.runtimeIndexedFamilyParameterNames[memberPos]
   let fieldType = mapping
     .runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][fieldIndex]
   if fieldType.isNil:
@@ -2707,10 +2871,18 @@ proc wrapperFieldShape*(mapping: ref HostRuntimeType,
     if head.kind notin {nnkIdent, nnkSym}:
       return ""
     let name = $head
-    if name == mapping.eponymName and args.len == 1 and
-        args[0].kind in {nnkIdent, nnkSym} and
-        $args[0] == paramName:
-      return "recursive"
+    if name == mapping.eponymName and
+        args.len ==
+          mapping.runtimeIndexedFamilyParameterNames.len:
+      var uniform = true
+      for index, arg in args:
+        if arg.kind notin {nnkIdent, nnkSym} or
+            $arg != mapping
+              .runtimeIndexedFamilyParameterNames[index]:
+          uniform = false
+      if uniform:
+        return "recursive"
+      return ""
     if name in ["Option", "List"] and args.len == 1:
       let leaf = parse(args[0], chain, otherKinds, vecLens,
         sigmaBinders)
@@ -3689,7 +3861,7 @@ proc containerChainLayerType*(chain, otherKinds: seq[int],
         "runtimeIndexedFamily nested-inductive wrapper layer " &
         "has no mapped wrapper family; declare " &
         "runtimeIndexedFamily for the wrapper before this family")
-    wrapperLayerType(info, inner)
+    wrapperLayerType(info, inner, nativeBool)
   of containerPayloadOption:
     newTree(nnkBracketExpr, bindSym"Option", inner)
   of containerPayloadList, containerPayloadVec:
@@ -3745,7 +3917,7 @@ proc containerChainIhType*(chain, otherKinds: seq[int],
           "runtimeIndexedFamily nested-inductive wrapper layer " &
           "has no mapped wrapper family; declare " &
           "runtimeIndexedFamily for the wrapper before this family")
-      wrapperLayerType(info, packageType)
+      wrapperLayerType(info, packageType, nativeBool)
     elif chain[layer] == containerPayloadOption:
       newTree(nnkBracketExpr, bindSym"Option", packageType)
     else:
@@ -4243,7 +4415,7 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
             nodeType, resultType, nativeBool, hoTeleIsBool,
             wrappers, hoTeleCarriers),
           newEmptyNode()))
-      let mappedType = wrapperLayerType(info, packageType)
+      let mappedType = wrapperLayerType(info, packageType, nativeBool)
       let helperSym = genSym(nskProc, "containerWrapperMap")
       let nodeSym = genSym(nskParam, "containerWrapperNode")
       var helperBody = newStmtList(wrapperShallowCheckCode(info,
@@ -4265,7 +4437,7 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
           let field = newDotExpr(copyNimTree(payload),
             ident("field" & $fieldIndex))
           let shape = wrapperFieldShape(mapping, ctorIndex,
-            fieldIndex)
+            fieldIndex, info.member)
           if shape.kind == "member":
             payloadFields.add(newTree(nnkTupleConstr,
               copyNimTree(field),
@@ -4632,7 +4804,7 @@ proc containerPayloadValidateChainCode*(chain,
         let field = newDotExpr(copyNimTree(payload),
           ident("field" & $fieldIndex))
         let shape = wrapperFieldShape(mapping, ctorIndex,
-          fieldIndex)
+          fieldIndex, info.member)
         if shape.kind == "member":
           branch.add(validateChecked(layer + 1, field))
         elif shape.kind == "memberContainer":
@@ -4679,7 +4851,8 @@ proc containerPayloadValidateChainCode*(chain,
           mapping
             .runtimeIndexedFamilyContainerPayloadFieldIndices[
               ctorIndex].anyIt(
-                wrapperFieldShape(mapping, ctorIndex, it).kind !=
+                wrapperFieldShape(mapping, ctorIndex, it,
+                  info.member).kind !=
                   "recursiveContainer") or
           mapping
             .runtimeIndexedFamilyHoPayloadFieldIndices[
@@ -5833,6 +6006,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     ## outermost may be any mapped carrier, stored beside the
     ## element sequence.
     if dom.isNil: return
+    var wrapperNameCache = initTable[string, bool]()
     proc mentionsBinder(t: Term, depth: int): bool =
       if t.isNil: return false
       case t.kind
@@ -5898,13 +6072,28 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           mentionsRef(t.letTy, refId, depth) or
           mentionsRef(t.letScope.bdy, refId, depth + 1)
       else: false
-    proc isWrapperName(name: string): bool =
+    proc wrapperParamCount(name: string): int =
+      ## Univ parameter count of a datatype head, or -1.
+      if name.len == 0 or name notin globals:
+        return -1
+      var ty = globals[name].ty
+      while not ty.isNil and ty.kind == tPi and
+          not ty.dom.isNil and ty.dom.kind == tType and
+          ty.qty != q0 and not ty.impl:
+        inc result
+        ty = ty.scope.bdy
+      if ty.isNil or ty.kind != tType:
+        return -1
+    proc isWrapperNameUncached(name: string,
+        memberPos: int): bool =
       ## A nested-inductive wrapper candidate (#581): an
-      ## unindexed datatype with one Univ parameter whose
-      ## constructor fields are the parameter, a uniform
-      ## recursive application, either under Option/List/Vec/
-      ## Sigma container layers, or a payload mentioning
-      ## neither (strict positivity by construction).
+      ## unindexed datatype with Univ parameters whose
+      ## constructor fields are the member parameter (at
+      ## `memberPos`), a uniform recursive application, either
+      ## under Option/List/Vec/Sigma container layers, or a
+      ## payload mentioning neither the member parameter nor
+      ## the wrapper (other parameters may occur; strict
+      ## positivity by construction).
       # Cheap rejects first: this runs per container layer, and
       # the constructor scan below is over every global.
       if name.len == 0 or name notin globals or
@@ -5913,12 +6102,9 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       let entry = globals[name]
       if entry.tm.isNil or entry.tm.refIsDefn:
         return false
-      if entry.ty.isNil or entry.ty.kind != tPi or
-          entry.ty.dom.isNil or entry.ty.dom.kind != tType or
-          entry.ty.qty == q0 or entry.ty.impl:
-        return false
-      let resultTy = entry.ty.scope.bdy
-      if resultTy.isNil or resultTy.kind != tType:
+      let paramCount = wrapperParamCount(name)
+      if paramCount <= 0 or memberPos < 0 or
+          memberPos >= paramCount:
         return false
       var ctorCount = 0
       for _, candidate in globals.pairs:
@@ -5935,43 +6121,63 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         if ret.isNil or opaqueTypeHeadId(ret) != entry.tm.refId:
           continue
         inc ctorCount
-        # Telescope: the parameter binder, then fields. The
-        # parameter's de Bruijn index in field i's domain is i
-        # (binders before it: parameter + earlier fields).
-        if tele.len == 0 or tele[0].kind != tType:
+        # Telescope: the parameter binders, then fields. In
+        # field i's domain, parameter j's de Bruijn index is
+        # i + (paramCount - 1 - j) (binders before it: the
+        # parameters and the earlier fields).
+        if tele.len < paramCount:
           return false
-        let fieldCount = tele.len - 1
+        for j in 0 ..< paramCount:
+          if tele[j].kind != tType:
+            return false
+        let fieldCount = tele.len - paramCount
         let (retHead, retArgs) = familyHead(ret)
-        if retHead != name or retArgs.len != 1 or
-            retArgs[0].kind != tV or
-            int(retArgs[0].idx) != fieldCount:
+        if retHead != name or retArgs.len != paramCount:
           return false
-        for i in 1 ..< tele.len:
+        for j in 0 ..< paramCount:
+          if retArgs[j].kind != tV or
+              int(retArgs[j].idx) !=
+                fieldCount + paramCount - 1 - j:
+            return false
+        for i in paramCount ..< tele.len:
           let fieldTy = tele[i]
-          let fieldIndex = i - 1
+          let fieldIndex = i - paramCount
+          let memberIndex = fieldIndex + paramCount - 1 -
+            memberPos
           let isMember = fieldTy.kind == tV and
-            int(fieldTy.idx) == fieldIndex
+            int(fieldTy.idx) == memberIndex
           let (fieldHead, fieldArgs) = familyHead(fieldTy)
-          let isRecursive = fieldHead == name and
-            fieldArgs.len == 1 and fieldArgs[0].kind == tV and
-            int(fieldArgs[0].idx) == fieldIndex
+          var isRecursive = fieldHead == name and
+            fieldArgs.len == paramCount
+          if isRecursive:
+            for j in 0 ..< paramCount:
+              if fieldArgs[j].kind != tV or
+                  int(fieldArgs[j].idx) !=
+                    fieldIndex + paramCount - 1 - j:
+                isRecursive = false
           proc isContainerField(t: Term, depth: int,
               recursive: bool): bool =
-            ## The parameter (or a uniform recursive `Wrap A`)
-            ## under Option/List/Vec/Sigma layers, mirroring
-            ## the elaborator's wrapper classification: Sigma
-            ## other components Nat/Bool, Vec lengths mentioning
-            ## neither the parameter nor the wrapper.
+            ## The member parameter (or a uniform recursive
+            ## `Wrap A B`) under Option/List/Vec/Sigma layers,
+            ## mirroring the elaborator's wrapper
+            ## classification: Sigma other components Nat/Bool,
+            ## Vec lengths mentioning neither the member
+            ## parameter nor the wrapper.
             if t.isNil:
               return false
             if recursive:
               let (head, args) = familyHead(t)
-              if head == name and args.len == 1 and
-                  args[0].kind == tV and
-                  int(args[0].idx) == fieldIndex + depth:
-                return true
+              if head == name and args.len == paramCount:
+                var uniform = true
+                for j in 0 ..< paramCount:
+                  if args[j].kind != tV or
+                      int(args[j].idx) !=
+                        memberIndex + depth + memberPos - j:
+                    uniform = false
+                if uniform:
+                  return true
             elif t.kind == tV and
-                int(t.idx) == fieldIndex + depth:
+                int(t.idx) == memberIndex + depth:
               return true
             if t.kind == tSi:
               if t.qty == q0 or t.impl:
@@ -5993,17 +6199,92 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
               return isContainerField(args[0], depth, recursive)
             if head == "Vec" and args.len == 2:
               return not mentionsBinder(args[1],
-                  fieldIndex + depth) and
+                  memberIndex + depth) and
                 not mentionsRef(args[1], entry.tm.refId, 0) and
                 isContainerField(args[0], depth, recursive)
             false
           if not isMember and not isRecursive and
               not isContainerField(fieldTy, 0, false) and
               not isContainerField(fieldTy, 0, true) and
-              (mentionsBinder(fieldTy, fieldIndex) or
+              (mentionsBinder(fieldTy, memberIndex) or
                 mentionsRef(fieldTy, entry.tm.refId, 0)):
             return false
       ctorCount > 0
+    proc isWrapperName(name: string, memberPos: int): bool =
+      ## Memoized: the constructor scan is over every global
+      ## and this runs per container layer (macro VM budget).
+      let key = name & "#" & $memberPos
+      if key in wrapperNameCache:
+        return wrapperNameCache[key]
+      result = isWrapperNameUncached(name, memberPos)
+      wrapperNameCache[key] = result
+    proc mentionsAnyBinder(t: Term, depth: int = 0): bool =
+      if t.isNil: return false
+      case t.kind
+      of tV: int(t.idx) >= depth
+      of tApp: mentionsAnyBinder(t.fn, depth) or
+        mentionsAnyBinder(t.arg, depth)
+      of tPi, tSi, tLam:
+        mentionsAnyBinder(t.dom, depth) or
+          mentionsAnyBinder(t.scope.bdy, depth + 1)
+      of tPair:
+        mentionsAnyBinder(t.pFst, depth) or
+          mentionsAnyBinder(t.pSnd, depth + 1)
+      of tFst, tSnd, tAbsurd:
+        mentionsAnyBinder(t.sub, depth)
+      of tLet:
+        mentionsAnyBinder(t.letVal, depth) or
+          mentionsAnyBinder(t.letTy, depth) or
+          mentionsAnyBinder(t.letScope.bdy, depth + 1)
+      else: false
+    proc isStructuralWrapperArg(t: Term): bool =
+      ## A payload parameter instantiation the boundary can
+      ## validate structurally (#581): Nat/Bool/unit leaves
+      ## through Option/List/Vec/Sigma layers, mentioning no
+      ## binder (a dependent length obligation is not
+      ## recorded).
+      if t.isNil or mentionsAnyBinder(t):
+        return false
+      if t.kind == tSi:
+        return t.qty != q0 and not t.impl and
+          isStructuralWrapperArg(t.dom) and
+          isStructuralWrapperArg(t.scope.bdy)
+      let (head, args) = familyHead(t)
+      case head
+      of "Nat", "Bool", "unitTy":
+        args.len == 0
+      of "Option", "List":
+        args.len == 1 and isStructuralWrapperArg(args[0])
+      of "Vec":
+        args.len == 2 and isStructuralWrapperArg(args[0])
+      else:
+        false
+    proc wrapperMemberPos(name: string, args: seq[Term],
+        continues: proc(t: Term): bool): int =
+      ## The member parameter position of a wrapper
+      ## application (#581), or -1: exactly one argument
+      ## continues the chain, the others are structural
+      ## payload instantiations, and the wrapper classifies
+      ## at that position.
+      result = -1
+      if args.len == 0 or wrapperParamCount(name) != args.len:
+        return -1
+      var continuesArgs: seq[bool] = @[]
+      for arg in args:
+        continuesArgs.add(continues(arg))
+      for pos in 0 ..< args.len:
+        if not continuesArgs[pos]:
+          continue
+        var othersOk = true
+        for other in 0 ..< args.len:
+          if other != pos and
+              (continuesArgs[other] or
+                not isStructuralWrapperArg(args[other])):
+            othersOk = false
+        if othersOk and isWrapperName(name, pos):
+          if result >= 0:
+            return -1
+          result = pos
     proc continuesChain(t: Term): bool =
       ## Whether `t` is a container/wrapper occurrence ending
       ## in a family application.
@@ -6022,8 +6303,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         return continuesChain(headArgs[0])
       if headName == "Vec" and headArgs.len == 2:
         return continuesChain(headArgs[0])
-      if headArgs.len == 1 and isWrapperName(headName):
-        return continuesChain(headArgs[0])
+      if headArgs.len >= 1 and
+          wrapperMemberPos(headName, headArgs,
+            continuesChain) >= 0:
+        return true
       isFamilyName(headName)
     # Strip container/wrapper layers outermost-first until the
     # element is a family application. A Sigma layer's member
@@ -6033,6 +6316,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     var chainVecLens: seq[Term] = @[]
     var chainSigmaOthers: seq[Term] = @[]
     var chainWrapperNames: seq[string] = @[]
+    var chainWrapperMembers: seq[int] = @[]
+    var chainWrapperArgs: seq[seq[Term]] = @[]
     var hoTeleIsBool: seq[bool] = @[]
     var hoTeleDomains: seq[TeleDomainDesc] = @[]
     var elem = dom
@@ -6060,14 +6345,18 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           break
         return
       let (headName, headArgs) = familyHead(elem)
-      if headArgs.len == 1 and isWrapperName(headName) and
-          continuesChain(headArgs[0]):
+      let wrapperPos = if headArgs.len >= 1:
+          wrapperMemberPos(headName, headArgs, continuesChain)
+        else: -1
+      if wrapperPos >= 0:
         # Nested-inductive wrapper layer (#581).
         chain.add(containerPayloadWrapper)
         chainVecLens.add(nil)
         chainSigmaOthers.add(nil)
         chainWrapperNames.add(headName)
-        elem = headArgs[0]
+        chainWrapperMembers.add(wrapperPos)
+        chainWrapperArgs.add(headArgs)
+        elem = headArgs[wrapperPos]
         continue
       if isFamilyName(headName):
         break
@@ -6077,6 +6366,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         if secondContinues and not firstContinues:
           chain.add(containerPayloadSigmaSecond)
           chainWrapperNames.add("")
+          chainWrapperMembers.add(-1)
+          chainWrapperArgs.add(@[])
           chainVecLens.add(nil)
           chainSigmaOthers.add(elem.dom)
           elem = elem.scope.bdy
@@ -6085,6 +6376,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             return
           chain.add(containerPayloadSigmaFirst)
           chainWrapperNames.add("")
+          chainWrapperMembers.add(-1)
+          chainWrapperArgs.add(@[])
           chainVecLens.add(nil)
           chainSigmaOthers.add(elem.scope.bdy)
           elem = elem.dom
@@ -6093,18 +6386,24 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       elif headName == "Option" and headArgs.len == 1:
         chain.add(containerPayloadOption)
         chainWrapperNames.add("")
+        chainWrapperMembers.add(-1)
+        chainWrapperArgs.add(@[])
         chainVecLens.add(nil)
         chainSigmaOthers.add(nil)
         elem = headArgs[0]
       elif headName == "List" and headArgs.len == 1:
         chain.add(containerPayloadList)
         chainWrapperNames.add("")
+        chainWrapperMembers.add(-1)
+        chainWrapperArgs.add(@[])
         chainVecLens.add(nil)
         chainSigmaOthers.add(nil)
         elem = headArgs[0]
       elif headName == "Vec" and headArgs.len == 2:
         chain.add(containerPayloadVec)
         chainWrapperNames.add("")
+        chainWrapperMembers.add(-1)
+        chainWrapperArgs.add(@[])
         chainVecLens.add(headArgs[1])
         chainSigmaOthers.add(nil)
         elem = headArgs[0]
@@ -6183,6 +6482,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       if wrapperName.len > 0: hasWrapperName = true
     ctor.containerPayloadWrapperNames.add(
       if hasWrapperName: chainWrapperNames else: @[])
+    ctor.containerPayloadWrapperMembers.add(
+      if hasWrapperName: chainWrapperMembers else: @[])
+    ctor.containerPayloadWrapperArgs.add(
+      if hasWrapperName: chainWrapperArgs else: @[])
     # A wrapper-headed field also matches the external-family
     # recording; the container recording owns it.
     let externalIx = ctor.externalIndexedFamilyArguments.find(

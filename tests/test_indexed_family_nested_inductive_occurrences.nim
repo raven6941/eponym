@@ -152,12 +152,15 @@ data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
 | tBad (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
 """, "indirect occurrences are not supported")
-doAssert rejects("""
+# Multi-parameter wrapper: exactly one member parameter
+# admits (runtime evidence in
+# test_indexed_family_nested_inductive_wrapper_multi_param).
+doAssert accepts("""
 data(Wrap, [A: Univ, B: Univ], Univ) where
 | wSome (x : A) : Wrap A B
 data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
-| tBad (n : Nat) (p : Wrap (Tree n) Nat) : Tree (suc n)
-""", "indirect occurrences are not supported")
+| tWrap (n : Nat) (p : Wrap (Tree n) Nat) : Tree (suc n)
+""")
 
 echo "nested inductive occurrences ok"

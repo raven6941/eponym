@@ -3054,18 +3054,26 @@ type ContainerOcc* = object
   sigmaMemberFirst*: bool
   inner*: ref ContainerOcc
   ## Nested-inductive wrapper layer (#581): kind == "Wrapper",
-  ## the field is `Wrap InnerTy` for a previously declared
-  ## positive uniform-parameter datatype with one Univ
-  ## parameter. `wrapperCtors` classifies each wrapper
-  ## constructor field: "member" (the parameter itself),
-  ## "recursive" (`Wrap A`), "memberContainer" (the parameter
-  ## under Option/List/Vec/Sigma layers, `Option A`),
+  ## the field is `Wrap args...` for a previously declared
+  ## positive uniform-parameter datatype whose Univ parameters
+  ## are instantiated with exactly one member occurrence
+  ## (`wrapperMember` is that parameter's position; the other
+  ## arguments in `wrapperArgs` are payload types mentioning
+  ## neither the family nor the wrapper). `wrapperCtors`
+  ## classifies each wrapper constructor field: "member" (the
+  ## member parameter itself), "recursive" (`Wrap A B`),
+  ## "memberContainer" (the member parameter under
+  ## Option/List/Vec/Sigma layers, `Option A`),
   ## "recursiveContainer" (a uniform recursive occurrence
-  ## under those layers, `Option (Wrap A)`), or "payload"
-  ## (mentions neither). The container kinds carry the field's
-  ## own occurrence descriptor in `occ`.
+  ## under those layers, `Option (Wrap A B)`), or "payload"
+  ## (mentions neither the member parameter nor the wrapper;
+  ## other parameters may occur). The container kinds carry
+  ## the field's own occurrence descriptor in `occ`.
   wrapperName*: string
   wrapperParam*: string
+  wrapperParams*: seq[string]
+  wrapperArgs*: seq[PreTerm]
+  wrapperMember*: int
   wrapperCtors*: seq[tuple[name: string,
     fields: seq[tuple[name: string, kind: string, ty: PreTerm,
       occ: ContainerOcc]]]]
@@ -3075,16 +3083,19 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
     wrappers: ptr Table[string, SurfDecl] = nil):
     ContainerOcc
 
-proc wrapperOccCtors(decl: SurfDecl, targets: seq[string]):
+proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
+    memberIdx: int = 0):
     seq[tuple[name: string,
       fields: seq[tuple[name: string, kind: string, ty: PreTerm,
         occ: ContainerOcc]]]] =
   ## Classify a candidate nested-inductive wrapper (#581): an
-  ## unindexed datatype with exactly one explicit Univ
-  ## parameter whose constructor fields are the parameter, a
-  ## uniform recursive `Wrap A`, either of those under
-  ## Option/List/Vec/Sigma container layers, or a payload
-  ## mentioning neither (strict positivity by construction).
+  ## unindexed datatype with explicit Univ parameters whose
+  ## constructor fields are the member parameter (at
+  ## `memberIdx`), a uniform recursive `Wrap A B`, either of
+  ## those under Option/List/Vec/Sigma container layers, or a
+  ## payload mentioning neither the member parameter nor the
+  ## wrapper (other parameters may occur; strict positivity
+  ## by construction).
   ## Empty when the declaration is not such a wrapper -- the
   ## caller keeps the named indirect-occurrence rejection. A
   ## parameter in a Pi domain/codomain or under a nested
@@ -3093,24 +3104,34 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string]):
   if decl.kind != dkData or decl.dname in targets or
       decl.dname in ["Option", "List", "Vec", "Nat", "Bool"]:
     return @[]
-  if decl.params.len != 1 or decl.params[0].impl or
-      decl.params[0].erased or
-      not (decl.params[0].ty.kind == pkUniv or
-        (decl.params[0].ty.kind == pkUnivN and
-          decl.params[0].ty.intVal == 0)):
+  if decl.params.len == 0 or memberIdx < 0 or
+      memberIdx >= decl.params.len:
     return @[]
+  for param in decl.params:
+    if param.impl or param.erased or
+        not (param.ty.kind == pkUniv or
+          (param.ty.kind == pkUnivN and
+            param.ty.intVal == 0)):
+      return @[]
   let (indexTele, resultTy) = flattenPiPre(decl.indexTy)
   if indexTele.len > 0 or
       not (resultTy.kind == pkUniv or
         (resultTy.kind == pkUnivN and resultTy.intVal == 0)):
     return @[]
-  let paramName = decl.params[0].name
+  let paramName = decl.params[memberIdx].name
   proc isParam(t: PreTerm): bool =
     t.kind == pkVar and t.name == paramName
+  proc isParamAt(t: PreTerm, index: int): bool =
+    t.kind == pkVar and t.name == decl.params[index].name
   proc isRecursive(t: PreTerm): bool =
     let spine = flattenAppSpine(t)
-    spine.len == 2 and spine[0].kind == pkVar and
-      spine[0].name == decl.dname and isParam(spine[1])
+    if spine.len != decl.params.len + 1 or
+        spine[0].kind != pkVar or spine[0].name != decl.dname:
+      return false
+    for index in 0 ..< decl.params.len:
+      if not isParamAt(spine[index + 1], index):
+        return false
+    true
   proc lenEvaluable(t: PreTerm): bool =
     ## Vec lengths the boundary walk can evaluate from the
     ## wrapper node's stored scalar arguments.
@@ -3125,8 +3146,9 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string]):
       return lenEvaluable(spine[1]) and lenEvaluable(spine[2])
     false
   proc occValid(occ: ContainerOcc, recursive: bool): bool =
-    ## A container occurrence of the parameter (or of a uniform
-    ## recursive `Wrap A`) inside the wrapper: no higher-order
+    ## A container occurrence of the member parameter (or of a
+    ## uniform recursive `Wrap A B`) inside the wrapper: no
+    ## higher-order
     ## leaf (a Pi codomain stays rejected), Sigma other
     ## components Nat/Bool mentioning neither the parameter
     ## nor the wrapper, Vec lengths evaluable at the boundary,
@@ -3154,17 +3176,23 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string]):
         break
       layer = layer.inner[]
     if recursive:
-      # The leaf must be the uniform recursive `Wrap A`.
-      if occ.params.len != 1 or not isParam(occ.params[0]) or
+      # The leaf must be the uniform recursive `Wrap A B`.
+      if occ.params.len != decl.params.len or
           occ.indices.len > 0:
         return false
+      for index in 0 ..< decl.params.len:
+        if not isParamAt(occ.params[index], index):
+          return false
     true
   for ctor in decl.ctors:
     let retSpine = flattenAppSpine(ctor.retTy)
-    if retSpine.len != 2 or retSpine[0].kind != pkVar or
-        retSpine[0].name != decl.dname or
-        not isParam(retSpine[1]):
+    if retSpine.len != decl.params.len + 1 or
+        retSpine[0].kind != pkVar or
+        retSpine[0].name != decl.dname:
       return @[]
+    for index in 0 ..< decl.params.len:
+      if not isParamAt(retSpine[index + 1], index):
+        return @[]
     var fields: seq[tuple[name: string, kind: string,
         ty: PreTerm, occ: ContainerOcc]] = @[]
     for field in ctor.tele:
@@ -3186,7 +3214,8 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string]):
             memberOcc))
         else:
           let recursiveOcc = classifyContainerOcc(field.ty,
-            @[(name: decl.dname, nParams: 1, indexArity: 0)])
+            @[(name: decl.dname, nParams: decl.params.len,
+              indexArity: 0)])
           if occValid(recursiveOcc, true):
             fields.add((field.name, "recursiveContainer",
               field.ty, recursiveOcc))
@@ -3206,7 +3235,12 @@ proc wrapperElimNames(wrappers: ptr Table[string, SurfDecl]):
   ## generated contracta.
   if wrappers.isNil: return
   for name, decl in wrappers[].pairs:
-    if wrapperOccCtors(decl, @[]).len > 0:
+    var classifiable = false
+    for memberIdx in 0 ..< decl.params.len:
+      if wrapperOccCtors(decl, @[], memberIdx).len > 0:
+        classifiable = true
+        break
+    if classifiable:
       var elimName = name
       if elimName.len > 0:
         elimName[0] = elimName[0].toLowerAscii()
@@ -3258,34 +3292,63 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
         return (true, occ)
     if hoTele.len > 0:
       return (false, ContainerOcc())
-    if spine.len == 2 and spine[0].kind == pkVar and
+    if spine.len >= 2 and spine[0].kind == pkVar and
         spine[0].name notin ["Option", "List", "Vec", "Nat", "Bool"] and
         not wrappers.isNil and spine[0].name in wrappers[]:
-      # Nested-inductive wrapper layer (#581): `Wrap Inner`
+      # Nested-inductive wrapper layer (#581): `Wrap args...`
       # where Wrap is a previously declared positive
-      # uniform-parameter datatype and Inner is itself an
-      # element occurrence (direct, container, higher-order,
-      # or a further wrapper).
-      var targetNames: seq[string] = @[]
-      for target in targets: targetNames.add(target.name)
-      var ctors = wrapperOccCtors(wrappers[][spine[0].name],
-        targetNames)
-      for ctor in ctors:
-        for field in ctor.fields:
-          if field.kind == "payload" and mentionsAny(field.ty):
-            ctors = @[]
-      if ctors.len > 0:
-        let (ok, innerOcc) = element(spine[1])
-        if ok:
-          var occ = ContainerOcc(kind: "Wrapper",
-            target: innerOcc.target, params: innerOcc.params,
-            indices: innerOcc.indices, hoTele: innerOcc.hoTele,
-            wrapperName: spine[0].name,
-            wrapperParam: wrappers[][spine[0].name].params[0].name,
-            wrapperCtors: ctors)
-          occ.inner = new ContainerOcc
-          occ.inner[] = innerOcc
-          return (true, occ)
+      # uniform-parameter datatype, exactly one argument is
+      # itself an element occurrence (direct, container,
+      # higher-order, or a further wrapper), and the other
+      # arguments mention neither the family nor the wrapper
+      # (payload parameter instantiations). Two member
+      # arguments do not classify.
+      let decl = wrappers[][spine[0].name]
+      if spine.len == decl.params.len + 1:
+        var targetNames: seq[string] = @[]
+        for target in targets: targetNames.add(target.name)
+        var found: tuple[ok: bool, occ: ContainerOcc] =
+          (false, ContainerOcc())
+        var memberCount = 0
+        for memberIdx in 0 ..< decl.params.len:
+          var othersOk = true
+          for argIdx in 0 ..< decl.params.len:
+            if argIdx != memberIdx and
+                (mentionsAny(spine[argIdx + 1]) or
+                  mentionsFam(spine[argIdx + 1], spine[0].name)):
+              othersOk = false
+          if not othersOk:
+            continue
+          var ctors = wrapperOccCtors(decl, targetNames,
+            memberIdx)
+          for ctor in ctors:
+            for field in ctor.fields:
+              if field.kind == "payload" and
+                  mentionsAny(field.ty):
+                ctors = @[]
+          if ctors.len == 0:
+            continue
+          let (ok, innerOcc) = element(spine[memberIdx + 1])
+          if ok:
+            inc memberCount
+            var paramNames: seq[string] = @[]
+            for param in decl.params:
+              paramNames.add(param.name)
+            var occ = ContainerOcc(kind: "Wrapper",
+              target: innerOcc.target, params: innerOcc.params,
+              indices: innerOcc.indices,
+              hoTele: innerOcc.hoTele,
+              wrapperName: spine[0].name,
+              wrapperParam: decl.params[memberIdx].name,
+              wrapperParams: paramNames,
+              wrapperArgs: spine[1 .. ^1],
+              wrapperMember: memberIdx,
+              wrapperCtors: ctors)
+            occ.inner = new ContainerOcc
+            occ.inner[] = innerOcc
+            found = (true, occ)
+        if memberCount == 1:
+          return found
     if t.kind == pkSigma or (spine.len > 0 and
         spine[0].kind == pkVar and
         spine[0].name in ["Option", "List", "Vec"]):
@@ -3336,7 +3399,7 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
       result.vecLen = spine[2]
     return
   if head notin ["Option", "List", "Vec", "Nat", "Bool"] and
-      not wrappers.isNil and head in wrappers[] and spine.len == 2:
+      not wrappers.isNil and head in wrappers[] and spine.len >= 2:
     # Wrapper as the outermost layer (#581).
     let (ok, occ) = element(fieldTy)
     if ok and occ.kind == "Wrapper":
@@ -3551,6 +3614,34 @@ proc containerElemTy(occ: ContainerOcc, loc: Loc): PreTerm =
   for j in countdown(occ.hoTele.high, 0):
     result = mkPi(occ.hoTele[j].name, occ.hoTele[j].ty, result, loc)
 
+proc wrapperAppPre(occ: ContainerOcc, memberTy: PreTerm,
+    loc: Loc): PreTerm =
+  ## The wrapper application at a member instantiation (#581):
+  ## the member argument replaced by `memberTy`, payload
+  ## parameter arguments as recorded.
+  result = mkVar(occ.wrapperName, loc)
+  if occ.wrapperArgs.len == 0:
+    return mkApp(result, memberTy, loc)
+  for index, arg in occ.wrapperArgs:
+    result = mkApp(result,
+      if index == occ.wrapperMember: memberTy else: arg, loc)
+
+proc substWrapperParams(occ: ContainerOcc, memberTy: PreTerm,
+    t: PreTerm): PreTerm =
+  ## Substitute a wrapper constructor field type at the
+  ## recorded instantiation (#581): the member parameter by
+  ## `memberTy`, payload parameters by their arguments.
+  var subs: seq[(string, PreTerm)] = @[]
+  for index, paramName in occ.wrapperParams:
+    subs.add((paramName,
+      if index == occ.wrapperMember: memberTy
+      elif index < occ.wrapperArgs.len: occ.wrapperArgs[index]
+      else: mkVar(paramName, t.loc)))
+  if subs.len == 0:
+    subs.add((occ.wrapperParam, memberTy))
+  var fresh = 0
+  substPreN(t, subs, fresh)
+
 proc containerFieldTy(occ: ContainerOcc, loc: Loc): PreTerm =
   ## The field type one occurrence layer denotes, reconstructing
   ## deeper layers recursively (the leaf is the target
@@ -3569,7 +3660,7 @@ proc containerFieldTy(occ: ContainerOcc, loc: Loc): PreTerm =
       else:
         mkSigma(occ.sigmaBinder, occ.sigmaOther, innerTy, loc)
   of "Wrapper":
-    result = mkApp(mkVar(occ.wrapperName, loc), innerTy, loc)
+    result = wrapperAppPre(occ, innerTy, loc)
   else:
     result = innerTy
 
@@ -3602,6 +3693,9 @@ proc substContainerOcc(occ: ContainerOcc, name: string,
     result.vecLen = substPre(occ.vecLen, name, repl, fresh)
   if not occ.sigmaOther.isNil:
     result.sigmaOther = substPre(occ.sigmaOther, name, repl, fresh)
+  result.wrapperArgs = @[]
+  for arg in occ.wrapperArgs:
+    result.wrapperArgs.add(substPre(arg, name, repl, fresh))
   result.wrapperCtors = @[]
   for ctor in occ.wrapperCtors:
     var fields: seq[tuple[name: string, kind: string,
@@ -3693,7 +3787,7 @@ proc containerIhTyM(occ: ContainerOcc, motiveFn: MotiveFn,
     let packageTy = mkSigma(pName, elemTy, elemIh, loc)
     case occ.kind
     of "Wrapper":
-      result = mkApp(mkVar(occ.wrapperName, loc), packageTy, loc)
+      result = wrapperAppPre(occ, packageTy, loc)
     of "Option", "List":
       result = mkApp(mkVar(occ.kind, loc), packageTy, loc)
     else:
@@ -3771,8 +3865,8 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
       # recursive fields replaced by theirs.
       let wName = freshName("__eponym_wrapper_value", taken)
       let motive = mkLam(wName,
-        mkApp(mkVar(occ.wrapperName, loc), elemTy, loc),
-        mkApp(mkVar(occ.wrapperName, loc), packageTy, loc), loc)
+        wrapperAppPre(occ, elemTy, loc),
+        wrapperAppPre(occ, packageTy, loc), loc)
       proc fieldMap(fieldOcc: ContainerOcc, fieldVal,
           ihVal: PreTerm, recursive: bool,
           subs: seq[(string, PreTerm)],
@@ -3795,11 +3889,10 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
               indices: fieldOcc.indices)
           else: fieldOcc.inner[]
         let innerRawTy = containerFieldTy(innerOcc, loc)
-        var fresh = 0
-        let innerElemTy = substPre(innerRawTy, occ.wrapperParam,
-          elemTy, fresh)
-        let innerPackageTy = substPre(innerRawTy,
-          occ.wrapperParam, packageTy, fresh)
+        let innerElemTy = substWrapperParams(occ, elemTy,
+          innerRawTy)
+        let innerPackageTy = substWrapperParams(occ,
+          packageTy, innerRawTy)
         case fieldOcc.kind
         of "Option", "List", "Vec":
           let scrutElemTy = if recursive:
@@ -3924,45 +4017,56 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
               elemIh(fName, taken), loc))
           of "recursive":
             binders.add((fName,
-              mkApp(mkVar(occ.wrapperName, loc), elemTy, loc)))
+              wrapperAppPre(occ, elemTy, loc)))
             let ihName = freshName("__eponym_wrapper_ih", taken)
             binders.add((ihName,
-              mkApp(mkVar(occ.wrapperName, loc), packageTy, loc)))
+              wrapperAppPre(occ, packageTy, loc)))
             args.add(mkVar(ihName, loc))
           of "memberContainer":
-            var fresh = 0
-            binders.add((fName, substBinders(substPre(field.ty,
-              occ.wrapperParam, elemTy, fresh))))
+            binders.add((fName, substBinders(
+              substWrapperParams(occ, elemTy, field.ty))))
             args.add(fieldMap(field.occ, mkVar(fName, loc), nil,
               false, subs, taken))
           of "recursiveContainer":
-            var fresh = 0
-            binders.add((fName, substBinders(substPre(field.ty,
-              occ.wrapperParam, elemTy, fresh))))
+            binders.add((fName, substBinders(
+              substWrapperParams(occ, elemTy, field.ty))))
             let ihName = freshName("__eponym_wrapper_ih", taken)
             let motiveFn: MotiveFn = proc(indices: seq[PreTerm],
                 elem: PreTerm): PreTerm =
-              mkApp(mkVar(occ.wrapperName, loc), packageTy, loc)
+              wrapperAppPre(occ, packageTy, loc)
             var ihTaken = taken
-            let ihTy = substBinders(substPre(
-              containerIhTyM(field.occ, motiveFn,
-                mkVar(fName, loc), ihTaken, loc),
-              occ.wrapperParam, elemTy, fresh))
+            let ihTy = substBinders(substWrapperParams(occ,
+              elemTy, containerIhTyM(field.occ, motiveFn,
+                mkVar(fName, loc), ihTaken, loc)))
             binders.add((ihName, ihTy))
             args.add(fieldMap(field.occ, mkVar(fName, loc),
               mkVar(ihName, loc), true, subs, taken))
           else:
-            binders.add((fName, substBinders(field.ty)))
+            binders.add((fName, substBinders(
+              substWrapperParams(occ, elemTy, field.ty))))
             args.add(mkVar(fName, loc))
           subs.add((field.name, mkVar(fName, loc)))
-        var body = mkApp(mkVar(ctor.name, loc), packageTy, loc)
+        var body = mkVar(ctor.name, loc)
+        if occ.wrapperArgs.len == 0:
+          body = mkApp(body, packageTy, loc)
+        else:
+          for index, wrapperArg in occ.wrapperArgs:
+            body = mkApp(body,
+              if index == occ.wrapperMember: packageTy
+              else: wrapperArg, loc)
         for arg in args:
           body = mkApp(body, arg, loc)
         for j in countdown(binders.high, 0):
           body = mkLam(binders[j].name, binders[j].ty, body, loc)
         methods.add(body)
       result = mkVar(elimNameFor(occ.wrapperName), loc)
-      result = mkApp(result, elemTy, loc)
+      if occ.wrapperArgs.len == 0:
+        result = mkApp(result, elemTy, loc)
+      else:
+        for index, wrapperArg in occ.wrapperArgs:
+          result = mkApp(result,
+            if index == occ.wrapperMember: elemTy
+            else: wrapperArg, loc)
       result = mkApp(result, motive, loc)
       for meth in methods:
         result = mkApp(result, meth, loc)

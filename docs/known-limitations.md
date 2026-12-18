@@ -478,11 +478,17 @@ every invocation; the Value codec fails closed for such a
 field, as for a direct higher-order field.
 Nested-inductive occurrences through a
 user datatype (`Wrap (Tree n)`) admit where the wrapper is a
-previously declared unindexed datatype with one Univ parameter
-whose constructor fields are the parameter, a uniform recursive
-`Wrap A`, either of those under Option/List/Vec/Sigma container
-layers (`Option A`, `Vec A m`, `Sig(m: Nat, A)`,
-`Option (Wrap A)`), or a payload mentioning neither, declared
+previously declared unindexed datatype with Univ parameters,
+exactly one of which is instantiated by the member occurrence
+(the others by structural payload types -- Nat/Bool/unit
+leaves through Option/List/Vec/Sigma layers, mentioning no
+binder), whose constructor fields are the member parameter, a
+uniform recursive `Wrap A B`, either of those under
+Option/List/Vec/Sigma container layers (`Option A`,
+`Vec A m`, `Sig(m: Nat, A)`, `Option (Wrap A B)`), or a
+payload mentioning neither the member parameter nor the
+wrapper (other parameters may occur, and payload-parameter
+fields validate against their instantiation), declared
 `runtimeIndexedFamily` before the wrapped family; the wrapper
 node stores type-erased, boundary validation walks its member
 fields at the descriptor expected index, and the induction
@@ -500,14 +506,15 @@ wrong-index leaves inside member/recursive container fields
 (Vec lengths check against the wrapper node's stored scalar
 arguments); a container-of-other-family or higher-order
 payload inside the wrapper, a parameter in a Pi domain or
-codomain inside the wrapper, and multi-parameter wrappers
-fail closed by name
+codomain inside the wrapper, two member parameters, and a
+payload parameter instantiated by a non-structural type fail
+closed by name
 (`test_indexed_family_nested_inductive_occurrences.nim`,
 `test_indexed_family_nested_inductive_fold.nim`,
 `test_indexed_family_nested_inductive_wrapper_payloads.nim`,
 `test_indexed_family_nested_inductive_wrapper_mat_payload.nim`,
 `test_indexed_family_nested_inductive_wrapper_containers.nim`,
-`test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`).
+`test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`, `test_indexed_family_nested_inductive_wrapper_multi_param.nim`).
 Clause-style definitions over a single family with
 higher-order, container, or wrapper recursive fields compile
 through the eliminator (#581): the method induction hypotheses

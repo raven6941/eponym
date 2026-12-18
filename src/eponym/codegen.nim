@@ -3716,7 +3716,8 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
   if mapping
         .runtimeIndexedFamilyContainerPayloadFieldIndices[
           ctorIndex].anyIt(
-            wrapperFieldShape(info.mapping, ctorIndex, it).kind !=
+            wrapperFieldShape(info.mapping, ctorIndex, it,
+              info.member).kind !=
               "recursiveContainer") or
       mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
           ctorIndex].len > 0:
@@ -3731,7 +3732,8 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
       mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
     let field = newDotExpr(copyNimTree(payload),
       ident("field" & $fieldIndex))
-    let scalarCheck = ctx[].indexedPayloadScalarCheck(fieldType, field)
+    let scalarCheck = ctx[].indexedPayloadScalarCheck(
+      substWrapperPayloadParams(info, fieldType), field)
     if not scalarCheck.isNil: result.add(scalarCheck)
   let payloadPositions =
     mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Multi-parameter nested-inductive wrappers admit (#581
+  Gate 3). A wrapper datatype with several Univ parameters
+  (`WrapM (TreeM n) Nat`, `WrapM Bool (TreeS n)`,
+  `Wrap3 Bool (Tree3 n) (List Nat)`) now elaborates and
+  compiles under strict codegen when exactly one parameter
+  position is instantiated by the member occurrence and the
+  others by structural payload types (Nat/Bool/unit leaves
+  through Option/List/Vec/Sigma layers, mentioning no
+  binder). The chain encoding records the member position
+  and the payload parameter instantiations, so boundary
+  validation walks member fields at the descriptor expected
+  index and payload-parameter fields against their
+  instantiation; wrong-index leaves and forged
+  payload-parameter values reject at typed and direct
+  boundaries, and folds compute through the wrapper
+  eliminator over existential packages. Two member
+  parameters and non-structural payload instantiations fail
+  closed by name. Evidence:
+  `tests/test_indexed_family_nested_inductive_wrapper_multi_param.nim`.
+
 - Wrapper parameter container positions admit (#581 Gate 3).
   A nested-inductive wrapper whose constructor fields put the
   parameter or a uniform recursive occurrence under
@@ -19,8 +39,8 @@
   so folds compute through such fields and wrong-index leaves
   reject at typed and direct boundaries. A parameter in a Pi
   domain or codomain inside the wrapper, a
-  container-of-other-family or higher-order payload, and
-  multi-parameter wrappers still fail closed by name.
+  container-of-other-family or higher-order payload still
+  fails closed by name.
   Evidence:
   `tests/test_indexed_family_nested_inductive_wrapper_containers.nim`,
   `tests/test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`.

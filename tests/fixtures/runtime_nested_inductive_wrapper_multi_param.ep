@@ -1,0 +1,33 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/list.ep"
+
+# Multi-parameter nested-inductive wrapper (#581): exactly
+# one parameter position is instantiated by the member
+# occurrence; the other parameters are instantiated by
+# structural payload types. The same wrapper serves with the
+# member first (`WrapM (TreeM n) Nat`) and second
+# (`WrapM Bool (TreeS n)`).
+data(WrapM, [A: Univ, B: Univ], Univ) where
+| wmPair (x : A) (y : B) : WrapM A B
+| wmOpt (x : Option A) (ys : List B) : WrapM A B
+| wmRec (x : WrapM A B) : WrapM A B
+| wmRecOpt (x : Option (WrapM A B)) : WrapM A B
+
+data(TreeM, Nat -> Univ) where
+| tmLeaf : TreeM zero
+| tmWrap (n : Nat) (p : WrapM (TreeM n) Nat) : TreeM (suc n)
+
+data(TreeS, Nat -> Univ) where
+| tsLeaf : TreeS zero
+| tsWrap (n : Nat) (p : WrapM Bool (TreeS n)) : TreeS (suc n)
+
+data(Wrap3, [A: Univ, B: Univ, D: Univ], Univ) where
+| w3One (x : A) (y : B) (z : D) : Wrap3 A B D
+| w3Rec (x : Wrap3 A B D) : Wrap3 A B D
+
+data(Tree3, Nat -> Univ) where
+| t3Leaf : Tree3 zero
+| t3Wrap (n : Nat) (p : Wrap3 Bool (Tree3 n) (List Nat)) :
+    Tree3 (suc n)
