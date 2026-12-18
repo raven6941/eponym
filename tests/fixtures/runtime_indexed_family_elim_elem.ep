@@ -1,8 +1,0 @@
-import "../../lib/nat.ep"
-import "../../lib/list.ep"
-data(BadElemFam, Nat -> Univ) where
-| badElem (xs : List (List Nat)) :
-    BadElemFam (listElim (List Nat) (lam(u: List (List Nat)) => Nat)
-      zero
-      (lam(x: List Nat) => lam(tl: List (List Nat)) =>
-        lam(ih: Nat) => add (length Nat x) ih) xs)

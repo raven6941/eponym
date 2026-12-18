@@ -1,0 +1,7 @@
+import "../../lib/nat.ep"
+import "../../lib/list.ep"
+data(Wrap, Univ) where
+| mkWrap (xs : List Nat) : Wrap
+proc wlen (w : Wrap) : Nat = zero
+data(BadCtorFam, Nat -> Univ) where
+| badCtor (xs : List Nat) : BadCtorFam (wlen (mkWrap xs))

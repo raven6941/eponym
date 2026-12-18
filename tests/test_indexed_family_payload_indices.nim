@@ -10,9 +10,8 @@
 ## Value codec evaluate the callee through its compiled
 ## representation proc over the stored carrier. Compound payload
 ## arguments are covered by
-## test_indexed_family_compound_payload_indices.nim; a constructor
-## application still fails closed by name at the declaration
-## (error-path fixture).
+## test_indexed_family_compound_payload_indices.nim; constructor
+## applications by test_indexed_family_payload_ctor_indices.nim.
 import eponym_mac
 import eponym_embed
 

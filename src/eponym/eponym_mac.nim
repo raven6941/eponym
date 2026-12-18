@@ -3902,6 +3902,9 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
 proc runtimeSigmaOperandPlan(n: NimNode,
     overrides: seq[tuple[name: string, value: NimNode]]): NatIndexPlan
 
+proc runtimePayloadIndexPlan(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]]): NatIndexPlan
+
 proc indexHelperSurfaceArgs(headName: string, bracketArgs: seq[NimNode],
     argNodes: seq[NimNode]):
     tuple[ok: bool, args: seq[tuple[node: NimNode, isBool: bool]]] =
@@ -4052,8 +4055,9 @@ proc surfaceElimParts(n: NimNode):
           scrut: NimNode, stepBinders: seq[string]] =
   ## Decompose a surface `optionElim`/`listElim`/`vecElim`/`eqElim`
   ## index application (#581 Gate 3), mirroring `elimIndexParts`
-  ## in codegen: motive not evaluated, seq step mentioning the
-  ## tail value outside, eqElim value is its base branch.
+  ## in codegen: motive not evaluated, seq step may mention the
+  ## tail value in payload position, eqElim value is its base
+  ## branch.
   result = ("", false, nil, nil, nil, @[])
   if n.kind notin {nnkCall, nnkCommand} or n.len < 2: return
   var bracketArgs: seq[NimNode] = @[]
@@ -4103,9 +4107,6 @@ proc surfaceElimParts(n: NimNode):
     of "listElim": 3
     else: 4
   if stepChain.binders.len != expectedBinders: return
-  if headName in ["listElim", "vecElim"] and
-      surfaceMentionsIdent(stepChain.body, stepChain.binders[^2]):
-    return
   let elemBinder = if headName == "optionElim": stepChain.binders[0]
                    else: stepChain.binders[^3]
   var elemIsBool = false
@@ -4139,8 +4140,7 @@ proc surfaceElimStepOverrides(parts: tuple[head: string,
   of "vecElim":
     (@[(name: parts.stepBinders[0], value: ident(names[2])),
       (name: parts.stepBinders[1], value: ident(names[0])),
-      (name: parts.stepBinders[2],
-        value: ident(names[0] & "Tail")),
+      (name: parts.stepBinders[2], value: ident(names[3])),
       (name: parts.stepBinders[3], value: ident(names[1]))], names)
   else:
     (@[], names)
@@ -4177,7 +4177,7 @@ proc runtimeBoolIndexExpr(n: NimNode,
   if otherElim.head == "eqElim":
     return runtimeBoolIndexExpr(otherElim.zero, overrides)
   if otherElim.head != "":
-    let scrut = runtimeSigmaOperandPlan(otherElim.scrut, overrides)
+    let scrut = runtimePayloadIndexPlan(otherElim.scrut, overrides)
     let zero = runtimeBoolFamilyIndexExpr(otherElim.zero, overrides)
     let (stepOverrides, names) = surfaceElimStepOverrides(otherElim)
     let step = runtimeBoolFamilyIndexExpr(otherElim.stepBody,
@@ -4287,7 +4287,7 @@ proc runtimeBoolFamilyIndexExpr(n: NimNode,
       if elim.head == "": return nil
       if elim.head == "eqElim":
         return runtimeBoolFamilyIndexExpr(elim.zero, overrides)
-      let scrut = runtimeSigmaOperandPlan(elim.scrut, overrides)
+      let scrut = runtimePayloadIndexPlan(elim.scrut, overrides)
       let zero = runtimeBoolFamilyIndexExpr(elim.zero, overrides)
       let (stepOverrides, names) = surfaceElimStepOverrides(elim)
       let step = runtimeBoolFamilyIndexExpr(elim.stepBody,
@@ -4367,6 +4367,125 @@ proc runtimeSigmaOperandPlan(n: NimNode,
     if operand.isNil: return nil
     return NatIndexPlan(kind: nipProject, base: operand,
       component: if $n[0] == "fst": 0 else: 1)
+  nil
+
+proc runtimePayloadIndexPlan(n: NimNode,
+    overrides: seq[tuple[name: string, value: NimNode]]):
+    NatIndexPlan =
+  ## Classify a surface payload-typed index argument / compound
+  ## container scrutinee (#581 Gate 3): a denoted binder or
+  ## projection, a built-in container constructor application
+  ## over scalar/payload arguments (`cons[Nat](suc(zero), xs)`,
+  ## `some[Nat](n)`), or a defined-function application over
+  ## denoted values (`append[Nat](xs, ys)`) through the helper's
+  ## compiled representation proc. Nil outside that language.
+  let denoted = runtimeSigmaOperandPlan(n, overrides)
+  if not denoted.isNil: return denoted
+  if n.kind notin {nnkCall, nnkCommand} or n.len < 1: return nil
+  var argNodes: seq[NimNode] = @[]
+  if n.kind == nnkCall:
+    for i in 1 ..< n.len: argNodes.add(n[i])
+  else:
+    proc appendArg(a: NimNode) =
+      if a.kind == nnkCommand and a.len > 0:
+        appendArg(a[0])
+        for j in 1 ..< a.len: appendArg(a[j])
+      else:
+        argNodes.add(a)
+    for i in 1 ..< n.len: appendArg(n[i])
+  var headName = ""
+  var bracketArgs: seq[NimNode] = @[]
+  if n[0].kind == nnkBracketExpr and n[0].len >= 2 and
+      n[0][0].kind in {nnkIdent, nnkSym}:
+    headName = $n[0][0]
+    for i in 1 ..< n[0].len: bracketArgs.add(n[0][i])
+  elif n[0].kind in {nnkIdent, nnkSym}:
+    headName = $n[0]
+  else:
+    return nil
+  if headName in ["cons", "some", "none", "vecnil"]:
+    # Element type from the bracket instantiation when spelled;
+    # a command-spelling type argument drops out of the value
+    # spine below.
+    var elemTy: NimNode = nil
+    var valueArgs = argNodes
+    if bracketArgs.len >= 1:
+      elemTy = bracketArgs[0]
+    elif argNodes.len >= 1:
+      elemTy = argNodes[0]
+      valueArgs = argNodes[1 .. ^1]
+    let elemIsBool = not elemTy.isNil and
+      elemTy.kind in {nnkIdent, nnkSym} and $elemTy == "Bool"
+    let elemIsNat = not elemTy.isNil and
+      elemTy.kind in {nnkIdent, nnkSym} and $elemTy == "Nat"
+    proc elemPlan(value: NimNode): NatIndexPlan =
+      if elemIsBool:
+        # Canonical int carrier; descriptorConstructorCode
+        # converts to the site's Bool representation.
+        let lowered = runtimeBoolFamilyIndexExpr(value, overrides)
+        if lowered.isNil: nil else: leafNatIndexPlan(lowered)
+      elif elemIsNat:
+        runtimeNatIndexPlan(value, overrides)
+      else:
+        runtimePayloadIndexPlan(value, overrides)
+    var ctorExpr = RuntimeNatIndexExpr(kind: rnieConstructor,
+      ctorName: if headName == "vecnil": "nil" else: headName,
+      ctorElemIsBool: elemIsBool,
+      ctorElemIsPayload: not elemIsNat and not elemIsBool)
+    var argCodes: seq[NimNode] = @[]
+    case headName
+    of "cons":
+      # List cons[Nat](x, xs) / Vec cons[Nat, n](x, xs): the
+      # bracket length is not a value argument.
+      if valueArgs.len != 2: return nil
+      ctorExpr.ctorFamilyName = if bracketArgs.len >= 2: "Vec"
+        else: "List"
+      let elem = elemPlan(valueArgs[0])
+      let tail = runtimePayloadIndexPlan(valueArgs[1], overrides)
+      if elem.isNil or tail.isNil: return nil
+      argCodes = @[lowerNatIndexPlan(elem), lowerNatIndexPlan(tail)]
+    of "some":
+      if valueArgs.len != 1: return nil
+      ctorExpr.ctorFamilyName = "Option"
+      let elem = elemPlan(valueArgs[0])
+      if elem.isNil: return nil
+      argCodes = @[lowerNatIndexPlan(elem)]
+    of "none":
+      if valueArgs.len != 0 or ctorExpr.ctorElemIsPayload:
+        return nil
+      ctorExpr.ctorFamilyName = "Option"
+    of "vecnil":
+      if valueArgs.len != 0: return nil
+      ctorExpr.ctorFamilyName = "Vec"
+    else:
+      return nil
+    let built = descriptorConstructorCode(ctorExpr, argCodes,
+      indexHelperNativeBool)
+    if built.isNil: return nil
+    return leafNatIndexPlan(built)
+  if headName in indexHelperReprProcs:
+    for i in countdown(overrides.high, 0):
+      if headName == overrides[i].name: return nil
+    var plan = NatIndexPlan(kind: nipCall,
+      callee: indexHelperReprProcs[headName])
+    let surfaceArgs = indexHelperSurfaceArgs(headName, bracketArgs,
+      argNodes)
+    if surfaceArgs.ok:
+      for arg in surfaceArgs.args:
+        if arg.isBool:
+          let lowered = runtimeBoolFamilyIndexExpr(arg.node,
+            overrides)
+          if lowered.isNil: return nil
+          plan.args.add(leafNatIndexPlan(definedIndexCallArgCode(
+            indexHelperNativeBool, true, lowered)))
+          continue
+        var argPlan = runtimePayloadIndexPlan(arg.node, overrides)
+        if argPlan.isNil:
+          argPlan = runtimeNatIndexPlan(arg.node, overrides)
+        if argPlan.isNil: return nil
+        plan.args.add(argPlan)
+      return plan
+    return nil
   nil
 
 proc runtimeNatIndexPlan(n: NimNode,
@@ -4473,7 +4592,7 @@ proc runtimeNatIndexPlan(n: NimNode,
       if elim.head == "": return nil
       if elim.head == "eqElim":
         return runtimeNatIndexPlan(elim.zero, overrides)
-      let scrut = runtimeSigmaOperandPlan(elim.scrut, overrides)
+      let scrut = runtimePayloadIndexPlan(elim.scrut, overrides)
       let zero = runtimeNatIndexPlan(elim.zero, overrides)
       let (stepOverrides, names) = surfaceElimStepOverrides(elim)
       let step = runtimeNatIndexPlan(elim.stepBody,
@@ -4569,7 +4688,11 @@ proc runtimeNatIndexPlan(n: NimNode,
               plan.args.add(leafNatIndexPlan(definedIndexCallArgCode(
                 indexHelperNativeBool, true, lowered)))
               continue
-            let argPlan = runtimeNatIndexPlan(arg.node, overrides)
+            var argPlan = runtimeNatIndexPlan(arg.node, overrides)
+            if argPlan.isNil:
+              # Payload compound argument (#581 Gate 3):
+              # `length[Nat](cons[Nat](suc(zero), xs))`.
+              argPlan = runtimePayloadIndexPlan(arg.node, overrides)
             if argPlan.isNil: return nil
             plan.args.add(argPlan)
           return plan
@@ -4701,6 +4824,16 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
               argCode))
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
             expr.callResultIsBool, call, expr.callResultIsPayload)
+        of rnieConstructor:
+          var argCodes: seq[NimNode] = @[]
+          for arg in expr.ctorArgs:
+            if arg.isNil: return nil
+            let argCode = storedIndex(node, arg[],
+              sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+            if argCode.isNil: return nil
+            argCodes.add(argCode)
+          descriptorConstructorCode(expr, argCodes,
+            hasNativeBoolMapping(mappings))
         of rniePlaceholder:
           ident(expr.placeholderName)
         of rnieElim:
@@ -6438,6 +6571,16 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
               argCode))
           definedIndexCallResultCode(hasNativeBoolMapping(mappings),
             expr.callResultIsBool, call, expr.callResultIsPayload)
+        of rnieConstructor:
+          var argCodes: seq[NimNode] = @[]
+          for arg in expr.ctorArgs:
+            if arg.isNil: return nil
+            let argCode = encodeDescriptorCode(arg[], fieldPosition,
+              sigmaOther)
+            if argCode.isNil: return nil
+            argCodes.add(argCode)
+          descriptorConstructorCode(expr, argCodes,
+            hasNativeBoolMapping(mappings))
         of rniePlaceholder:
           ident(expr.placeholderName)
         of rnieElim:
@@ -7134,6 +7277,16 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
             argCode))
         definedIndexCallResultCode(hasNativeBoolMapping(mappings),
           expr.callResultIsBool, call, expr.callResultIsPayload)
+      of rnieConstructor:
+        var argCodes: seq[NimNode] = @[]
+        for arg in expr.ctorArgs:
+          if arg.isNil: return nil
+          let argCode = decodedIndex(arg[], sigmaLeafPosition,
+            sigmaLeafValue)
+          if argCode.isNil: return nil
+          argCodes.add(argCode)
+        descriptorConstructorCode(expr, argCodes,
+          hasNativeBoolMapping(mappings))
       of rniePlaceholder:
         ident(expr.placeholderName)
       of rnieElim:
@@ -12366,6 +12519,11 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           collectDescriptorCallees(expr.elimScrut[])
         if not expr.elimLength.isNil:
           collectDescriptorCallees(expr.elimLength[])
+      of rnieConstructor:
+        for arg in expr.ctorArgs:
+          if not arg.isNil: collectDescriptorCallees(arg[])
+        if not expr.ctorLength.isNil:
+          collectDescriptorCallees(expr.ctorLength[])
       of rnieArgument, rniePayloadArgument, rnieLiteral,
           rniePlaceholder:
         discard

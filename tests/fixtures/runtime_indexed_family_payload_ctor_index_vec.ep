@@ -1,0 +1,30 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+# Vec forms of the payload-index admissions (#581 Gate 3):
+# vecElim step mentioning the tail value, compound vecElim
+# scrutinee, and a Vec constructor application as the payload
+# argument. Separate fixture because lib/list.ep and lib/vec.ep
+# both declare nil/cons.
+proc vlen (n : Nat) (xs : Vec Nat n) : Nat =
+  vecElim Nat (lam(i: Nat) => lam(ys: Vec Nat i) => Nat) zero
+    (lam(i: Nat) => lam(y: Nat) => lam(t: Vec Nat i) =>
+      lam(ih: Nat) => suc ih)
+    n xs
+
+data(VTFam, Nat -> Univ) where
+| vtLeaf (k : Nat) (xs : Vec Nat k) :
+    VTFam (vecElim Nat (lam(i: Nat) => lam(ys: Vec Nat i) => Nat)
+      zero
+      (lam(i: Nat) => lam(y: Nat) => lam(t: Vec Nat i) =>
+        lam(ih: Nat) => add (vlen i t) ih)
+      k xs)
+| vtCons (k : Nat) (xs : Vec Nat k) :
+    VTFam (vecElim Nat (lam(i: Nat) => lam(ys: Vec Nat i) => Nat)
+      zero
+      (lam(i: Nat) => lam(y: Nat) => lam(t: Vec Nat i) =>
+        lam(ih: Nat) => add y ih)
+      (suc k) (cons Nat k (suc zero) xs))
+| vtCtor (k : Nat) (xs : Vec Nat k) :
+    VTFam (vlen (suc k) (cons Nat k (suc zero) xs))

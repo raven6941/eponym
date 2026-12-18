@@ -330,8 +330,8 @@ if not checkFixture(
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_family_bad_arithmetic.nim",
-    "payload-typed argument must be a direct constructor " &
-    "payload field"):
+    "listElim index scrutinee must be a direct constructor " &
+    "payload field or a compound payload"):
   inc failed
 if not checkFixture(
     "tests/fixtures/embedded_err_runtime_indexed_family_nonuniform.nim",

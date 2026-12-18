@@ -10,8 +10,8 @@
 ## compiled representation proc over the stored carriers. Nested
 ## compounds and a scalar argument inside the compound
 ## (`replicateNat n x`) classify recursively; a constructor
-## application (`cons Nat 1 xs`) still fails closed by name at
-## the declaration (error-path fixture).
+## application (`cons Nat 1 xs`) is covered by
+## test_indexed_family_payload_ctor_indices.nim.
 import eponym_mac
 import eponym_embed
 

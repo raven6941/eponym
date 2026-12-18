@@ -1,0 +1,58 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/list.ep"
+import "../../lib/option.ep"
+
+# Payload-index named rejections (#581 Gate 3): a seq eliminator
+# step mentioning the tail value, a compound (non-field) container
+# scrutinee, a constructor application as the payload argument,
+# and a non-Nat/Bool element mentioned as a payload. Descriptor
+# evaluation materializes the tail/element carrier and builds
+# constructor carriers over the stored fields at construction,
+# typed/direct validation, eliminator matching, and the codec.
+
+# Tail value in the step: index = sum of tail lengths.
+data(TFam, Nat -> Univ) where
+| tLeaf (xs : List Nat) :
+    TFam (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add (length Nat tl) ih) xs)
+| tWrap (xs : List Nat)
+    (child : TFam (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add (length Nat tl) ih) xs)) :
+    TFam (suc (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add (length Nat tl) ih) xs))
+
+# Compound scrutinees: constructor application and defined call.
+data(SFam, Nat -> Univ) where
+| sCons (xs : List Nat) :
+    SFam (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add x ih) (cons Nat (suc zero) xs))
+| sAppend (xs : List Nat) (ys : List Nat) :
+    SFam (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add x ih) (append Nat xs ys))
+| sSome (n : Nat) :
+    SFam (optionElim Nat (lam(u: Option Nat) => Nat) zero
+      (lam(x: Nat) => suc x) (some Nat n))
+
+# Constructor application as the payload argument.
+data(KFam, Nat -> Univ) where
+| kLeaf (xs : List Nat) : KFam (length Nat (cons Nat (suc zero) xs))
+| kNil : KFam (length Nat (nil Nat))
+| kBool (xs : List Bool) : KFam (length Bool (cons Bool true xs))
+| kNest (ys : List Nat) (xss : List (List Nat)) :
+    KFam (length (List Nat) (cons (List Nat) ys xss))
+| kWrap (xs : List Nat)
+    (child : KFam (length Nat (cons Nat (suc zero) xs))) :
+    KFam (suc (length Nat (cons Nat (suc zero) xs)))
+
+# Non-Nat/Bool element mentioned as a payload in the step.
+data(XFam, Nat -> Univ) where
+| xLeaf (xss : List (List Nat)) :
+    XFam (listElim (List Nat) (lam(u: List (List Nat)) => Nat) zero
+      (lam(x: List Nat) => lam(tl: List (List Nat)) =>
+        lam(ih: Nat) => add (length Nat x) ih) xss)

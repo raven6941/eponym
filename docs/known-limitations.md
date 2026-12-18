@@ -382,18 +382,24 @@ at Nat/Bool, and payload-typed index arguments admit when the
 argument is a direct constructor payload field
 (`PFam (length Nat xs)`) or a compound defined-function
 application over payload fields
-(`CFam (length Nat (append Nat xs ys))`; a constructor
-application such as `length Nat (cons Nat 1 xs)` fails closed
-by name), and descriptor constructor indices computed by an
-eliminator fold over a constructor argument admit
-(`EFam (natElim ... n)`, `listElim`/`optionElim`/`vecElim` over
-a direct payload field, `eqElim` base; nested folds and defined
-calls in a step compose), evaluated through the shared index
-plan at construction, typed/direct validation, eliminator
-matching, and the Value codec with wrong-index rejection; a seq
-step mentioning the tail value, a compound container scrutinee,
-and a non-Nat/Bool element mentioned by the step fail closed by
-name (`test_indexed_family_elim_indices.nim`); non-uniform
+(`CFam (length Nat (append Nat xs ys))`), or a built-in
+container constructor application over payload fields
+(`length Nat (cons Nat 1 xs)`, `some`/`none`/`nil` included),
+and descriptor constructor indices computed by an eliminator
+fold over a constructor argument admit (`EFam (natElim ... n)`,
+`listElim`/`optionElim`/`vecElim` over a direct payload field
+or a compound scrutinee built from payload fields
+(`listElim ... (cons Nat 1 xs)`, `... (append Nat xs ys)`),
+`eqElim` base; nested folds and defined calls in a step
+compose, and a seq step may mention the tail value or a
+non-Nat/Bool element in payload position
+(`add (length Nat tl) ih`)), evaluated through the shared
+index plan at construction, typed/direct validation,
+eliminator matching, and the Value codec with wrong-index
+rejection (`test_indexed_family_elim_indices.nim`,
+`test_indexed_family_payload_ctor_indices.nim`); a lambda
+scrutinee and a user-datatype constructor payload fail closed
+by name; non-uniform
 parameters (a constructor changing or swapping a parameter
 mid-tree), duplicate parameter names, and
 mutual-family recursive edges are not part of this single-family
@@ -665,10 +671,12 @@ definition's boundary shape and use of its length:
   dependent/defined motives admit) admits and validates at both
   boundaries (see `test_eliminator_computed_indices.nim`,
   `test_eliminator_index_heads.nim`). Dependent Sigma whose length
-  index would require a seq step mentioning the tail value, a
-  non-denoted scrutinee, or a stored callback over the bound value,
+  index would require a stored callback over the bound value,
   or with the bound value in another live position, remains
-  fail-closed with a diagnostic naming the admitted shapes. The bound value may appear in an
+  fail-closed with a diagnostic naming the admitted shapes; a
+  seq step mentioning the tail value in payload position and a
+  compound scrutinee over denoted values admit
+  (`test_indexed_family_payload_ctor_indices.nim`). The bound value may appear in an
   indexed-family index in the second component (#867) -- bare Bool,
   Nat arithmetic over a Nat first component, or fst/snd leaves of a
   Sigma first component -- validated against the first component at
