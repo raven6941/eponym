@@ -7,8 +7,9 @@
   telescope whose target is a wrapper's member parameter
   (`wFun (k : Nat -> A) : Wrap A` at
   `Tree tWrap (n) (p : Wrap (Tree n))`, only directly over
-  the leaf), a scalar (`h : Nat -> Nat`, `h : Nat -> Bool`),
-  or another declared unparameterized family
+  the leaf), a scalar (`h : Nat -> Nat`, `h : Nat -> Bool` on
+  the native bool carrier), or another declared
+  unparameterized family
   (`g : Nat -> Fam (suc zero)`, declared
   `runtimeIndexedFamily` before the containing family) now
   elaborates and compiles under strict codegen, inside the

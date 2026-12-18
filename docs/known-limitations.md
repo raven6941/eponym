@@ -535,7 +535,8 @@ non-structural type fail closed by name. A higher-order
 payload field with a scalar (Nat/Bool/unit) telescope
 admits when its target is the wrapper's member parameter
 (`wFun (k : Nat -> A) : Wrap A`, only directly over the
-leaf), a scalar (`h : Nat -> Nat`, `h : Nat -> Bool`), or
+leaf), a scalar (`h : Nat -> Nat`, `h : Nat -> Bool` on the
+native bool carrier), or
 another declared unparameterized family
 (`g : Nat -> Fam (suc zero)`, declared
 `runtimeIndexedFamily` before the containing family) --

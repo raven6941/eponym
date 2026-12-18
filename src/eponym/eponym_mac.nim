@@ -2507,9 +2507,15 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                 for candidate in result:
                   if candidate.eponymName == hoTarget and
                       candidate.nimType.kind == nnkIdent and
-                      $candidate.nimType in ["int", "bool"]:
+                      $candidate.nimType ==
+                        (if hoTarget == "Nat": "int"
+                         else: "bool"):
                     scalarMapped = true
                 if not scalarMapped:
+                  # A Bool result admits only on the native
+                  # bool carrier: the typed closure signature
+                  # spells `proc(tele): bool`, so a Bool-as-int
+                  # layout would not match it.
                   error("runtimeIndexedFamily constructor `" &
                     ctor.name & "` higher-order payload target `" &
                     hoTarget & "` needs runtimeType(" & hoTarget &
