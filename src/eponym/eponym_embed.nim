@@ -318,6 +318,12 @@ type
     runtimeIndexedFamilyContainerPayloadHoTeleCarriers*:
       seq[seq[seq[NimNode]]]
     runtimeIndexedFamilyContainerPayloadFamilies*: seq[seq[int]]
+    ## A container payload whose leaf is a different declared
+    ## family (container-of-other-family, #581) records target
+    ## tag -1 above and its leaf name in the wrapper-names
+    ## entries below at layer -1; the leaf validates through
+    ## that family's own boundary walk at the descriptor
+    ## element index, and carries no induction hypothesis.
     runtimeIndexedFamilyContainerPayloadIndices*:
       seq[seq[RuntimeNatIndexExpr]]
     runtimeIndexedFamilyContainerPayloadVecLengths*:
@@ -341,10 +347,12 @@ type
       seq[seq[seq[int]]]
     ## Nested-inductive wrapper layers (#581): flat sparse
     ## entries "ctor,container,layer,name" for each wrapper
-    ## layer (empty when none, so mapping copies stay cheap in
-    ## the macro VM). A wrapper layer stores the wrapper node
-    ## itself, type-erased; its member fields hold the inner
-    ## layer's checked representation.
+    ## layer, plus "ctor,container,-1,name" for a
+    ## container-of-other-family leaf (empty when none, so
+    ## mapping copies stay cheap in the macro VM). A wrapper
+    ## layer stores the wrapper node itself, type-erased; its
+    ## member fields hold the inner layer's checked
+    ## representation.
     runtimeIndexedFamilyContainerPayloadWrapperNames*:
       seq[string]
     ## Multi-parameter wrapper layers (#581): sparse recorded
@@ -2720,7 +2728,7 @@ proc containerPayloadWrapperNamesOf*(mapping: ptr HostRuntimeType,
         start = i + 1
     parts.add(entry[start .. ^1])
     if parts.len == 4 and parts[0] == $ctorIndex and
-        parts[1] == $containerIx:
+        parts[1] == $containerIx and parts[2] != "-1":
       var layer = 0
       for ch in parts[2]:
         layer = layer * 10 + (ord(ch) - ord('0'))
@@ -2730,6 +2738,29 @@ proc containerPayloadWrapperNamesOf*(mapping: ptr HostRuntimeType,
 
 proc containerChainHasWrapper*(chain: seq[int]): bool =
   containerPayloadWrapper in chain
+
+proc containerPayloadExternalNameOf*(mapping: ptr HostRuntimeType,
+    ctorIndex, containerIx: int): string =
+  ## The external leaf family name of one container payload
+  ## (#581 container-of-other-family), decoded from the
+  ## layer -1 wrapper-names entries; "" when the leaf is
+  ## this family or a group member (target tag -1 marks the
+  ## external leaf, so own/group containers skip the scan).
+  if ctorIndex >= mapping[]
+        .runtimeIndexedFamilyContainerPayloadFamilies.len or
+      containerIx >= mapping[]
+        .runtimeIndexedFamilyContainerPayloadFamilies[
+          ctorIndex].len or
+      mapping[].runtimeIndexedFamilyContainerPayloadFamilies[
+        ctorIndex][containerIx] != -1:
+    return ""
+  let prefix = $ctorIndex & "," & $containerIx & ",-1,"
+  for entry in mapping[]
+      .runtimeIndexedFamilyContainerPayloadWrapperNames:
+    if entry.len > prefix.len and
+        entry[0 ..< prefix.len] == prefix:
+      return entry[prefix.len .. ^1]
+  ""
 
 proc wrapperLayerEntryOf*(mapping: ptr HostRuntimeType,
     ctorIndex, containerIx, layer: int): WrapperLayerEntry =
@@ -2967,6 +2998,33 @@ proc wrapperFieldShape*(mapping: ref HostRuntimeType,
   result.otherKinds = otherKinds
   result.vecLens = vecLens
   result.sigmaBinders = sigmaBinders
+
+proc wrapperContainerFieldAdmitted*(mapping: ref HostRuntimeType,
+    ctorIndex, fieldIndex, memberPos: int): bool =
+  ## A wrapper constructor's container payload field the chain
+  ## walk and payload callbacks can validate (#581): a uniform
+  ## recursive occurrence under container layers, or a
+  ## container of another declared family with a direct leaf
+  ## (a higher-order leaf returning the other family does not
+  ## admit). Anything else fails closed at the caller.
+  if wrapperFieldShape(mapping, ctorIndex, fieldIndex,
+      memberPos).kind == "recursiveContainer":
+    return true
+  let containerIx = mapping
+    .runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex]
+    .find(fieldIndex)
+  if containerIx < 0:
+    return false
+  if containerPayloadExternalNameOf(unsafeAddr mapping[], ctorIndex,
+      containerIx).len == 0:
+    return false
+  ctorIndex >= mapping
+      .runtimeIndexedFamilyContainerPayloadHoTeleIsBool.len or
+    containerIx >= mapping
+      .runtimeIndexedFamilyContainerPayloadHoTeleIsBool[
+        ctorIndex].len or
+    mapping.runtimeIndexedFamilyContainerPayloadHoTeleIsBool[
+      ctorIndex][containerIx].len == 0
 
 proc wrapperShallowCheckCode*(info: WrapperLayerInfo,
     node: NimNode): NimNode =

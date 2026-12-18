@@ -513,7 +513,23 @@ dimensions, external node at its descriptor index), so forged
 payload fields reject at typed and direct boundaries, as do
 wrong-index leaves inside member/recursive container fields
 (Vec lengths check against the wrapper node's stored scalar
-arguments); a container-of-other-family or higher-order
+arguments). A container of another indexed family
+(`Option (Fam (suc zero))`, List/Vec/Sigma and deep
+`Option (List (Fam k))` forms, Vec element index or length
+mentioning an earlier field) admits as a payload field in a
+wrapper and in a plain family when the target family is
+declared `runtimeIndexedFamily` before the containing
+family: elements validate through the target family's own
+walk at the descriptor element index at typed and direct
+boundaries, the standalone wrapper boundary, and in folds
+(the method receives the checked container with no
+induction hypothesis for it) and clause definitions, and
+forged wrong-index elements, Option counts above one, and
+wrong Vec lengths reject; the Value codec fails closed for
+such a field, as for a higher-order field. A parameterized
+container target, a container of a higher-order leaf
+returning another family, a wrapper layer over another
+family, a mutual-group container target, a higher-order
 payload inside the wrapper, a parameter in a Pi domain or
 codomain inside the wrapper, two member parameters, and a
 payload parameter instantiated by a non-structural type fail
@@ -523,7 +539,12 @@ closed by name
 `test_indexed_family_nested_inductive_wrapper_payloads.nim`,
 `test_indexed_family_nested_inductive_wrapper_mat_payload.nim`,
 `test_indexed_family_nested_inductive_wrapper_containers.nim`,
-`test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`, `test_indexed_family_nested_inductive_wrapper_multi_param.nim`).
+`test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`, `test_indexed_family_nested_inductive_wrapper_multi_param.nim`,
+`test_indexed_family_nested_inductive_wrapper_external_containers.nim`,
+`test_indexed_family_nested_inductive_wrapper_external_containers_fold.nim`,
+`test_indexed_family_nested_inductive_wrapper_external_containers_clause.nim`,
+`test_indexed_family_nested_inductive_wrapper_external_vec.nim`,
+`test_indexed_family_plain_external_containers.nim`).
 Erased and implicit constructor fields admit on wrappers,
 plain families, and mutual groups: an erased payload field
 (proof, scalar, external -- mentioning neither the family

@@ -1,0 +1,15 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+
+data(Fam, Nat -> Univ) where
+| fLeaf : Fam zero
+| fSuc (n : Nat) (c : Fam n) : Fam (suc n)
+
+data(WrapH, [A: Univ], Univ) where
+| whCont (o : Option (Nat -> Fam (suc zero))) (x : A) :
+    WrapH A
+| whOne (x : A) : WrapH A
+
+data(TreeH, Nat -> Univ) where
+| thLeaf : TreeH zero
+| thWrap (n : Nat) (p : WrapH (TreeH n)) : TreeH (suc n)

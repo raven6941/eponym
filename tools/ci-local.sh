@@ -218,7 +218,10 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_deep_containers.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_indirect_occurrences.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_occurrences.nim"
-run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_fold.nim"
+# The fold compilation sits at the macro VM iteration limit;
+# container-of-other-family payload checks in the wrapper
+# callback pushed it just over the default.
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off --maxLoopIterationsVM:11000000 $P "tests/test_indexed_family_nested_inductive_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_mat_payload.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers.nim"
@@ -234,6 +237,15 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_fold_deep.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_clause.nim"
+# Container-of-other-family payload fields (#581): Option/List/
+# Sigma/deep and Vec containers of an external indexed family in
+# wrapper and plain families; fold and clause forms separate
+# files (macro VM iteration limit).
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_external_containers.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_external_containers_fold.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_external_containers_clause.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_external_vec.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_plain_external_containers.nim"
 # Erased/implicit wrapper fields (#581): erased payload dropped,
 # implicit stored/validated; fold and clause forms separate files
 # (macro VM iteration limit), plus plain/mutual fields.

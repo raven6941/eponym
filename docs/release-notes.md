@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Container-of-other-family payload fields admit (#581
+  Gate 3). A constructor field that is a container of
+  another indexed family -- `Option (Fam (suc zero))`,
+  `List (Fam zero)`, `Vec (Fam k) (suc zero)` and
+  `Vec (Fam (suc zero)) m` (element index and length from
+  earlier fields), `Sig(m: Nat, Fam m)`,
+  `Sig(q: Fam (suc zero), Nat)`, and deep
+  `Option (List (Fam (suc zero)))` /
+  `Option (Vec (Fam (suc zero)) (suc zero))` /
+  `Option (Sig(m: Nat, Fam m))` forms -- now elaborates
+  and compiles under strict codegen in a nested-inductive
+  wrapper and in a plain family, when the target family is
+  declared `runtimeIndexedFamily` before the containing
+  family. Elements validate through the target family's
+  own walk at the descriptor element index at typed and
+  direct boundaries, the standalone wrapper boundary, and
+  in folds (no induction hypothesis for the external
+  container) and clause definitions; forged wrong-index
+  elements, Option counts above one, and wrong Vec lengths
+  reject. The Value codec fails closed for such a field,
+  as for a higher-order field. A parameterized container
+  target, a container of a higher-order leaf returning
+  another family, a wrapper layer over another family, a
+  mutual-group container target, and a target declared
+  after the containing family fail closed by name.
+  Evidence:
+  `tests/test_indexed_family_nested_inductive_wrapper_external_containers.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_external_containers_fold.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_external_containers_clause.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_external_vec.nim`,
+  `tests/test_indexed_family_plain_external_containers.nim`,
+  error fixtures in `tests/test_embedded_error_path.nim`.
+
 - Dependent-Sigma member Vec wrapper fields admit (#581
   Gate 3). A nested-inductive wrapper constructor field
   `Sig(m: Nat, Vec A m)` -- and the recursive
@@ -79,9 +112,10 @@
   packages and recursive containers through the wrapper map,
   so folds compute through such fields and wrong-index leaves
   reject at typed and direct boundaries. A parameter in a Pi
-  domain or codomain inside the wrapper, a
-  container-of-other-family or higher-order payload still
-  fails closed by name.
+  domain or codomain inside the wrapper and a higher-order
+  payload still fail closed by name
+  (container-of-other-family payloads admit as of the entry
+  above).
   Evidence:
   `tests/test_indexed_family_nested_inductive_wrapper_containers.nim`,
   `tests/test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`.

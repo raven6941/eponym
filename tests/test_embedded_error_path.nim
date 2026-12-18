@@ -23,11 +23,13 @@ let tmpDir = getTempDir() / "eponym-errpath-tests"
 createDir(tmpDir)
 
 proc checkFixture(path: string,
-                  expected = "eponymBlock elaboration error"): bool =
+                  expected = "eponymBlock elaboration error",
+                  bridge = false): bool =
   let name = path.splitFile().name
   let bin = tmpDir / name
-  let (cOut, cCode) = execCmdEx("nim c --hints:off " & pathFlags &
-    " --out:" & quoteShell(bin) & " " & quoteShell(path))
+  let bridgeFlag = if bridge: "-d:eponymRuntimeBridgeTests " else: ""
+  let (cOut, cCode) = execCmdEx("nim c --hints:off " & bridgeFlag &
+    pathFlags & " --out:" & quoteShell(bin) & " " & quoteShell(path))
   if "SIGSEGV" in cOut or "Segmentation fault" in cOut:
     echo "FAIL (compiler crashed): ", path
     echo cOut
@@ -181,6 +183,23 @@ for (path, expected) in [
      "dependent Sigma payload does not admit yet"),
     ("tests/fixtures/embedded_err_wrapper_plain_dep_sigma_payload.nim",
      "dependent Sigma payload does not admit yet"),
+    # Container-of-other-family payloads (#581): parameterized
+    # target, higher-order leaf, mutual-group target, a wrapper
+    # layer over the other family, and a target declared after
+    # the containing family reject by name at declaration.
+    ("tests/fixtures/embedded_err_external_container_parameterized.nim",
+     "parameterized container-of-other-family targets do not " &
+     "admit yet"),
+    ("tests/fixtures/embedded_err_external_container_ho_leaf.nim",
+     "container higher-order leaf returning other family `Fam` " &
+     "does not admit yet"),
+    ("tests/fixtures/embedded_err_external_container_group.nim",
+     "nested container payload target `Fam` is not a group member"),
+    ("tests/fixtures/embedded_err_external_container_late.nim",
+     "declare runtimeIndexedFamily(Fam) before this family"),
+    ("tests/fixtures/embedded_err_external_container_wrapper_layer.nim",
+     "nested-inductive wrapper layer over other family `Fam` " &
+     "does not admit yet"),
     ("tests/fixtures/embedded_err_clause_mutual_family.nim",
      "clause-style definitions over mutual-group families " &
      "need every member's clauses jointly"),
@@ -294,6 +313,14 @@ for (path, expected) in [
      "eponymBlock elaboration error")]:
   if not checkFixture(path, expected):
     inc failed
+
+# Container-of-other-family payload (#581): the Value codec
+# fails closed -- no runtimeValue wrapper is generated, so
+# calling it does not compile.
+if not checkFixture(
+    "tests/fixtures/embedded_err_external_container_codec.nim",
+    "undeclared identifier: 'passPlainV'", bridge = true):
+  inc failed
 
 # Issue #519: warning fixtures must compile AND warn.
 for (path, expected) in [

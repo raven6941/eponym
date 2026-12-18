@@ -1,0 +1,12 @@
+import "../../lib/bool.ep"
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+
+-- Container of a Bool-indexed external family (#581).
+data(Flag, Bool -> Univ) where
+| flagOff : Flag false
+| flagOn (x : Nat) : Flag true
+
+data(PlainB, Nat -> Univ) where
+| pbLeaf : PlainB zero
+| pbCont (o : Option (Flag true)) : PlainB (suc zero)
