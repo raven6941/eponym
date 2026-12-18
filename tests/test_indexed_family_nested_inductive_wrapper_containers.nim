@@ -9,8 +9,8 @@
 ## container wrapper nodes recursively; the induction
 ## hypothesis maps member elements to packages and recursive
 ## containers through the wrapper map. A parameter in a Pi
-## domain or codomain inside the wrapper still rejects by
-## name. Wrong-index leaves reject at typed and direct
+## domain inside the wrapper still rejects by name; in a Pi
+## codomain (`Nat -> A`) it admits. Wrong-index leaves reject at typed and direct
 ## boundaries.
 import std/options
 import std/strutils
@@ -86,9 +86,9 @@ expectReject("wrong-index recursive-container leaf (typed pass)",
 expectReject("wrong-index recursive-container leaf (direct pass)",
   proc() = discard eponymCompiledRepr_passTree(wrongRecursive))
 
-# Elaborator: parameter/recursive under containers admits; a
-# parameter in a Pi domain or codomain inside the wrapper
-# still rejects by name.
+# Elaborator: parameter/recursive under containers admits,
+# as does a parameter in a Pi codomain; a parameter in a Pi
+# domain inside the wrapper still rejects by name.
 let prelude = """
 data(Nat, Univ) where
 | zero : Nat
@@ -125,12 +125,12 @@ data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
 | tBad (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
 """, "indirect occurrences are not supported")
-doAssert rejects("""
+doAssert accepts("""
 data(Wrap, [A: Univ], Univ) where
 | wFun (f : Nat -> A) : Wrap A
 data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
-| tBad (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
-""", "indirect occurrences are not supported")
+| tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
+""")
 
 echo "wrapper container positions ok"
