@@ -388,7 +388,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+8ximported-generic-List.map(identity;Option[Nat]-result;typed/direct)+imported-generic-map-chain(heterogeneous;4096-values)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+8ximported-generic-List.map(identity;Option[Nat]-result;witness-checked;typed/direct)+imported-generic-map-chain(2/3-stages;heterogeneous;4096-values)"',
     ]
     return "\n".join(lines) + "\n"
 
@@ -409,6 +409,7 @@ def map_result_source(ty: Ty) -> str:
         "  runtimeType(Bool, int)",
         "  runtimeList(List)",
         "  runtimeOption(Option)",
+        "  runtimeTypeWitness(Option[Nat], Option[int])",
         f"  proc generatedMapOptionNat(values: {ty.eponym()},",
         f"      f: Pi(x: {elem.eponym()}, Option[Nat])): List[Option[Nat]] =",
         f"    map {elem.type_argument()} (Option Nat) f values",
@@ -515,6 +516,7 @@ def imported_producer_source() -> str:
         "  runtimeType(Bool, int)",
         "  runtimeList(List)",
         "  runtimeOption(Option)",
+        "  runtimeTypeWitness(Option[Nat], Option[int])",
         "  proc importedListChain(xs: List[Nat]): Nat =",
         "    length Nat (append Nat (map Nat Nat (lam(x: Nat) => suc x) xs) xs)",
         "  proc importedOptChain(o: Option[Nat]): Option[Nat] =",
@@ -533,6 +535,14 @@ def imported_producer_source() -> str:
         "  proc importedGenericMapThenAgain[A: Univ, B: Univ, C: Univ](",
         "      f: Pi(x: A, B), g: Pi(x: B, C), xs: List[A]): List[C] =",
         "    importedGenericMapThen[A, B, C](f, g, xs)",
+        "  proc importedGenericMapThree[A: Univ, B: Univ, C: Univ, D: Univ](",
+        "      f: Pi(x: A, B), g: Pi(x: B, C), h: Pi(x: C, D),",
+        "      xs: List[A]): List[D] =",
+        "    map C D h (importedGenericMapThen[A, B, C](f, g, xs))",
+        "  proc importedGenericMapThreeAgain[A: Univ, B: Univ, C: Univ, D: Univ](",
+        "      f: Pi(x: A, B), g: Pi(x: B, C), h: Pi(x: C, D),",
+        "      xs: List[A]): List[D] =",
+        "    importedGenericMapThree[A, B, C, D](f, g, h, xs)",
         "  proc importedGenericListMap[A: Univ, B: Univ](f: Pi(x: A, B),",
         "      xs: List[A]): List[B] =",
         "    listElim[A, lam(ys: List[A]) => List[B]](",
@@ -547,6 +557,10 @@ def imported_producer_source() -> str:
         "  importedGenericMapThen, eponymCompiledRepr_importedGenericMapThen,",
         "  importedGenericMapThenAgain,",
         "  eponymCompiledRepr_importedGenericMapThenAgain,",
+        "  importedGenericMapThree,",
+        "  eponymCompiledRepr_importedGenericMapThree,",
+        "  importedGenericMapThreeAgain,",
+        "  eponymCompiledRepr_importedGenericMapThreeAgain,",
         "  importedListChain, eponymCompiledRepr_importedListChain,",
         "  importedOptChain, eponymCompiledRepr_importedOptChain,",
         "  importedListOptChain, eponymCompiledRepr_importedListOptChain,",
@@ -571,21 +585,32 @@ def imported_consumer_source() -> str:
         "let double = proc(x: int): int = x * 2",
         "let render = proc(x: int): string = \"value:\" & $x",
         "let parseValue = proc(x: string): int = parseInt(x[6 .. ^1])",
+        "doAssert importedGenericMapThree[int, string, int, int](render, parseValue, increment, @[10, 20]) == @[11, 21]",
+        "doAssert eponymCompiledRepr_importedGenericMapThree[int, string, int, int](render, parseValue, increment, @[10, 20]) == @[11, 21]",
+        "doAssert importedGenericMapThreeAgain[int, string, int, int](render, parseValue, increment, @[10, 20]) == @[11, 21]",
+        "doAssert eponymCompiledRepr_importedGenericMapThreeAgain[int, string, int, int](render, parseValue, increment, @[10, 20]) == @[11, 21]",
         "doAssert importedGenericMapThen[int, string, int](render, parseValue, @[10, 20]) == @[10, 20]",
         "doAssert eponymCompiledRepr_importedGenericMapThen[int, string, int](render, parseValue, @[10, 20]) == @[10, 20]",
         "var appValues: seq[int] = @[]",
         "for i in 0 ..< 4096: appValues.add(i)",
-        "for call in 0 .. 3:",
+        "for call in 0 .. 7:",
         "  var mapped: seq[int]",
         "  case call",
         "  of 0: mapped = importedGenericMapThen[int, int, int](increment, double, appValues)",
         "  of 1: mapped = eponymCompiledRepr_importedGenericMapThen[int, int, int](increment, double, appValues)",
         "  of 2: mapped = importedGenericMapThenAgain[int, int, int](increment, double, appValues)",
-        "  else: mapped = eponymCompiledRepr_importedGenericMapThenAgain[int, int, int](increment, double, appValues)",
-        "  doAssert mapped.len == 4096 and mapped[0] == 2 and mapped[^1] == 8192",
+        "  of 3: mapped = eponymCompiledRepr_importedGenericMapThenAgain[int, int, int](increment, double, appValues)",
+        "  of 4: mapped = importedGenericMapThree[int, int, int, int](increment, double, increment, appValues)",
+        "  of 5: mapped = eponymCompiledRepr_importedGenericMapThree[int, int, int, int](increment, double, increment, appValues)",
+        "  of 6: mapped = importedGenericMapThreeAgain[int, int, int, int](increment, double, increment, appValues)",
+        "  else: mapped = eponymCompiledRepr_importedGenericMapThreeAgain[int, int, int, int](increment, double, increment, appValues)",
+        "  if call < 4:",
+        "    doAssert mapped.len == 4096 and mapped[0] == 2 and mapped[^1] == 8192",
+        "  else:",
+        "    doAssert mapped.len == 4096 and mapped[0] == 3 and mapped[^1] == 8193",
         "  var mappedTotal = 0",
         "  for value in mapped: mappedTotal += value",
-        "  doAssert mappedTotal == 16_781_312",
+        "  doAssert mappedTotal == (if call < 4: 16_781_312 else: 16_785_408)",
         "doAssert importedListChain(@[1, 2]) == 4",
         "doAssert eponymCompiledRepr_importedListChain(@[1, 2]) == 4",
         "doAssert importedOptChain(some(5)) == some(6)",
@@ -621,7 +646,12 @@ def imported_consumer_source() -> str:
 def imported_map_shape_source(ty: Ty) -> str:
     """Exercise an imported generic List map at one selected element shape."""
     elem = ty.args[0]
-    lines = ["import std/options", "import imported_producer", "", "when isMainModule:"]
+    lines = [
+        "import std/[options, strutils]",
+        "import imported_producer",
+        "",
+        "when isMainModule:",
+    ]
     for direct in (False, True):
         boundary = "direct" if direct else "typed"
         host_type = elem.nim_type(direct)
@@ -635,9 +665,15 @@ def imported_map_shape_source(ty: Ty) -> str:
             f"  doAssert {call}[{host_type}, {host_type}](imported_{boundary}_callback, imported_{boundary}_values) == imported_{boundary}_values",
             f"  let imported_{boundary}_result_callback: proc(x: {host_type}): Option[int] {{.closure.}} = proc(x: {host_type}): Option[int] = some(1)",
             f"  doAssert {call}[{host_type}, Option[int]](imported_{boundary}_result_callback, imported_{boundary}_values) == @[some(1)]",
+            f"  var imported_{boundary}_bad_result_rejected = false",
+            "  try:",
+            f"    discard {call}[{host_type}, Option[int]](proc(x: {host_type}): Option[int] = some(-1), imported_{boundary}_values)",
+            "  except ValueError as err:",
+            f'    imported_{boundary}_bad_result_rejected = "negative" in err.msg',
+            f'  doAssert imported_{boundary}_bad_result_rejected, "imported generic callback result needs an explicit Option[Nat] witness: {boundary} A={elem.eponym()}"',
         ]
     lines.append(
-        f'  echo "imported generic List.map passed: seed={SEED}, A={elem.eponym()}, valid-callback-result=Option[Nat], typed/direct"')
+        f'  echo "imported generic List.map passed: seed={SEED}, A={elem.eponym()}, valid/invalid-callback-result=Option[Nat], typed/direct"')
     return "\n".join(lines) + "\n"
 
 
