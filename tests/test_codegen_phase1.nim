@@ -240,7 +240,7 @@ macro checkElimTranslation(src: static string): untyped =
   var emitted: NimNode
   for p in generated.procs:
     if p.kind == nnkProcDef and p[0].kind == nnkPostfix and
-        $p[0][1] == elimProcName("natElim") and p[6].kind != nnkEmpty:
+        ($p[0][1]).startsWith("eponymElim_natElim") and p[6].kind != nnkEmpty:
       emitted = p
       break
   if emitted.isNil:

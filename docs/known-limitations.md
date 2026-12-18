@@ -649,7 +649,15 @@ variable in every clause -- lowers exactly like the
 implicit-index form `Pi({n: Nat}, Tree[n] -> Nat)`, for single
 and joint mutual clause defs and standalone `.ep` defs;
 recursive calls carry the prefix arguments
-(`test_clause_explicit_index.nim`). Negative
+(`test_clause_explicit_index.nim`). A generic clause definition
+over a parameterized indexed family with a rest-argument callback
+and an index-dependent result (`Tree[A, n] -> (A -> B) ->
+Vec[B, n]`) compiles standalone as one Nim generic proc; the
+leaf-count-indexed tree demo (`examples/indexed_tree/`,
+`test_indexed_tree_demo.nim`) is the regression evidence. A fixed
+literal index on a non-nullary constructor (`leaf : Tree A 1`)
+still rejects at the `runtimeIndexedFamily` declaration; spell it
+`suc zero`. Negative
 higher-order and constructor-index group
 occurrences fail closed by name,
 as do mismatched parameter telescopes and non-uniform cross-family

@@ -1,0 +1,8 @@
+import "../../lib/nat.ep"
+import "../../lib/vec.ep"
+
+data(Tree, [A: Univ], Nat -> Univ) where
+| leaf (x : A) : Tree A (suc zero)
+| branch (m : Nat) (n : Nat) (l : Tree A m) (r : Tree A n) :
+    Tree A (add(m, n))
+

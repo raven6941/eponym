@@ -132,6 +132,11 @@ for (path, expected) in [
   if not checkFixture(path, expected):
     inc failed
 
+if not checkFixture(
+    "tests/fixtures/embedded_err_indexed_tree_drop_subtree.nim",
+    "inferred type (Vec B m) does not match expected type"):
+  inc failed
+
 if not checkFixture("tests/fixtures/embedded_err_nat_literal_index.nim",
     "does not match expected type"):
   inc failed

@@ -496,6 +496,16 @@ type
       ## Nim type parameters in the current generic definition, innermost
       ## first. A nil entry is a runtime/erased term binder; a non-nil entry
       ## maps a checked `Univ` binder to its host generic type.
+    elimSuffix*: string
+      ## Per-block suffix for emitted eliminator proc names: two
+      ## blocks in one module may both compile the same eliminator
+      ## in the Value tier, and the plain `eponymElim_<name>` would
+      ## redefine. Assigned once per `buildCodegenCtx`.
+    reprEnvBaseLen*: int
+      ## Length of the definition body's runtime environment. The body
+      ## environment omits implicit/erased binders that `reprTypeVars`
+      ## still slots, so local-binder padding in `reprTypeVarsAtEnv`
+      ## must count from this base, not from `reprTypeVars.len`.
     baseDir*: string
     src*: string
     postulateRefs*: Table[int, bool]
@@ -809,9 +819,12 @@ proc validateBakedRefIds*(globals: Globals,
         "baked refId " & $refId & " expected global '" & expectedName &
         "' but resolves to '" & actualName & "'")
 
-proc elimProcName*(elimName: string): string =
-  ## The emitted proc name for a compiled eliminator.
-  "eponymElim_" & elimName
+var elimBlockCounter {.compileTime.} = 0
+
+proc elimProcName*(ctx: CodegenCtx, elimName: string): string =
+  ## The emitted proc name for a compiled eliminator, unique to
+  ## this block's codegen context.
+  "eponymElim_" & elimName & ctx.elimSuffix
 
 proc countPiBinders(ty: Term): int =
   ## Count the syntactic Pi binders of a (zonked) type. Constructor spines at
@@ -920,7 +933,9 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
   ## Resolve every global reference to its codegen treatment. `runtimeTypes`
   ## is the block's codec mapping (issue #330 representation spec); each
   ## named Eponym type/family resolves to its refId for emitter lookup.
+  inc elimBlockCounter
   result = CodegenCtx(refs: initTable[int, CgRef](), baseDir: baseDir,
+    elimSuffix: "_" & $elimBlockCounter,
     src: src, postulateRefs: initTable[int, bool](),
     badElims: initTable[int, bool](),
     inlineGenericDefs: initTable[int, ElabDef](),
@@ -1090,7 +1105,7 @@ proc cgElimClosure(ctx: var CodegenCtx, r: CgRef, elimRefId: int,
   var paramSyms: seq[NimNode] = @[]
   for i in 0 ..< missing:
     paramSyms.add(genSym(nskParam, "cgElimMiss"))
-  var body = newCall(ident(elimProcName(r.name)),
+  var body = newCall(ident(elimProcName(ctx, r.name)),
     bracketOf(argSyms & paramSyms), bnd)
   for i in countdown(paramSyms.high, 0):
     body = newCall(bindSym"vHostFunc", cgLambda(paramSyms[i], body))
@@ -1138,15 +1153,19 @@ proc cgAppChain(ctx: var CodegenCtx, t: Term, env: seq[NimNode],
         # Issue #407: a partially-applied eliminator eta-expands into a
         # closure over the missing arguments (an ordinary vHostFunc value).
         return cgElimClosure(ctx, r, head.refId, appArgs, env, bnd)
-      if appArgs.len > r.nargs:
-        raise newException(CgUnsupported,
-          "eliminator '" & r.name & "' applied to " & $appArgs.len &
-          " args, needs " & $r.nargs & " (over-application is outside the fragment)")
       ctx.usedElims[head.refId] = true
       var argCodes: seq[NimNode] = @[]
-      for a in appArgs:
+      for a in appArgs[0 ..< r.nargs]:
         argCodes.add(cg(ctx, a, env, bnd))
-      return newCall(ident(elimProcName(r.name)), bracketOf(argCodes), bnd)
+      var acc = newCall(ident(elimProcName(ctx, r.name)), bracketOf(argCodes), bnd)
+      # Over-application: the motive result is itself a function (a
+      # clause definition's rest arguments), applied to the extra
+      # spine arguments through the uniform fold, mirroring the repr
+      # tier's over-applied eliminator handling.
+      for i in r.nargs ..< appArgs.len:
+        acc = newCall(bindSym"vCompiledAppWithBindings", acc,
+          cg(ctx, appArgs[i], env, bnd), bnd)
+      return acc
   if head.kind == tR and head.refId in ctx.postulateAdapters:
     # Issue #409: a fully-applied call to a `bindPostulateValue`-bound
     # postulate whose type arguments match an emitted typed adapter becomes
@@ -1895,6 +1914,7 @@ proc detectBadElims(ctx: var CodegenCtx) =
     for refId, r in ctx.refs.pairs:
       if r.kind != cgkElim or refId in ctx.badElims: continue
       var dryCtx = CodegenCtx(refs: ctx.refs, baseDir: "", src: "",
+        elimSuffix: ctx.elimSuffix,
         postulateRefs: ctx.postulateRefs,
         badElims: ctx.badElims, usedElims: initTable[int, bool](),
         reps: ctx.reps,
@@ -1928,7 +1948,7 @@ proc compileElimProc(ctx: var CodegenCtx, elimRefId: int): NimNode =
     newTree(nnkBracketExpr, ident"seq", bindSym"Value"), newEmptyNode()))
   formal.add(newIdentDefs(bndSym, bindSym"RuntimeBindings", newEmptyNode()))
   var procNode = newNimNode(nnkProcDef)
-  procNode.add(newTree(nnkPostfix, ident"*", ident(elimProcName(r.name))))
+  procNode.add(newTree(nnkPostfix, ident"*", ident(elimProcName(ctx, r.name))))
   procNode.add(newEmptyNode())
   procNode.add(newEmptyNode())
   procNode.add(formal)
@@ -2356,7 +2376,7 @@ proc reprTypeVarsAtEnv(ctx: CodegenCtx, env: seq[NimNode]): seq[NimNode] =
   ## Add slots for locally opened term binders that are visible to the
   ## representation emitter but absent from the enclosing definition's
   ## type-variable telescope.
-  let localBinders = max(0, env.len - ctx.reprTypeVars.len)
+  let localBinders = max(0, env.len - ctx.reprEnvBaseLen)
   newSeq[NimNode](localBinders) & ctx.reprTypeVars
 
 proc collectionElemRepr(ctx: CodegenCtx, t: Term, what = "collection",
@@ -9437,7 +9457,7 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     if lam.dom.isNil or
         (what == "element" and not sameReprType(
           ctx.reprTypeOf(lam.dom,
-            typeVars = ctx.reprTypeVarsAtEnv(env)), elemRt)) or
+            typeVars = @[NimNode(nil)] & ctx.reprTypeVarsAtEnv(env)), elemRt)) or
         (what == "index" and (lam.dom.kind != tR or
           ctx.reprKindOf(lam.dom.refId) != repInt)):
       raise newException(CgUnsupported,
@@ -10197,7 +10217,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           "value is not supported; the motive may depend on the index")
       dependentMotiveResult = true
   let resultRt = ctx.reprTypeOf(motiveResult,
-    typeVars = ctx.reprTypeVars)
+    typeVars = ctx.motiveTypeVars(motive, env))
 
   proc matchesIndexTerm(context: CodegenCtx, term: Term,
       expr: RuntimeNatIndexExpr, constructorArity: int,
@@ -11658,8 +11678,8 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     var motiveFailure = ""
     if reprPlanNeedsInvocationAdapter(resultRt):
       let adapted = adaptVecCallbackValue(ctx, resultRt, motiveResult,
-        foldedResult, motiveEnv, motiveQtys, ctx.reprTypeVars,
-        motiveFailure)
+        foldedResult, motiveEnv, motiveQtys,
+        ctx.motiveTypeVars(motive, env), motiveFailure)
       if adapted.isNil:
         raise newException(CgUnsupported,
           "runtimeIndexedFamily dependent motive result cannot be " &
@@ -15610,7 +15630,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     for stmt in shapeChecks: prologue.add(stmt)
     for stmt in scalarChecks: prologue.add(stmt)
   let savedTypeVars = ctx.reprTypeVars
+  let savedEnvBaseLen = ctx.reprEnvBaseLen
   ctx.reprTypeVars = if etaExpanded: bodyReprTypeVars else: reprTypeVars
+  ctx.reprEnvBaseLen = env.len
   # The body is in the result descriptor's position: a constructor
   # chain selects the result's array/seq shape (a dependent Sigma
   # result's seq second component, a literal-length array result),
@@ -15645,6 +15667,7 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
       return nil
   finally:
     ctx.reprTypeVars = savedTypeVars
+    ctx.reprEnvBaseLen = savedEnvBaseLen
     ctx.expectedRepr = savedExpected
     ctx.hasExpectedRepr = savedHasExpected
   if etaExpanded:
@@ -17139,7 +17162,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   var elimFwds: seq[NimNode] = @[]
   for e in doneElims.keys:
     var fwd = newNimNode(nnkProcDef)
-    fwd.add(newTree(nnkPostfix, ident"*", ident(elimProcName(ctx.refs[e].name))))
+    fwd.add(newTree(nnkPostfix, ident"*", ident(elimProcName(ctx, ctx.refs[e].name))))
     fwd.add(newEmptyNode())
     fwd.add(newEmptyNode())
     var fwdFormal = newNimNode(nnkFormalParams)
