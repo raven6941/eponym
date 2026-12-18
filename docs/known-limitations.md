@@ -502,7 +502,22 @@ take the eliminator's IH types at the clause motive, recursive
 calls on a higher-order application (`f (k a...)`) or a Sigma
 projection (`f (snd s)`) rewrite to IH applications, and a
 wrong-index produced node rejects at the typed and direct
-boundaries. Clause definitions over a mutual-group family
+boundaries. Recursion through a nested container element
+pattern (`tOpt(m, some(t))`, `tList(m, cons(t, ts))`, deeper
+tail patterns included) rewrites through the container field's
+package induction hypothesis: the nested split scrutinizes the
+package IH (`Option`/`List` of `Sig(q: Tree m, C m q)`), the
+element variable denotes the package's first projection, and
+the recursive call becomes its second projection; rest
+arguments, joint mutual defs, and standalone `.ep` defs
+compose, and a wrong-index node produced inside the element
+rejects at the typed and direct boundaries. A constructor
+pattern on the element itself (`some(tLeaf)`) matches, but
+recursion on that element's subterms has no package hypothesis
+and rejects by name, as do other nested-pattern recursive
+calls (`clause([suc(suc(n))], f(n))` previously miscompiled
+through the nested match's IH)
+(`test_clause_container_element_patterns.nim`). Clause definitions over a mutual-group family
 compile jointly from a `mutual` block with exactly one clause
 def per member: each member's motive is its def's clause
 motive (index-dependent motives and rest arguments included),

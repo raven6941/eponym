@@ -1,0 +1,9 @@
+import "clause_container_element_tree.ep"
+
+def(epSize, Pi{n: Nat, Tree n -> Nat}):
+  clause([tLeaf], suc(zero))
+  clause([tFun(m, k)], suc(epSize(k(zero))))
+  clause([tOpt(m, some(t))], suc(epSize(t)))
+  clause([tOpt(m, none)], suc(zero))
+  clause([tList(m, nil)], suc(zero))
+  clause([tList(m, cons(t, ts))], suc(epSize(t)))

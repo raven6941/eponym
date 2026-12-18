@@ -35,6 +35,8 @@ type LegacyCallInfo = object
   termParamDefaults: seq[NimNode]
   firstExplicitNat: bool
   requiresBrackets: bool
+  familyParamCount: int  # constructor family parameters (pattern
+                         # bracket args to drop; see patToEponym)
 
 var legacyCallInfo {.compileTime.} = initTable[string, LegacyCallInfo]()
 var legacyTypeFamilies {.compileTime.} = initHashSet[string]()
@@ -344,11 +346,13 @@ proc nimIndexArity(kind: NimNode): int =
 proc registerLegacyInfo(name: string, explicitCount, termCount: int,
                         firstExplicitNat = false,
                         requiresBrackets = false,
-                        applicationParamTypes: seq[string] = @[]) =
+                        applicationParamTypes: seq[string] = @[],
+                        familyParamCount = 0) =
   legacyCallInfo[name] = LegacyCallInfo(explicitCount: explicitCount,
     termCount: termCount, firstExplicitNat: firstExplicitNat,
     requiresBrackets: requiresBrackets,
-    applicationParamTypes: applicationParamTypes)
+    applicationParamTypes: applicationParamTypes,
+    familyParamCount: familyParamCount)
 
 proc surfaceApplicationParamTypes(
     tele: seq[tuple[name: string, ty: PreTerm, impl: bool,
@@ -425,7 +429,7 @@ proc registerSurfaceLegacyInfo(source: string, path: string,
           constructor.tele.len - extraImplicit,
           firstSurfaceExplicitIsNat(constructor.tele),
           familyParams > 0 or surfaceRequiresBrackets(constructor.tele),
-          applicationParamTypes)
+          applicationParamTypes, familyParams)
         for binder in constructor.tele:
           if not binder.impl and binder.ty.kind notin {pkUniv, pkUnivN}:
             legacyCallInfo[constructor.name].termParamNames.add(binder.name)
@@ -433,7 +437,8 @@ proc registerSurfaceLegacyInfo(source: string, path: string,
         if constructor.name == "nil":
           registerLegacyInfo("vecnil", familyParams + extraImplicit,
             constructor.tele.len - extraImplicit,
-            applicationParamTypes = applicationParamTypes)
+            applicationParamTypes = applicationParamTypes,
+            familyParamCount = familyParams)
     of dkImport:
       let importedPath = resolveImportTarget(declaration.ipath,
         normalized.parentDir)
@@ -526,7 +531,8 @@ proc registerNimLegacyInfo(body: NimNode, sourceDir: string) =
                       applicationParamTypes.add(param[^2].repr)
               registerLegacyInfo($constructor[0], paramCount, termCount,
                 requiresBrackets = paramCount > 0,
-                applicationParamTypes = applicationParamTypes)
+                applicationParamTypes = applicationParamTypes,
+                familyParamCount = paramCount)
               if $constructor[0] in legacyCallInfo:
                 legacyCallInfo[$constructor[0]].termParamNames =
                   nimFormalArgNames(constructor[3])
@@ -1173,14 +1179,63 @@ proc piSigToEponym(n: NimNode): string =
 proc patToEponym(n: NimNode): string =
   ## Clause patterns are surface *atoms*; constructor applications need
   ## parens in surface syntax (`(suc m)`), so wrap calls (issue #151).
+  ## Pattern arguments are the constructor telescope only: family
+  ## parameters are implicit in a pattern, so a nested container
+  ## pattern is `some(t)` / `cons(t, ts)` / `nil` exactly as in `.ep`
+  ## source (#581), and bracket family-parameter arguments
+  ## (`some[Tree[m]](t)`) drop out. Bracket arguments past the family
+  ## parameters are telescope binders (e.g. an explicit `Univ`
+  ## argument) and stay as pattern arguments. The term-position
+  ## call-style check does not apply inside a pattern.
   case n.kind
-  of nnkIdent:
-    if $n == "_": "_" else: nimExprToEponym(n)
+  of nnkIdent, nnkSym:
+    $n
+  of nnkNilLit:
+    "nil"
   of nnkCall:
-    let s = nimExprToEponym(n)
-    if n.len > 1: "(" & s & ")" else: s
+    var head = ""
+    var bracketArgs: seq[NimNode] = @[]
+    if n[0].kind in {nnkIdent, nnkSym}:
+      head = $n[0]
+    elif n[0].kind == nnkNilLit:
+      head = "nil"
+    elif n[0].kind == nnkBracketExpr and n[0].len >= 1:
+      if n[0][0].kind in {nnkIdent, nnkSym}:
+        head = $n[0][0]
+      elif n[0][0].kind == nnkNilLit:
+        head = "nil"
+      for i in 1 ..< n[0].len: bracketArgs.add(n[0][i])
+    if head.len == 0:
+      let s = nimExprToEponym(n)
+      if n.len > 1: "(" & s & ")" else: s
+    else:
+      let drop = if head in legacyCallInfo:
+                   legacyCallInfo[head].familyParamCount
+                 else: 0
+      var args: seq[string] = @[]
+      for i in drop ..< bracketArgs.len:
+        args.add(patToEponym(bracketArgs[i]))
+      for i in 1 ..< n.len:
+        args.add(patToEponym(n[i]))
+      if args.len == 0: head
+      else: "(" & head & " " & args.join(" ") & ")"
+  of nnkBracketExpr:
+    if n.len >= 1 and n[0].kind in {nnkIdent, nnkSym}:
+      let head = $n[0]
+      let drop = if head in legacyCallInfo:
+                   legacyCallInfo[head].familyParamCount
+                 else: 0
+      var args: seq[string] = @[]
+      for i in 1 + drop ..< n.len:
+        args.add(patToEponym(n[i]))
+      if args.len == 0: head
+      else: "(" & head & " " & args.join(" ") & ")"
+    elif n.len >= 1 and n[0].kind == nnkNilLit:
+      "nil"
+    else:
+      nimExprToEponym(n)
   of nnkPar:
-    if n.len == 1 and n[0].kind == nnkCall: "(" & nimExprToEponym(n[0]) & ")"
+    if n.len == 1: patToEponym(n[0])
     else: nimExprToEponym(n)
   else:
     nimExprToEponym(n)

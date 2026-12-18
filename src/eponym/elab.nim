@@ -4966,6 +4966,11 @@ proc replaceRecCalls(rhs: PreTerm, fname: string, recVar: string,
   ## rewrites to `ihName a1 ... an rest...` (the IH is the Pi-telescope
   ## motive). Sigma container fields: `fname (snd recVar) rest...`
   ## (proj = "snd", or "fst" member-first) rewrites to `ihName rest...`.
+  ## Container element patterns (#581): the element variable denotes
+  ## `fst recVar` for a package `recVar : Sig(q, C q)` bound by
+  ## splitting the container field's package IH, so
+  ## `fname (fst recVar) rest...` (proj = "pkg") rewrites to
+  ## `(snd recVar) rest...`.
   case rhs.kind
   of pkApp:
     # Check if this is `f recVar ...` — flatten the spine
@@ -4987,7 +4992,8 @@ proc replaceRecCalls(rhs: PreTerm, fname: string, recVar: string,
       elif proj.len > 0 and a0.c1 != nil and a0.c1.kind == pkVar and
           a0.c1.name == recVar and
           ((proj == "snd" and a0.kind == pkSnd) or
-           (proj == "fst" and a0.kind == pkFst)):
+           (proj == "fst" and a0.kind == pkFst) or
+           (proj == "pkg" and a0.kind == pkFst)):
         matched = true
       elif hoArity > 0:
         var aSpine: seq[PreTerm] = @[]
@@ -5002,8 +5008,10 @@ proc replaceRecCalls(rhs: PreTerm, fname: string, recVar: string,
             ihArgs.add(aSpine[i])
       if matched:
         # Build `ihName` applied to the telescope args (higher-order
-        # shape) and then the args after the scrutinee
-        var res = mkVar(ihName, rhs.loc)
+        # shape) and then the args after the scrutinee. The package
+        # shape's hypothesis is the package's second projection.
+        var res = if proj == "pkg": mkSnd(mkVar(recVar, rhs.loc), rhs.loc)
+                  else: mkVar(ihName, rhs.loc)
         for a in ihArgs:
           res = mkApp(res, replaceRecCalls(a, fname, recVar, ihName,
                                            dropRest, hoArity, proj, prefix),
@@ -5235,6 +5243,29 @@ type
       # enclosing method), so a recursive call `f v rest...` on it rewrites
       # to just `ihn` (the rest arguments are dropped); a top-level IH has
       # type `Pi rest. Ret` and keeps them.
+
+type PkgTransform = ref object
+  ## State for rewriting one container field's nested element
+  ## patterns onto its package induction hypothesis (#581): the
+  ## split column becomes the IH binder (`Option`/`List` of
+  ## `Sig(q: Target idx, C idx q)` packages), an element variable
+  ## denotes the package's first projection, and a recursive call
+  ## on it rewrites to the second projection. Package binder names
+  ## are shared by pattern path across rows, so the split branch's
+  ## canonical binder is the name the rewritten right-hand sides
+  ## and recPairs mention. A constructor pattern on the element
+  ## itself becomes an extra column scrutinizing `fst pkg`.
+  ctx: ClauseCtx
+  occ: ContainerOcc
+  elemTy: PreTerm
+  packageTy: PreTerm
+  fname: string
+  prefix: int
+  nested: bool
+  explicitPos: int
+  pkgNames: Table[string, string]
+  recPaths: HashSet[string]
+  extraCols: seq[tuple[path: string, col: MatrixCol]]
 
 proc copyPre(t: PreTerm): PreTerm =
   ## Deep copy. PreTerm is a ref object and `replaceRecCalls` mutates in
@@ -5506,6 +5537,163 @@ proc freshIhName(ctx: ClauseCtx, loc: Loc): string =
       ctx.usedNames.incl(nm)
       return nm
 
+proc freshPkgName(tr: PkgTransform, path, base: string): string =
+  if path in tr.pkgNames:
+    return tr.pkgNames[path]
+  var k = 0
+  while true:
+    let nm = "__eponym_" & base & $k
+    if nm notin tr.ctx.usedNames and nm notin tr.ctx.allPatVars:
+      tr.ctx.usedNames.incl(nm)
+      tr.pkgNames[path] = nm
+      return nm
+    inc k
+
+proc mapFstListTerm(tr: PkgTransform, pkgsName: string,
+                    loc: Loc): PreTerm =
+  ## `List Target` value denoted by a tail pattern variable bound
+  ## against the package list: map first projection over it.
+  let pkg = freshPkgName(tr, "mapfst-pkg", "map_pkg")
+  let pkgs = freshPkgName(tr, "mapfst-pkgs", "map_pkgs")
+  let ih = freshPkgName(tr, "mapfst-ih", "map_ih")
+  let listPkgTy = mkApp(mkVar("List", loc), tr.packageTy, loc)
+  let listElemTy = mkApp(mkVar("List", loc), tr.elemTy, loc)
+  let motive = mkLam(pkgs, listPkgTy, listElemTy, loc)
+  let consMethod = mkLam(pkg, tr.packageTy,
+    mkLam(pkgs, listPkgTy,
+      mkLam(ih, listElemTy,
+        mkApp(mkApp(mkApp(mkVar("cons", loc), tr.elemTy, loc),
+                    mkFst(mkVar(pkg, loc), loc), loc),
+              mkVar(ih, loc), loc), loc), loc), loc)
+  result = mkVar(elimNameFor("List"), loc)
+  for arg in [tr.packageTy, motive,
+              mkApp(mkVar("nil", loc), tr.elemTy, loc), consMethod,
+              mkVar(pkgsName, loc)]:
+    result = mkApp(result, arg, loc)
+
+proc transformElemPat(tr: PkgTransform, pat: PreTerm, path: string,
+                      rhs: var PreTerm,
+                      rowExtra: var Table[string, PreTerm]): PreTerm =
+  ## Element pattern -> package pattern (see PkgTransform).
+  let (isCtor, _, _) = patKindOf(pat, tr.ctx.ctorToData)
+  if isCtor:
+    let pkg = freshPkgName(tr, path, "pkg")
+    var known = false
+    for (p, _) in tr.extraCols:
+      if p == path: known = true
+    if not known:
+      tr.extraCols.add((path, MatrixCol(
+        term: mkFst(mkVar(pkg, pat.loc), pat.loc),
+        dataName: tr.occ.target, isData: true,
+        explicitPos: tr.explicitPos, argTy: tr.elemTy)))
+    rowExtra[path] = pat
+    return mkVar(pkg, pat.loc)
+  if pat.kind == pkVar:
+    let pkg = freshPkgName(tr, path, "pkg")
+    rhs = substPre(rhs, pat.name, mkFst(mkVar(pkg, pat.loc), pat.loc),
+                   tr.ctx.fresh)
+    if path notin tr.recPaths:
+      tr.recPaths.incl(path)
+      tr.ctx.recPairs.add((fname: tr.fname, rv: pkg, ihn: "",
+        nested: tr.nested, hoArity: 0, proj: "pkg", prefix: tr.prefix))
+    return mkVar(pkg, pat.loc)
+  if pat.kind == pkDiscard:
+    return mkDiscard(pat.loc)
+  raise elabErr(pat.loc, "'def' clauses: cannot pattern-match on '" &
+    $pat & "': the argument type is not a data type")
+
+proc transformTailPat(tr: PkgTransform, pat: PreTerm, path: string,
+                      rhs: var PreTerm,
+                      rowExtra: var Table[string, PreTerm]): PreTerm =
+  ## List-of-element pattern -> list-of-package pattern.
+  let (isCtor, head, args) = patKindOf(pat, tr.ctx.ctorToData)
+  if isCtor:
+    if head == "nil":
+      if args.len != 0:
+        raise elabErr(pat.loc, "constructor 'nil' takes 0 arguments " &
+          "but pattern has " & $args.len)
+      return mkVar("nil", pat.loc)
+    if head == "cons":
+      if args.len != 2:
+        raise elabErr(pat.loc, "constructor 'cons' takes 2 arguments " &
+          "but pattern has " & $args.len)
+      let headPat = transformElemPat(tr, args[0], path & ".head", rhs,
+                                     rowExtra)
+      let tailPat = transformTailPat(tr, args[1], path & ".tail", rhs,
+                                     rowExtra)
+      return mkApp(mkApp(mkVar("cons", pat.loc), headPat, pat.loc),
+                   tailPat, pat.loc)
+    raise elabErr(pat.loc, "'" & head &
+      "' is not a constructor of 'List'")
+  if pat.kind == pkVar:
+    let pkgs = freshPkgName(tr, path, "pkgs")
+    rhs = substPre(rhs, pat.name, mapFstListTerm(tr, pkgs, pat.loc),
+                   tr.ctx.fresh)
+    return mkVar(pkgs, pat.loc)
+  if pat.kind == pkDiscard:
+    return mkDiscard(pat.loc)
+  raise elabErr(pat.loc, "'def' clauses: cannot pattern-match on '" &
+    $pat & "': the argument type is not a data type")
+
+proc transformContainerElementPatterns(ctx: ClauseCtx, fieldIdx: int,
+    occ: ContainerOcc, ihName: string, ihTy: PreTerm, fname: string,
+    prefix: int, nested: bool, cols: var seq[MatrixCol],
+    rows: var seq[MatrixRow]) =
+  ## Rewrite nested `Option`/`List` element patterns on one
+  ## container field onto the field's package IH column (#581).
+  ## The field binder itself stays bound (a variable/wildcard row
+  ## keeps denoting the field value); only constructor-pattern
+  ## rows split, and they split the package IH, whose shape
+  ## correlates element and hypothesis by construction.
+  let tr = PkgTransform(ctx: ctx, occ: occ,
+    elemTy: containerElemTy(occ, ctx.loc),
+    packageTy: flattenAppSpine(ihTy)[1],
+    fname: fname, prefix: prefix, nested: nested,
+    explicitPos: cols[fieldIdx].explicitPos,
+    pkgNames: initTable[string, string](),
+    recPaths: initHashSet[string](), extraCols: @[])
+  var rowExtras: seq[Table[string, PreTerm]] = @[]
+  for ri in 0 ..< rows.len:
+    var extra = initTable[string, PreTerm]()
+    let pat = rows[ri].pats[fieldIdx]
+    let (isCtor, head, args) = patKindOf(pat, ctx.ctorToData)
+    if isCtor:
+      if occ.kind == "Option":
+        if head == "none":
+          if args.len != 0:
+            raise elabErr(pat.loc, "constructor 'none' takes 0 " &
+              "arguments but pattern has " & $args.len)
+          rows[ri].pats[fieldIdx] = mkVar("none", pat.loc)
+        elif head == "some":
+          if args.len != 1:
+            raise elabErr(pat.loc, "constructor 'some' takes 1 " &
+              "argument but pattern has " & $args.len)
+          rows[ri].pats[fieldIdx] = mkApp(mkVar("some", pat.loc),
+            transformElemPat(tr, args[0], "elem", rows[ri].rhs, extra),
+            pat.loc)
+        else:
+          raise elabErr(pat.loc, "'" & head &
+            "' is not a constructor of 'Option'")
+      else:
+        rows[ri].pats[fieldIdx] = transformTailPat(tr, pat, "list",
+                                                   rows[ri].rhs, extra)
+    elif pat.kind in {pkVar, pkDiscard}:
+      rows[ri].pats[fieldIdx] = mkDiscard(pat.loc)
+    else:
+      raise elabErr(pat.loc, "'def' clauses: cannot pattern-match " &
+        "on '" & $pat & "': the argument type is not a data type")
+    rowExtras.add(extra)
+  cols[fieldIdx].term = mkVar(ihName, ctx.loc)
+  cols[fieldIdx].dataName = occ.kind
+  cols[fieldIdx].isData = true
+  cols[fieldIdx].argTy = ihTy
+  for ei, (path, col) in tr.extraCols:
+    cols.insert(col, fieldIdx + 1 + ei)
+    for ri in 0 ..< rows.len:
+      rows[ri].pats.insert(
+        rowExtras[ri].getOrDefault(path, mkDiscard(ctx.loc)),
+        fieldIdx + 1 + ei)
+
 proc assembleLeaf(ctx: ClauseCtx, cols: seq[MatrixCol], rows: seq[MatrixRow],
                   tail: TailCtx): PreTerm =
   ## No column has a constructor pattern: the first row matches everything
@@ -5717,6 +5905,10 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
             result = substPre(result, mn, indices[j], ctx.fresh)
   var ihTys = newSeq[PreTerm](ctor.tele.len)
   var ihNames = newSeq[string](ctor.tele.len)
+  # Direct-leaf Option/List container fields whose nested element
+  # patterns rewrite onto the package IH column (#581).
+  var fieldPkg = newSeq[tuple[occ: ContainerOcc, fname: string,
+                              prefix: int]](ctor.tele.len)
   for ti, te in ctor.tele:
     # Joint mutual compilation (#581): a field targeting any group
     # member takes that member's clause motive and rewrites calls
@@ -5758,6 +5950,7 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
       var ihTy: PreTerm
       var hoArity = 0
       var proj = ""
+      var occSub = ContainerOcc()
       if container.kind.len > 0:
         # Container/wrapper occurrence: substitute parameters and
         # earlier constructor binders into the occurrence, then take
@@ -5768,6 +5961,7 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
             occ = substContainerOcc(occ, nm, repl)
         ihTy = containerIhTyM(occ, fieldMotive,
                               mkVar(argNames[ti], ctx.loc), taken, ctx.loc)
+        occSub = occ
         if occ.kind == "Sigma" and occ.inner.isNil and
             occ.hoTele.len == 0:
           proj = if occ.sigmaMemberFirst: "fst" else: "snd"
@@ -5794,14 +5988,31 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
         ihTy = fieldMotive(argIdx, mkVar(argNames[ti], ctx.loc))
       ihTys[ti] = ihTy
       ihNames[ti] = ihN
-      ctx.recPairs.add((
-        fname: if jointTarget.len > 0: ctx.jointDefs[jointTarget].defName
-               else: ctx.cdName,
-        rv: argNames[ti], ihn: ihN, nested: hasTail,
-        hoArity: hoArity, proj: proj,
-        prefix: if jointTarget.len > 0:
-                  ctx.jointDefs[jointTarget].scrPrefix
-                else: cols[0].explicitPos))
+      let recFname = if jointTarget.len > 0:
+                       ctx.jointDefs[jointTarget].defName
+                     else: ctx.cdName
+      let recPrefix = if jointTarget.len > 0:
+                        ctx.jointDefs[jointTarget].scrPrefix
+                      else: cols[0].explicitPos
+      # A nested split's IH binders are supplied by the nested
+      # eliminator at the constant stripped-tail motive: they
+      # denote the nested match function, not this def, so a
+      # recursive call on a nested pattern's subterm must not
+      # rewrite to them (it previously miscompiled, e.g.
+      # `clause([suc(suc(n))], f(n))`). Only top-split fields --
+      # and container elements matched by a variable pattern,
+      # whose package IH comes from the top eliminator -- rewrite;
+      # nested recursive calls reject by name in
+      # checkClauseTermination.
+      if not hasTail:
+        ctx.recPairs.add((
+          fname: recFname,
+          rv: argNames[ti], ihn: ihN, nested: hasTail,
+          hoArity: hoArity, proj: proj,
+          prefix: recPrefix))
+        if occSub.kind in ["Option", "List"] and occSub.inner.isNil and
+            occSub.hoTele.len == 0:
+          fieldPkg[ti] = (occSub, recFname, recPrefix)
   # Columns for the constructor arguments; recurse into nested patterns.
   var newCols: seq[MatrixCol] = @[]
   for i, te in ctor.tele:
@@ -5817,7 +6028,21 @@ proc compileBranch(ctx: ClauseCtx, dd: SurfDecl, ci: int,
                           isData: isD, explicitPos: cols[0].explicitPos,
                           argTy: aty))
   let restCols = if hasTail: cols[1 .. ^1] else: matchCols
-  let inner = compileMatrixNode(ctx, newCols & restCols, sub0, tailOut,
+  var allCols = newCols & restCols
+  # Nested container element patterns split the package IH, not
+  # the field (#581). Right-to-left so inserted extra columns do
+  # not shift the field indices still to process.
+  for ti in countdown(ctor.tele.high, 0):
+    if fieldPkg[ti].occ.kind.len > 0:
+      var splits = false
+      for r in sub0:
+        if patKindOf(r.pats[ti], ctx.ctorToData).isCtor:
+          splits = true
+      if splits:
+        transformContainerElementPatterns(ctx, ti, fieldPkg[ti].occ,
+          ihNames[ti], ihTys[ti], fieldPkg[ti].fname,
+          fieldPkg[ti].prefix, hasTail, allCols, sub0)
+  let inner = compileMatrixNode(ctx, allCols, sub0, tailOut,
                                 ctxMsg & " (under '" & ctor.name & "')")
   # Lambda nest: args, then IHs (in tele order, IH after its var), then
   # the rest binders — unless the rest is already bound by an enclosing

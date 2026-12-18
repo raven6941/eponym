@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Clause recursion through nested container element patterns
+  admits (#581 Gate 3). A clause matching `tOpt(m, some(t))` or
+  `tList(m, cons(t, ts))` (deeper tail patterns included) now
+  recurses on the element through the container field's package
+  induction hypothesis: the nested split scrutinizes the
+  package IH (`Option`/`List` of `Sig(q: Tree m, C m q)`), the
+  element variable denotes the package's first projection, and
+  the recursive call becomes its second projection. Rest
+  arguments, joint mutual clause defs, and standalone `.ep`
+  defs compose; a wrong-index node produced inside the element
+  rejects at the typed and direct boundaries. Embedded nested
+  container patterns spell `some(t)` / `cons(t, ts)` / `nil`
+  exactly as in `.ep` source. A constructor pattern on the
+  element matches, but recursion on that element's subterms
+  rejects by name; other nested-pattern recursive calls
+  (`clause([suc(suc(n))], f(n))`), which previously miscompiled
+  through the nested match's induction hypothesis, now reject
+  by name as well. Evidence:
+  `tests/test_clause_container_element_patterns.nim`.
+
 - Payload-index named rejections admit (#581 Gate 3). A seq
   eliminator step mentioning the tail value in payload
   position (`add (length Nat tl) ih`), a compound container
