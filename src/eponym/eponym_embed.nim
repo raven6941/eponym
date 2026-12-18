@@ -239,6 +239,13 @@ type
     runtimeIndexedFamilyConstructorRefIds*: seq[int]
     runtimeIndexedFamilyConstructorNames*: seq[string]
     runtimeIndexedFamilyArgumentCounts*: seq[int]
+    ## Erased (quantity-0) constructor field positions (#581):
+    ## dropped from the carrier -- no payload, scalar, or child
+    ## storage -- and bound to a dummy in fold method
+    ## environments (the method binder is quantity-0, so the
+    ## value is never read relevantly). Implicit fields are
+    ## stored and validated like explicit ones.
+    runtimeIndexedFamilyErasedArgumentPositions*: seq[seq[int]]
     runtimeIndexedFamilyNatArgumentPositions*: seq[seq[int]]
     runtimeIndexedFamilyNatArgumentBinderNames*: seq[seq[string]]
     runtimeIndexedFamilyIndexArgumentPositions*: seq[int]
@@ -2461,6 +2468,7 @@ type RuntimeIndexedFamilyConstructorShape* = object
   refId*: int
   familyTag*: int
   argumentCount*: int
+  erasedArgumentPositions*: seq[int]
   natArgumentPositions*: seq[int]
   ## Subset of `natArgumentPositions` whose binder is Bool: stored as
   ## the canonical 0/1 int like Nat arguments, but converted at
@@ -5594,6 +5602,26 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
   proc familyAppliedTo(term: Term, expectedHead: int): seq[Term] =
     if term.isNil or opaqueTypeHeadId(term) != expectedHead: return @[]
     args(term)
+  proc mentionsFamilyRef(term: Term): bool =
+    ## Whether a field type mentions this family anywhere
+    ## (recursive, container, or higher-order occurrence).
+    if term.isNil: return false
+    case term.kind
+    of tR: term.refId == family.tm.refId
+    of tApp:
+      mentionsFamilyRef(term.fn) or mentionsFamilyRef(term.arg)
+    of tPi, tSi, tLam:
+      mentionsFamilyRef(term.dom) or
+        mentionsFamilyRef(term.scope.bdy)
+    of tPair:
+      mentionsFamilyRef(term.pFst) or mentionsFamilyRef(term.pSnd)
+    of tFst, tSnd, tAbsurd:
+      mentionsFamilyRef(term.sub)
+    of tLet:
+      mentionsFamilyRef(term.letVal) or
+        mentionsFamilyRef(term.letTy) or
+        mentionsFamilyRef(term.letScope.bdy)
+    else: false
   proc isPlainFamily(term: Term): bool =
     not term.isNil and term.kind == tR and term.refId == family.tm.refId
   proc globalNameForRef(refId: int): string =
@@ -6111,12 +6139,10 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         if not candidate.isDataConstructor or candidate.ty.isNil:
           continue
         var ret = candidate.ty
-        var tele: seq[Term] = @[]
+        var tele: seq[tuple[dom: Term, impl: bool,
+            erased: bool]] = @[]
         while not ret.isNil and ret.kind == tPi:
-          tele.add(ret.dom)
-          if ret.qty == q0 or ret.impl:
-            tele = @[]
-            break
+          tele.add((ret.dom, ret.impl, ret.qty == q0))
           ret = ret.scope.bdy
         if ret.isNil or opaqueTypeHeadId(ret) != entry.tm.refId:
           continue
@@ -6128,7 +6154,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         if tele.len < paramCount:
           return false
         for j in 0 ..< paramCount:
-          if tele[j].kind != tType:
+          if tele[j].dom.kind != tType or tele[j].impl or
+              tele[j].erased:
             return false
         let fieldCount = tele.len - paramCount
         let (retHead, retArgs) = familyHead(ret)
@@ -6140,7 +6167,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
                 fieldCount + paramCount - 1 - j:
             return false
         for i in paramCount ..< tele.len:
-          let fieldTy = tele[i]
+          let fieldTy = tele[i].dom
           let fieldIndex = i - paramCount
           let memberIndex = fieldIndex + paramCount - 1 -
             memberPos
@@ -6203,6 +6230,14 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
                 not mentionsRef(args[1], entry.tm.refId, 0) and
                 isContainerField(args[0], depth, recursive)
             false
+          if tele[i].erased:
+            # Erased payload only (#581): dropped from the
+            # carrier; an erased member/recursive/container
+            # field cannot form its induction hypothesis.
+            if mentionsBinder(fieldTy, memberIndex) or
+                mentionsRef(fieldTy, entry.tm.refId, 0):
+              return false
+            continue
           if not isMember and not isRecursive and
               not isContainerField(fieldTy, 0, false) and
               not isContainerField(fieldTy, 0, true) and
@@ -7130,18 +7165,37 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
             "runtimeIndexedFamily constructor `" & name &
             "` binder `" & binder.scope.adv &
             "` shadows a family parameter name")
-    for binder in binders:
-      if binder.qty == q0 or binder.impl or binder.dom.isNil:
+    for position, binder in binders:
+      if binder.dom.isNil or
+          (position < offset and
+            (binder.qty == q0 or binder.impl)):
         raise newException(ValueError,
           "runtimeIndexedFamily constructor `" & name &
-          "` has an erased or unsupported field")
+          "` has an erased or implemented parameter or an " &
+          "unsupported field")
+      if position >= offset and binder.qty == q0 and
+          mentionsFamilyRef(binder.dom):
+        # An erased recursive/container/higher-order field is
+        # dropped from the carrier, so the fold could not form
+        # its induction hypothesis; erased payload fields
+        # (proofs, scalars, external data) drop soundly.
+        raise newException(ValueError,
+          "runtimeIndexedFamily constructor `" & name &
+          "` has an erased recursive, container, or " &
+          "higher-order field; erased fields must be payload " &
+          "mentioning neither the family nor (for a wrapper) " &
+          "the member parameter")
     var ctor = RuntimeIndexedFamilyConstructorShape(name: name,
       refId: refId, argumentCount: binders.len - offset,
       indexArgumentPosition: -1, fixedIndex: -1)
     for position in offset ..< binders.len:
+      if binders[position].qty == q0:
+        ctor.erasedArgumentPositions.add(position - offset)
+    for position in offset ..< binders.len:
       let binder = binders[position]
       let runtimePosition = position - offset
-      if isNat(binder.dom) or (indexed and isBool(binder.dom)):
+      if binder.qty != q0 and
+          (isNat(binder.dom) or (indexed and isBool(binder.dom))):
         # Bool binders of an indexed family are candidate scalar
         # arguments: a computed index may reference one (`not b`, a
         # conditional condition) even in a Nat family (#867). The
@@ -7337,6 +7391,76 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         # scalar-argument array (#581); a placeholder reads the
         # fold's loop variable.
         discard
+    proc checkErasedNotReferenced(
+        ctor: RuntimeIndexedFamilyConstructorShape) =
+      ## No descriptor expression may read an erased field
+      ## (#581): it is dropped from the carrier, so an index,
+      ## Vec/Mat dimension, or payload-typed index argument
+      ## mentioning it has nothing to evaluate against at the
+      ## boundary. Telescope/Sigma leaves at or after a
+      ## higher-order/container field position are not
+      ## constructor fields and are excluded by the caller
+      ## bounds below.
+      if ctor.erasedArgumentPositions.len == 0: return
+      proc walk(expr: RuntimeNatIndexExpr, bound: int) =
+        case expr.kind
+        of rnieArgument, rniePayloadArgument:
+          if expr.argumentPosition < bound and
+              expr.argumentPosition in
+                ctor.erasedArgumentPositions:
+            raise newException(ValueError,
+              "runtimeIndexedFamily constructor index or " &
+              "dimension mentions an erased field; " &
+              "erased fields are dropped from the carrier and " &
+              "cannot be validated against")
+        of rnieSuc, rnieNot:
+          if not expr.operand.isNil:
+            walk(expr.operand[], bound)
+        of rnieAdd, rnieMul, rnieMin:
+          if not expr.left.isNil: walk(expr.left[], bound)
+          if not expr.right.isNil: walk(expr.right[], bound)
+        of rnieIf:
+          if not expr.condition.isNil:
+            walk(expr.condition[], bound)
+          if not expr.thenIndex.isNil:
+            walk(expr.thenIndex[], bound)
+          if not expr.elseIndex.isNil:
+            walk(expr.elseIndex[], bound)
+        of rnieCall:
+          for arg in expr.callArgs:
+            if not arg.isNil: walk(arg[], bound)
+        of rnieConstructor:
+          for arg in expr.ctorArgs:
+            if not arg.isNil: walk(arg[], bound)
+          if not expr.ctorLength.isNil:
+            walk(expr.ctorLength[], bound)
+        of rnieElim:
+          if not expr.elimZero.isNil:
+            walk(expr.elimZero[], bound)
+          if not expr.elimStep.isNil:
+            walk(expr.elimStep[], bound)
+          if not expr.elimScrut.isNil:
+            walk(expr.elimScrut[], bound)
+          if not expr.elimLength.isNil:
+            walk(expr.elimLength[], bound)
+        of rnieLiteral, rniePlaceholder:
+          discard
+      let arity = ctor.argumentCount
+      walk(ctor.resultIndex, arity)
+      for expr in ctor.recursiveArgumentIndices: walk(expr, arity)
+      for expr in ctor.vectorPayloadIndices: walk(expr, arity)
+      for dims in ctor.matrixPayloadIndices:
+        for expr in dims: walk(expr, arity)
+      for expr in ctor.externalIndexedFamilyIndexExprs:
+        walk(expr, arity)
+      for i, expr in ctor.hoPayloadIndices:
+        walk(expr, ctor.hoPayloadArguments[i])
+      for i, expr in ctor.containerPayloadIndices:
+        walk(expr, ctor.containerPayloadArguments[i])
+        walk(ctor.containerPayloadVecLengths[i],
+          ctor.containerPayloadArguments[i])
+        for vecLength in ctor.containerPayloadChainVecLengths[i]:
+          walk(vecLength, ctor.containerPayloadArguments[i])
     proc checkPayloadIndexFields(ctor: RuntimeIndexedFamilyConstructorShape) =
       ## Every payload leaf must name an ordinary stored payload
       ## field (#581): recursive children live in the child array,
@@ -7417,6 +7541,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       for position in offset ..< binders.len:
         let runtimePosition = position - offset
         let dom = binders[position].dom
+        if binders[position].qty == q0: continue
         if isNat(dom): continue
         let recursiveArgs = familyAppliedTo(dom, family.tm.refId)
         if recursiveArgs.len > 0 or isPlainFamily(dom):
@@ -7567,6 +7692,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           keptTypes.add(ctor.payloadTypes[i])
         ctor.payloadArgumentPositions = keptPositions
         ctor.payloadTypes = keptTypes
+      checkErasedNotReferenced(ctor)
       checkPayloadIndexFields(ctor)
       result.maxChildren = max(result.maxChildren,
         ctor.recursiveArgumentPositions.len)
@@ -7588,6 +7714,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       var hoOnlyFields = binders.len > offset
       for position in offset ..< binders.len:
         let dom = binders[position].dom
+        if binders[position].qty == q0: continue
         if isNat(dom) or isBool(dom): continue
         # Head must be a declared family (self or group member);
         # recordHoPayload/recordContainerPayload validate it fully
@@ -7613,6 +7740,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     for position in offset ..< binders.len:
       let runtimePosition = position - offset
       if runtimePosition == ctor.indexArgumentPosition: continue
+      if binders[position].qty == q0: continue
       let dom = binders[position].dom
       let recursiveArgs = familyAppliedTo(dom, family.tm.refId)
       if recursiveArgs.len > 0:
@@ -7749,6 +7877,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         ctor.boolArgumentPositions.filterIt(it in referenced)
       ctor.natArgumentPositions = ctor.natArgumentPositions.filterIt(
         it in referenced or isNat(binders[it + offset].dom))
+    checkErasedNotReferenced(ctor)
     checkPayloadIndexFields(ctor)
     result.maxChildren = max(result.maxChildren,
       ctor.recursiveArgumentPositions.len)

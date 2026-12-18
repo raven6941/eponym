@@ -1,0 +1,10 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+data(WrapM, [A: Univ], Univ) where
+| wmErased (0 x : A) : WrapM A
+| wmNest (w : WrapM A) : WrapM A
+
+data(TreeM, Nat -> Univ) where
+| tmLeaf : TreeM zero
+| tmWrap (n : Nat) (p : WrapM (TreeM n)) : TreeM (suc n)

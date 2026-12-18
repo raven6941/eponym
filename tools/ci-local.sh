@@ -227,6 +227,13 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_multi_param.nim"
+# Erased/implicit wrapper fields (#581): erased payload dropped,
+# implicit stored/validated; fold and clause forms separate files
+# (macro VM iteration limit), plus plain/mutual fields.
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_erased_implicit.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_erased_implicit_fold.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_erased_implicit_clause.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_erased_implicit_fields.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_container_ho_occurrences.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_ho_tele_domains.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_unindexed_group_payload.nim"

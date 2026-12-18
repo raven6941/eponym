@@ -1,0 +1,20 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+-- Erased/implicit fields on a plain indexed family and a
+-- mutual group (#581 Gate 3 remainder): the runtime shape
+-- admits them generally, not only on wrappers.
+data(FamE, Nat -> Univ) where
+| feLeaf : FamE zero
+| feProof (0 h : Eq[Nat, zero, zero]) (n : Nat) (c : FamE n)
+  : FamE (suc n)
+| feTag {m : Nat} (n : Nat) (c : FamE n) : FamE (suc n)
+
+mutual
+data(ExprE, Nat -> Univ) where
+| eeLeaf : ExprE zero
+| eeProof (0 h : Eq[Nat, zero, zero]) (n : Nat) (p : PatternE n)
+  : ExprE (suc n)
+| eeTag {m : Nat} (n : Nat) (p : PatternE n) : ExprE (suc n)
+data(PatternE, Nat -> Univ) where
+| peExpr (n : Nat) (e : ExprE n) : PatternE n
