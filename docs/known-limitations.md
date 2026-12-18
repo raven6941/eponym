@@ -515,6 +515,23 @@ closed by name
 `test_indexed_family_nested_inductive_wrapper_mat_payload.nim`,
 `test_indexed_family_nested_inductive_wrapper_containers.nim`,
 `test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`, `test_indexed_family_nested_inductive_wrapper_multi_param.nim`).
+Erased and implicit constructor fields admit on wrappers,
+plain families, and mutual groups: an erased payload field
+(proof, scalar, external -- mentioning neither the family
+nor, for a wrapper, the member parameter) is dropped from
+the carrier and binds a dummy in the fold under a
+quantity-0 method binder, so a method cannot compute from
+it; an implicit field of any admitted kind (scalar tag,
+member, recursive, container, Vec length) is stored and
+validated exactly like an explicit one, and wrong-index
+implicit member/container leaves reject at typed and direct
+boundaries. Erased member/recursive/container/higher-order
+fields and any index or dimension mentioning an erased
+field fail closed by name
+(`test_indexed_family_nested_inductive_wrapper_erased_implicit.nim`,
+`test_indexed_family_nested_inductive_wrapper_erased_implicit_fold.nim`,
+`test_indexed_family_nested_inductive_wrapper_erased_implicit_clause.nim`,
+`test_indexed_family_erased_implicit_fields.nim`).
 Clause-style definitions over a single family with
 higher-order, container, or wrapper recursive fields compile
 through the eliminator (#581): the method induction hypotheses

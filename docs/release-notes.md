@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Erased/implicit wrapper fields admit (#581 Gate 3).
+  A nested-inductive wrapper (and, generally, a plain
+  indexed family or mutual group) may declare erased
+  payload fields (`(0 h : Eq[Nat, zero, zero])`,
+  `(0 k : Nat)`, `(0 o : Option Nat)`) and implicit
+  fields (`{m : Nat}`, `{x : A}`, `{w : Wrap A}`,
+  `{x : Option A}`, `{m : Nat} (v : Vec Nat m)`).
+  Erased fields are dropped from the carrier and bind a
+  dummy in the fold under a quantity-0 method binder;
+  implicit fields are stored and validated exactly like
+  explicit ones, so wrong-index implicit member/container
+  leaves reject at typed and direct boundaries. Folds and
+  clause definitions compute through both. Erased
+  member/recursive/container/higher-order fields and any
+  index or dimension mentioning an erased field fail
+  closed by name. Evidence:
+  `tests/test_indexed_family_nested_inductive_wrapper_erased_implicit.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_erased_implicit_fold.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_erased_implicit_clause.nim`,
+  `tests/test_indexed_family_erased_implicit_fields.nim`.
+
 - Multi-parameter nested-inductive wrappers admit (#581
   Gate 3). A wrapper datatype with several Univ parameters
   (`WrapM (TreeM n) Nat`, `WrapM Bool (TreeS n)`,

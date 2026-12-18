@@ -4343,9 +4343,14 @@ proc checkMethodBinderDoms(ctx: CodegenCtx, methodTerm: Term,
   ## against `reprTypeVars`, #581).
   var rest = methodTerm
   for binderIx in 0 ..< arity:
-    if rest.isNil or rest.kind != tLam or rest.qty == q0 or
-        rest.dom.isNil:
+    if rest.isNil or rest.kind != tLam or rest.dom.isNil:
       raise newException(CgUnsupported, errorMsg)
+    if rest.qty == q0:
+      # Erased field binder (#581): dropped from the carrier,
+      # bound to a dummy in the fold environment, never read
+      # relevantly; its domain needs no host representation.
+      rest = rest.scope.bdy
+      continue
     var opened = rest.dom
     for j in 0 ..< binderIx:
       # De Bruijn index 0 names binder `binderIx - 1 - j` once the
@@ -6950,7 +6955,15 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
     var methodArgs: seq[NimNode] = @[]
     for position in 0 ..< mapping.runtimeIndexedFamilyArgumentCounts[ordinal]:
       let fieldSym = genSym(nskLet, "indexedFamilyGroupElimField")
-      if position == mapping.runtimeIndexedFamilyIndexArgumentPositions[ordinal]:
+      if ordinal < mapping
+            .runtimeIndexedFamilyErasedArgumentPositions.len and
+          position in mapping
+            .runtimeIndexedFamilyErasedArgumentPositions[ordinal]:
+        # Erased field (#581): no carrier storage; the method
+        # binder is quantity-0, so a dummy keeps de Bruijn
+        # alignment and is never read relevantly.
+        branch.add(newLetStmt(fieldSym, newLit(0)))
+      elif position == mapping.runtimeIndexedFamilyIndexArgumentPositions[ordinal]:
         let storedIndex = newCall(bindSym"runtimeIndexedFamilyIndex", nodeSym)
         branch.add(newLetStmt(fieldSym,
           if position in
@@ -10616,7 +10629,14 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     let payload = newCall(bindSym"runtimeIndexedFamilyPayload", nodeSym)
     for position in 0 ..< mapping.runtimeIndexedFamilyArgumentCounts[ordinal]:
       var fieldSym = genSym(nskLet, "indexedFamilyElimField")
-      if position == mapping.runtimeIndexedFamilyIndexArgumentPositions[ordinal]:
+      if ordinal < mapping
+            .runtimeIndexedFamilyErasedArgumentPositions.len and
+          position in mapping
+            .runtimeIndexedFamilyErasedArgumentPositions[ordinal]:
+        # Erased field (#581): dummy binding, as in the group
+        # fold; never read relevantly (quantity-0 binder).
+        branch.add(newLetStmt(fieldSym, newLit(0)))
+      elif position == mapping.runtimeIndexedFamilyIndexArgumentPositions[ordinal]:
         let storedIndex = newCall(bindSym"runtimeIndexedFamilyIndex",
           nodeSym)
         branch.add(newLetStmt(fieldSym,

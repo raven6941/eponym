@@ -165,6 +165,15 @@ for (path, expected) in [
      "checked successfully, but checking is not code generation"),
     ("tests/fixtures/embedded_err_unmapped_clause_wrapper.nim",
      "checked successfully, but checking is not code generation"),
+    # Erased member/recursive wrapper fields reject by name
+    # (indirect occurrence); an index mentioning an erased
+    # field rejects in the runtime shape (#581).
+    ("tests/fixtures/embedded_err_wrapper_erased_member.nim",
+     "indirect occurrences are not supported"),
+    ("tests/fixtures/embedded_err_wrapper_erased_recursive.nim",
+     "indirect occurrences are not supported"),
+    ("tests/fixtures/embedded_err_erased_index.nim",
+     "index or dimension mentions an erased field"),
     ("tests/fixtures/embedded_err_clause_mutual_family.nim",
      "clause-style definitions over mutual-group families " &
      "need every member's clauses jointly"),

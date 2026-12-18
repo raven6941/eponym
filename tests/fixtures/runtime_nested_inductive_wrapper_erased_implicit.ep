@@ -1,0 +1,25 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+
+-- Erased/implicit wrapper fields (#581 Gate 3 remainder):
+-- erased payload fields are dropped from the carrier,
+-- implicit fields are stored and validated like explicit
+-- ones (member, recursive, container, scalar, and the
+-- length determining a Vec field).
+data(WrapE, [A: Univ], Univ) where
+| weEmpty : WrapE A
+| weProof (0 h : Eq[Nat, zero, zero]) (x : A) : WrapE A
+| weErasedNat (0 k : Nat) (x : A) : WrapE A
+| weErasedExt (0 o : Option Nat) (x : A) : WrapE A
+| weTag {m : Nat} (x : A) : WrapE A
+| weImpl {x : A} : WrapE A
+| weNest (w : WrapE A) : WrapE A
+| weNestImpl {w : WrapE A} : WrapE A
+| weOpt {x : Option A} : WrapE A
+| weVec {m : Nat} (v : Vec Nat m) (x : A) : WrapE A
+
+data(TreeE, Nat -> Univ) where
+| teLeaf : TreeE zero
+| teWrap (n : Nat) (p : WrapE (TreeE n)) : TreeE (suc n)

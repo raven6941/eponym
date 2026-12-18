@@ -1,0 +1,6 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+data(FamI, Nat -> Univ) where
+| fiLeaf : FamI zero
+| fiErased (0 k : Nat) : FamI k

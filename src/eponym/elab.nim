@@ -1957,18 +1957,35 @@ proc ensureSi(ms: var MetaStore, loc: Loc, t: Term,
   raise elabErr(loc, "expected a Sigma type")
 
 proc insertImplicits(pre: PreTerm, tm, ty: Term, ctxLen: int,
-                     ms: var MetaStore): tuple[tm, ty: Term] =
-  ## While the type's head is an implicit Pi, apply a fresh metavariable.
+                     ms: var MetaStore,
+                     expTy: Term = nil): tuple[tm, ty: Term] =
+  ## While the type's head is an implicit Pi, apply a fresh
+  ## metavariable -- unless the expected type's head is also
+  ## an implicit Pi (#581: a method variable whose type leads
+  ## with an implicit field binder, passed to a recursive
+  ## eliminator call at that same method type, must keep its
+  ## binder; inserting a meta there mismatches the expected
+  ## implicit Pi).
   var f = tm
   var fty = ty
   var inserted = 0
+  var h = headTy(ms, fty)
+  if not expTy.isNil and h.kind == tPi and h.impl:
+    # headTy on the expected type only when the inferred
+    # type actually leads with an implicit Pi: this runs on
+    # every check-mode fallback (macro VM iteration budget).
+    let eh = headTy(ms, expTy)
+    if eh.kind == tPi and eh.impl:
+      # Both sides keep the implicit binder; conversion
+      # compares the full Pi types.
+      return (tm, ty)
   while true:
-    let h = headTy(ms, fty)
     if h.kind == tPi and h.impl:
       let m = freshMeta(ms, h.dom, ctxLen, 0, pre.loc)
       f = tmApp(f, m)
       fty = subst(h.scope.bdy, 0, m)
       inc inserted
+      h = headTy(ms, fty)
     else:
       break
   if inserted > 0:
@@ -2450,7 +2467,7 @@ proc checkTm(pre: PreTerm, ctx: Ctx, globals: Globals,
         # non-universe (a universe-typed or meta-typed expectation keeps
         # the original error verbatim).
         var (t, ty) = inferTm(pre, ctx, globals, ms, supply, ab)
-        (t, ty) = insertImplicits(pre, t, ty, ctx.len, ms)
+        (t, ty) = insertImplicits(pre, t, ty, ctx.len, ms, expTy)
         try:
           discard convElab(ms, supply, ty, expTy, pre.loc, ctx, globals, tmC(cStar), expLoc)
         except ElabError as e:
@@ -2470,7 +2487,7 @@ proc checkTm(pre: PreTerm, ctx: Ctx, globals: Globals,
         # Issue #201: the insertion inferTm's pkVar used to do now lives
         # at the infer-then-convert boundary, so check-mode uses of bare
         # implicits-headed variables keep their old behaviour.
-        (t, ty) = insertImplicits(pre, t, ty, ctx.len, ms)
+        (t, ty) = insertImplicits(pre, t, ty, ctx.len, ms, expTy)
         let snap = snapshotMeta(ms)
         try:
           discard convElab(ms, supply, ty, expTy, pre.loc, ctx, globals, tmC(cStar), expLoc)
@@ -3076,7 +3093,7 @@ type ContainerOcc* = object
   wrapperMember*: int
   wrapperCtors*: seq[tuple[name: string,
     fields: seq[tuple[name: string, kind: string, ty: PreTerm,
-      occ: ContainerOcc]]]]
+      occ: ContainerOcc, impl: bool, erased: bool]]]]
 
 proc classifyContainerOcc*(fieldTy: PreTerm,
     targets: seq[tuple[name: string, nParams: int, indexArity: int]],
@@ -3087,7 +3104,7 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
     memberIdx: int = 0):
     seq[tuple[name: string,
       fields: seq[tuple[name: string, kind: string, ty: PreTerm,
-        occ: ContainerOcc]]]] =
+        occ: ContainerOcc, impl: bool, erased: bool]]]] =
   ## Classify a candidate nested-inductive wrapper (#581): an
   ## unindexed datatype with explicit Univ parameters whose
   ## constructor fields are the member parameter (at
@@ -3099,8 +3116,13 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
   ## Empty when the declaration is not such a wrapper -- the
   ## caller keeps the named indirect-occurrence rejection. A
   ## parameter in a Pi domain/codomain or under a nested
-  ## wrapper inside the wrapper, a non-uniform recursive
-  ## field, and an erased or implicit field do not classify.
+  ## wrapper inside the wrapper and a non-uniform recursive
+  ## field do not classify. An implicit field classifies like
+  ## an explicit one (it is stored and validated); an erased
+  ## field classifies only as payload (it is dropped from the
+  ## carrier, so an erased member/recursive/container field,
+  ## whose element the induction hypothesis must package,
+  ## does not classify).
   if decl.kind != dkData or decl.dname in targets or
       decl.dname in ["Option", "List", "Vec", "Nat", "Bool"]:
     return @[]
@@ -3194,36 +3216,39 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
       if not isParamAt(retSpine[index + 1], index):
         return @[]
     var fields: seq[tuple[name: string, kind: string,
-        ty: PreTerm, occ: ContainerOcc]] = @[]
+        ty: PreTerm, occ: ContainerOcc, impl: bool,
+        erased: bool]] = @[]
     for field in ctor.tele:
-      if field.impl or field.erased:
-        return @[]
       if isParam(field.ty):
+        if field.erased: return @[]
         fields.add((field.name, "member", field.ty,
-          ContainerOcc()))
+          ContainerOcc(), field.impl, field.erased))
       elif isRecursive(field.ty):
+        if field.erased: return @[]
         fields.add((field.name, "recursive", field.ty,
-          ContainerOcc()))
+          ContainerOcc(), field.impl, field.erased))
       elif mentionsFam(field.ty, paramName) or
           mentionsFam(field.ty, decl.dname):
+        if field.erased: return @[]
         let memberOcc = classifyContainerOcc(field.ty,
           @[(name: paramName, nParams: 0, indexArity: 0)])
         if occValid(memberOcc, false) and
             not mentionsFam(field.ty, decl.dname):
           fields.add((field.name, "memberContainer", field.ty,
-            memberOcc))
+            memberOcc, field.impl, field.erased))
         else:
           let recursiveOcc = classifyContainerOcc(field.ty,
             @[(name: decl.dname, nParams: decl.params.len,
               indexArity: 0)])
           if occValid(recursiveOcc, true):
             fields.add((field.name, "recursiveContainer",
-              field.ty, recursiveOcc))
+              field.ty, recursiveOcc, field.impl,
+              field.erased))
           else:
             return @[]
       else:
         fields.add((field.name, "payload", field.ty,
-          ContainerOcc()))
+          ContainerOcc(), field.impl, field.erased))
     result.add((ctor.name, fields))
   if result.len == 0:
     return @[]
@@ -3699,13 +3724,14 @@ proc substContainerOcc(occ: ContainerOcc, name: string,
   result.wrapperCtors = @[]
   for ctor in occ.wrapperCtors:
     var fields: seq[tuple[name: string, kind: string,
-        ty: PreTerm, occ: ContainerOcc]] = @[]
+        ty: PreTerm, occ: ContainerOcc, impl: bool,
+        erased: bool]] = @[]
     for field in ctor.fields:
       fields.add((field.name, field.kind,
         substPre(field.ty, name, repl, fresh),
         if field.occ.kind.len > 0:
           substContainerOcc(field.occ, name, repl)
-        else: field.occ))
+        else: field.occ, field.impl, field.erased))
     result.wrapperCtors.add((ctor.name, fields))
   if not occ.inner.isNil:
     result.inner = new ContainerOcc
@@ -3999,7 +4025,8 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
             "kind '" & fieldOcc.kind & "'")
       var methods: seq[PreTerm] = @[]
       for ctor in occ.wrapperCtors:
-        var binders: seq[tuple[name: string, ty: PreTerm]] = @[]
+        var binders: seq[tuple[name: string, ty: PreTerm,
+            impl: bool, erased: bool]] = @[]
         var args: seq[PreTerm] = @[]
         # Constructor field binders rename to fresh method
         # binders; later field types (a Vec length mentioning
@@ -4012,24 +4039,29 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
           let fName = freshName("__eponym_wrapper_field", taken)
           case field.kind
           of "member":
-            binders.add((fName, elemTy))
+            binders.add((fName, elemTy, field.impl,
+              field.erased))
             args.add(mkPair(mkVar(fName, loc),
               elemIh(fName, taken), loc))
           of "recursive":
             binders.add((fName,
-              wrapperAppPre(occ, elemTy, loc)))
+              wrapperAppPre(occ, elemTy, loc), field.impl,
+              field.erased))
             let ihName = freshName("__eponym_wrapper_ih", taken)
             binders.add((ihName,
-              wrapperAppPre(occ, packageTy, loc)))
+              wrapperAppPre(occ, packageTy, loc), false,
+              false))
             args.add(mkVar(ihName, loc))
           of "memberContainer":
             binders.add((fName, substBinders(
-              substWrapperParams(occ, elemTy, field.ty))))
+              substWrapperParams(occ, elemTy, field.ty)),
+              field.impl, field.erased))
             args.add(fieldMap(field.occ, mkVar(fName, loc), nil,
               false, subs, taken))
           of "recursiveContainer":
             binders.add((fName, substBinders(
-              substWrapperParams(occ, elemTy, field.ty))))
+              substWrapperParams(occ, elemTy, field.ty)),
+              field.impl, field.erased))
             let ihName = freshName("__eponym_wrapper_ih", taken)
             let motiveFn: MotiveFn = proc(indices: seq[PreTerm],
                 elem: PreTerm): PreTerm =
@@ -4038,12 +4070,13 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
             let ihTy = substBinders(substWrapperParams(occ,
               elemTy, containerIhTyM(field.occ, motiveFn,
                 mkVar(fName, loc), ihTaken, loc)))
-            binders.add((ihName, ihTy))
+            binders.add((ihName, ihTy, false, false))
             args.add(fieldMap(field.occ, mkVar(fName, loc),
               mkVar(ihName, loc), true, subs, taken))
           else:
             binders.add((fName, substBinders(
-              substWrapperParams(occ, elemTy, field.ty))))
+              substWrapperParams(occ, elemTy, field.ty)),
+              field.impl, field.erased))
             args.add(mkVar(fName, loc))
           subs.add((field.name, mkVar(fName, loc)))
         var body = mkVar(ctor.name, loc)
@@ -4057,7 +4090,9 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
         for arg in args:
           body = mkApp(body, arg, loc)
         for j in countdown(binders.high, 0):
-          body = mkLam(binders[j].name, binders[j].ty, body, loc)
+          body = mkLam(binders[j].name, binders[j].ty, body, loc,
+            binders[j].impl, binders[j].erased,
+            if binders[j].erased: q0 else: qOmega)
         methods.add(body)
       result = mkVar(elimNameFor(occ.wrapperName), loc)
       if occ.wrapperArgs.len == 0:
@@ -4221,7 +4256,8 @@ proc genElimTy(d: SurfDecl, loc: Loc, wrappers: ptr Table[string, SurfDecl] = ni
           taken.add(ihName)
           mTy = mkPi(ihName, ihTy, mTy, loc)
           inc ihCount
-          mTy = mkPi(argName, argTy, mTy, loc)
+          mTy = mkPi(argName, argTy, mTy, loc, ctor.tele[i].impl,
+            ctor.tele[i].erased, ctor.tele[i].qty)
           continue
         let (freshTele, hoNames, hoSubst) =
           freshenHoTele(hoTele, taken, ctor.cloc)
@@ -4244,7 +4280,8 @@ proc genElimTy(d: SurfDecl, loc: Loc, wrappers: ptr Table[string, SurfDecl] = ni
         taken.add(ihName)
         mTy = mkPi(ihName, ihTy, mTy, loc)
         inc ihCount
-      mTy = mkPi(argName, argTy, mTy, loc)
+      mTy = mkPi(argName, argTy, mTy, loc, ctor.tele[i].impl,
+        ctor.tele[i].erased, ctor.tele[i].qty)
     methodTys.add(mTy)
   # Pi (params...)(C : cTy)(methods...)(idx...)(v : F params idx). C idx v
   var vTy = famAppPre(famName, d.params,
@@ -4353,7 +4390,8 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
               $familyIx & "_" & $methodIx & "_" & $ihCount, taken)
             inc ihCount
             mTy = mkPi(ihName, ihTy, mTy, ctor.cloc)
-            mTy = mkPi(field.name, field.ty, mTy, ctor.cloc)
+            mTy = mkPi(field.name, field.ty, mTy, ctor.cloc,
+              field.impl, field.erased, field.qty)
             continue
           # Higher-order field (#581): freshen the Pi telescope and
           # the IH is Pi tele. C_target index (field args), mirroring
@@ -4379,7 +4417,8 @@ proc genMutualElimTy(decls: seq[SurfDecl], resultFamily: int,
             $familyIx & "_" & $methodIx & "_" & $ihCount, taken)
           inc ihCount
           mTy = mkPi(ihName, ihTy, mTy, ctor.cloc)
-        mTy = mkPi(field.name, field.ty, mTy, ctor.cloc)
+        mTy = mkPi(field.name, field.ty, mTy, ctor.cloc,
+          field.impl, field.erased, field.qty)
       methodTys.add(mTy)
 
   let family = decls[resultFamily]

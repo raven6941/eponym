@@ -2124,6 +2124,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
       var indexedFamilyConstructorRefIds: seq[int] = @[]
       var indexedFamilyConstructorNames: seq[string] = @[]
       var indexedFamilyArgumentCounts: seq[int] = @[]
+      var indexedFamilyErasedArgumentPositions: seq[seq[int]] = @[]
       var indexedFamilyNatArgumentPositions: seq[seq[int]] = @[]
       var indexedFamilyNatArgumentBinderNames: seq[seq[string]] = @[]
       var indexedFamilyIndexArgumentPositions: seq[int] = @[]
@@ -2426,6 +2427,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             indexedFamilyConstructorNames.add(ctor.name)
             indexedFamilyConstructorFamilyTags.add(ctor.familyTag)
             indexedFamilyArgumentCounts.add(ctor.argumentCount)
+            indexedFamilyErasedArgumentPositions.add(
+              ctor.erasedArgumentPositions)
             indexedFamilyNatArgumentPositions.add(ctor.natArgumentPositions)
             indexedFamilyBoolArgumentPositions.add(
               ctor.boolArgumentPositions)
@@ -3014,6 +3017,14 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         runtimeIndexedFamilyConstructorRefIds: indexedFamilyConstructorRefIds,
         runtimeIndexedFamilyConstructorNames: indexedFamilyConstructorNames,
         runtimeIndexedFamilyArgumentCounts: indexedFamilyArgumentCounts,
+        # Sparse: empty unless some constructor actually has
+        # an erased field, so mapping copies stay cheap for
+        # the common case (macro VM iteration budget).
+        runtimeIndexedFamilyErasedArgumentPositions:
+          (if indexedFamilyErasedArgumentPositions.anyIt(
+              it.len > 0):
+             indexedFamilyErasedArgumentPositions
+           else: @[]),
         runtimeIndexedFamilyNatArgumentPositions:
           indexedFamilyNatArgumentPositions,
         runtimeIndexedFamilyNatArgumentBinderNames:
