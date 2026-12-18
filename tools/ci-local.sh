@@ -210,6 +210,7 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_mutual_bool_groups.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_mutual_ho_occurrences.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_clause_ho_container_occurrences.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_clause_wrapper_ho_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_clause_mutual_joint.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_clause_explicit_index.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_clause_container_element_patterns.nim"
@@ -219,14 +220,33 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_indirect_occurrences.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_occurrences.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_fold.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_ho_scalar_external_payloads.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_ho_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_mat_payload.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_vec_containers.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers_mutual.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_mutual_wrapper_ho_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_multi_param.nim"
+# Dependent-Sigma member Vec wrapper fields (#581):
+# Sig(m: Nat, Vec A m) member/recursive/deep/multi forms;
+# fold and clause forms separate files (macro VM limit).
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_fold.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_fold_deep.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_dep_sigma_vec_clause.nim"
+# Container-of-other-family payload fields (#581): Option/List/
+# Sigma/deep and Vec containers of an external indexed family in
+# wrapper and plain families; fold and clause forms separate
+# files (macro VM iteration limit).
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_external_containers.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_external_containers_fold.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_external_containers_clause.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_external_vec.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_plain_external_containers.nim"
 # Erased/implicit wrapper fields (#581): erased payload dropped,
 # implicit stored/validated; fold and clause forms separate files
 # (macro VM iteration limit), plus plain/mutual fields.

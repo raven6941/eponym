@@ -1,0 +1,9 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+
+data(PFam, [A: Univ], Nat -> Univ) where
+| pfLeaf : PFam A zero
+| pfSuc (n : Nat) (c : PFam A n) : PFam A (suc n)
+
+data(PlainP, Nat -> Univ) where
+| ppCont (o : Option (PFam Nat (suc zero))) : PlainP zero

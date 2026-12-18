@@ -1,0 +1,18 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+
+-- Dependent-Sigma member Vec wrapper fields (#581): the
+-- Sigma binder determines the Vec length of member,
+-- recursive, deep-Option, and multi-Sigma fields.
+data(WrapD, [A: Univ], Univ) where
+| wdDepSig (s : Sig(m: Nat, Vec A m)) : WrapD A
+| wdDepRec (s : Sig(m: Nat, Vec (WrapD A) m)) : WrapD A
+| wdDepDeep (x : Option (Sig(m: Nat, Vec A m))) : WrapD A
+| wdDepMulti (s : Sig(m: Nat, Sig(k: Nat, Vec A (add m k)))) :
+    WrapD A
+| wdSome (x : A) : WrapD A
+
+data(TreeD, Nat -> Univ) where
+| tdLeaf : TreeD zero
+| tdWrap (n : Nat) (p : WrapD (TreeD n)) : TreeD (suc n)

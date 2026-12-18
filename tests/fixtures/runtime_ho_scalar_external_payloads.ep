@@ -1,0 +1,13 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+
+data(Fam, Nat -> Univ) where
+| fLeaf : Fam zero
+| fSuc (n : Nat) (c : Fam n) : Fam (suc n)
+
+data(Plain, Nat -> Univ) where
+| pLeaf : Plain zero
+| pHo (n : Nat) (h : Nat -> Nat) (c : Plain n) : Plain (suc n)
+| pBool (h : Nat -> Bool) : Plain zero
+| pExt (g : Nat -> Fam (suc zero)) : Plain (suc zero)
+| pCurry (h : Nat -> Nat -> Nat) : Plain zero

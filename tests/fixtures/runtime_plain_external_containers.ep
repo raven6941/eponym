@@ -1,0 +1,19 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+
+-- Container-of-other-family payload fields in a plain
+-- indexed family (#581): Option, Vec with length from an
+-- earlier field, Sigma-first, and deep Option-over-Sigma
+-- containers of the external family Fam.
+data(Fam, Nat -> Univ) where
+| fLeaf : Fam zero
+| fSuc (n : Nat) (c : Fam n) : Fam (suc n)
+
+data(Plain, Nat -> Univ) where
+| pLeaf : Plain zero
+| pCont (n : Nat) (o : Option (Fam (suc zero)))
+    (c : Plain n) : Plain (suc n)
+| pVec (k : Nat) (v : Vec (Fam (suc zero)) k) : Plain k
+| pSigFirst (s : Sig(q: Fam (suc zero), Nat)) : Plain zero
+| pDeepSig (o : Option (Sig(m: Nat, Fam m))) : Plain zero

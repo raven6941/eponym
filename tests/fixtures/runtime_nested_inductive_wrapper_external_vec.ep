@@ -1,0 +1,27 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+
+-- Vec/Sigma-first/deep-Vec containers of an external
+-- indexed family inside a wrapper (#581): the Vec element
+-- index and the Vec length each come from an earlier scalar
+-- field in one constructor. Separate fixture because
+-- lib/vec.ep and lib/list.ep both declare nil/cons.
+data(Fam, Nat -> Univ) where
+| fLeaf : Fam zero
+| fSuc (n : Nat) (c : Fam n) : Fam (suc n)
+
+data(WrapE, [A: Univ], Univ) where
+| weVecFam (k : Nat) (v : Vec (Fam k) (suc zero)) (x : A) :
+    WrapE A
+| weVecLen (m : Nat) (v : Vec (Fam (suc zero)) m) (x : A) :
+    WrapE A
+| weSigFirst (s : Sig(q: Fam (suc zero), Nat)) (x : A) :
+    WrapE A
+| weDeepVec (o : Option (Vec (Fam (suc zero)) (suc zero)))
+    (x : A) : WrapE A
+| weOne (x : A) : WrapE A
+
+data(TreeE, Nat -> Univ) where
+| teLeaf : TreeE zero
+| teWrap (n : Nat) (p : WrapE (TreeE n)) : TreeE (suc n)

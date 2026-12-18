@@ -485,7 +485,16 @@ leaves through Option/List/Vec/Sigma layers, mentioning no
 binder), whose constructor fields are the member parameter, a
 uniform recursive `Wrap A B`, either of those under
 Option/List/Vec/Sigma container layers (`Option A`,
-`Vec A m`, `Sig(m: Nat, A)`, `Option (Wrap A B)`), or a
+`Vec A m`, `Sig(m: Nat, A)`, `Option (Wrap A B)`, and the
+dependent-Sigma forms `Sig(m: Nat, Vec A m)`,
+`Sig(m: Nat, Vec (Wrap A) m)`,
+`Option (Sig(m: Nat, Vec A m))`, and
+`Sig(m: Nat, Sig(k: Nat, Vec A (add m k)))`, whose Vec
+lengths check against their own Sigma binders at typed and
+direct boundaries, the standalone wrapper boundary, and in
+folds/clauses, while a plain dependent-Sigma payload with
+no member leaf, `Sig(m: Nat, Vec Nat m)`, fails closed by
+name), or a
 payload mentioning neither the member parameter nor the
 wrapper (other parameters may occur, and payload-parameter
 fields validate against their instantiation), declared
@@ -504,17 +513,83 @@ dimensions, external node at its descriptor index), so forged
 payload fields reject at typed and direct boundaries, as do
 wrong-index leaves inside member/recursive container fields
 (Vec lengths check against the wrapper node's stored scalar
-arguments); a container-of-other-family or higher-order
-payload inside the wrapper, a parameter in a Pi domain or
-codomain inside the wrapper, two member parameters, and a
-payload parameter instantiated by a non-structural type fail
-closed by name
+arguments). A container of another indexed family
+(`Option (Fam (suc zero))`, List/Vec/Sigma and deep
+`Option (List (Fam k))` forms, Vec element index or length
+mentioning an earlier field) admits as a payload field in a
+wrapper and in a plain family when the target family is
+declared `runtimeIndexedFamily` before the containing
+family: elements validate through the target family's own
+walk at the descriptor element index at typed and direct
+boundaries, the standalone wrapper boundary, and in folds
+(the method receives the checked container with no
+induction hypothesis for it) and clause definitions, and
+forged wrong-index elements, Option counts above one, and
+wrong Vec lengths reject; the Value codec fails closed for
+such a field, as for a higher-order field. A parameterized
+container target, a container of a higher-order leaf
+returning another family, a wrapper layer over another
+family, a mutual-group container target, two member
+parameters, and a payload parameter instantiated by a
+non-structural type fail closed by name. A higher-order
+payload field with a scalar (Nat/Bool/unit) telescope
+admits when its target is the wrapper's member parameter
+(`wFun (k : Nat -> A) : Wrap A`, only directly over the
+leaf), a scalar (`h : Nat -> Nat`, `h : Nat -> Bool` on the
+native bool carrier), or
+another declared unparameterized family
+(`g : Nat -> Fam (suc zero)`, declared
+`runtimeIndexedFamily` before the containing family) --
+inside the wrapper (including under recursive and
+recursive-container wrapper fields) and in a plain family.
+The fold presents each stored closure as a validating
+closure: the member closure's produced node checks its
+family and index per invocation, through both the
+induction-hypothesis package (`Pi tele. Sig(q: Tree n, C q)`)
+and direct application in the method; the scalar closure's
+telescope arguments and produced scalar check their
+canonical domains per invocation, including when the
+closure escapes the method; the external closure's
+produced node validates through the target family's own
+walk at the descriptor index per invocation. A nil stored
+closure rejects at the typed and direct boundaries (it has
+no invocation to validate), and a forged wrong-index or
+negative-result closure rejects at the typed and direct
+fold entries; identity pass-through does not invoke the
+closure. One caveat: a standalone `wrapElim` over
+`Wrap (Tree n)` presents the member closure without
+produced-node validation (the standalone fold has no
+expected leaf index; the scalar and external closures
+still validate) -- produced-node validation happens in
+the wrapped family's fold and clause definitions, where
+the leaf index is known. The Value codec fails closed for
+such a field, as for a higher-order field. A
+container-of-higher-order field inside the wrapper
+(`Option (Nat -> A)`), a recursive higher-order field
+(`Nat -> Wrap A`), a member parameter in a Pi domain
+(`A -> Nat`, `A -> A`), an other-parameter target
+(`Nat -> B`), a member-HO wrapper above a container or
+higher-order leaf layer (`Wrap (Option (Tree n))`), a
+parameterized external target (`Nat -> Option Nat`), a
+compound telescope domain for a non-recursive target
+(`List Nat -> Nat`), an erased higher-order field, and a
+parameter/scalar/external higher-order field in a mutual
+group fail closed by name
 (`test_indexed_family_nested_inductive_occurrences.nim`,
 `test_indexed_family_nested_inductive_fold.nim`,
 `test_indexed_family_nested_inductive_wrapper_payloads.nim`,
 `test_indexed_family_nested_inductive_wrapper_mat_payload.nim`,
 `test_indexed_family_nested_inductive_wrapper_containers.nim`,
-`test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`, `test_indexed_family_nested_inductive_wrapper_multi_param.nim`).
+`test_indexed_family_nested_inductive_wrapper_vec_containers.nim`, `test_indexed_family_nested_inductive_wrapper_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_vec_containers_fold.nim`, `test_indexed_family_nested_inductive_wrapper_containers_mutual.nim`, `test_indexed_family_nested_inductive_wrapper_multi_param.nim`,
+`test_indexed_family_nested_inductive_wrapper_external_containers.nim`,
+`test_indexed_family_nested_inductive_wrapper_external_containers_fold.nim`,
+`test_indexed_family_nested_inductive_wrapper_external_containers_clause.nim`,
+`test_indexed_family_nested_inductive_wrapper_external_vec.nim`,
+`test_indexed_family_plain_external_containers.nim`,
+`test_indexed_family_ho_scalar_external_payloads.nim`,
+`test_indexed_family_nested_inductive_wrapper_ho_payloads.nim`,
+`test_clause_wrapper_ho_payloads.nim`, error fixtures in
+`test_embedded_error_path.nim`).
 Erased and implicit constructor fields admit on wrappers,
 plain families, and mutual groups: an erased payload field
 (proof, scalar, external -- mentioning neither the family

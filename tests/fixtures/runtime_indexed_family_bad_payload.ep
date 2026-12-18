@@ -1,4 +1,5 @@
 import "../../lib/nat.ep"
+import "../../lib/option.ep"
 
 data(BadIndexed, Nat -> Univ) where
-| badFunction (n : Nat) (f : Nat -> Nat) : BadIndexed n
+| badFunction (n : Nat) (f : Nat -> Option Nat) : BadIndexed n

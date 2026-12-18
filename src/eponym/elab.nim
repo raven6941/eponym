@@ -3109,20 +3109,24 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
   ## unindexed datatype with explicit Univ parameters whose
   ## constructor fields are the member parameter (at
   ## `memberIdx`), a uniform recursive `Wrap A B`, either of
-  ## those under Option/List/Vec/Sigma container layers, or a
-  ## payload mentioning neither the member parameter nor the
-  ## wrapper (other parameters may occur; strict positivity
-  ## by construction).
+  ## those under Option/List/Vec/Sigma container layers, a
+  ## higher-order member field `Pi tele. A` with scalar
+  ## (Nat/Bool/unit) telescope domains mentioning no
+  ## parameter or the wrapper, or a payload mentioning
+  ## neither the member parameter nor the wrapper (other
+  ## parameters may occur; strict positivity by
+  ## construction).
   ## Empty when the declaration is not such a wrapper -- the
   ## caller keeps the named indirect-occurrence rejection. A
-  ## parameter in a Pi domain/codomain or under a nested
-  ## wrapper inside the wrapper and a non-uniform recursive
-  ## field do not classify. An implicit field classifies like
-  ## an explicit one (it is stored and validated); an erased
-  ## field classifies only as payload (it is dropped from the
-  ## carrier, so an erased member/recursive/container field,
-  ## whose element the induction hypothesis must package,
-  ## does not classify).
+  ## parameter in a Pi domain, under a container layer
+  ## (`Option (Nat -> A)`), or under a nested wrapper inside
+  ## the wrapper and a non-uniform recursive field do not
+  ## classify. An implicit field classifies like an explicit
+  ## one (it is stored and validated); an erased field
+  ## classifies only as payload (it is dropped from the
+  ## carrier, so an erased member/recursive/container/
+  ## higher-order field, whose element the induction
+  ## hypothesis must package, does not classify).
   if decl.kind != dkData or decl.dname in targets or
       decl.dname in ["Option", "List", "Vec", "Nat", "Bool"]:
     return @[]
@@ -3173,9 +3177,10 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
     ## higher-order
     ## leaf (a Pi codomain stays rejected), Sigma other
     ## components Nat/Bool mentioning neither the parameter
-    ## nor the wrapper, Vec lengths evaluable at the boundary,
-    ## and no dependent Sigma length for a member occurrence
-    ## (the descriptor records no such obligation).
+    ## nor the wrapper, and Vec lengths evaluable at the
+    ## boundary -- including a dependent Sigma length
+    ## (`Sig(m: Nat, Vec A m)`), whose obligation the boundary
+    ## walk reads from the stored Sigma component.
     if occ.kind.len == 0 or occ.hoTele.len > 0:
       return false
     var layer = occ
@@ -3188,11 +3193,6 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
         if layer.sigmaOther.isNil or
             layer.sigmaOther.kind != pkVar or
             layer.sigmaOther.name notin ["Nat", "Bool"]:
-          return false
-        if not recursive and not layer.sigmaMemberFirst and
-            not layer.inner.isNil and
-            layer.inner[].kind == "Vec" and
-            mentionsFam(layer.inner[].vecLen, layer.sigmaBinder):
           return false
       if layer.inner.isNil:
         break
@@ -3232,7 +3232,30 @@ proc wrapperOccCtors(decl: SurfDecl, targets: seq[string],
         if field.erased: return @[]
         let memberOcc = classifyContainerOcc(field.ty,
           @[(name: paramName, nParams: 0, indexArity: 0)])
-        if occValid(memberOcc, false) and
+        # Higher-order member field (`k : Nat -> A`, #581):
+        # scalar telescope domains only (they mention no
+        # parameter by the Nat/Bool/unit spelling), codomain
+        # the member parameter; the produced member value
+        # packages with its hypothesis in the IH and
+        # validates per invocation at read sites. Parsed
+        # directly: `classifyContainerOcc`'s top level does
+        # not enter a Pi field.
+        var hoTele: seq[tuple[name: string, ty: PreTerm]] = @[]
+        var hoHead = field.ty
+        var scalarTele = true
+        while hoHead.kind == pkPi:
+          if hoHead.erased or hoHead.impl or
+              hoHead.c1.kind != pkVar or
+              hoHead.c1.name notin ["Nat", "Bool", "unitTy"]:
+            scalarTele = false
+            break
+          hoTele.add((hoHead.name, hoHead.c1))
+          hoHead = hoHead.c2
+        if scalarTele and hoTele.len > 0 and isParam(hoHead):
+          fields.add((field.name, "memberHo", field.ty,
+            ContainerOcc(target: paramName, hoTele: hoTele),
+            field.impl, field.erased))
+        elif occValid(memberOcc, false) and
             not mentionsFam(field.ty, decl.dname):
           fields.add((field.name, "memberContainer", field.ty,
             memberOcc, field.impl, field.erased))
@@ -3354,7 +3377,21 @@ proc classifyContainerOcc*(fieldTy: PreTerm,
           if ctors.len == 0:
             continue
           let (ok, innerOcc) = element(spine[memberIdx + 1])
-          if ok:
+          # A higher-order member field (`Nat -> A`, #581)
+          # admits only directly over the leaf: above a
+          # container or higher-order layer the produced
+          # value is not a family node, so the occurrence
+          # does not classify (named indirect-occurrence
+          # rejection at the caller, mirrored by the runtime
+          # admission check).
+          var hasMemberHo = false
+          for ctor in ctors:
+            for field in ctor.fields:
+              if field.kind == "memberHo":
+                hasMemberHo = true
+          if ok and not (hasMemberHo and
+              (innerOcc.kind.len > 0 or
+                innerOcc.hoTele.len > 0)):
             inc memberCount
             var paramNames: seq[string] = @[]
             for param in decl.params:
@@ -3729,7 +3766,7 @@ proc substContainerOcc(occ: ContainerOcc, name: string,
     for field in ctor.fields:
       fields.add((field.name, field.kind,
         substPre(field.ty, name, repl, fresh),
-        if field.occ.kind.len > 0:
+        if field.occ.kind.len > 0 or field.occ.hoTele.len > 0:
           substContainerOcc(field.occ, name, repl)
         else: field.occ, field.impl, field.erased))
     result.wrapperCtors.add((ctor.name, fields))
@@ -4014,8 +4051,18 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
           let otherVal = if fieldOcc.sigmaMemberFirst:
               mkSnd(fieldVal, loc)
             else: mkFst(fieldVal, loc)
+          # A dependent inner Vec length reads the Sigma
+          # binder (`Sig(m: Nat, Vec A m)`): substitute the
+          # stored other component before recursing, or the
+          # binder is free in the contractum.
+          var innerSubs = subs
+          if not fieldOcc.sigmaMemberFirst and
+              fieldOcc.sigmaBinder.len > 0:
+            # Innermost binder first: a nested Sigma reusing
+            # the name shadows the outer substitution.
+            innerSubs = @[(fieldOcc.sigmaBinder, otherVal)] & subs
           let mapped = fieldMap(innerOcc, memberVal, ihVal,
-            recursive, subs, taken)
+            recursive, innerSubs, taken)
           result = if fieldOcc.sigmaMemberFirst:
               mkPair(mapped, otherVal, loc)
             else:
@@ -4043,6 +4090,25 @@ proc containerIhTerm(occ: ContainerOcc, motiveName: string,
               field.erased))
             args.add(mkPair(mkVar(fName, loc),
               elemIh(fName, taken), loc))
+          of "memberHo":
+            # Higher-order member field (`k : Nat -> A`,
+            # #581): the package field is
+            # `lam tele => (k tele, IH (k tele))` at
+            # `Pi tele. Sig(q: Elem, C q)`.
+            binders.add((fName, substBinders(
+              substWrapperParams(occ, elemTy, field.ty)),
+              field.impl, field.erased))
+            let (freshTele, hoNames, _) =
+              freshenHoTele(field.occ.hoTele, taken, loc)
+            var produced = mkVar(fName, loc)
+            for hn in hoNames:
+              produced = mkApp(produced, mkVar(hn, loc), loc)
+            var packaged = mkPair(produced,
+              elemIhValue(produced, taken), loc)
+            for j in countdown(freshTele.high, 0):
+              packaged = mkLam(freshTele[j].name,
+                freshTele[j].ty, packaged, loc)
+            args.add(packaged)
           of "recursive":
             binders.add((fName,
               wrapperAppPre(occ, elemTy, loc), field.impl,

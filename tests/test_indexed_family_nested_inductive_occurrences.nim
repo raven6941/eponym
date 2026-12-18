@@ -10,9 +10,9 @@
 ## through the wrapper constructors, boundary validation
 ## walks the wrapped member at the descriptor expected
 ## index, and the induction hypothesis maps the wrapper over
-## existential packages. A wrapper whose parameter occurs
-## under a container/higher-order occurrence or non-uniformly
-## stays rejected by name. Wrong-index wrapped leaves reject
+## existential packages. A wrapper parameter in a Pi codomain
+## (`Nat -> A`) admits; under a container-of-higher-order
+## occurrence or non-uniformly it stays rejected by name. Wrong-index wrapped leaves reject
 ## at the typed and direct boundaries.
 import std/options
 import std/strutils
@@ -85,9 +85,10 @@ expectReject("wrong-index wrapped leaf (direct pass)",
 
 
 # Elaborator: positive uniform wrapper admits (single and
-# mutual), including the parameter under a container; a
-# parameter in a Pi domain/codomain inside the wrapper and a
-# two-parameter wrapper reject by name.
+# mutual), including the parameter under a container and in
+# a Pi codomain; a parameter in a Pi domain or under a
+# container-of-higher-order occurrence inside the wrapper
+# rejects by name.
 let prelude = """
 data(Nat, Univ) where
 | zero : Nat
@@ -138,9 +139,16 @@ data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
 | tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
 """)
-doAssert rejects("""
+doAssert accepts("""
 data(Wrap, [A: Univ], Univ) where
 | wFun (f : Nat -> A) : Wrap A
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
+""")
+doAssert rejects("""
+data(Wrap, [A: Univ], Univ) where
+| wFun (f : Option (Nat -> A)) : Wrap A
 data(Tree, Nat -> Univ) where
 | tLeaf : Tree zero
 | tBad (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)

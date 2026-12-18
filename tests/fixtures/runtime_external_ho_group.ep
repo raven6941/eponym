@@ -1,0 +1,16 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+
+data(Fam, Nat -> Univ) where
+| fLeaf : Fam zero
+| fSuc (n : Nat) (c : Fam n) : Fam (suc n)
+
+mutual
+data(Expr, Nat -> Univ) where
+| eLeaf : Expr zero
+| eHo (g : Nat -> Fam (suc zero)) (c : Pattern zero) :
+    Expr (suc zero)
+data(Pattern, Nat -> Univ) where
+| pLeaf : Pattern zero
+| pExpr (n : Nat) (e : Expr n) : Pattern n

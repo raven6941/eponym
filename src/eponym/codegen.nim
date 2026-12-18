@@ -3167,6 +3167,12 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
     info: WrapperLayerInfo, node: NimNode,
     ctorIndex: int): NimNode
 
+proc externalContainerLeafValidatorCode(ctx: CodegenCtx,
+    externalName: string, elem, expected: NimNode): NimNode
+  ## Forward: defined below the direct validator it recurses
+  ## through; validates one container-of-other-family leaf
+  ## (#581) at its descriptor expected index.
+
 proc descriptorStoredIndexCode(ctx: CodegenCtx,
     mapping: HostRuntimeType, node: NimNode,
     expr: RuntimeNatIndexExpr,
@@ -3319,6 +3325,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     newStmtList(newCall(
       bindSym"validateRuntimeIndexedFamilyValueShallow", nodeSym,
       expectedSym, fixedIndices, childCountsAst))
+  var validatorMappingRef: ref HostRuntimeType
   var dispatch = newNimNode(nnkCaseStmt)
   dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
   for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
@@ -3341,19 +3348,24 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       payload = newDotExpr(payload, ident"a")
     for fieldIndex, fieldType in
         mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
-      # Container/HO payload storage is erased (element seq /
-      # closure box), not the surface type: no scalar walk here;
-      # the container walk below validates elements and the
-      # Sigma other component.
-      if fieldIndex in
-          mapping.runtimeIndexedFamilyContainerPayloadFieldIndices[
-            ctorIndex] or
-          fieldIndex in
-          mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
-            ctorIndex]:
-        continue
       let field = newDotExpr(copyNimTree(payload),
         ident("field" & $fieldIndex))
+      # Higher-order payload (#581): the produced value
+      # validates per invocation at read sites; a nil stored
+      # closure rejects at this boundary.
+      if fieldIndex in
+          mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
+            ctorIndex]:
+        branch.add(hoPayloadNilCheckCode(field))
+        continue
+      # Container payload storage is erased (element seq), not
+      # the surface type: no scalar walk here; the container
+      # walk below validates elements and the Sigma other
+      # component.
+      if fieldIndex in
+          mapping.runtimeIndexedFamilyContainerPayloadFieldIndices[
+            ctorIndex]:
+        continue
       let instantiatedFieldType = if parameterSurfaceTypes.len == 0:
           fieldType
         else: substIndexedFamilyParameterNames(fieldType,
@@ -3362,6 +3374,29 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       let scalarCheck = ctx.indexedPayloadScalarCheck(
         instantiatedFieldType, field)
       if not scalarCheck.isNil: branch.add(scalarCheck)
+      # Standalone wrapper boundary (#581 dependent Sigma):
+      # a member-container payload field (`Sig(m: Nat,
+      # Vec A m)`) is not a container payload and no chain
+      # walk runs here, so this validator owns its Vec
+      # length / canonical obligation. (Leaf indices at the
+      # instantiated parameter type are the typed guard's
+      # job: the direct entry has no binder for them.)
+      if mapping.runtimeIndexedFamilyParameterCount > 0 and
+          nimNodeMentionsName(fieldType, "Vec"):
+        if validatorMappingRef.isNil:
+          validatorMappingRef = new HostRuntimeType
+          validatorMappingRef[] = mapping
+        for memberPos in 0 ..<
+            mapping.runtimeIndexedFamilyParameterNames.len:
+          let shape = wrapperFieldShape(validatorMappingRef,
+            ctorIndex, fieldIndex, memberPos)
+          if shape.kind == "memberContainer":
+            let check = wrapperMemberContainerCheckCode(shape,
+              field, validatorMappingRef, ctorIndex, nodeSym,
+              nativeBool)
+            if check.isNil: return nil
+            branch.add(check)
+            break
     let payloadPositions =
       mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
     for position in mapping.runtimeIndexedFamilyVectorPayloadArguments[
@@ -3496,6 +3531,49 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         containerIx)
       let hoTele = containerPayloadHoTeleOf(mapping, ctorIndex,
         containerIx)
+      let externalName = containerPayloadExternalNameOf(
+        unsafeAddr mapping, ctorIndex, containerIx)
+      if externalName.len > 0 and hoTele.len > 0:
+        return nil
+      if containerKind in {containerPayloadSigmaSecond,
+          containerPayloadSigmaFirst}:
+        # Outermost Sigma other component: the chain walk
+        # canonicalizes a Sigma-second binder, but a
+        # Sigma-first other (and a non-scalar other) needs its
+        # own scalar check at this boundary, mirroring the
+        # typed guard.
+        let memberFirst = containerKind ==
+          containerPayloadSigmaFirst
+        let otherKind = mapping
+          .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+            ctorIndex][containerIx]
+        let otherValue = newTree(nnkBracketExpr,
+          copyNimTree(field), newLit(if memberFirst: 1 else: 0))
+        if otherKind >= 0:
+          branch.add(newTree(nnkDiscardStmt,
+            containerOtherCanonicalCode(otherKind,
+              ctx.hasNativeBoolMapping, otherValue)))
+        else:
+          let surface = mapping
+            .runtimeIndexedFamilyPayloadEponymTypes[ctorIndex][
+              fieldIndex]
+          let instantiatedSurface =
+            if parameterSurfaceTypes.len == 0: surface
+            else: substIndexedFamilyParameterNames(surface,
+              mapping.runtimeIndexedFamilyParameterNames,
+              parameterSurfaceTypes)
+          if not instantiatedSurface.isNil and
+              instantiatedSurface.kind in
+                {nnkCall, nnkBracketExpr} and
+              instantiatedSurface.len == 3:
+            var otherAst =
+              instantiatedSurface[if memberFirst: 2 else: 1]
+            if otherAst.kind == nnkExprColonExpr and
+                otherAst.len == 2:
+              otherAst = otherAst[1]
+            let otherCheck = ctx.indexedPayloadScalarCheck(
+              otherAst, otherValue)
+            if not otherCheck.isNil: branch.add(otherCheck)
       if hoTele.len > 0:
         # Container-of-higher-order leaf (#581): only the stored
         # closure's shape validates at this boundary; the
@@ -3554,6 +3632,11 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
         let familyTag = mapping
           .runtimeIndexedFamilyContainerPayloadFamilies[ctorIndex][
             containerIx]
+        if externalName.len > 0 and
+            ctx.externalContainerLeafValidatorCode(externalName,
+              ident"eponymExternalLeafDummy",
+              copyNimTree(expectedElement)).isNil:
+          return nil
         branch.add(containerPayloadValidateChainCode(chain,
           containerPayloadChainOtherKindsOf(mapping, ctorIndex,
             containerIx), field, ctx.hasNativeBoolMapping,
@@ -3563,7 +3646,10 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
                 ctorIndex = ctorIndex)
             else: nil,
           proc(elem: NimNode): NimNode =
-            if isGroup:
+            if externalName.len > 0:
+              ctx.externalContainerLeafValidatorCode(
+                externalName, elem, copyNimTree(expectedElement))
+            elif isGroup:
               newCall(validateName,
                 newTree(nnkCast, copyNimTree(castNodeType), elem),
                 newLit(familyTag),
@@ -3628,7 +3714,10 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       let elemSym = genSym(nskForVar, "indexedFamilyContainerElement")
       let castNodeType = if nodeType.isNil: copyNimTree(mapping.nimType)
         else: copyNimTree(nodeType)
-      let validateElement = if mapping.isRuntimeIndexedFamilyGroup:
+      let validateElement = if externalName.len > 0:
+          ctx.externalContainerLeafValidatorCode(externalName,
+            copyNimTree(elemSym), copyNimTree(expectedElement))
+        elif mapping.isRuntimeIndexedFamilyGroup:
           newCall(validateName,
             newTree(nnkCast, castNodeType, copyNimTree(elemSym)),
             newLit(mapping
@@ -3639,6 +3728,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
           newCall(validateName,
             newTree(nnkCast, castNodeType, copyNimTree(elemSym)),
             copyNimTree(expectedElement))
+      if validateElement.isNil: return nil
       branch.add(newTree(nnkForStmt, elemSym, elements, newStmtList(
         newTree(nnkIfStmt, newTree(nnkElifBranch,
           newCall(ident"isNil", copyNimTree(elemSym)),
@@ -3700,27 +3790,60 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
   newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
     validator, validatorCall))
 
+proc externalContainerLeafValidatorCode(ctx: CodegenCtx,
+    externalName: string, elem, expected: NimNode): NimNode =
+  ## Validate one container-of-other-family leaf (#581)
+  ## through that family's own direct validator, at the
+  ## descriptor expected index. Nil when the target is not a
+  ## standalone unparameterized declared family; the caller
+  ## fails closed.
+  for _, candidate in ctx.reps.pairs:
+    if candidate.eponymName != externalName or
+        not candidate.isRuntimeIndexedFamily:
+      continue
+    if candidate.isRuntimeIndexedFamilyGroup or
+        candidate.runtimeIndexedFamilyParameterCount > 0:
+      return nil
+    return ctx.indexedFamilyValidatorCall(candidate,
+      newTree(nnkCast, copyNimTree(candidate.nimType), elem),
+      expected)
+  nil
+
 proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
     info: WrapperLayerInfo, node: NimNode,
     ctorIndex: int): NimNode =
   ## Validate one nested-inductive wrapper node's own payload
   ## fields (#581): scalar domains through containers/Sigma,
-  ## Vec/Mat payload dimensions, and external family payloads
-  ## recursed at their descriptor index -- the same walk the
-  ## wrapper family's own boundary performs. Member fields are
-  ## the chain walk's job. Returns nil when a payload shape
-  ## cannot be threaded (container-of-other-family or higher-order
-  ## payload inside the wrapper), failing closed.
+  ## Vec/Mat payload dimensions, external family payloads
+  ## recursed at their descriptor index, and
+  ## container-of-other-family payloads walked in their erased
+  ## storage with each leaf recursed at its descriptor element
+  ## index -- the same walk the wrapper family's own boundary
+  ## performs. Member fields are the chain walk's job. An
+  ## admitted higher-order payload (member/scalar/external,
+  ## #581) nil-checks here and validates its produced value
+  ## per invocation at read sites. Returns nil when a
+  ## payload shape cannot be threaded (a recursive or
+  ## other-parameter higher-order payload inside the
+  ## wrapper), failing closed.
   if info.mapping.isNil: return nil
+  if not wrapperPayloadNeedsValidation(info.mapping,
+      ctorIndex, info.member):
+    return newStmtList()
   let mapping = info.mapping[]
-  if mapping
+  let hasContainerFields = mapping
+    .runtimeIndexedFamilyContainerPayloadFieldIndices[
+      ctorIndex].len > 0
+  let hasHoFields = mapping
+    .runtimeIndexedFamilyHoPayloadFieldIndices[ctorIndex].len > 0
+  if (hasContainerFields and mapping
         .runtimeIndexedFamilyContainerPayloadFieldIndices[
-          ctorIndex].anyIt(
-            wrapperFieldShape(info.mapping, ctorIndex, it,
-              info.member).kind !=
-              "recursiveContainer") or
-      mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
-          ctorIndex].len > 0:
+          ctorIndex].anyIt(not wrapperContainerFieldAdmitted(
+            info.mapping, ctorIndex, it, info.member))) or
+      (0 ..< mapping
+          .runtimeIndexedFamilyHoPayloadFieldIndices[
+            ctorIndex].len).anyIt(not wrapperHoFieldAdmitted(
+            info.mapping, ctorIndex, it, info.member)):
     return nil
   result = newStmtList()
   var payload = newCall(bindSym"runtimeIndexedFamilyPayload", node)
@@ -3732,9 +3855,71 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
       mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
     let field = newDotExpr(copyNimTree(payload),
       ident("field" & $fieldIndex))
-    let scalarCheck = ctx[].indexedPayloadScalarCheck(
-      substWrapperPayloadParams(info, fieldType), field)
-    if not scalarCheck.isNil: result.add(scalarCheck)
+    let containerIx = if hasContainerFields: mapping
+        .runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex]
+        .find(fieldIndex)
+      else: -1
+    if containerIx >= 0:
+      # Container payload storage is erased, not the surface
+      # container: no surface scalar walk. The outermost
+      # Sigma other component keeps its canonical/scalar
+      # check; elements validate in the container walk below
+      # (external leaf) or the chain walk (recursive leaf).
+      let containerKind = mapping
+        .runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
+          containerIx]
+      if containerKind in {containerPayloadSigmaSecond,
+          containerPayloadSigmaFirst}:
+        let memberFirst = containerKind ==
+          containerPayloadSigmaFirst
+        let otherKind = mapping
+          .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+            ctorIndex][containerIx]
+        let otherValue = newTree(nnkBracketExpr,
+          copyNimTree(field), newLit(if memberFirst: 1 else: 0))
+        if otherKind >= 0:
+          result.add(newTree(nnkDiscardStmt,
+            containerOtherCanonicalCode(otherKind,
+              ctx[].hasNativeBoolMapping, otherValue)))
+        else:
+          let surface = substWrapperPayloadParams(info, fieldType)
+          if not surface.isNil and
+              surface.kind in {nnkCall, nnkBracketExpr} and
+              surface.len == 3:
+            var otherAst = surface[if memberFirst: 2 else: 1]
+            if otherAst.kind == nnkExprColonExpr and
+                otherAst.len == 2:
+              otherAst = otherAst[1]
+            let otherCheck = ctx[].indexedPayloadScalarCheck(
+              otherAst, otherValue)
+            if not otherCheck.isNil: result.add(otherCheck)
+    elif hasHoFields and fieldIndex in
+        mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
+          ctorIndex]:
+      result.add(hoPayloadNilCheckCode(field))
+    else:
+      let scalarCheck = ctx[].indexedPayloadScalarCheck(
+        substWrapperPayloadParams(info, fieldType), field)
+      if not scalarCheck.isNil: result.add(scalarCheck)
+    # Member-container length/canonical obligation (#581
+    # dependent Sigma), mirroring the typed boundary: a
+    # field that is a member container for some parameter
+    # position (`Sig(m: Nat, Vec A m)`, deep/multi-Sigma
+    # included) checks its Vec lengths against its Sigma
+    # binders; the chain walk owns the leaves, but a
+    # payload-parameter container has no chain walk.
+    if nimNodeMentionsName(fieldType, "Vec"):
+      for memberPos in 0 ..<
+          mapping.runtimeIndexedFamilyParameterNames.len:
+        let shape = wrapperFieldShape(info.mapping, ctorIndex,
+          fieldIndex, memberPos)
+        if shape.kind == "memberContainer":
+          let check = wrapperMemberContainerCheckCode(shape,
+            field, info.mapping, ctorIndex, node,
+            ctx[].hasNativeBoolMapping)
+          if check.isNil: return nil
+          result.add(check)
+          break
   let payloadPositions =
     mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
   for vecIx, position in
@@ -3815,6 +4000,138 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
       childParameterSurfaceTypes)
     if childValidator.isNil: return nil
     result.add(childValidator)
+  if hasContainerFields and mapping
+      .runtimeIndexedFamilyContainerPayloadWrapperNames
+      .len > 0:
+    # Container-of-other-family payloads (#581): walk the
+    # erased storage, validating each leaf through the other
+    # family's direct validator at the descriptor element
+    # index (Sigma placeholders bound along a deep path; the
+    # one-level Sigma binder reads the stored other component).
+    for containerIx, fieldIndex in mapping
+        .runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex]:
+      let externalName = containerPayloadExternalNameOf(
+        unsafeAddr mapping, ctorIndex, containerIx)
+      if externalName.len == 0: continue
+      if fieldIndex < 0: return nil
+      let chain = containerPayloadChainOf(mapping, ctorIndex,
+        containerIx)
+      if containerChainHasWrapper(chain): return nil
+      let containerKind = mapping
+        .runtimeIndexedFamilyContainerPayloadKinds[ctorIndex][
+          containerIx]
+      let effChain = if chain.len > 0: chain else: @[containerKind]
+      let effOtherKinds = if chain.len > 0:
+          containerPayloadChainOtherKindsOf(mapping, ctorIndex,
+            containerIx)
+        else: @[mapping
+          .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
+            ctorIndex][containerIx]]
+      let field = newDotExpr(copyNimTree(payload),
+        ident("field" & $fieldIndex))
+      let fieldPosition = payloadPositions[fieldIndex]
+      var sigmaLeafValue: NimNode = nil
+      if chain.len <= 1 and
+          containerKind == containerPayloadSigmaSecond and
+          effOtherKinds[0] >= 0:
+        sigmaLeafValue = containerOtherCanonicalCode(
+          effOtherKinds[0], ctx[].hasNativeBoolMapping,
+          newTree(nnkBracketExpr, copyNimTree(field), newLit(0)))
+      let expectedElement = descriptorStoredIndexCode(ctx[],
+        mapping, node, mapping
+          .runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
+            containerIx],
+        if chain.len <= 1: fieldPosition else: -1,
+        sigmaLeafValue, ctorIndex)
+      if expectedElement.isNil: return nil
+      if ctx[].externalContainerLeafValidatorCode(externalName,
+          ident"eponymExternalLeafDummy",
+          copyNimTree(expectedElement)).isNil:
+        return nil
+      let chainVecLengths = containerPayloadChainVecLengthsOf(
+        mapping, ctorIndex, containerIx)
+      result.add(containerPayloadValidateChainCode(effChain,
+        effOtherKinds, field, ctx[].hasNativeBoolMapping,
+        proc(layer: int): NimNode =
+          if layer < chainVecLengths.len:
+            descriptorStoredIndexCode(ctx[], mapping, node,
+              chainVecLengths[layer], ctorIndex = ctorIndex)
+          elif containerKind == containerPayloadVec:
+            descriptorStoredIndexCode(ctx[], mapping, node,
+              mapping
+                .runtimeIndexedFamilyContainerPayloadVecLengths[
+                  ctorIndex][containerIx], ctorIndex = ctorIndex)
+          else: nil,
+        proc(elem: NimNode): NimNode =
+          ctx[].externalContainerLeafValidatorCode(externalName,
+            elem, copyNimTree(expectedElement))))
+
+proc wrapperExternalHoPresentCode(ctx: ptr CodegenCtx,
+    info: WrapperLayerInfo, node: NimNode,
+    ctorIndex, fieldIndex: int, field: NimNode): NimNode =
+  ## Present an external higher-order payload field inside a
+  ## wrapper (`g : Nat -> Fam (suc zero)`, #581) as a
+  ## validating closure: the produced node validates through
+  ## the external family's own direct validator at the
+  ## descriptor index (earlier wrapper arguments read the
+  ## stored node; telescope arguments bind per invocation).
+  ## Nil when the target cannot be threaded; the caller
+  ## fails closed.
+  if info.mapping.isNil: return nil
+  let mapping = info.mapping
+  let hoInfo = wrapperHoFieldInfo(mapping, ctorIndex,
+    fieldIndex)
+  if hoInfo.hoIx < 0 or
+      hoInfo.tag != hoPayloadTargetExternal:
+    return nil
+  var externalNodeType: NimNode = nil
+  for _, candidate in ctx[].reps.pairs:
+    if candidate.eponymName == hoInfo.targetName and
+        candidate.isRuntimeIndexedFamily and
+        not candidate.isRuntimeIndexedFamilyGroup and
+        candidate.runtimeIndexedFamilyParameterCount == 0:
+      externalNodeType = copyNimTree(candidate.nimType)
+      break
+  if externalNodeType.isNil: return nil
+  let fieldPosition = mapping
+    .runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex][
+      fieldIndex]
+  let indexExpr = hoIndexExprTelePlaceholders(
+    mapping.runtimeIndexedFamilyHoPayloadIndices[ctorIndex][
+      hoInfo.hoIx], fieldPosition, hoInfo.teleIsBool)
+  let expectedCode = descriptorStoredIndexCode(ctx[],
+    mapping[], node, indexExpr, ctorIndex = ctorIndex)
+  if expectedCode.isNil: return nil
+  let nativeBool = ctx[].hasNativeBoolMapping
+  let teleIsBool = hoInfo.teleIsBool
+  # The rebuilt wrapper node keeps the layout's erased
+  # `proc(tele): RootRef` field; the wrapper's own fold
+  # re-presents it at the checked type.
+  hoPayloadPresentClosureCode(field, teleIsBool,
+    hoInfo.teleDomains, nativeBool,
+    ident"RootRef",
+    proc(produced: NimNode,
+        teleSyms: seq[NimNode]): NimNode =
+      var validation = newStmtList()
+      for teleIx, teleSym in teleSyms:
+        validation.add(newLetStmt(
+          ident("eponymWrapperHoTele" & $teleIx),
+          if teleIsBool[teleIx] and nativeBool:
+            newCall(ident"ord", copyNimTree(teleSym))
+          else:
+            copyNimTree(teleSym)))
+      let validator = ctx[]
+        .externalContainerLeafValidatorCode(
+          hoInfo.targetName, produced,
+          copyNimTree(expectedCode))
+      if validator.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily wrapper external " &
+          "higher-order payload target cannot be validated")
+      validation.add(validator)
+      validation,
+    castProduced = externalNodeType,
+    castResult = ident"RootRef")
 
 proc nimReprType*(rt: ReprType): NimNode
 
@@ -7015,7 +7332,15 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           # Higher-order field (#581): the stored type-erased
           # closure is wrapped twice -- the method field validates
           # the produced node's family/index per invocation, and
-          # the IH folds it at the expected index.
+          # the IH folds it at the expected index. A
+          # parameter/scalar/external target does not admit in
+          # a mutual group (rejected at declaration); fail
+          # closed here too.
+          if mapping.runtimeIndexedFamilyHoPayloadFamilies[
+              ordinal][hoOrdinal] < 0:
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamilyGroup parameter, scalar, or " &
+              "external higher-order payload does not admit")
           let storedSym = genSym(nskLet, "indexedFamilyGroupHoStored")
           branch.add(newLetStmt(storedSym, fieldValue))
           let teleIsBool = mapping
@@ -7270,6 +7595,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   node: NimNode, ctorIndex: int): NimNode =
                 wrapperPayloadValidationCode(ctxPtr, info,
                   node, ctorIndex)))
+          let ctxPtr = unsafeAddr ctx
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -7310,7 +7636,12 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   body,
                 containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
                   containerOrdinal, unsafeAddr ctx.reps),
-                hoTeleCarriers)
+                hoTeleCarriers,
+                wrapWrapperHo = proc(info: WrapperLayerInfo,
+                    node: NimNode, ctorIndex, fieldIndex: int,
+                    field: NimNode): NimNode =
+                  wrapperExternalHoPresentCode(ctxPtr, info,
+                    node, ctorIndex, fieldIndex, field))
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -10065,6 +10396,25 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         result.add(mapping.runtimeIndexedFamilyPayloadArgumentPositions[
           ordinal][fieldIx])
 
+  proc externalContainerName(ordinal, containerIx: int): string =
+    ## Container-of-other-family leaf name (#581), or "" for a
+    ## recursive container field. An external field carries no
+    ## induction hypothesis in the eliminator contractum.
+    containerPayloadExternalNameOf(unsafeAddr mapping, ordinal,
+      containerIx)
+
+  proc hoTargetTag(ordinal, hoOrdinal: int): int =
+    ## Higher-order payload target tag (#581): >= 0 recursive,
+    ## negative for a parameter/scalar/external target, which
+    ## carries no induction hypothesis in the contractum.
+    if ordinal < mapping
+          .runtimeIndexedFamilyHoPayloadFamilies.len and
+        hoOrdinal < mapping.runtimeIndexedFamilyHoPayloadFamilies[
+          ordinal].len:
+      mapping.runtimeIndexedFamilyHoPayloadFamilies[ordinal][
+        hoOrdinal]
+    else: 0
+
   proc hoMatchesIndexTerm(context: CodegenCtx, term: Term,
       expr: RuntimeNatIndexExpr, constructorArity, fieldPosition,
       teleLen: int, placeholders: seq[string] = @[]): bool =
@@ -10306,8 +10656,15 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         "runtimeIndexedFamily reduction must apply its constructor method")
     let hoPositions = hoArgumentPositions(ordinal)
     let containerPositions = containerArgumentPositions(ordinal)
+    var recursiveContainerCount = 0
+    for containerIx in 0 ..< containerPositions.len:
+      if externalContainerName(ordinal, containerIx).len == 0:
+        inc recursiveContainerCount
+    var selfHoCount = 0
+    for hoOrdinal in 0 ..< hoPositions.len:
+      if hoTargetTag(ordinal, hoOrdinal) >= 0: inc selfHoCount
     let expectedMethodArity = branch.ctorArity + recursivePositions.len +
-      hoPositions.len + containerPositions.len
+      selfHoCount + recursiveContainerCount
     if branchArgs.len != expectedMethodArity:
       raise newException(CgUnsupported,
         "runtimeIndexedFamily method must receive fields and interleaved induction hypotheses")
@@ -10321,7 +10678,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           "runtimeIndexedFamily method fields are not in constructor order")
       inc methodArg
       let hoOrdinal = hoPositions.find(fieldPosition)
-      if hoOrdinal >= 0:
+      if hoOrdinal >= 0 and hoTargetTag(ordinal, hoOrdinal) >= 0:
         let teleLen = mapping.runtimeIndexedFamilyHoPayloadTeleIsBool[
           ordinal][hoOrdinal].len
         var ihTerm = branchArgs[methodArg]
@@ -10372,6 +10729,11 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         continue
       let containerOrdinal = containerPositions.find(fieldPosition)
       if containerOrdinal >= 0:
+        if externalContainerName(ordinal,
+            containerOrdinal).len > 0:
+          # Container of another family (#581): no induction
+          # hypothesis follows the field.
+          continue
         if not containerIhTermOk(ctx, branchArgs[methodArg], mapping
             .runtimeIndexedFamilyContainerPayloadKinds[ordinal][
               containerOrdinal], expectedFieldVar, r.name,
@@ -10692,6 +11054,100 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                 substIndexedFamilyParameters(it,
                   hoParameterCarriers)
               else: it)
+          if hoTargetTag(ordinal, hoOrdinal) < 0:
+            # Non-recursive higher-order payload (#581): no
+            # induction hypothesis; the field presents as a
+            # validating closure (scalar/external target) or,
+            # for a parameter target, as-is with a nil check
+            # -- the produced member value validates where
+            # the instantiation is walked (the wrapper chain
+            # reconstruct/IH), not in this standalone fold.
+            let hoTag = hoTargetTag(ordinal, hoOrdinal)
+            let targetName = hoPayloadTargetNameOf(
+              unsafeAddr mapping, ordinal, hoOrdinal)
+            case hoTag
+            of hoPayloadTargetParameter:
+              let parameterIndex = mapping
+                .runtimeIndexedFamilyParameterNames.find(targetName)
+              if parameterIndex < 0 or
+                  parameterIndex >= hoParameterCarriers.len:
+                raise newException(CgUnsupported,
+                  "runtimeIndexedFamily parameter higher-order " &
+                  "payload target is not a family parameter")
+              branch.add(hoPayloadNilCheckCode(storedSym))
+              branch.add(newLetStmt(fieldSym, storedSym))
+              ctx.registerBinderReprType(fieldSym,
+                hoBinderReprType(teleDomains, teleCarriers,
+                  teleIsBool, hoNativeBool,
+                  ReprType(kind: repOpaque, hostType:
+                    copyNimTree(
+                      hoParameterCarriers[parameterIndex]))))
+            of hoPayloadTargetScalar:
+              let resultType = if targetName == "Bool" and
+                  hoNativeBool: ident"bool" else: ident"int"
+              branch.add(newLetStmt(fieldSym,
+                hoPayloadPresentClosureCode(storedSym, teleIsBool,
+                  teleDomains, hoNativeBool, resultType,
+                  proc(produced: NimNode,
+                      teleSyms: seq[NimNode]): NimNode =
+                    hoScalarResultCheckCode(targetName, produced,
+                      hoNativeBool),
+                  teleCarriers)))
+              ctx.registerBinderReprType(fieldSym,
+                hoBinderReprType(teleDomains, teleCarriers,
+                  teleIsBool, hoNativeBool,
+                  ReprType(kind: if targetName == "Bool" and
+                      hoNativeBool: repBool else: repInt)))
+            of hoPayloadTargetExternal:
+              var externalNodeType: NimNode = nil
+              for _, candidate in ctx.reps.pairs:
+                if candidate.eponymName == targetName and
+                    candidate.isRuntimeIndexedFamily and
+                    not candidate.isRuntimeIndexedFamilyGroup and
+                    candidate
+                      .runtimeIndexedFamilyParameterCount == 0:
+                  externalNodeType = copyNimTree(candidate.nimType)
+                  break
+              if externalNodeType.isNil:
+                raise newException(CgUnsupported,
+                  "runtimeIndexedFamily external higher-order " &
+                  "payload target `" & targetName & "` is not a " &
+                  "standalone unparameterized family")
+              let indexExpr = mapping
+                .runtimeIndexedFamilyHoPayloadIndices[ordinal][
+                  hoOrdinal]
+              let ctxPtr = unsafeAddr ctx
+              branch.add(newLetStmt(fieldSym,
+                hoPayloadPresentClosureCode(storedSym, teleIsBool,
+                  teleDomains, hoNativeBool,
+                  copyNimTree(externalNodeType),
+                  proc(produced: NimNode,
+                      teleSyms: seq[NimNode]): NimNode =
+                    let expectedCode = hoIndexCode(hoNativeBool,
+                      hoReprProcs, nodeSym, indexExpr, position,
+                      teleSyms, teleIsBool, ordinal)
+                    let validation =
+                      externalContainerLeafValidatorCode(ctxPtr[],
+                        targetName, produced, expectedCode)
+                    if validation.isNil:
+                      raise newException(CgUnsupported,
+                        "runtimeIndexedFamily external " &
+                        "higher-order payload target cannot be " &
+                        "validated")
+                    validation,
+                  teleCarriers,
+                  castProduced = externalNodeType)))
+              ctx.registerBinderReprType(fieldSym,
+                hoBinderReprType(teleDomains, teleCarriers,
+                  teleIsBool, hoNativeBool,
+                  ReprType(kind: repIndexedNat,
+                    hostType: copyNimTree(externalNodeType))))
+            else:
+              raise newException(CgUnsupported,
+                "runtimeIndexedFamily higher-order payload " &
+                "target tag is unknown")
+            methodArgs.add(fieldSym)
+            continue
           proc hoTeleChecks(teleSyms: seq[NimNode]): NimNode =
             result = newStmtList()
             for teleIx, desc in teleDomains:
@@ -10829,6 +11285,112 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             else: @[containerKind]
           let effOtherKinds = if chain.len > 0: chainOtherKinds
             else: @[otherKind]
+          let externalName = externalContainerName(ordinal,
+            containerOrdinal)
+          if externalName.len > 0:
+            # Container of another family (#581): present the
+            # checked container at the other family's node
+            # type, validating each leaf eagerly at the
+            # descriptor element index before the method
+            # consumes the field. No induction hypothesis.
+            if hoTele.len > 0 or containerChainHasWrapper(chain):
+              raise newException(CgUnsupported,
+                "runtimeIndexedFamily container-of-other-family " &
+                "field `" & externalName & "` has a higher-order " &
+                "leaf or wrapper layer, which does not admit yet")
+            var famNodeType: NimNode
+            for _, candidate in ctx.reps.pairs:
+              if candidate.eponymName == externalName and
+                  candidate.isRuntimeIndexedFamily and
+                  not candidate.isRuntimeIndexedFamilyGroup and
+                  candidate.runtimeIndexedFamilyParameterCount == 0:
+                famNodeType = copyNimTree(candidate.nimType)
+                break
+            if famNodeType.isNil:
+              raise newException(CgUnsupported,
+                "runtimeIndexedFamily container-of-other-family " &
+                "target `" & externalName & "` is not declared " &
+                "as a standalone unparameterized family")
+            var teleSyms: seq[NimNode] = @[]
+            var teleIsBool: seq[bool] = @[]
+            if chain.len <= 1 and
+                containerKind == containerPayloadSigmaSecond:
+              teleSyms.add(newTree(nnkBracketExpr,
+                copyNimTree(storedSym), newLit(0)))
+              teleIsBool.add(otherKind == 1)
+            let expectedCode = hoIndexCode(hoNativeBool,
+              hoReprProcs, nodeSym, mapping
+                .runtimeIndexedFamilyContainerPayloadIndices[
+                  ordinal][containerOrdinal], position, teleSyms,
+              teleIsBool, ordinal)
+            if ctx.externalContainerLeafValidatorCode(
+                externalName, ident"eponymExternalLeafDummy",
+                copyNimTree(expectedCode)).isNil:
+              raise newException(CgUnsupported,
+                "runtimeIndexedFamily container-of-other-family " &
+                "target `" & externalName & "` cannot be " &
+                "validated at this fold")
+            if effChain[0] in {containerPayloadSigmaSecond,
+                containerPayloadSigmaFirst} and
+                effOtherKinds[0] < 0:
+              let surface = mapping
+                .runtimeIndexedFamilyPayloadEponymTypes[ordinal][
+                  payloadOrdinal]
+              if not surface.isNil and
+                  surface.kind in {nnkCall, nnkBracketExpr} and
+                  surface.len == 3:
+                let memberFirst = effChain[0] ==
+                  containerPayloadSigmaFirst
+                var otherAst = surface[if memberFirst: 2 else: 1]
+                if otherAst.kind == nnkExprColonExpr and
+                    otherAst.len == 2:
+                  otherAst = otherAst[1]
+                let otherCheck = ctx.indexedPayloadScalarCheck(
+                  otherAst, newTree(nnkBracketExpr,
+                    copyNimTree(storedSym),
+                    newLit(if memberFirst: 1 else: 0)))
+                if not otherCheck.isNil: branch.add(otherCheck)
+            elif effChain[0] in {containerPayloadSigmaSecond,
+                containerPayloadSigmaFirst} and
+                effOtherKinds[0] >= 0:
+              branch.add(newTree(nnkDiscardStmt,
+                containerOtherCanonicalCode(effOtherKinds[0],
+                  hoNativeBool, newTree(nnkBracketExpr,
+                    copyNimTree(storedSym),
+                    newLit(if effChain[0] ==
+                        containerPayloadSigmaFirst: 1 else: 0)))))
+            let chainVecLengths =
+              containerPayloadChainVecLengthsOf(mapping, ordinal,
+                containerOrdinal)
+            let ctxPtr = unsafeAddr ctx
+            branch.add(containerPayloadValidateChainCode(
+              effChain, effOtherKinds, storedSym, hoNativeBool,
+              proc(layer: int): NimNode =
+                if layer < chainVecLengths.len:
+                  hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
+                    chainVecLengths[layer], position, @[], @[],
+                    ordinal)
+                elif containerKind == containerPayloadVec:
+                  hoIndexCode(hoNativeBool, hoReprProcs, nodeSym,
+                    mapping
+                      .runtimeIndexedFamilyContainerPayloadVecLengths[
+                        ordinal][containerOrdinal], position, @[],
+                    @[], ordinal)
+                else: nil,
+              proc(elem: NimNode): NimNode =
+                ctxPtr[].externalContainerLeafValidatorCode(
+                  externalName, elem, copyNimTree(expectedCode)),
+              nodeType = famNodeType))
+            branch.add(newLetStmt(fieldSym,
+              if chain.len > 1:
+                containerPayloadReconstructChainCode(effChain,
+                  effOtherKinds, storedSym, famNodeType,
+                  hoNativeBool)
+              else:
+                containerPayloadReconstructCode(containerKind,
+                  storedSym, famNodeType)))
+            methodArgs.add(fieldSym)
+            continue
           proc containerExpected(teleSyms: seq[NimNode]): NimNode =
             ## Expected leaf index for one higher-order
             ## invocation (#581): deep chains read the Sigma and
@@ -10918,6 +11480,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   node: NimNode, ctorIndex: int): NimNode =
                 wrapperPayloadValidationCode(ctxPtr, info,
                   node, ctorIndex)))
+          let ctxPtr = unsafeAddr ctx
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -10958,7 +11521,12 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   body,
                 containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
                   containerOrdinal, unsafeAddr ctx.reps),
-                hoTeleCarriers)
+                hoTeleCarriers,
+                wrapWrapperHo = proc(info: WrapperLayerInfo,
+                    node: NimNode, ctorIndex, fieldIndex: int,
+                    field: NimNode): NimNode =
+                  wrapperExternalHoPresentCode(ctxPtr, info,
+                    node, ctorIndex, fieldIndex, field))
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -11868,13 +12436,39 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
       let hoIx = m.runtimeIndexedFamilyHoPayloadFieldIndices[
         ctorIndex].find(i)
       if hoIx >= 0:
-        # Higher-order payload (#581): erase the produced node
-        # type to RootRef for the structural layout.
+        # Higher-order payload (#581): wrap the closure in
+        # the flattened telescope ABI the layout spells. A
+        # family target erases the produced node type to
+        # RootRef; a parameter target spells the parameter
+        # placeholder and a scalar target its canonical
+        # carrier. Read sites validate the produced value
+        # per invocation.
         let rawSym = genSym(nskLet, "indexedFamilyHoRaw")
         body.add(newLetStmt(rawSym, payloadCode))
         var teleSyms: seq[NimNode] = @[]
         var formal = newNimNode(nnkFormalParams)
-        formal.add(ident"RootRef")
+        let hoTag = m.runtimeIndexedFamilyHoPayloadFamilies[
+          ctorIndex][hoIx]
+        formal.add(
+          if hoTag == hoPayloadTargetParameter:
+            let parameterIndex = m
+              .runtimeIndexedFamilyParameterNames.find(
+                hoPayloadTargetNameOf(unsafeAddr m, ctorIndex,
+                  hoIx))
+            if parameterIndex < 0 or
+                parameterIndex >= ctorParameterCarriers.len:
+              raise newException(CgUnsupported,
+                "runtimeIndexedFamily parameter higher-order " &
+                "payload target is not a family parameter")
+            copyNimTree(ctorParameterCarriers[parameterIndex])
+          elif hoTag == hoPayloadTargetScalar:
+            if hoPayloadTargetNameOf(unsafeAddr m, ctorIndex,
+                hoIx) == "Bool" and ctx.hasNativeBoolMapping:
+              ident"bool"
+            else:
+              ident"int"
+          else:
+            ident"RootRef")
         for teleIx, isBool in
             m.runtimeIndexedFamilyHoPayloadTeleIsBool[
               ctorIndex][hoIx]:
@@ -11889,7 +12483,8 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
               ctorParameterCarriers), newEmptyNode()))
         var call = newCall(copyNimTree(rawSym))
         for teleSym in teleSyms: call.add(copyNimTree(teleSym))
-        call = newTree(nnkCast, ident"RootRef", call)
+        if hoTag >= 0 or hoTag == hoPayloadTargetExternal:
+          call = newTree(nnkCast, ident"RootRef", call)
         body.add(newLetStmt(payloadSyms[i],
           newTree(nnkLambda, newEmptyNode(), newEmptyNode(),
             newEmptyNode(), formal, newTree(nnkPragma, ident"closure"),
