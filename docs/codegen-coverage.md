@@ -768,13 +768,17 @@ logic, but it does not turn an arbitrary host implementation into a proof.
    objective path used by the runtime example (see
    [`logistic_lbfgs.nim`](../examples/embedded/logistic_lbfgs.nim) and
    [`embedded_err_574_logistic_checked_ast.nim`](../tests/fixtures/embedded_err_574_logistic_checked_ast.nim)).
-   Their numerical primitives
-   remain explicit trusted Nim bindings for variable lookup, matrix-vector
-   multiplication, subtraction, softplus, and scalar arithmetic; the gradient
-   and L-BFGS optimizer also remain Nim implementations. This demonstrates a
-   generated checked-expression path while leaving those host semantics as
-   trust points. Further CExpr extensions should be driven by a concrete
-   checked program shape; broader runtime-family parity remains open.
+   `test_logistic_lbfgs.nim` compares the checked AST objective with the host
+   objective on the example's 500×50 data. Variable lookup, matrix-vector
+   multiplication, same-index vector subtraction, scalar softplus/addition,
+   loss, and gradient remain explicit trusted Nim bindings; the AST traversal
+   and softplus accumulation are checked. The vector subtraction uses one
+   length-checked host loop because the generic `vzipWith` implementation
+   performs nested eliminations and repeats work on this same-index application
+   path. L-BFGS and line search also remain Nim implementations. This
+   demonstrates an application-sized checked-expression path while making its
+   host trust points explicit. Further CExpr extensions should be driven by a
+   concrete checked program shape; broader runtime-family parity remains open.
 3. **Boundary parity:** enumerate supported type and term shapes in the
    codegen report and fixtures. For every runtime-reachable checked
    definition, strict compilation must either emit the direct backend or

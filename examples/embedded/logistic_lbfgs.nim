@@ -5,11 +5,14 @@
 ## certified term (`Mat[m, n]`, `Vec[Float, m]`, `Vec[Float, n]` indices)
 ## and in the checked wrapper types at generic m, n. The `runCheckedAstSmall`
 ## exercise evaluates the runtime `lrTerm` AST through a compiled Eponym
-## eliminator. Same-index vector subtraction uses the checked `vzipWith`
-## traversal; scalar Float subtraction, variable lookup, matrix-vector
-## multiplication, and softplus remain trusted Nim operations. Data payloads
-## use `Vec[Float, n]` directly, so no host conversion is needed and the
-## generated vector boundary validates their length. The
+## eliminator. Vector subtraction and matrix-vector multiplication are
+## explicit trusted Nim kernels. The generic `vzipWith` implementation uses
+## nested eliminations and repeats work on this same-index application path,
+## so subtraction stays a single length-checked host loop. AST traversal and
+## softplus accumulation remain checked, with scalar Float softplus and
+## addition trusted. Data payloads use `Vec[Float, n]` directly, so no host
+## conversion is needed and the generated vector boundary validates their
+## length. The
 ## gradient, LBFGS, and line search are also host code. The existing benchmark
 ## path still uses the trusted host objective directly.
 ## `lrCert` remains compile-time-only and is erased when passed to `minimize`.
@@ -54,7 +57,11 @@ proc hostLogisticGrad*(a: FMat, b, w: FVec): FVec =
     let s = (if z >= 0: 1.0 / (1.0 + exp(-z)) else: exp(z) / (1.0 + exp(z)))
     for j, x in row: result[j] += x * s
 
-proc hostSubtractScalars(left, right: float): float = left - right
+proc hostSubtractVectors(left, right: FVec): FVec =
+  if left.len != right.len:
+    raise newException(ValueError, "checked residual vector length mismatch")
+  result = newSeq[float](left.len)
+  for i in 0 ..< left.len: result[i] = left[i] - right[i]
 proc hostEvalMatVec(matrix: FMat, vector: FVec): FVec =
   if matrix.len == 0:
     raise newException(ValueError, "checked matrix must have at least one row")
@@ -76,7 +83,8 @@ eponymBlock:
   postulate(EvalEnv, Univ)
   postulate(Int, Univ)
   postulate(Float, Univ)
-  postulate(floatSub, Float -> Float -> Float)
+  postulate(subVectors, Pi(n: Nat,
+    Vec[Float, n] -> Vec[Float, n] -> Vec[Float, n]))
   postulate(Mat, Nat -> Nat -> Univ)
 
   data(VExpr, Nat -> Univ):
@@ -126,7 +134,7 @@ eponymBlock:
   postulate(addFloat, Float -> Float -> Float)
   postulate(floatZero, Nat -> Float)
   runtimeType(EvalEnv, FVec)
-  bindPostulate(floatSub, hostSubtractScalars, Float, Float, Float)
+  bindPostulate(subVectors, hostSubtractVectors, Vec, Vec, Vec)
   bindPostulate(evalMatVec, hostEvalMatVec, Mat, Vec, Vec)
   bindPostulate(lookupVar, hostLookupVar, EvalEnv, Vec)
   # Keep the scalar transcendental and floating addition as explicit host
@@ -134,10 +142,6 @@ eponymBlock:
   bindPostulate(softplusAtom, hostSoftplus, Float, Float)
   bindPostulate(addFloat, hostAddFloat, Float, Float, Float)
   bindPostulate(floatZero, hostFloatZero, Nat, Float)
-
-  proc subVectors(n: Nat, left, right: Vec[Float, n]): Vec[Float, n] =
-    vzipWith[Float, Float, Float, n](lam(x: Float) => lam(y: Float) =>
-      floatSub(x, y), left, right)
 
   postulate(logisticLoss, Pi(m: Nat, n: Nat, Mat[m, n] -> Vec[Float, m] ->
     Vec[Float, n] -> Float))
@@ -188,7 +192,9 @@ type LbfgsResult*[V] = object
 proc mapWeights*(n: int, w: FVec): FVec = wIdMap(n, w)
 
 proc checkedSubtractVectors*(n: int, left, right: FVec): FVec =
-  subVectors(n, left, right)
+  if left.len != n or right.len != n:
+    raise newException(ValueError, "checked residual vector length mismatch")
+  hostSubtractVectors(left, right)
 
 proc dot[V](a, b: V): float =
   for i in 0 ..< a.len: result += a[i] * b[i]
