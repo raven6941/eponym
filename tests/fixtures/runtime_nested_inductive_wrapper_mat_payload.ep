@@ -1,0 +1,10 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+postulate(Mat, Nat -> Nat -> Univ)
+data(Wrap, [A: Univ], Univ) where
+| wMat (m : Mat (suc zero) (suc (suc zero))) (x : A) : Wrap A
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
