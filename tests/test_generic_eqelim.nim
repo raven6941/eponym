@@ -2,7 +2,11 @@
 ## definition whose body eliminates an equality over its type parameter
 ## compiles to one Nim generic proc; the erased proof passes the base
 ## value through. Dependent motive results (Vec[A, i]) compose, and
-## boundary validation still rejects a wrong-length Vec.
+## boundary validation still rejects a wrong-length Vec. An imported
+## generic eqElim helper admits the same standalone emission (checked
+## call sites still specialize); before this slice it kept call-site
+## specialization only, as a macro-budget workaround for large blocks
+## (logistic_lbfgs), whose VM iteration requirement is unchanged.
 
 import eponym_mac
 
@@ -25,6 +29,17 @@ eponymBlock:
       p, p, refl[Sig(A, B), p]())
   proc useTransport(x: Nat): Nat = transportA[Nat](x)
 
+# Imported generic eqElim helpers: standalone direct entry plus a
+# checked caller that specializes them.
+eponymBlock:
+  import "fixtures/generic_eqelim_imported.ep"
+  runtimeType(Nat, int)
+  runtimeVector(Vec)
+  requireCompiled()
+  proc useTransportImp(x: Nat): Nat = transportImp[Nat](x)
+  proc useTransportVecImp(n: Nat, xs: Vec[Nat, n]): Vec[Nat, n] =
+    transportVecImp[Nat](n, xs)
+
 proc expect(ok: bool, message: string) =
   if not ok: quit("FAIL: " & message, 1)
   echo "ok: ", message
@@ -43,4 +58,19 @@ when isMainModule:
   except ValueError:
     rejected = true
   expect(rejected, "wrong-length Vec rejected at boundary")
+  expect(eponymCompiledRepr_transportImp(5) == 5,
+    "imported generic eqElim standalone over Nat")
+  expect(eponymCompiledRepr_transportImp("s") == "s",
+    "imported generic eqElim standalone over host string")
+  expect(eponymCompiledRepr_transportVecImp(2, @[true, false]) ==
+    @[true, false], "imported dependent Vec motive standalone")
+  expect(useTransportImp(9) == 9, "checked caller of imported transport")
+  expect(useTransportVecImp(2, @[1, 2]) == @[1, 2],
+    "checked caller of imported Vec transport")
+  var rejectedImp = false
+  try:
+    discard eponymCompiledRepr_transportVecImp(3, @[true, false])
+  except ValueError:
+    rejectedImp = true
+  expect(rejectedImp, "imported wrong-length Vec rejected at direct entry")
   echo "generic eqElim: all checks passed"

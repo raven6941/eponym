@@ -827,8 +827,7 @@ with explicit instantiation (`ghide[int, string](x)`), the typed
 wrapper passing its own parameters explicitly, checked callers still
 specializing (`tests/test_generic_body_only_type_param.nim`). Equality
 elimination over a generic type parameter admits standalone for a
-block-local definition (imported generic helpers keep call-site
-specialization): the proof
+block-local or imported definition: the proof
 is erased and the base value passes through at the abstract carrier,
 including dependent motive results such as `Vec[A, i]`
 (`tests/test_generic_eqelim.nim`). A generic joint/mutual

@@ -5339,7 +5339,8 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
                              globals: Globals,
                              explicitCompileTimeOnly: HashSet[string]):
     tuple[runtimeDefs: seq[ElabDef],
-          compileTimeOnly: Table[string, string]] =
+          compileTimeOnly: Table[string, string],
+          genericProbeSuccess: HashSet[string]] =
   ## Issue #401: split the `requireCompiled` definition closure into the
   ## runtime closure (definitions whose code may execute, or which
   ## `requireCompiled` must honestly reject) and compile-time-only
@@ -5371,7 +5372,8 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
   # discover that fact (large proof-heavy libraries make this especially
   # expensive).
   if localDefs.len == 0 and explicitCompileTimeOnly.len == 0:
-    return (runtimeDefs: @[], compileTimeOnly: initTable[string, string]())
+    return (runtimeDefs: @[], compileTimeOnly: initTable[string, string](),
+            genericProbeSuccess: initHashSet[string]())
   var defsByRefId = initTable[int, ElabDef]()
   for d in allDefs:
     if d.name in globals and not globals[d.name].tm.isNil and
@@ -5409,6 +5411,8 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
     for refId in acc.keys:
       referencers.mgetOrPut(refId, @[]).add((d.name, false))
   var compileTimeOnly = initTable[string, string]()
+  var genericProbeSuccess = initHashSet[string]()
+  var genericProbeFailed = initHashSet[string]()
   for d in localDefs:
     if d.name in explicitCompileTimeOnly:
       compileTimeOnly[d.name] = "explicitly marked compileTimeOnly"
@@ -5434,11 +5438,52 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
             not typeUnrep.hasKey(rName):
           hasRuntimeCaller = true
           break
-      if hasRuntimeCaller and not ctx.canCompileGenericDefRepr(d, genericReason,
-          genericPath, genericSelfExplaining):
-        compileTimeOnly[d.name] =
-          "generic helper is specialized at compiled call sites"
-        continue
+      if hasRuntimeCaller:
+        # An imported equality-elimination helper whose erased body
+        # calls a generic helper that already failed its standalone
+        # probe keeps call-site specialization without probing:
+        # probing it recompiles that callee's body abstractly only
+        # to fail the same way, and in a large block (lib/vec.ep's
+        # `vzipWith` through `vzipWithAny` in logistic_lbfgs) that
+        # doomed probe alone pushes the macro past the Nim VM
+        # iteration limit (#581). Transport-shaped imported helpers
+        # (base value or a lowerable callee) still probe and emit
+        # standalone exactly as block-local ones do.
+        let importOrigin = d.loc.source.len > 0 and
+          not d.loc.source.startsWith("<eponymBlock>")
+        var callsFailedGeneric = false
+        if importOrigin and genericProbeFailed.len > 0 and
+            collectReferencedRefIds(d.tmTm).anyIt(
+              it in ctx.refs and ctx.refs[it].name == "eqElim"):
+          var erased: Term
+          try: erased = ctx.eraseQ0ForCodegen(d.tmTm)
+          except ValueError: erased = d.tmTm
+          var runtimeRefs = initTable[int, bool]()
+          collectRuntimeRefIds(erased, runtimeRefs, ctx.refs)
+          for depId in runtimeRefs.keys:
+            if depId in defsByRefId and
+                defsByRefId[depId].name in genericProbeFailed:
+              callsFailedGeneric = true
+              break
+        if callsFailedGeneric:
+          genericProbeFailed.incl(d.name)
+          compileTimeOnly[d.name] =
+            "generic helper is specialized at compiled call sites"
+          continue
+        if ctx.canCompileGenericDefRepr(d, genericReason,
+            genericPath, genericSelfExplaining):
+          # Record the verdict: emission (`compileBlockProcs`) would
+          # otherwise probe the same body a second time before
+          # compiling it for real. In a large block (logistic_lbfgs)
+          # the duplicated probe of an imported generic helper is
+          # enough to push the macro past the Nim VM iteration
+          # limit (#581).
+          genericProbeSuccess.incl(d.name)
+        else:
+          genericProbeFailed.incl(d.name)
+          compileTimeOnly[d.name] =
+            "generic helper is specialized at compiled call sites"
+          continue
     let reason = typeUnrep.getOrDefault(d.name, "")
     if reason == "": continue  # representable: a runtime seed candidate
     if globals[d.name].tm.refId in ctx.recordPlans:
@@ -5532,7 +5577,7 @@ proc classifyRuntimeClosure*(ctx: CodegenCtx, localDefs, allDefs: seq[ElabDef],
         globals[d.name].tm.kind == tR and
         included.getOrDefault(globals[d.name].tm.refId, false):
       runtimeDefs.add(d)
-  (runtimeDefs, compileTimeOnly)
+  (runtimeDefs, compileTimeOnly, genericProbeSuccess)
 
 
 proc cgRepr(ctx: var CodegenCtx, t: Term, env: seq[NimNode]): NimNode  # forward
@@ -14717,8 +14762,7 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
   ## Unsupported operations still keep the established call-site
   ## specialization path.
   var probeCtx = ctx
-  var info: typeof(ctx.compiledReprInfo(d))
-  try: info = ctx.compiledReprInfo(d)
+  try: discard ctx.compiledReprInfo(d)
   except CgUnsupported as e:
     reason = e.msg
     reasonPath = e.path
@@ -14730,16 +14774,6 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
   # a standalone representation proc when a descriptor index
   # evaluates through it and no signature mentions it. The probe
   # below decides, exactly as for relevant parameters.
-  let refs = collectReferencedRefIds(d.tmTm)
-  var hasRelevantGenericType = false
-  var ty = d.tyTm
-  var binderPos = 0
-  while not ty.isNil and ty.kind == tPi:
-    if binderPos < info.genericTypePositions.len and
-        info.genericTypePositions[binderPos] and ty.qty != q0:
-      hasRelevantGenericType = true
-    ty = ty.scope.bdy
-    inc binderPos
   # Issue #866: a relevant Univ binder no longer restricts the generic
   # route to List folds. The probe below is the decision: whenever the
   # direct backend lowers the body with the type parameters abstract
@@ -14748,25 +14782,14 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
   # emitted and call sites instantiate it. Bodies the probe cannot
   # lower keep call-site specialization, and a standalone definition
   # with no specializing caller fails closed by name under strict
-  # compilation -- never silent boxing.
-  # Equality elimination over a generic parameter admits for a
-  # block-local definition (the erased proof passes the base value
-  # through at the abstract carrier). An imported generic helper
-  # keeps call-site specialization: probing every imported eqElim
-  # helper in a large block (lib/vec.ep's cast in logistic_lbfgs)
-  # recompiles bodies the specialization path already handles and
-  # pushed that block past the Nim VM iteration limit.
-  if hasRelevantGenericType and
-      d.loc.source.len > 0 and
-      not d.loc.source.startsWith("<eponymBlock>") and refs.anyIt(
-      it in ctx.refs and ctx.refs[it].name == "eqElim"):
-    reasonPath = "body"
-    reasonSelfExplaining = true
-    reason = runtimePathDiagnostic(
-      "imported generic definition '" & d.name &
-      "' eliminates an equality over a generic type parameter; it " &
-      "keeps call-site specialization", reasonPath)
-    return false
+  # compilation -- never silent boxing. Equality elimination over a
+  # generic parameter admits for imported helpers exactly as for
+  # block-local ones (the erased proof passes the base value through
+  # at the abstract carrier); the earlier imported exclusion was a
+  # macro-budget workaround, retired by recording this probe's
+  # verdict for emission and skipping the dead body entry of an
+  # imported inline generic (see `classifyRuntimeClosure` and the
+  # checked-entry/body split below).
   # Pure length binders are represented by static Nim parameters and
   # `array[n, T]` in both the generated proc and the typed wrapper. The
   # wrapper performs the same structural signature check as other direct
@@ -15133,6 +15156,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                           Table[string, CrossBlockExport] =
                           initTable[string, CrossBlockExport](),
                         withheldReprNames: HashSet[string] =
+                          initHashSet[string](),
+                        genericProbeSuccess: HashSet[string] =
                           initHashSet[string]()):
     tuple[procs: seq[NimNode], compiled: Table[string, string],
           compiledRepr: Table[string, string],
@@ -15141,7 +15166,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
           reprTypes: Table[string, seq[ReprType]],
           q0Types: Table[string, seq[Q0SlotPlan]],
           report: Table[string, CodegenReportEntry],
-          exportInfo: Table[string, CrossBlockExportInfo]] =
+          exportInfo: Table[string, CrossBlockExportInfo],
+          specializedGenericFallback: HashSet[string]] =
   ## Compile every eligible block-local definition, in dependency order.
   ## Returns the emitted procs, the def-name -> Phase-1 proc-name table for
   ## wrapper rerouting, the def-name -> repr-tier proc-name table, the
@@ -15437,7 +15463,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
             reprTypes: initTable[string, seq[ReprType]](),
             q0Types: initTable[string, seq[Q0SlotPlan]](),
             report: initTable[string, CodegenReportEntry](),
-            exportInfo: initTable[string, CrossBlockExportInfo]())
+            exportInfo: initTable[string, CrossBlockExportInfo](),
+            specializedGenericFallback: initHashSet[string]())
   detectBadElims(ctx)
   var defRefIds = initTable[string, int]()
   for d in defs:
@@ -15719,7 +15746,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     var genericReason = ""
     var genericPath = ""
     var genericSelfExplaining = false
-    if ctx.isInlineGenericDef(d) and
+    if ctx.isInlineGenericDef(d) and name notin genericProbeSuccess and
         not ctx.canCompileGenericDefRepr(d, genericReason, genericPath,
           genericSelfExplaining):
       reprFailures[name] = if genericReason.len > 0: genericReason
@@ -15799,7 +15826,15 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     var bodySymbol: NimNode = nil
     let importOrigin = d.loc.source.len > 0 and
       not d.loc.source.startsWith("<eponymBlock>")
+    # An imported inline generic's body entry would be dead code:
+    # checked call sites beta-reduce (specialize) the helper instead
+    # of calling either entry, and no typed wrapper is generated for
+    # an imported definition, in this block or a reusing one. The
+    # standalone checked entry below is the admission (#581);
+    # compiling the dead entry too is what pushed large blocks
+    # (logistic_lbfgs) past the macro VM iteration limit.
     if reprSigHasValidationObligation(sig) and
+        not (importOrigin and refId in ctx.inlineGenericDefs) and
         (internallyCalled.getOrDefault(refId, false) or importOrigin or
          reprSigWrapperCanSelectBodyEntry(sig)):
       var bodyName = reprName & "_body"
@@ -15838,6 +15873,13 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprFailureSelfExplaining[name] = failureSelfExplaining
       ctx.reprProcs.del(refId)
       ctx.reprBodySymbols.del(refId)
+      if importOrigin and refId in ctx.inlineGenericDefs:
+        # The classify probe admitted this imported generic helper,
+        # but emission in this block's context failed. Checked call
+        # sites still specialize it, so strict compilation keeps
+        # that fallback instead of rejecting the block (#581); only
+        # the standalone direct entry is absent.
+        result.specializedGenericFallback.incl(name)
     else:
       if not bodyNode.isNil:
         # Forward declaration first: the body entry's self-calls and
