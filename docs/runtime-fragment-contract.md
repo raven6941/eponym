@@ -538,10 +538,12 @@ Bool-indexed families) receive; wrong-length/wrong-index values reject
 at typed and direct boundaries (`test_eliminator_computed_indices.nim`,
 `test_eliminator_index_heads.nim`). The motive is never evaluated, so
 a dependent or defined motive admits exactly as a constant one; a
-seq step mentioning the tail value, a non-denoted scrutinee, a
 generic element mentioned by the step, or a stored callback
 computing the index remains fail-closed with a diagnostic naming the admitted
-shapes; a Bool-first conditional
+shapes; a seq step mentioning the tail value in payload
+position and a compound container scrutinee built from denoted
+values admit through the same plan
+(`test_indexed_family_payload_ctor_indices.nim`); a Bool-first conditional
 length and the bound value in an
 indexed-family index (bare Bool, `not`, Nat arithmetic including
 `natMin`, conditionals, or fst/snd leaves)
@@ -593,8 +595,13 @@ arguments inside the compound classify recursively, and
 wrong-length and wrong-emptiness indices reject at every
 boundary (`test_indexed_family_payload_indices.nim`,
 `test_indexed_family_compound_payload_indices.nim`). A
-constructor application as the payload argument
-(`length Nat (cons Nat 1 xs)`) fails closed by name.
+built-in container constructor application as the payload
+argument (`length Nat (cons Nat 1 xs)`, `some`/`none`/`nil`
+included) admits the same way: the descriptor records the
+constructor and evaluation builds its host carrier over the
+stored fields at every site
+(`test_indexed_family_payload_ctor_indices.nim`). A
+user-datatype constructor payload fails closed by name.
 Descriptor constructor indices computed by an eliminator fold
 admit (#581): `EFam (natElim ... n)`, `EFam (listElim ... xs)`,
 `optionElim`/`vecElim` over a direct constructor payload field,
@@ -605,10 +612,15 @@ with uniquely named step placeholders; construction, typed and
 direct validation, eliminator child matching, and the Value
 codec evaluate it through the shared index plan over the stored
 argument, so a wrong index rejects at every boundary. The motive
-is never evaluated. A seq step mentioning the tail value, a
-compound (non-field) container scrutinee, and a step mentioning
-a non-Nat/Bool element fail closed by name at the declaration
-(`test_indexed_family_elim_indices.nim`).
+is never evaluated. A seq step mentioning the tail value or a
+non-Nat/Bool element in payload position admits: the fold
+lowering materializes the tail/element carrier for the step.
+A compound (non-field) container scrutinee built from payload
+fields -- a defined-function application or a built-in
+container constructor -- admits through the same payload
+classification; a lambda scrutinee fails closed by name at
+the declaration (`test_indexed_family_elim_indices.nim`,
+`test_indexed_family_payload_ctor_indices.nim`).
 A recursive-child or erased
 higher-order/container field as the payload argument (or inside
 a compound payload argument),
@@ -734,9 +746,9 @@ reclassifies a runtime definition as `compileTimeOnly`.
 | Non-uniform family parameters | Representation-changing; separate design decision |
 | Recursive records, dependent field layouts | Representation-changing; separate design decision |
 | Arbitrary type-level inspection, staged dynamic eliminators | Representation-changing; separate design decision |
-| Dependent index needing eliminator application over the bound value | Eliminator folds admitted through the shared index plan (dependent Sigma/record/callable and signature-side family indices; motive not evaluated, so dependent/defined motives admit; container scrutinee must be denoted or a direct constructor payload field, seq step must not mention the tail value, generic element must not be mentioned by the step), including descriptor constructor indices; no remaining plumbing in this row |
+| Dependent index needing eliminator application over the bound value | Eliminator folds admitted through the shared index plan (dependent Sigma/record/callable and signature-side family indices; motive not evaluated, so dependent/defined motives admit; container scrutinee denoted, a direct constructor payload field, or a compound payload over denoted values, seq step may mention the tail value in payload position, generic element must not be mentioned by the step), including descriptor constructor indices; no remaining plumbing in this row |
 | Dependent index needing stored-callback application | Invariant carrier, but the boundary would run host code; rejected by name pending an explicit trust/cost policy |
-| Payload-typed defined-function index arguments (`length Nat xs`) | Admitted for direct constructor payload fields and compound defined-function applications over payload fields (`length Nat (append Nat xs ys)`, nested compounds and scalar arguments inside included) at construction, typed/direct validation, eliminator, and Value codec; constructor applications and erased-field arguments remain named rejections |
+| Payload-typed defined-function index arguments (`length Nat xs`) | Admitted for direct constructor payload fields and compound defined-function applications over payload fields (`length Nat (append Nat xs ys)`, nested compounds and scalar arguments inside included) at construction, typed/direct validation, eliminator, and Value codec; built-in container constructor applications (`cons`/`nil`/`some`/`none` over payload fields) admit the same way, erased-field arguments remain named rejections (`test_indexed_family_payload_ctor_indices.nim`) |
 | Indirect occurrences | Defined type-alias occurrences admitted: a constructor field headed by a universe-returning definition (`OptOf (Tree n)`, `FromNat (Tree n)`, identity/chained/imported aliases, alias nested in a container) unfolds at data-declaration time to the direct/container/higher-order occurrence it denotes, for single families and mutual groups, with wrong-index rejection at typed and direct boundaries (`test_indexed_family_indirect_occurrences.nim`); a negative alias unfolds to a Pi domain mentioning the family and rejects as not strictly positive, and nested-inductive occurrences through a user datatype (`Wrap (Tree n)`, wrapper a previously declared unindexed one-Univ-parameter datatype with member/uniform-recursive/scalar-payload constructor fields, declared `runtimeIndexedFamily` before the wrapped family) admitted at any chain position for single families and mutual groups: the wrapper node stores type-erased, validation walks member fields at the descriptor expected index, the IH maps the wrapper over existential packages, wrong-index leaves reject at typed and direct boundaries, the Value codec fails closed like a higher-order field, and wrappers carrying external/container/higher-order/Vec/Mat payloads or a parameter under a container/Pi domain fail closed by name (`test_indexed_family_nested_inductive_occurrences.nim`, `test_indexed_family_nested_inductive_fold.nim`); container-of-higher-order occurrences admitted (`Option (Nat -> Tree n)`, `List`/`Vec`/`Sigma` of a higher-order leaf at arbitrary depth, dependent telescope and Sigma indices, single/mutual/parameterized): the stored closure boxes type-erased inside the erased element sequence, read sites reconstruct a validating wrapper, and the produced node is checked for family and index on every invocation through the method field or the IH (packages `Sig(k: Pi tele. Target idx, Pi tele. C idx (k tele...))`); the Value codec fails closed, like a direct higher-order field (`test_indexed_family_container_ho_occurrences.nim`); literal child-index IH (zero/Bool child) admitted, the fold validating the child against the literal descriptor index; positive higher-order occurrences (`Pi tele. Member index`, telescope domains Nat/Bool/unit/List/Vec/Option/Sigma/function/record/mapped-datatype/family-parameter, invocation-validated, dependent child indices reading compound binders through defined functions; `test_indexed_family_ho_tele_domains.nim`) and nested container occurrences at arbitrary depth (`Option`/`List`/`Vec`/`Sigma` layers of a member, dependent Sigma included; a Sigma other component below the outermost layer must be Nat or Bool) admitted for mutual groups and single families -- produced node validated per invocation (higher-order; Value codec fails closed), container leaves stored type-erased (deeper layers boxed) and walked at every boundary including the Value codec |
 | Automatic structural witness derivation | Admitted for bounded compositions (shape size at most 4, at most 96 derived shapes, validation-bearing first) of unambiguous registered leaves through Option/List/Sig -- including record, codec, and unindexed-family leaves; ambiguous carriers, Vec/indexed/parameterized-family/Pi/dependent-Sigma shapes, and shapes past the bound keep opaque pass-through or the explicit `runtimeTypeWitness` choice. Imported generic descriptor propagation admitted: a `runtimeIndexedFamily`/`runtimeIndexedFamilyGroup` declaration for an import-origin family propagates to later blocks in the same module importing the same source, re-derived from that block's checked globals and payload mappings (construction, eliminator, generic instantiation, typed/direct wrong-index rejection); an explicit mapping in the later block wins. Evidence: `test_imported_generic_descriptor_propagation.nim` |
 | Index mentioning an erased (quantity-0) binder | Absent index evidence; intentional rejection, diagnostic names the fix |

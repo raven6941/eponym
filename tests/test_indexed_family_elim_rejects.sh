@@ -21,10 +21,8 @@ check_reject() {
   fi
 }
 
-check_reject tests/runtime_indexed_family_elim_reject_tail.nim \
-  "runtimeIndexedFamily listElim index step mentions the tail value"
-check_reject tests/runtime_indexed_family_elim_reject_compound.nim \
-  "runtimeIndexedFamily listElim index scrutinee must be a direct constructor payload field"
-check_reject tests/runtime_indexed_family_elim_reject_elem.nim \
-  "runtimeIndexedFamily listElim index step mentions an element whose type is not Nat or Bool"
-echo "ok: descriptor eliminator indices reject tail/compound/non-scalar-element shapes by name"
+check_reject tests/runtime_indexed_family_elim_reject_scrutinee.nim \
+  "runtimeIndexedFamily listElim index scrutinee must be a direct constructor payload field or a compound payload"
+check_reject tests/runtime_indexed_family_payload_reject_user_ctor.nim \
+  "has an implemented or erased payload binder"
+echo "ok: descriptor eliminator/payload indices reject lambda scrutinee and user-constructor payload shapes by name"

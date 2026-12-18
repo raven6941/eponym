@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Payload-index named rejections admit (#581 Gate 3). A seq
+  eliminator step mentioning the tail value in payload
+  position (`add (length Nat tl) ih`), a compound container
+  scrutinee built from payload fields
+  (`listElim ... (cons Nat 1 xs)`, `... (append Nat xs ys)`),
+  a built-in container constructor application as the payload
+  argument (`length Nat (cons Nat 1 xs)`), and a non-Nat/Bool
+  element mentioned as a payload (`length Nat x` for
+  `x : List Nat`) now admit in descriptor constructor indices
+  and signature-side eliminator indices: descriptor evaluation
+  materializes the tail/element carrier in the fold lowering
+  and builds constructor carriers over the stored fields at
+  construction, typed/direct validation, eliminator matching,
+  and the Value codec, with wrong-index rejection at every
+  boundary. A lambda scrutinee and a user-datatype constructor
+  payload remain fail-closed by name. Evidence:
+  `tests/test_indexed_family_payload_ctor_indices.nim`,
+  `tests/test_indexed_family_elim_rejects.sh`.
+
 - Imported generic equality elimination admits standalone
   (#581 Gate 3). An imported generic helper whose body
   eliminates an equality over its type parameter now emits
@@ -249,11 +268,10 @@
   declaration. The descriptor now records the fold and
   construction, typed and direct validation, eliminator
   matching, and the Value codec evaluate it through the shared
-  index plan, so a wrong index rejects at every boundary. A seq
-  step mentioning the tail value, a compound container
-  scrutinee, and a non-Nat/Bool element mentioned by the step
-  remain fail-closed by name. Evidence:
-  `test_indexed_family_elim_indices.nim`.
+  index plan, so a wrong index rejects at every boundary.
+  (Tail-value steps, compound scrutinees, and non-Nat/Bool
+  element payload mentions admit in the payload-index slice
+  above.) Evidence: `test_indexed_family_elim_indices.nim`.
 
 - Eliminator index heads and dependent motives admit, literal
   child-index IH folds (#581/#805 Gate 3 plumbing). A Vec length
@@ -268,9 +286,10 @@
   referenced only in motive position no longer enters the
   runtime closure. A recursive child at a literal zero/Bool
   index now folds, validated against the literal descriptor
-  index. A seq step mentioning the tail value, a non-denoted
-  scrutinee, a generic element mentioned by the step, and
-  stored-callback indices remain fail-closed by name. Evidence:
+  index. A generic element mentioned by the step and
+  stored-callback indices remain fail-closed by name.
+  (Tail-value steps and compound scrutinees admit in the
+  payload-index slice above.) Evidence:
   `test_eliminator_index_heads.nim`.
 
 - Automatic structural witness derivation (#581 Gate 3 plumbing).

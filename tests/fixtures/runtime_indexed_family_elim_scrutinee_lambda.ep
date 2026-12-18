@@ -1,0 +1,7 @@
+import "../../lib/nat.ep"
+import "../../lib/list.ep"
+data(BadScrutFam, Nat -> Univ) where
+| badScrut (xs : List Nat) :
+    BadScrutFam (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add x ih) ((lam(u: List Nat) => u) xs))

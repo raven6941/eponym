@@ -1,12 +1,14 @@
 import "../../lib/nat.ep"
 import "../../lib/list.ep"
 
-# A constructor-application payload-typed defined-function index
-# is outside the descriptor language (#581): a direct payload
-# field (`length Nat xs`) and a defined-function compound
-# (`length Nat (append Nat xs xs)`) admit, but no compiled
-# evaluation builds `cons Nat 1 xs` as a descriptor argument, so
-# the runtimeIndexedFamily declaration fails closed by name.
+# A lambda scrutinee in a descriptor eliminator index is outside
+# the descriptor language (#581): direct payload fields, compound
+# payloads, and built-in constructor applications admit, but no
+# compiled evaluation builds a lambda application as a descriptor
+# argument, so the runtimeIndexedFamily declaration fails closed
+# by name.
 data(BadArithmetic, Nat -> Univ) where
 | badArithmetic (xs : List Nat) :
-    BadArithmetic (length Nat (cons Nat 1 xs))
+    BadArithmetic (listElim Nat (lam(u: List Nat) => Nat) zero
+      (lam(x: Nat) => lam(tl: List Nat) => lam(ih: Nat) =>
+        add x ih) ((lam(u: List Nat) => u) xs))

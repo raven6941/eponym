@@ -36,7 +36,7 @@ type
   RuntimeNatIndexExprKind* = enum
     rnieArgument, rniePayloadArgument, rnieLiteral, rnieSuc, rnieAdd,
     rnieMul, rnieNot, rnieMin, rnieIf, rnieCall, rnieElim,
-    rniePlaceholder
+    rniePlaceholder, rnieConstructor
 
   RuntimeNatIndexExpr* = object
     ## Small checked descriptor expression. Argument positions refer to the
@@ -128,6 +128,27 @@ type
     of rniePlaceholder:
       placeholderName*: string
       placeholderIsBool*: bool
+    of rnieConstructor:
+      ## A constructor application as a payload argument or
+      ## compound container scrutinee (#581 Gate 3):
+      ## `length Nat (cons Nat 1 xs)`, `listElim ... (cons Nat 1
+      ## xs)`. Only the built-in container constructors admit
+      ## (`cons`/`nil` List, `cons`/`nil` Vec, `some`/`none`
+      ## Option, distinguished by spine arity and the recorded
+      ## family name); evaluation builds the host carrier
+      ## (`@[elem] & tail`, `some(elem)`, typed empty) over the
+      ## argument subexpressions at every site. Arguments are
+      ## the value arguments only (type/length spine arguments
+      ## drop out, the Vec length is recorded for matching);
+      ## each is scalar Nat, scalar Bool, or payload.
+      ctorFamilyName*: string
+      ctorName*: string
+      ctorArgs*: seq[ref RuntimeNatIndexExpr]
+      ctorArgIsBool*: seq[bool]
+      ctorArgIsPayload*: seq[bool]
+      ctorElemIsBool*: bool
+      ctorElemIsPayload*: bool
+      ctorLength*: ref RuntimeNatIndexExpr
 
   TeleDomainDesc* = object
     ## One higher-order telescope binder domain (#581): a kind
@@ -146,11 +167,13 @@ type
     vecLengths*: seq[RuntimeNatIndexExpr]
 
   DescriptorPlaceholder* = tuple[name: string, isBool: bool,
-    forbiddenReason: string]
+    isPayload: bool, forbiddenReason: string]
     ## One eliminator-step binder in descriptor classification
     ## (#581): de Bruijn order (innermost first), its Nat/Bool
-    ## kind, and why mentioning it fails closed when non-empty
-    ## (tail value, non-Nat/Bool element).
+    ## kind, whether it is a payload carrier (the seq tail value
+    ## or a non-Nat/Bool element, materialized by the fold
+    ## lowering and mentionable only in payload position), and
+    ## why mentioning it fails closed when non-empty.
 
   HostRuntimeType* = object
     ## One `runtimeType`/`runtimeTypeWitness`/`runtimeVector`/`runtimeList`/`runtimeOption`/
@@ -922,6 +945,53 @@ proc definedIndexCallResultCode*(nativeBool, resultIsBool: bool,
       newCall(bindSym"boolIndexCanonical", call)
   else:
     newCall(bindSym"natIndexAdd", call, newLit(0))
+
+proc descriptorConstructorCode*(expr: RuntimeNatIndexExpr,
+    argCodes: seq[NimNode], nativeBool: bool): NimNode =
+  ## Build the host carrier of a descriptor constructor
+  ## application (#581 Gate 3) from its evaluated value
+  ## arguments: List/Vec `cons` prepends to the tail carrier,
+  ## `nil` is the typed empty seq, Option `some`/`none` use the
+  ## std/options carrier. A Bool element converts from the
+  ## canonical int carrier to the site's Bool representation,
+  ## exactly as a defined-function Bool argument does; a payload
+  ## element passes its carrier unchanged. Returns nil for an
+  ## unrecorded shape so the caller fails closed.
+  proc elemCode(code: NimNode): NimNode =
+    definedIndexCallArgCode(nativeBool, expr.ctorElemIsBool, code)
+  case expr.ctorFamilyName
+  of "List", "Vec":
+    case expr.ctorName
+    of "cons":
+      if argCodes.len != 2: return nil
+      newTree(nnkInfix, ident"&",
+        newTree(nnkPrefix, ident"@", newTree(nnkBracket,
+          elemCode(argCodes[0]))),
+        argCodes[1])
+    of "nil":
+      if argCodes.len != 0: return nil
+      if expr.ctorElemIsPayload:
+        # Element carrier type is not recorded; an untyped empty
+        # seq infers from the callee/fold context.
+        newTree(nnkPrefix, ident"@", newTree(nnkBracket))
+      elif expr.ctorElemIsBool:
+        newCall(newTree(nnkBracketExpr, ident"newSeq",
+          if nativeBool: ident"bool" else: ident"int"))
+      else:
+        newCall(newTree(nnkBracketExpr, ident"newSeq", ident"int"))
+    else: nil
+  of "Option":
+    case expr.ctorName
+    of "some":
+      if argCodes.len != 1: return nil
+      newCall(ident"some", elemCode(argCodes[0]))
+    of "none":
+      if argCodes.len != 0 or expr.ctorElemIsPayload: return nil
+      newCall(ident"none",
+        if expr.ctorElemIsBool and nativeBool: ident"bool"
+        else: ident"int")
+    else: nil
+  else: nil
 
 proc natIndexCond*(condition, thenIndex, elseIndex: int): int =
   ## Checked conditional index evaluation (#867): the condition must
@@ -3244,6 +3314,12 @@ proc teleDomainCheckCode*(desc: TeleDomainDesc, value: NimNode,
             if not arg.isNil and mentionsPlaceholder(arg[], name):
               return true
           false
+        of rnieConstructor:
+          for arg in expr.ctorArgs:
+            if not arg.isNil and mentionsPlaceholder(arg[], name):
+              return true
+          not expr.ctorLength.isNil and
+            mentionsPlaceholder(expr.ctorLength[], name)
         of rnieElim:
           for child in [expr.elimZero, expr.elimStep,
               expr.elimScrut, expr.elimLength]:
@@ -4698,6 +4774,11 @@ proc runtimeIndexedFamilyGroupShape*(globals: Globals,
               collectEdgeReferenced(expr.elimScrut[])
             if not expr.elimLength.isNil:
               collectEdgeReferenced(expr.elimLength[])
+          of rnieConstructor:
+            for arg in expr.ctorArgs:
+              if not arg.isNil: collectEdgeReferenced(arg[])
+            if not expr.ctorLength.isNil:
+              collectEdgeReferenced(expr.ctorLength[])
           of rnieLiteral, rniePayloadArgument, rniePlaceholder:
             discard
         for edgeIndex in ctor.recursiveArgumentIndices:
@@ -5020,7 +5101,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       let placeholder: DescriptorPlaceholder = (
         name: "eponymTeleSigma" & path,
         isBool: first.tree == "bool",
-        forbiddenReason: if inFunc:
+        isPayload: false, forbiddenReason: if inFunc:
             "runtimeIndexedFamily higher-order payload " &
             "telescope Vec length under a function domain " &
             "mentions a Sigma binder"
@@ -5046,7 +5127,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       # a Vec length mentioning it records unchecked.
       let codPlaceholder: DescriptorPlaceholder = (
         name: "", isBool: false,
-        forbiddenReason: "runtimeIndexedFamily higher-order " &
+        isPayload: false, forbiddenReason: "runtimeIndexedFamily higher-order " &
           "payload telescope Vec length under a function " &
           "domain mentions its binder")
       var cod: TeleDomainDesc
@@ -5562,7 +5643,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         if chain[layer] == containerPayloadSigmaSecond:
           result.add((name: containerSigmaPlaceholder(layer),
             isBool: chainSigmaOtherKinds[layer] == 1,
-            forbiddenReason: ""))
+            isPayload: false, forbiddenReason: ""))
     let deep = chain.len > 1
     ctor.containerPayloadArguments.add(position)
     ctor.containerPayloadKinds.add(chain[0])
@@ -5618,7 +5699,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           for i in countdown(hoTeleIsBool.high, 0):
             placeholders.add((name: containerHoTelePlaceholder(i),
               isBool: hoTeleIsBool[i],
-              forbiddenReason: if i < hoTeleDomains.len and
+              isPayload: false, forbiddenReason: if i < hoTeleDomains.len and
                   not teleDomainIsScalar(hoTeleDomains[i]):
                   "runtimeIndexedFamily container higher-order " &
                   "leaf index mentions a compound telescope " &
@@ -5719,19 +5800,32 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       RuntimeNatIndexExpr =
     ## A payload-typed defined-function index argument (#581):
     ## a direct constructor payload field (descriptor evaluation
-    ## reads that stored field), or a compound defined-function
+    ## reads that stored field), a compound defined-function
     ## application built from payload fields
     ## (`append Nat xs xs`), recorded as a nested payload-result
     ## call and evaluated through the callee's compiled
     ## representation proc over the stored carriers at every
-    ## site. Anything else -- a constructor application, a
-    ## lambda, an eliminator step binder whose carrier is not
-    ## materialized -- fails closed by name.
+    ## site, a built-in container constructor application
+    ## (`cons Nat 1 xs`, #581 Gate 3) recorded as
+    ## `rnieConstructor` and built over the stored carriers, or
+    ## a payload eliminator-step binder (the seq tail value or a
+    ## non-Nat/Bool element) whose carrier the fold lowering
+    ## materializes. Anything else -- a lambda, a scalar step
+    ## binder, a user-datatype constructor -- fails closed by
+    ## name.
     if not term.isNil and term.kind == tV and
-        int(term.idx) < placeholders.len and
-        placeholders[int(term.idx)].forbiddenReason.len > 0:
+        int(term.idx) < placeholders.len:
+      let placeholder = placeholders[int(term.idx)]
+      if placeholder.forbiddenReason.len > 0:
+        raise newException(ValueError, placeholder.forbiddenReason)
+      if placeholder.isPayload:
+        return RuntimeNatIndexExpr(kind: rniePlaceholder,
+          placeholderName: placeholder.name,
+          placeholderIsBool: false)
       raise newException(ValueError,
-        placeholders[int(term.idx)].forbiddenReason)
+        "runtimeIndexedFamily defined-function index `" & calleeName &
+        "` payload-typed argument is a scalar eliminator step " &
+        "binder, not a payload carrier")
     if not term.isNil and term.kind == tV and
         int(term.idx) >= placeholders.len:
       let position = bindersInScope - 1 -
@@ -5761,20 +5855,113 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           callArgs: callArgs, callArgIsBool: callee.argIsBool,
           callArgIsPayload: callee.argIsPayload,
           callResultIsBool: false, callResultIsPayload: true)
+      # Built-in container constructor application (#581 Gate 3).
+      if not head.isNil and head.kind == tR:
+        var ctorName = ""
+        var ctorEntry: GEntry
+        var ctorFound = false
+        for candidateName, candidateEntry in globals.pairs:
+          if not candidateEntry.tm.isNil and
+              candidateEntry.tm.kind == tR and
+              candidateEntry.tm.refId == head.refId:
+            ctorName = candidateName
+            ctorEntry = candidateEntry
+            ctorFound = true
+            break
+        if ctorFound and ctorEntry.isDataConstructor and
+            ctorName in ["cons", "nil", "some", "none"] and
+            args.len >= 1:
+          var ret = ctorEntry.ty
+          while not ret.isNil and ret.kind == tPi:
+            ret = ret.scope.bdy
+          var familyHead = ret
+          while not familyHead.isNil and familyHead.kind == tApp:
+            familyHead = familyHead.fn
+          var familyName = ""
+          if not familyHead.isNil and familyHead.kind == tR:
+            for candidateName, candidateEntry in globals.pairs:
+              if not candidateEntry.tm.isNil and
+                  candidateEntry.tm.kind == tR and
+                  candidateEntry.tm.refId == familyHead.refId:
+                familyName = candidateName
+                break
+          let elemTy = args[0]
+          let elemIsBool = isBool(elemTy)
+          let elemIsPayload = not isNat(elemTy) and not elemIsBool
+          proc elemExpr(value: Term): RuntimeNatIndexExpr =
+            if elemIsPayload:
+              payloadIndexArg(value, bindersInScope, calleeName,
+                placeholders)
+            elif elemIsBool:
+              boolIndexExpr(value, bindersInScope, placeholders)
+            else:
+              indexExpr(value, bindersInScope, placeholders)
+          proc ctorExpr(valueArgs: seq[RuntimeNatIndexExpr],
+              argIsBool, argIsPayload: seq[bool],
+              lengthExpr: ref RuntimeNatIndexExpr = nil):
+              RuntimeNatIndexExpr =
+            var boxedArgs: seq[ref RuntimeNatIndexExpr] = @[]
+            for valueArg in valueArgs:
+              boxedArgs.add(boxed(valueArg))
+            RuntimeNatIndexExpr(kind: rnieConstructor,
+              ctorFamilyName: familyName, ctorName: ctorName,
+              ctorArgs: boxedArgs, ctorArgIsBool: argIsBool,
+              ctorArgIsPayload: argIsPayload,
+              ctorElemIsBool: elemIsBool,
+              ctorElemIsPayload: elemIsPayload,
+              ctorLength: lengthExpr)
+          case familyName
+          of "List":
+            if ctorName == "cons" and args.len == 3:
+              return ctorExpr(
+                @[elemExpr(args[1]),
+                  payloadIndexArg(args[2], bindersInScope,
+                    calleeName, placeholders)],
+                @[elemIsBool, false], @[elemIsPayload, true])
+            if ctorName == "nil" and args.len == 1:
+              return ctorExpr(@[], @[], @[])
+          of "Vec":
+            if ctorName == "cons" and args.len == 4:
+              return ctorExpr(
+                @[elemExpr(args[2]),
+                  payloadIndexArg(args[3], bindersInScope,
+                    calleeName, placeholders)],
+                @[elemIsBool, false], @[elemIsPayload, true],
+                boxed(indexExpr(args[1], bindersInScope,
+                  placeholders)))
+            if ctorName == "nil" and args.len == 1:
+              return ctorExpr(@[], @[], @[])
+          of "Option":
+            if ctorName == "some" and args.len == 2:
+              return ctorExpr(@[elemExpr(args[1])],
+                @[elemIsBool], @[elemIsPayload])
+            if ctorName == "none" and args.len == 1 and
+                not elemIsPayload:
+              return ctorExpr(@[], @[], @[])
+          else:
+            discard
     raise newException(ValueError,
       "runtimeIndexedFamily defined-function index `" & calleeName &
       "` payload-typed argument must be a direct constructor " &
-      "payload field or a defined-function application over " &
-      "constructor payload fields")
+      "payload field, a defined-function application over " &
+      "constructor payload fields, or a built-in container " &
+      "constructor application over them")
   proc placeholderLeaf(term: Term,
       placeholders: seq[DescriptorPlaceholder]):
       RuntimeNatIndexExpr =
-    ## An eliminator-step binder leaf (#581), or a named rejection
-    ## for the tail value / a non-Nat/Bool element, whose host
-    ## carrier the fold does not materialize.
+    ## An eliminator-step binder leaf (#581). A payload binder
+    ## (tail value, non-Nat/Bool element) mentioned as a scalar
+    ## fails closed by name; payload positions classify through
+    ## `payloadIndexArg`.
     let placeholder = placeholders[int(term.idx)]
     if placeholder.forbiddenReason.len > 0:
       raise newException(ValueError, placeholder.forbiddenReason)
+    if placeholder.isPayload:
+      raise newException(ValueError,
+        "runtimeIndexedFamily eliminator index step mentions a " &
+        "payload binder (tail value or non-Nat/Bool element) as " &
+        "a scalar; mention it through a payload-typed defined " &
+        "function instead")
     RuntimeNatIndexExpr(kind: rniePlaceholder,
       placeholderName: placeholder.name,
       placeholderIsBool: placeholder.isBool)
@@ -5810,36 +5997,37 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         result = result.scope.bdy
     proc scrutPayload(term: Term,
         headName: string): RuntimeNatIndexExpr =
-      if not term.isNil and term.kind == tV and
-          int(term.idx) < placeholders.len and
-          placeholders[int(term.idx)].forbiddenReason.len > 0:
-        raise newException(ValueError,
-          placeholders[int(term.idx)].forbiddenReason)
-      if term.isNil or term.kind != tV or
-          int(term.idx) < placeholders.len:
+      ## Container scrutinee (#581 Gate 3): a direct constructor
+      ## payload field, or a compound payload built from fields
+      ## -- a defined-function application (`append Nat xs ys`),
+      ## a built-in container constructor (`cons Nat 1 xs`), or
+      ## an outer fold's payload binder (its tail/element) --
+      ## classified exactly as a payload-typed defined-function
+      ## argument, since every evaluation site holds the stored
+      ## carriers the compound builds from.
+      try:
+        payloadIndexArg(term, bindersInScope,
+          headName & " index scrutinee", placeholders)
+      except ValueError as e:
         raise newException(ValueError,
           "runtimeIndexedFamily " & headName &
           " index scrutinee must be a direct constructor " &
-          "payload field")
-      let position = bindersInScope - 1 -
-        (int(term.idx) - placeholders.len)
-      if position < 0 or position >= bindersInScope:
-        raise newException(ValueError,
-          "runtimeIndexedFamily " & headName &
-          " index scrutinee references a non-constructor field")
-      RuntimeNatIndexExpr(kind: rniePayloadArgument,
-        argumentPosition: position)
+          "payload field or a compound payload over constructor " &
+          "payload fields (" & e.msg & ")")
     proc elemPlaceholder(elemTy: Term, name, headName: string):
         DescriptorPlaceholder =
       if isNat(elemTy):
-        (name: name, isBool: false, forbiddenReason: "")
+        (name: name, isBool: false, isPayload: false, forbiddenReason: "")
       elif isBool(elemTy):
-        (name: name, isBool: true, forbiddenReason: "")
+        (name: name, isBool: true, isPayload: false, forbiddenReason: "")
       else:
-        (name: name, isBool: false, forbiddenReason:
-          "runtimeIndexedFamily " & headName &
-          " index step mentions an element whose type is not " &
-          "Nat or Bool; its host carrier is not known")
+        # Non-Nat/Bool element (#581 Gate 3): the fold lowering
+        # materializes the element carrier from the scrutinee
+        # seq/Option, so the step may mention it in payload
+        # position (`length Nat x`); scalar mention rejects by
+        # name in `placeholderLeaf`.
+        (name: name, isBool: false, isPayload: true,
+          forbiddenReason: "")
     let elimId = descriptorElimCounter
     inc descriptorElimCounter
     proc placeholderName(role: string): string =
@@ -5848,8 +6036,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
       let kName = placeholderName("K")
       let ihName = placeholderName("Ih")
       let stepEnv = @[(name: ihName, isBool: resultIsBool,
-          forbiddenReason: ""),
-        (name: kName, isBool: false, forbiddenReason: "")] &
+          isPayload: false, forbiddenReason: ""),
+        (name: kName, isBool: false, isPayload: false, forbiddenReason: "")] &
         placeholders
       return RuntimeNatIndexExpr(kind: rnieElim, elimHead: "natElim",
         elimZero: boxed(classifyResult(args[1], placeholders)),
@@ -5873,11 +6061,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     if headIs(head, "listElim") and args.len == 5:
       let xName = placeholderName("X")
       let ihName = placeholderName("Ih")
+      let tailName = placeholderName("Tail")
       let stepEnv = @[(name: ihName, isBool: resultIsBool,
+            isPayload: false, forbiddenReason: ""),
+          (name: tailName, isBool: false, isPayload: true,
             forbiddenReason: ""),
-          (name: "", isBool: false, forbiddenReason:
-            "runtimeIndexedFamily listElim index step mentions " &
-            "the tail value; no tail view is materialized"),
           elemPlaceholder(args[0], xName, "listElim")] & placeholders
       return RuntimeNatIndexExpr(kind: rnieElim,
         elimHead: "listElim",
@@ -5886,18 +6074,18 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           stepBodyOf(args[3], 3, "listElim"), stepEnv)),
         elimScrut: boxed(scrutPayload(args[4], "listElim")),
         elimElemIsBool: isBool(args[0]),
-        elimPlaceholderNames: @[xName, ihName, ""])
+        elimPlaceholderNames: @[xName, ihName, tailName])
     if headIs(head, "vecElim") and args.len == 6:
       let xName = placeholderName("X")
       let ihName = placeholderName("Ih")
       let iName = placeholderName("I")
+      let tailName = placeholderName("Tail")
       let stepEnv = @[(name: ihName, isBool: resultIsBool,
+            isPayload: false, forbiddenReason: ""),
+          (name: tailName, isBool: false, isPayload: true,
             forbiddenReason: ""),
-          (name: "", isBool: false, forbiddenReason:
-            "runtimeIndexedFamily vecElim index step mentions " &
-            "the tail value; no tail view is materialized"),
           elemPlaceholder(args[0], xName, "vecElim"),
-          (name: iName, isBool: false, forbiddenReason: "")] &
+          (name: iName, isBool: false, isPayload: false, forbiddenReason: "")] &
         placeholders
       return RuntimeNatIndexExpr(kind: rnieElim,
         elimHead: "vecElim",
@@ -5908,7 +6096,7 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         elimLength: boxed(indexExpr(args[4], bindersInScope,
           placeholders)),
         elimElemIsBool: isBool(args[0]),
-        elimPlaceholderNames: @[xName, ihName, iName])
+        elimPlaceholderNames: @[xName, ihName, iName, tailName])
     if headIs(head, "eqElim") and args.len == 6:
       return RuntimeNatIndexExpr(kind: rnieElim, elimHead: "eqElim",
         elimZero: boxed(classifyResult(args[3], placeholders)))
@@ -6146,7 +6334,8 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
     proc checkIndexArguments(expr: RuntimeNatIndexExpr,
         expectBool: bool, scope: int, hoFieldPosition = -1,
         hoTeleIsBool: seq[bool] = @[],
-        hoTeleDomains: seq[TeleDomainDesc] = @[]) =
+        hoTeleDomains: seq[TeleDomainDesc] = @[],
+        expectPayload = false) =
       ## Every descriptor leaf must be a constructor argument of the
       ## type its position demands: Nat leaves under arithmetic,
       ## Bool leaves under `not` and in conditional conditions
@@ -6230,7 +6419,9 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
               "runtimeIndexedFamily has an incomplete defined-function index")
           checkIndexArguments(arg[],
             i < expr.callArgIsBool.len and expr.callArgIsBool[i], scope,
-            hoFieldPosition, hoTeleIsBool, hoTeleDomains)
+            hoFieldPosition, hoTeleIsBool, hoTeleDomains,
+            i < expr.callArgIsPayload.len and
+              expr.callArgIsPayload[i])
       of rnieElim:
         if expr.elimZero.isNil:
           raise newException(ValueError,
@@ -6244,13 +6435,32 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           checkIndexArguments(expr.elimStep[], expectBool, scope,
             hoFieldPosition, hoTeleIsBool, hoTeleDomains)
           checkIndexArguments(expr.elimScrut[],
-            expr.elimHead != "natElim", scope,
-            hoFieldPosition, hoTeleIsBool, hoTeleDomains)
+            false, scope,
+            hoFieldPosition, hoTeleIsBool, hoTeleDomains,
+            expr.elimHead != "natElim")
           if not expr.elimLength.isNil:
             checkIndexArguments(expr.elimLength[], false, scope,
               hoFieldPosition, hoTeleIsBool, hoTeleDomains)
+      of rnieConstructor:
+        for i, arg in expr.ctorArgs:
+          if arg.isNil:
+            raise newException(ValueError,
+              "runtimeIndexedFamily has an incomplete constructor " &
+              "payload index")
+          checkIndexArguments(arg[],
+            i < expr.ctorArgIsBool.len and expr.ctorArgIsBool[i],
+            scope, hoFieldPosition, hoTeleIsBool, hoTeleDomains,
+            i < expr.ctorArgIsPayload.len and
+              expr.ctorArgIsPayload[i])
+        if not expr.ctorLength.isNil:
+          checkIndexArguments(expr.ctorLength[], false, scope,
+            hoFieldPosition, hoTeleIsBool, hoTeleDomains)
       of rniePlaceholder:
-        if expr.placeholderIsBool != expectBool:
+        # A payload placeholder (tail/element) sits in payload
+        # position; a scalar placeholder must match its
+        # position's kind.
+        if not expectPayload and
+            expr.placeholderIsBool != expectBool:
           raise newException(ValueError,
             "runtimeIndexedFamily eliminator index step binder " &
             "must have type " & (if expectBool: "Bool" else: "Nat"))
@@ -6292,6 +6502,12 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
           collectIndexReferenced(expr.elimScrut[], referenced)
         if not expr.elimLength.isNil:
           collectIndexReferenced(expr.elimLength[], referenced)
+      of rnieConstructor:
+        for arg in expr.ctorArgs:
+          if not arg.isNil:
+            collectIndexReferenced(arg[], referenced)
+        if not expr.ctorLength.isNil:
+          collectIndexReferenced(expr.ctorLength[], referenced)
       of rnieLiteral, rniePayloadArgument, rniePlaceholder:
         # A payload leaf reads the stored payload field, not the
         # scalar-argument array (#581); a placeholder reads the
@@ -6336,6 +6552,11 @@ proc runtimeIndexedFamilyShape*(globals: Globals,
         of rnieCall:
           for arg in expr.callArgs:
             if not arg.isNil: walk(arg[], teleBase, teleDomains)
+        of rnieConstructor:
+          for arg in expr.ctorArgs:
+            if not arg.isNil: walk(arg[], teleBase, teleDomains)
+          if not expr.ctorLength.isNil:
+            walk(expr.ctorLength[], teleBase, teleDomains)
         of rnieElim:
           if not expr.elimZero.isNil: walk(expr.elimZero[], teleBase, teleDomains)
           if not expr.elimStep.isNil: walk(expr.elimStep[], teleBase, teleDomains)

@@ -2568,9 +2568,9 @@ proc termMentionsVar(t: Term, idx: int): bool =
 
 proc elimIndexParts(ctx: CodegenCtx, t: Term): ElimIndexParts =
   ## Decompose an `optionElim`/`listElim`/`vecElim`/`eqElim` index
-  ## application, or head "" outside those shapes. A seq step
-  ## mentioning the tail value itself is outside: no tail view is
-  ## materialized at the boundary (the Vec tail-view exclusion).
+  ## application, or head "" outside those shapes. A seq step may
+  ## mention the tail value in payload position (#581 Gate 3):
+  ## the fold lowering materializes the suffix carrier.
   result = ElimIndexParts(head: "")
   let (headName, args) = ctx.elimSpine(t)
   case headName
@@ -2584,7 +2584,6 @@ proc elimIndexParts(ctx: CodegenCtx, t: Term): ElimIndexParts =
           body.scope.bdy.kind != tLam:
         return
       body = body.scope.bdy.scope.bdy
-      if termMentionsVar(body, 1): return
     result.head = headName
     result.zero = args[2]
     result.stepBody = body
@@ -2598,7 +2597,6 @@ proc elimIndexParts(ctx: CodegenCtx, t: Term): ElimIndexParts =
         step.scope.bdy.scope.bdy.kind != tLam:
       return
     let body = step.scope.bdy.scope.bdy.scope.bdy.scope.bdy
-    if termMentionsVar(body, 1): return
     result.head = headName
     result.zero = args[2]
     result.stepBody = body
@@ -2639,6 +2637,55 @@ proc scrutineeDenoted(t: Term): bool =
     root = root.sub
   not root.isNil and (root.kind == tV or
     (root.kind == tR and root.refId <= -401))
+
+proc payloadIndexArgTerm(ctx: CodegenCtx, t: Term): bool =
+  ## A payload-typed index argument / compound container
+  ## scrutinee term (#581 Gate 3): a denoted binder or projection,
+  ## a built-in container constructor application over scalar or
+  ## payload arguments (`cons Nat 1 xs`), or a defined-function
+  ## application over scalar/payload/type arguments
+  ## (`append Nat xs ys`). Evaluation compiles the term through
+  ## the representation backend over carriers the boundary
+  ## already holds; anything else (lambda, postulate head,
+  ## eliminator) stays outside.
+  if scrutineeDenoted(t): return true
+  if t.isNil or t.kind != tApp: return false
+  var head = t
+  var args: seq[Term] = @[]
+  while not head.isNil and head.kind == tApp:
+    args.add(head.arg)
+    head = head.fn
+  args.reverse()
+  if head.isNil or head.kind != tR or head.refId notin ctx.refs:
+    return false
+  let entry = ctx.refs[head.refId]
+  if entry.kind == cgkCtor:
+    if entry.name notin ["cons", "nil", "some", "none"]:
+      return false
+  elif entry.kind != cgkDefn:
+    return false
+  for arg in args:
+    if arg.isNil: return false
+    if scrutineeDenoted(arg) or ctx.payloadIndexArgTerm(arg):
+      continue
+    # Scalar or type argument: literal, constructor, arithmetic,
+    # or a type expression (its head is a family/parameter).
+    case arg.kind
+    of tNatLit, tV, tType:
+      continue
+    of tR:
+      continue
+    of tApp:
+      var argHead = arg
+      while not argHead.isNil and argHead.kind == tApp:
+        argHead = argHead.fn
+      if argHead.isNil or argHead.kind notin {tR, tV}:
+        return false
+    of tPi, tSi, tLam:
+      continue # type argument
+    else:
+      return false
+  true
 
 proc sigmaIndexMarkerOk(ctx: CodegenCtx, t: Term, markerRefId: int,
                         bareOk, projOk: bool, scrutOk = false): bool =
@@ -2875,7 +2922,7 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
       if elim.head == "": return false
       if elim.head == "eqElim":
         return ctx.isRuntimeNatIndexTerm(elim.zero)
-      return scrutineeDenoted(elim.scrut) and
+      return ctx.payloadIndexArgTerm(elim.scrut) and
         not (elim.elemIsGeneric and elimStepMentionsElem(elim)) and
         ctx.isRuntimeNatIndexTerm(elim.zero) and
         ctx.isRuntimeNatIndexTerm(elim.stepBody)
@@ -2888,7 +2935,8 @@ proc isRuntimeNatIndexTerm(ctx: CodegenCtx, term: Term): bool =
       return ctx.refs[head.refId].kind == cgkDefn and
         args.allIt(ctx.isRuntimeNatIndexTerm(it) or
           ctx.isRuntimeBoolIndexTerm(it) or
-          ctx.isIndexTypeArgument(it))
+          ctx.isIndexTypeArgument(it) or
+          ctx.payloadIndexArgTerm(it))
   else:
     return false
 
@@ -2945,7 +2993,7 @@ proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
       if elim.head == "": return false
       if elim.head == "eqElim":
         return ctx.isRuntimeBoolIndexTerm(elim.zero)
-      scrutineeDenoted(elim.scrut) and
+      ctx.payloadIndexArgTerm(elim.scrut) and
         not (elim.elemIsGeneric and elimStepMentionsElem(elim)) and
         ctx.isRuntimeBoolIndexTerm(elim.zero) and
         ctx.isRuntimeBoolIndexTerm(elim.stepBody)
@@ -2958,7 +3006,8 @@ proc isRuntimeBoolIndexTerm(ctx: CodegenCtx, term: Term): bool =
       ctx.refs[head.refId].kind == cgkDefn and
         args.allIt(ctx.isRuntimeBoolIndexTerm(it) or
           ctx.isRuntimeNatIndexTerm(it) or
-          ctx.isIndexTypeArgument(it))
+          ctx.isIndexTypeArgument(it) or
+          ctx.payloadIndexArgTerm(it))
   else:
     false
 
@@ -3205,6 +3254,15 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
           i < expr.callArgIsBool.len and expr.callArgIsBool[i], argCode))
       definedIndexCallResultCode(nativeBool,
         expr.callResultIsBool, call, expr.callResultIsPayload)
+    of rnieConstructor:
+      var argCodes: seq[NimNode] = @[]
+      for arg in expr.ctorArgs:
+        if arg.isNil: return nil
+        let argCode = storedIndex(node, arg[], sigmaLeafPosition,
+          sigmaLeafValue, ctorIndex)
+        if argCode.isNil: return nil
+        argCodes.add(argCode)
+      descriptorConstructorCode(expr, argCodes, nativeBool)
     of rniePlaceholder:
       ident(expr.placeholderName)
     of rnieElim:
@@ -5929,7 +5987,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       else:
         false
     of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf, rnieCall,
-        rnieElim:
+        rnieElim, rnieConstructor:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
@@ -6038,7 +6096,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           indexTermMatches(context, args[2], expr.elimZero[],
               constructorArity, placeholders) and
             indexTermMatches(context, step, expr.elimStep[], constructorArity,
-              @[names[1], "", names[0]] & placeholders) and
+              @[names[1], (if names.len > 2: names[2] else: ""), names[0]] & placeholders) and
             indexTermMatches(context, args[4], expr.elimScrut[],
               constructorArity, placeholders)
         of "vecElim":
@@ -6052,7 +6110,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
           indexTermMatches(context, args[2], expr.elimZero[],
               constructorArity, placeholders) and
             indexTermMatches(context, step, expr.elimStep[], constructorArity,
-              @[names[1], "", names[0], names[2]] & placeholders) and
+              @[names[1], (if names.len > 3: names[3] else: ""), names[0], names[2]] & placeholders) and
             indexTermMatches(context, args[4], expr.elimLength[],
               constructorArity, placeholders) and
             indexTermMatches(context, args[5], expr.elimScrut[],
@@ -6062,6 +6120,29 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             indexTermMatches(context, args[3], expr.elimZero[],
               constructorArity, placeholders)
         else: false
+      of rnieConstructor:
+        # Built-in container constructor payload (#581 Gate 3):
+        # match the constructor name and value arguments; the
+        # type spine argument is not evaluated, the Vec length
+        # matches its recorded expression.
+        if context.refs[head.refId].name != expr.ctorName:
+          return false
+        let valueOffset = if expr.ctorFamilyName == "Vec" and
+            expr.ctorName == "cons": 2 else: 1
+        if args.len != valueOffset + expr.ctorArgs.len:
+          return false
+        if not expr.ctorLength.isNil and
+            not indexTermMatches(context, args[1],
+              expr.ctorLength[], constructorArity, placeholders):
+          return false
+        var allMatch = true
+        for i, argExpr in expr.ctorArgs:
+          if argExpr.isNil or not indexTermMatches(context,
+              args[valueOffset + i], argExpr[], constructorArity,
+              placeholders):
+            allMatch = false
+            break
+        allMatch
       else: false
 
   proc hoIndexTermMatches(context: CodegenCtx, term: Term,
@@ -6168,7 +6249,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             fieldPosition, teleLen, placeholders) and
           hoIndexTermMatches(context, step, expr.elimStep[], constructorArity,
             fieldPosition, teleLen,
-            @[names[1], "", names[0]] & placeholders) and
+            @[names[1], (if names.len > 2: names[2] else: ""), names[0]] & placeholders) and
           hoIndexTermMatches(context, args[4], expr.elimScrut[],
             constructorArity, fieldPosition, teleLen, placeholders)
       of "vecElim":
@@ -6183,7 +6264,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             fieldPosition, teleLen, placeholders) and
           hoIndexTermMatches(context, step, expr.elimStep[], constructorArity,
             fieldPosition, teleLen,
-            @[names[1], "", names[0], names[2]] & placeholders) and
+            @[names[1], (if names.len > 3: names[3] else: ""), names[0], names[2]] & placeholders) and
           hoIndexTermMatches(context, args[4], expr.elimLength[],
             constructorArity, fieldPosition, teleLen, placeholders) and
           hoIndexTermMatches(context, args[5], expr.elimScrut[],
@@ -6251,6 +6332,30 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
       for i, argExpr in expr.callArgs:
         if argExpr.isNil or not hoIndexTermMatches(context,
             valueArgs[i], argExpr[], constructorArity,
+            fieldPosition, teleLen, placeholders):
+          return false
+      true
+    of rnieConstructor:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      if head.isNil or head.kind != tR or
+          head.refId notin context.refs or
+          context.refs[head.refId].name != expr.ctorName:
+        return false
+      let valueOffset = if expr.ctorFamilyName == "Vec" and
+          expr.ctorName == "cons": 2 else: 1
+      if args.len != valueOffset + expr.ctorArgs.len:
+        return false
+      if not expr.ctorLength.isNil and
+          not hoIndexTermMatches(context, args[1], expr.ctorLength[],
+            constructorArity, fieldPosition, teleLen, placeholders):
+        return false
+      for i, argExpr in expr.ctorArgs:
+        if argExpr.isNil or not hoIndexTermMatches(context,
+            args[valueOffset + i], argExpr[], constructorArity,
             fieldPosition, teleLen, placeholders):
           return false
       true
@@ -6642,6 +6747,22 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             teleIsBool)))
       definedIndexCallResultCode(nativeBool,
         expr.callResultIsBool, call, expr.callResultIsPayload)
+    of rnieConstructor:
+      var argCodes: seq[NimNode] = @[]
+      for arg in expr.ctorArgs:
+        if arg.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamilyGroup higher-order index descriptor " &
+            "is incomplete")
+        argCodes.add(hoIndexCode(nativeBool, reprProcs, node, arg[],
+          fieldPosition, teleSyms, teleIsBool, ordinal))
+      let built = descriptorConstructorCode(expr, argCodes,
+        nativeBool)
+      if built.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup higher-order constructor " &
+          "payload index is unsupported")
+      built
     of rniePlaceholder:
       ident(expr.placeholderName)
     of rnieElim:
@@ -9604,7 +9725,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
       else:
         false
     of rnieSuc, rnieAdd, rnieMul, rnieMin, rnieNot, rnieIf, rnieCall,
-        rnieElim:
+        rnieElim, rnieConstructor:
       var head = term
       var args: seq[Term] = @[]
       while not head.isNil and head.kind == tApp:
@@ -9713,7 +9834,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           matchesIndexTerm(context, args[2], expr.elimZero[],
               constructorArity, placeholders) and
             matchesIndexTerm(context, step, expr.elimStep[], constructorArity,
-              @[names[1], "", names[0]] & placeholders) and
+              @[names[1], (if names.len > 2: names[2] else: ""), names[0]] & placeholders) and
             matchesIndexTerm(context, args[4], expr.elimScrut[],
               constructorArity, placeholders)
         of "vecElim":
@@ -9727,7 +9848,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
           matchesIndexTerm(context, args[2], expr.elimZero[],
               constructorArity, placeholders) and
             matchesIndexTerm(context, step, expr.elimStep[], constructorArity,
-              @[names[1], "", names[0], names[2]] & placeholders) and
+              @[names[1], (if names.len > 3: names[3] else: ""), names[0], names[2]] & placeholders) and
             matchesIndexTerm(context, args[4], expr.elimLength[],
               constructorArity, placeholders) and
             matchesIndexTerm(context, args[5], expr.elimScrut[],
@@ -9737,6 +9858,25 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             matchesIndexTerm(context, args[3], expr.elimZero[],
               constructorArity, placeholders)
         else: false
+      of rnieConstructor:
+        if context.refs[head.refId].name != expr.ctorName:
+          return false
+        let valueOffset = if expr.ctorFamilyName == "Vec" and
+            expr.ctorName == "cons": 2 else: 1
+        if args.len != valueOffset + expr.ctorArgs.len:
+          return false
+        if not expr.ctorLength.isNil and
+            not matchesIndexTerm(context, args[1],
+              expr.ctorLength[], constructorArity, placeholders):
+          return false
+        var allMatch = true
+        for i, argExpr in expr.ctorArgs:
+          if argExpr.isNil or not matchesIndexTerm(context,
+              args[valueOffset + i], argExpr[], constructorArity,
+              placeholders):
+            allMatch = false
+            break
+        allMatch
       else: false
 
   proc hoArgumentPositions(ordinal: int): seq[int] =
@@ -9857,7 +9997,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             fieldPosition, teleLen, placeholders) and
           hoMatchesIndexTerm(context, step, expr.elimStep[], constructorArity,
             fieldPosition, teleLen,
-            @[names[1], "", names[0]] & placeholders) and
+            @[names[1], (if names.len > 2: names[2] else: ""), names[0]] & placeholders) and
           hoMatchesIndexTerm(context, args[4], expr.elimScrut[],
             constructorArity, fieldPosition, teleLen, placeholders)
       of "vecElim":
@@ -9872,7 +10012,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             fieldPosition, teleLen, placeholders) and
           hoMatchesIndexTerm(context, step, expr.elimStep[], constructorArity,
             fieldPosition, teleLen,
-            @[names[1], "", names[0], names[2]] & placeholders) and
+            @[names[1], (if names.len > 3: names[3] else: ""), names[0], names[2]] & placeholders) and
           hoMatchesIndexTerm(context, args[4], expr.elimLength[],
             constructorArity, fieldPosition, teleLen, placeholders) and
           hoMatchesIndexTerm(context, args[5], expr.elimScrut[],
@@ -9940,6 +10080,30 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
       for i, argExpr in expr.callArgs:
         if argExpr.isNil or not hoMatchesIndexTerm(context,
             valueArgs[i], argExpr[], constructorArity,
+            fieldPosition, teleLen, placeholders):
+          return false
+      true
+    of rnieConstructor:
+      var head = term
+      var args: seq[Term] = @[]
+      while not head.isNil and head.kind == tApp:
+        args.add(head.arg); head = head.fn
+      args.reverse()
+      if head.isNil or head.kind != tR or
+          head.refId notin context.refs or
+          context.refs[head.refId].name != expr.ctorName:
+        return false
+      let valueOffset = if expr.ctorFamilyName == "Vec" and
+          expr.ctorName == "cons": 2 else: 1
+      if args.len != valueOffset + expr.ctorArgs.len:
+        return false
+      if not expr.ctorLength.isNil and
+          not hoMatchesIndexTerm(context, args[1], expr.ctorLength[],
+            constructorArity, fieldPosition, teleLen, placeholders):
+        return false
+      for i, argExpr in expr.ctorArgs:
+        if argExpr.isNil or not hoMatchesIndexTerm(context,
+            args[valueOffset + i], argExpr[], constructorArity,
             fieldPosition, teleLen, placeholders):
           return false
       true
@@ -10245,6 +10409,22 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             teleSyms, teleIsBool, ordinal)))
       definedIndexCallResultCode(nativeBool, expr.callResultIsBool,
         call, expr.callResultIsPayload)
+    of rnieConstructor:
+      var argCodes: seq[NimNode] = @[]
+      for arg in expr.ctorArgs:
+        if arg.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily higher-order index descriptor " &
+            "is incomplete")
+        argCodes.add(hoIndexCode(nativeBool, reprProcs, node, arg[],
+          fieldPosition, teleSyms, teleIsBool, ordinal))
+      let built = descriptorConstructorCode(expr, argCodes,
+        nativeBool)
+      if built.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily higher-order constructor payload " &
+          "index is unsupported")
+      built
     of rniePlaceholder:
       ident(expr.placeholderName)
     of rnieElim:
@@ -11472,6 +11652,21 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
             indexExprCode(context, arg[])))
         definedIndexCallResultCode(nativeBool,
           expr.callResultIsBool, call, expr.callResultIsPayload)
+      of rnieConstructor:
+        var argCodes: seq[NimNode] = @[]
+        for arg in expr.ctorArgs:
+          if arg.isNil:
+            raise newException(CgUnsupported,
+              "runtimeIndexedFamily constructor descriptor is " &
+              "incomplete")
+          argCodes.add(indexExprCode(context, arg[]))
+        let built = descriptorConstructorCode(expr, argCodes,
+          nativeBool)
+        if built.isNil:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily constructor payload index is " &
+            "unsupported")
+        built
       of rniePlaceholder:
         ident(expr.placeholderName)
       of rnieElim:
@@ -12563,8 +12758,9 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
     # back to front so the induction hypothesis is the fold of
     # the tail exactly as `listElim`/`vecElim` recurse. The
     # vecElim tail-length placeholder is the remaining length;
-    # the tail value itself has no placeholder (classifiers
-    # reject a step mentioning it).
+    # the tail value placeholder (#581 Gate 3) substitutes the
+    # suffix slice, materializing the tail carrier a payload
+    # mention in the step consumes.
     let acc = genSym(nskVar, "eponymSeqElimAcc")
     let scrut = genSym(nskLet, "eponymSeqElimScrut")
     let pos = genSym(nskVar, "eponymSeqElimPos")
@@ -12585,17 +12781,30 @@ proc lowerNatIndexPlan*(plan: NatIndexPlan): NimNode =
     let ihName = if plan.elimPlaceholderNames.len > 1 and
         plan.elimPlaceholderNames[1].len > 0:
         plan.elimPlaceholderNames[1] else: "eponymSeqElimIh"
-    # Only vecElim records a tail-length placeholder (role I);
-    # listElim's third name is the tail value, which no step may
-    # mention, so it must never substitute the tail length.
+    # Only vecElim records a tail-length placeholder (role I,
+    # third name); the tail value placeholder (role Tail) is
+    # listElim's third name and vecElim's fourth, and must never
+    # substitute the tail length.
     let iName = if plan.elimPlaceholderNames.len > 2 and
         plan.elimPlaceholderNames[2].endsWith("I"):
         plan.elimPlaceholderNames[2] else: "eponymSeqElimI"
+    let tailName = if plan.elimPlaceholderNames.len > 3 and
+        plan.elimPlaceholderNames[3].endsWith("Tail"):
+        plan.elimPlaceholderNames[3]
+      elif plan.elimPlaceholderNames.len > 2 and
+          plan.elimPlaceholderNames[2].endsWith("Tail"):
+        plan.elimPlaceholderNames[2]
+      else: "eponymSeqElimTail"
+    let tailSlice = newTree(nnkBracketExpr, copyNimTree(scrut),
+      newTree(nnkInfix, ident"..^",
+        newTree(nnkInfix, ident"+", copyNimTree(pos), newLit(1)),
+        newLit(1)))
     proc substSeqPlaceholders(node: NimNode): NimNode =
       if node.kind == nnkIdent:
         if $node == xName: return copyNimTree(elemCode)
         if $node == ihName: return copyNimTree(acc)
         if $node == iName: return copyNimTree(tailLen)
+        if $node == tailName: return copyNimTree(tailSlice)
         return copyNimTree(node)
       result = copyNimNode(node)
       for child in node:
@@ -12635,7 +12844,7 @@ proc freshElimPlaceholderNames*(head: string): seq[string] =
   of "natElim": @[nm("K"), nm("Ih")]
   of "optionElim": @[nm("X")]
   of "listElim": @[nm("X"), nm("Ih"), nm("Tail")]
-  of "vecElim": @[nm("X"), nm("Ih"), nm("I")]
+  of "vecElim": @[nm("X"), nm("Ih"), nm("I"), nm("Tail")]
   else: @[]
 
 proc isElimPlaceholderName*(name: string): bool =
@@ -12785,10 +12994,11 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
         # Every Eq proof computes to refl: the index is the base.
         return classifyTermNatIndex(ctx, otherElim.zero, env)
       if otherElim.head != "":
-        if not scrutineeDenoted(otherElim.scrut):
+        if not ctx.payloadIndexArgTerm(otherElim.scrut):
           raise newException(CgUnsupported,
             otherElim.head & " index scrutinee is not a denoted " &
-            "container value the boundary already holds")
+            "container value or compound payload over denoted " &
+            "values the boundary already holds")
         if otherElim.elemIsGeneric and
             elimStepMentionsElem(otherElim):
           raise newException(CgUnsupported,
@@ -12805,20 +13015,25 @@ proc classifyTermNatIndex(ctx: var CodegenCtx, indexTerm: Term,
             NatIndexPlan(kind: nipProject, base: scrutPlan(t.sub),
               component: if t.kind == tFst: 0 else: 1)
           else:
-            raise newException(CgUnsupported,
-              "eliminator index scrutinee is not denoted")
+            nil
+        var scrutPlanValue = scrutPlan(otherElim.scrut)
+        if scrutPlanValue.isNil:
+          # Compound scrutinee (#581 Gate 3): compile the
+          # constructor/defined-function application over the
+          # denoted carriers the boundary holds.
+          scrutPlanValue = leafNatIndexPlan(
+            cgRepr(ctx, otherElim.scrut, env))
         let names = freshElimPlaceholderNames(otherElim.head)
         let stepEnv = case otherElim.head
           of "optionElim": @[ident(names[0])] & env
           of "listElim": @[ident(names[1]), ident(names[2]),
             ident(names[0])] & env
-          else: @[ident(names[1]),
-            ident(names[0] & "Tail"), ident(names[0]),
-            ident(names[2])] & env
+          else: @[ident(names[1]), ident(names[3]),
+            ident(names[0]), ident(names[2])] & env
         return elimIndexPlan(otherElim.head,
           classifyTermNatIndex(ctx, otherElim.zero, env),
           classifyTermNatIndex(ctx, otherElim.stepBody, stepEnv),
-          scrutPlan(otherElim.scrut), otherElim.elemIsBool, names)
+          scrutPlanValue, otherElim.elemIsBool, names)
   else:
     discard
   NatIndexPlan(kind: nipHost, hostExpr: cgRepr(ctx, indexTerm, env))
@@ -12895,6 +13110,89 @@ proc elimTemplateScrutPlan(ctx: CodegenCtx, t: Term, binderPos: int,
     if base.isNil: return nil
     NatIndexPlan(kind: nipProject, base: base,
       component: if t.kind == tFst: 0 else: 1)
+  of tApp:
+    # Compound scrutinee (#581 Gate 3): a built-in container
+    # constructor or defined-function application over denoted
+    # binders, recorded as a carrier-building host template /
+    # recorded call the adapter resolves like a defined index.
+    var head = t
+    var args: seq[Term] = @[]
+    while not head.isNil and head.kind == tApp:
+      args.add(head.arg)
+      head = head.fn
+    args.reverse()
+    if head.isNil or head.kind != tR or head.refId notin ctx.refs:
+      return nil
+    let entry = ctx.refs[head.refId]
+    if entry.kind == cgkCtor and
+        entry.name in ["cons", "nil", "some", "none"] and
+        args.len >= 1:
+      let elemIsBool = not args[0].isNil and args[0].kind == tR and
+        args[0].refId in ctx.refs and
+        ctx.refs[args[0].refId].name == "Bool"
+      let elemIsNat = not args[0].isNil and args[0].kind == tR and
+        args[0].refId in ctx.refs and
+        ctx.refs[args[0].refId].name == "Nat"
+      proc elemPlan(value: Term): NatIndexPlan =
+        if elemIsBool:
+          classifyBoolCanonicalTemplate(ctx, value, binderPos,
+            binderNames)
+        elif elemIsNat:
+          classifyIndexTemplate(ctx, value, binderPos, binderNames)
+        else:
+          elimTemplateScrutPlan(ctx, value, binderPos, binderNames)
+      var ctorExpr = RuntimeNatIndexExpr(kind: rnieConstructor,
+        ctorName: entry.name, ctorElemIsBool: elemIsBool,
+        ctorElemIsPayload: not elemIsNat and not elemIsBool)
+      var argCodes: seq[NimNode] = @[]
+      case entry.name
+      of "cons":
+        # List cons A x xs / Vec cons A n x xs.
+        let valueOffset = if args.len == 4: 2
+          elif args.len == 3: 1 else: -1
+        if valueOffset < 0: return nil
+        ctorExpr.ctorFamilyName = if valueOffset == 2: "Vec"
+          else: "List"
+        let elem = elemPlan(args[valueOffset])
+        let tail = elimTemplateScrutPlan(ctx, args[valueOffset + 1],
+          binderPos, binderNames)
+        if elem.isNil or tail.isNil: return nil
+        argCodes = @[lowerNatIndexPlan(elem),
+          lowerNatIndexPlan(tail)]
+      of "nil":
+        if args.len != 1: return nil
+        ctorExpr.ctorFamilyName = "List"
+      of "some":
+        if args.len != 2: return nil
+        ctorExpr.ctorFamilyName = "Option"
+        let elem = elemPlan(args[1])
+        if elem.isNil: return nil
+        argCodes = @[lowerNatIndexPlan(elem)]
+      of "none":
+        if args.len != 1 or ctorExpr.ctorElemIsPayload:
+          return nil
+        ctorExpr.ctorFamilyName = "Option"
+      else:
+        return nil
+      let built = descriptorConstructorCode(ctorExpr, argCodes,
+        ctx.hasNativeBoolMapping)
+      if built.isNil: return nil
+      return leafNatIndexPlan(built)
+    if entry.kind == cgkDefn:
+      var plan = NatIndexPlan(kind: nipCall, callee: entry.name,
+        calleeIsDefName: true)
+      let keep = ctx.calleeIndexArgKeep(head.refId, args.len)
+      for i, arg in args:
+        if not keep[i]: continue
+        var argPlan = elimTemplateScrutPlan(ctx, arg, binderPos,
+          binderNames)
+        if argPlan.isNil:
+          argPlan = classifyIndexTemplate(ctx, arg, binderPos,
+            binderNames)
+        if argPlan.isNil: return nil
+        plan.args.add(argPlan)
+      return plan
+    nil
   else:
     nil
 
@@ -12906,7 +13204,7 @@ proc elimStepBinderNames(head: string,
   case head
   of "optionElim": @[names[0]]
   of "listElim": @[names[0], names[2], names[1]]
-  of "vecElim": @[names[2], names[0], names[0] & "Tail", names[1]]
+  of "vecElim": @[names[2], names[0], names[3], names[1]]
   else: @[]
 
 proc classifyBoolIndexTemplate(ctx: CodegenCtx, term: Term,
@@ -13281,6 +13579,11 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
           if argPlan.isNil:
             argPlan = classifyBoolCanonicalTemplate(ctx, arg,
               binderPos, binderNames)
+          if argPlan.isNil:
+            # Payload compound argument (#581 Gate 3):
+            # `length Nat (cons Nat 1 xs)`.
+            argPlan = elimTemplateScrutPlan(ctx, arg, binderPos,
+              binderNames)
           if argPlan.isNil: return nil
           plan.args.add(argPlan)
         return plan
@@ -13450,7 +13753,7 @@ proc indexedFamilyExpectedIndex(ctx: var CodegenCtx, rt: ReprType,
             let elim = context.elimIndexParts(term)
             if elim.head == "": return nil
             if elim.head != "eqElim" and
-                (not scrutineeDenoted(elim.scrut) or
+                (not context.payloadIndexArgTerm(elim.scrut) or
                  (elim.elemIsGeneric and
                   elimStepMentionsElem(elim))):
               return nil
@@ -15527,6 +15830,11 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
         collectDescriptorCalleeIds(expr.elimScrut[], acc)
       if not expr.elimLength.isNil:
         collectDescriptorCalleeIds(expr.elimLength[], acc)
+    of rnieConstructor:
+      for arg in expr.ctorArgs:
+        if not arg.isNil: collectDescriptorCalleeIds(arg[], acc)
+      if not expr.ctorLength.isNil:
+        collectDescriptorCalleeIds(expr.ctorLength[], acc)
     of rnieArgument, rniePayloadArgument, rnieLiteral,
         rniePlaceholder:
       discard

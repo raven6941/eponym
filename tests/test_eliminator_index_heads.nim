@@ -9,8 +9,9 @@
 ## classify in the shared index language, and both boundaries
 ## evaluate the same obligation from values already present.
 ## Wrong-length/wrong-index values reject typed and direct. A
-## seq step mentioning the tail value, a non-denoted scrutinee,
-## and a stored callback computing the index stay fail-closed.
+## stored callback computing the index stays fail-closed;
+## tail-value steps and compound scrutinees are covered by
+## test_indexed_family_payload_ctor_indices.nim.
 import eponym_mac
 import eponym_embed
 import std/options
