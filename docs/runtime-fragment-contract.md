@@ -95,8 +95,12 @@ List `length`/`append`/`map`, Option elimination inside List map, a generic
 append-after-map chain, and Vec `vappend`/`vmap`/fold/Option chains.
 The imported generic `List.map` producer is also instantiated through typed
 and direct consumer boundaries for the eight selected depth-0–3 element
-shapes. This does not establish arbitrary imported generic call chains or
-callback-result validation through an imported generic helper.
+shapes, including valid `Option[Nat]` callback results. A two-level imported
+generic map composition is exercised at both boundaries with heterogeneous
+`Nat -> string -> Nat` callbacks and with homogeneous callbacks over 4,096
+Nat values. These cases do not establish arbitrary imported chain depth or
+rejection of invalid callback results through an imported generic helper; the
+latter remains an active gap.
 
 Gate 2 coverage matrix (seed `58120261214`, deterministic, bounded):
 
@@ -106,6 +110,7 @@ Gate 2 coverage matrix (seed `58120261214`, deterministic, bounded):
 | Generic `List[A]` at five nested/product instantiations; imported generic map producer/consumer modules | identity, append, callback map | typed + direct, separate modules | invalid nested payload, mutation revalidation |
 | Cross-product: eight specimen shapes (leaves, List, Option, Sigma, nested/product) | identity, construction, projection, fold, callback, helper chain × plain / nested-container / Sigma / record-field contexts | typed + direct | invalid Nat/Bool leaf rejected in every context and as callback result |
 | Imported helper chains (List/Option and Vec producer/consumer module pairs) | `length (append (map f xs) xs)`, Option-elim in List map, generic append-after-map, `vappend (vmap f xs) xs`, Bool vmap∘vmap, vec fold after vmap, Vec[Option] projection | typed + direct, separate modules, producer exports chained in consumer | invalid payload, wrong Vec length, noncanonical Bool |
+| Imported generic callback chain | heterogeneous `Nat -> string -> Nat` map composition; a second exported generic helper calling the composition; homogeneous chain over 4,096 Nat values; generic List map returning `Option[Nat]` over eight selected input shapes | typed + direct consumer calls into producer module | valid callback result and full output checks; invalid imported generic callback-result rejection remains open |
 | Runtime-length Vec, static Vec, dependent Sigma, dependent record, dependent callable result | construction/projection, Sigma swap, Option elimination, accumulator-changing vecElim fold, helper-calling-helper, checked closure return | typed + direct | wrong Vec/record/Sigma length, noncanonical static Bool, wrong-length callback result, invalid closure argument, mutation revalidation |
 | Indexed family with container (`Option[Fam[n]]`) and higher-order (`Nat -> Fam[n]`) occurrences, eliminator-computed index | construction, transport | typed (wrong index) + direct (node validation; static index binder dropped) | wrong index, wrong container-element index, wrong eliminator-index |
 | Strict artifact | generated main-module C inspected | -- | no evaluator/Value-backend symbols (`evalWithBindings`, `evalWhnf`, Value type, `runtimeValue`); macro-time checker units excluded |
