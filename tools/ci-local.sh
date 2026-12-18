@@ -440,6 +440,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_eliminator_computed_indices.nim
 run_step nim c -r $NC --hints:off $P "tests/test_eliminator_index_heads.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_vec_tail_view.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_generic_eqelim.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_generic_body_only_type_param.nim"
 # Signature-only helpers register for boundary index validation (#805).
 run_step nim c -r $NC --hints:off $P "tests/test_signature_closure_registration.nim"
 run_step sh "tests/test_elim_branch_array_seq_mismatch.sh"

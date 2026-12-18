@@ -380,6 +380,11 @@ type
     sigSummary*: string ## human-readable repr signature
     reprTypes*: seq[ReprType] ## exact checked identities and recursive layout
     q0Types*: seq[Q0SlotPlan] ## recorded q0 slot classification (#805)
+    reprGenericArgs*: seq[string]
+      ## Issue #581: wrapper-scope names of the repr proc's generic
+      ## parameters in order, for explicit instantiation when a type
+      ## parameter is mentioned only in the body (no call can infer it).
+    reprBodyOnlyGeneric*: bool
     reprBodySymbol*: NimNode
       ## Issue #805: genSym symbol of the private body entry (Bool
       ## canonicality discharged) for an import-origin definition, or
@@ -400,6 +405,8 @@ type
     reprTypes*: seq[ReprType]
     q0Types*: seq[Q0SlotPlan] ## recorded q0 slot classification (#805)
     reprBodySymbol*: NimNode ## private body-entry symbol, or nil (#805)
+    reprGenericArgs*: seq[string] ## generic parameter names, in order (#581)
+    reprBodyOnlyGeneric*: bool
     postulatesUsed*: seq[string]
       ## Names of postulates in the definition's transitive runtime
       ## closure, for the repr-tier bound-postulate exclusion rule.
@@ -506,7 +513,8 @@ type
     reprProcs*: Table[int, tuple[name: string, arity: int,
                                  sig: seq[ReprType],
                                  genericParams: NimNode,
-                                 staticPositions: seq[bool]]]
+                                 staticPositions: seq[bool],
+                                 bodyOnlyGeneric: bool]]
       ## Issue #330 repr tier: def refId -> (emitted proc name, int arity)
       ## for definitions compiled against host representations directly.
       ## Pre-assigned before compiling a body so recursion resolves.
@@ -921,7 +929,8 @@ proc buildCodegenCtx*(globals: Globals, baseDir, src: string,
     reps: initTable[int, HostRuntimeType](),
     reprProcs: initTable[int, tuple[name: string, arity: int, sig: seq[ReprType],
                                     genericParams: NimNode,
-                                    staticPositions: seq[bool]]](),
+                                    staticPositions: seq[bool],
+                                    bodyOnlyGeneric: bool]](),
     reprBodySymbols: initTable[int, NimNode](),
     reprPostulateQtys: initTable[int, seq[Quantity]](),
     reprPostulateIndexPositions: initTable[int, seq[bool]](),
@@ -1891,7 +1900,8 @@ proc detectBadElims(ctx: var CodegenCtx) =
         reps: ctx.reps,
         reprProcs: initTable[int, tuple[name: string, arity: int, sig: seq[ReprType],
                                         genericParams: NimNode,
-                                        staticPositions: seq[bool]]]())
+                                        staticPositions: seq[bool],
+                                        bodyOnlyGeneric: bool]]())
       try:
         for _, cs in r.cases.pairs:
           if cs.ctorArity < 0:
@@ -3185,6 +3195,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       # from the descriptor. Absent a compiled proc the descriptor
       # cannot be threaded and the caller fails closed.
       if expr.calleeRefId notin ctx.reprProcs: return nil
+      if ctx.reprProcs[expr.calleeRefId].bodyOnlyGeneric: return nil
       var call = newCall(ident(ctx.reprProcs[expr.calleeRefId].name))
       for i, arg in expr.callArgs:
         if arg.isNil: return nil
@@ -6569,6 +6580,11 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
         raise newException(CgUnsupported,
           "runtimeIndexedFamilyGroup higher-order defined-function " &
           "index has no compiled representation proc")
+      if reprProcs[expr.calleeRefId].bodyOnlyGeneric:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamilyGroup higher-order defined-function " &
+          "index callee has a type parameter mentioned only in its " &
+          "body, which an index descriptor cannot instantiate")
       var call = newCall(ident(reprProcs[expr.calleeRefId].name))
       for i, arg in expr.callArgs:
         if arg.isNil:
@@ -10167,6 +10183,11 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
         raise newException(CgUnsupported,
           "runtimeIndexedFamily higher-order defined-function index " &
           "has no compiled representation proc")
+      if reprProcs[expr.calleeRefId].bodyOnlyGeneric:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily higher-order defined-function index " &
+          "callee has a type parameter mentioned only in its body, " &
+          "which an index descriptor cannot instantiate")
       var call = newCall(ident(reprProcs[expr.calleeRefId].name))
       for i, arg in expr.callArgs:
         if arg.isNil:
@@ -11390,6 +11411,11 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           raise newException(CgUnsupported,
             "runtimeIndexedFamily defined-function index `" &
             expr.calleeName & "` has no compiled representation proc")
+        if context.reprProcs[expr.calleeRefId].bodyOnlyGeneric:
+          raise newException(CgUnsupported,
+            "runtimeIndexedFamily defined-function index `" &
+            expr.calleeName & "` has a type parameter mentioned only " &
+            "in its body, which an index descriptor cannot instantiate")
         var call = newCall(ident(context.reprProcs[expr.calleeRefId].name))
         for i, arg in expr.callArgs:
           if arg.isNil:
@@ -13392,6 +13418,7 @@ proc indexedFamilyExpectedIndex(ctx: var CodegenCtx, rt: ReprType,
           # through the callee's compiled representation proc over
           # the denoted binders, enforcing the canonical carrier.
           if head.refId notin context.reprProcs: return nil
+          if context.reprProcs[head.refId].bodyOnlyGeneric: return nil
           var call = newCall(ident(context.reprProcs[head.refId].name))
           let keep = context.calleeIndexArgKeep(head.refId, args.len)
           try:
@@ -14036,7 +14063,9 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                         dischargeCheckedBody = false,
                         reprSymbol: NimNode = nil,
                         failurePath: var string,
-                        failureSelfExplaining: var bool): NimNode =
+                        failureSelfExplaining: var bool,
+                        genericArgsOut: ref seq[string] = nil,
+                        bodyOnlyGenericOut: ref bool = nil): NimNode =
   ## Compile one definition to
   ## `proc eponymCompiledRepr_<name>(p1: int, ..., pn: seq[int]): ...`.
   ## `reprName` overrides the emitted proc name (issue #522:
@@ -14522,22 +14551,42 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   procNode.add(if dischargeBoolArgs or dischargeCheckedBody: emittedName
                else: newTree(nnkPostfix, ident"*", emittedName))
   procNode.add(newEmptyNode())
-  # Issue #866: a Univ binder whose type appears nowhere in the
+  # Issue #866/#581: a Univ binder whose type appears nowhere in the
   # compiled signature (its only value argument was erased, or it is
-  # phantom) cannot be instantiated by Nim from a call -- `cannot
-  # instantiate: 'B'`. When the body does not mention it either, the
-  # parameter is dropped from the direct proc (the typed wrapper keeps
-  # it; it is part of the checked interface). A binder mentioned only
-  # in the body still needs the parameter but no call can infer it, so
-  # the definition keeps call-site specialization and fails closed by
-  # name standalone.
+  # phantom) cannot be inferred by Nim from a call. When the body does
+  # not mention it either, the parameter is dropped from the direct
+  # proc (the typed wrapper keeps it; it is part of the checked
+  # interface). A binder mentioned only in the body is kept as a
+  # generic parameter of the direct proc: the standalone definition
+  # admits, and instantiation is explicit (`ghide[int, string](x)`,
+  # the typed wrapper passing its own parameters explicitly), exactly
+  # Nim's semantics for a body-only generic parameter. Checked call
+  # sites still specialize. The one shape that stays fail-closed by
+  # name is a body-only parameter alongside a generic parameter the
+  # wrapper cannot name explicitly (an anonymous Univ binder, or a
+  # pure-length binder that is not a bracket binder): explicit
+  # instantiation must list every parameter, and those have no
+  # wrapper-scope name to list.
   proc mentionsIdent(node: NimNode, name: string): bool =
     if node.isNil: return false
     if node.kind in {nnkIdent, nnkSym} and $node == name: return true
     for child in node:
       if mentionsIdent(child, name): return true
     false
+  var binderNames: seq[string] = @[]
+  var binderErased: seq[bool] = @[]
+  var binderTy = d.tyTm
+  while not binderTy.isNil and binderTy.kind == tPi:
+    binderNames.add(binderTy.scope.adv)
+    # A bracket binder (`[n: Nat]`) is quantity-0; an ordinary value
+    # binder that happens to be pure-length is not, and the wrapper
+    # has no static parameter of that name to list explicitly.
+    binderErased.add(binderTy.qty == q0)
+    binderTy = binderTy.scope.bdy
   var genericParams = newNimNode(nnkGenericParams)
+  var genericArgNames: seq[string] = @[]
+  var hasBodyOnlyGeneric = false
+  var unnameableGeneric = ""
   for i in 0 ..< max(staticPositions.len, genericTypePositions.len):
     if i < genericTypePositions.len and genericTypePositions[i]:
       let typeName = genericTypeNames[i]
@@ -14545,21 +14594,38 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         if mentionsIdent(bodyCode, typeName) or
             mentionsIdent(prologue, typeName) or
             mentionsIdent(callbackAdapters, typeName):
-          failurePath = "body"
-          failureSelfExplaining = true
-          failureReason = runtimePathDiagnostic(
-            "generic type parameter '" & typeName &
-            "' appears only in the body of '" & d.name &
-            "', not in its compiled signature, so no Nim call can " &
-            "instantiate it; it keeps call-site specialization for " &
-            "checked callers", failurePath)
-          return nil
-        continue
+          hasBodyOnlyGeneric = true
+          if i >= binderNames.len or
+              binderNames[i].strip() in ["", "_"]:
+            unnameableGeneric = typeName
+        else:
+          continue
       genericParams.add(newIdentDefs(ident(typeName),
         newEmptyNode(), newEmptyNode()))
+      genericArgNames.add(typeName)
     elif i < staticPositions.len and staticPositions[i]:
       genericParams.add(newIdentDefs(ident("eponymN" & $i),
         newTree(nnkBracketExpr, ident"static", ident"int"), newEmptyNode()))
+      if i < binderNames.len and binderErased[i] and
+          binderNames[i].strip() notin ["", "_"]:
+        genericArgNames.add(binderNames[i])
+      else:
+        genericArgNames.add("")
+        if unnameableGeneric.len == 0:
+          unnameableGeneric = "eponymN" & $i
+  if hasBodyOnlyGeneric and unnameableGeneric.len > 0:
+    failurePath = "body"
+    failureSelfExplaining = true
+    failureReason = runtimePathDiagnostic(
+      "generic type parameter mentioned only in the body of '" &
+      d.name & "' needs explicit instantiation, but generic " &
+      "parameter '" & unnameableGeneric & "' has no name the typed " &
+      "wrapper can list; it keeps call-site specialization for " &
+      "checked callers", failurePath)
+    return nil
+  if not genericArgsOut.isNil: genericArgsOut[] = genericArgNames
+  if not bodyOnlyGenericOut.isNil:
+    bodyOnlyGenericOut[] = hasBodyOnlyGeneric
   procNode.add(if genericParams.len > 0: genericParams else: newEmptyNode())
   procNode.add(formal)
   procNode.add(newEmptyNode())
@@ -15071,6 +15137,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     tuple[procs: seq[NimNode], compiled: Table[string, string],
           compiledRepr: Table[string, string],
           compiledReprBodySymbol: Table[string, NimNode],
+          compiledReprGenericArgs: Table[string, seq[string]],
           reprTypes: Table[string, seq[ReprType]],
           q0Types: Table[string, seq[Q0SlotPlan]],
           report: Table[string, CodegenReportEntry],
@@ -15158,7 +15225,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
             let info = ctx.compiledReprInfo(d)
             ctx.reprProcs[refId] = (name: e.reprProc, arity: sig.len - 1,
                                     sig: sig, genericParams: newEmptyNode(),
-                                    staticPositions: info.staticPositions)
+                                    staticPositions: info.staticPositions,
+                                    bodyOnlyGeneric: e.reprBodyOnlyGeneric)
             reusedSig[r.name] = sig
             reprReused = true
             if not e.reprBodySymbol.isNil:
@@ -15365,6 +15433,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   result = (procs: @[], compiled: initTable[string, string](),
             compiledRepr: initTable[string, string](),
             compiledReprBodySymbol: initTable[string, NimNode](),
+            compiledReprGenericArgs: initTable[string, seq[string]](),
             reprTypes: initTable[string, seq[ReprType]](),
             q0Types: initTable[string, seq[Q0SlotPlan]](),
             report: initTable[string, CodegenReportEntry](),
@@ -15622,7 +15691,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       sig.add(fullSig[^1])
       ctx.reprProcs[refId] = (name: fwdName, arity: sig.len - 1, sig: sig,
                               genericParams: newEmptyNode(),
-                              staticPositions: newSeq[bool](piQuantities(entry.ty).len))
+                              staticPositions: newSeq[bool](piQuantities(entry.ty).len),
+                              bodyOnlyGeneric: false)
       ctx.reprPostulateQtys[refId] = piQuantities(entry.ty)
       ctx.reprPostulateIndexPositions[refId] = indexPositions
       reprBodies.add(procNode)
@@ -15701,7 +15771,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                              sig: sig,
                              genericParams: if genericParams.len > 0:
                                genericParams else: newEmptyNode(),
-                             staticPositions: staticPositions)
+                             staticPositions: staticPositions,
+                             bodyOnlyGeneric: false)
     # Checked-entry/body split (#805, Gate 4): when the signature
     # carries a validation obligation, also emit a private body
     # entry discharging every boundary check. Checked-body call
@@ -15754,10 +15825,13 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     var failureReason = ""
     var failurePath = ""
     var failureSelfExplaining = false
+    var genericArgsRef = new(seq[string])
+    var bodyOnlyRef = new(bool)
     let procNode = compileDefProcRepr(d, ctx, locFile,
       userLines.getOrDefault(name, 1), failureReason, reprName,
       failurePath = failurePath,
-      failureSelfExplaining = failureSelfExplaining)
+      failureSelfExplaining = failureSelfExplaining,
+      genericArgsOut = genericArgsRef, bodyOnlyGenericOut = bodyOnlyRef)
     if procNode.isNil:
       reprFailures[name] = failureReason
       reprFailurePaths[name] = failurePath
@@ -15778,6 +15852,11 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       result.compiledRepr[name] = reprName
       result.reprTypes[name] = sig
       result.q0Types[name] = q0SlotTypes
+      result.compiledReprGenericArgs[name] = genericArgsRef[]
+      if bodyOnlyRef[]:
+        var regEntry = ctx.reprProcs[refId]
+        regEntry.bodyOnlyGeneric = true
+        ctx.reprProcs[refId] = regEntry
   # Summarize the best emitted tier and why the next tier was unavailable.
   for d in defs:
     if d.name in reused:
@@ -15808,6 +15887,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
         result.q0Types[d.name] = e.q0Types
         if not e.reprBodySymbol.isNil:
           result.compiledReprBodySymbol[d.name] = e.reprBodySymbol
+        result.compiledReprGenericArgs[d.name] = e.reprGenericArgs
       continue
     var entry = CodegenReportEntry(tier: cgtInterpreter,
       reason: "Phase 1 unavailable: " &
@@ -15910,6 +15990,13 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprBodySymbol: if reprProc != "":
                         result.compiledReprBodySymbol.getOrDefault(d.name)
                       else: nil,
+      reprGenericArgs: if reprProc != "":
+                         result.compiledReprGenericArgs.getOrDefault(d.name)
+                       else: @[],
+      reprBodyOnlyGeneric: reprProc != "" and
+        d.name in defRefIds and
+        defRefIds[d.name] in ctx.reprProcs and
+        ctx.reprProcs[defRefIds[d.name]].bodyOnlyGeneric,
       postulatesUsed: postulatesUsed)
   # Emit eliminator procs for every used eliminator. The fixpoint handles
   # templates that reference further eliminators; detectBadElims already

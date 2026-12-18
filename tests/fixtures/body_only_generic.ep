@@ -1,0 +1,6 @@
+import "../../lib/nat.ep"
+import "../../lib/option.ep"
+
+proc ghideImp (A : Univ) (B : Univ) (x : A) : A =
+  let y : Option B = none B
+  in x

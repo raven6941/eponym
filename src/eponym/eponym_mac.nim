@@ -9736,6 +9736,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                            initTable[string, seq[ReprType]](),
                          compiledReprBodySymbol: Table[string, NimNode] =
                            initTable[string, NimNode](),
+                         compiledReprGenericArgs:
+                           Table[string, seq[string]] =
+                           initTable[string, seq[string]](),
                          requireCompiled = false,
                          forceValueBackend = false,
                          analyzedReprTypes: seq[ReprType] = @[],
@@ -10293,10 +10296,22 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     let useBodySymbol = not bodyEntrySymbol.isNil and
       (convertsBool or indexedGuardDischarged) and
       reprSigWrapperCanSelectBodyEntry(directReprTypes)
-    let entryName = if useBodySymbol:
+    var entryName = if useBodySymbol:
       bodyEntrySymbol
     else:
       ident(compiledReprName)
+    # Issue #581: a type parameter mentioned only in the body cannot
+    # be inferred from the wrapper's call arguments, so instantiate
+    # the direct proc explicitly with the wrapper's own generic
+    # parameters when codegen recorded them all by wrapper-scope name.
+    let reprGenericArgs = compiledReprGenericArgs.getOrDefault(defName)
+    if reprGenericArgs.len > 0 and
+        reprGenericArgs.allIt(it.len > 0 and
+          it in generic.genericNames.mapIt($it)):
+      var bracket = newTree(nnkBracketExpr, entryName)
+      for argName in reprGenericArgs:
+        bracket.add(ident(argName))
+      entryName = bracket
     if useRepr and partialFunctionResult:
       var closureParams: seq[NimNode] = @[returnedResultType]
       var closureArgs: seq[NimNode] = @[]
@@ -12751,7 +12766,12 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
                        # postulate closure) withholds the body too.
                        reprBodySymbol: if reprProc != "":
                                          info.reprBodySymbol
-                                       else: nil)
+                                       else: nil,
+                       reprGenericArgs: if reprProc != "":
+                                          info.reprGenericArgs
+                                        else: @[],
+                       reprBodyOnlyGeneric: reprProc != "" and
+                         info.reprBodyOnlyGeneric)
 
   if requireCompiled:
     # Issue #518: name the real conceptual mistake when the failing
@@ -13057,6 +13077,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           d.name in trustedRuntimePairs,
           cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
           compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
+          compiledReprGenericArgs = cgBlock.compiledReprGenericArgs,
           requireCompiled = false,
           d.name in runtimeValueNames,
           analyzedDirectReprTypes(d.loc.source, d.name),
@@ -13222,6 +13243,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         bindings, runtimeTypes, checkedGlobals, records, allowDependentSigma,
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
         compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
+        compiledReprGenericArgs = cgBlock.compiledReprGenericArgs,
         requireCompiled = requireCompiled,
         forceValueBackend = d.name in runtimeValueNames,
         analyzedDirectReprTypes(d.loc.source, d.name),
@@ -13310,6 +13332,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             records, false, cgBlock.compiled, cgBlock.compiledRepr,
             cgBlock.reprTypes,
             compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
+            compiledReprGenericArgs = cgBlock.compiledReprGenericArgs,
             analyzedReprTypes = analyzedDirectReprTypes(importedDef.loc.source,
               requested),
             analyzedArgPaths = analyzedDirectArgPaths(importedDef.loc.source,

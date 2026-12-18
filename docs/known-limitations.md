@@ -818,11 +818,14 @@ representations, and transport/projection, pair construction, and
 container eliminators over abstract types (pair swap, `Option` map,
 composition). The static length is inferred from the array type; no
 sequence/array conversion is inserted. A type parameter that appears in no
-compiled signature position (phantom, or its only argument erased) is
-dropped from the direct proc -- Nim cannot instantiate a parameter no call
-mentions -- while the typed wrapper keeps the checked interface; a
-parameter mentioned only in the body keeps call-site specialization for
-checked callers and fails closed by name standalone. Equality
+compiled signature position and not in the body (phantom, or its only
+argument erased) is dropped from the direct proc -- Nim cannot
+instantiate a parameter no call mentions -- while the typed wrapper
+keeps the checked interface; a parameter mentioned only in the body
+stays a generic parameter of the direct proc and admits standalone
+with explicit instantiation (`ghide[int, string](x)`), the typed
+wrapper passing its own parameters explicitly, checked callers still
+specializing (`tests/test_generic_body_only_type_param.nim`). Equality
 elimination over a generic type parameter admits standalone for a
 block-local definition (imported generic helpers keep call-site
 specialization): the proof
