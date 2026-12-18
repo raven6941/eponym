@@ -162,7 +162,10 @@
   Gate 3). A constructor field `Wrap (Tree n)` where `Wrap`
   is a previously declared unindexed datatype with one Univ
   parameter -- member fields, uniform recursive fields, and
-  scalar payload fields -- elaborates and compiles under
+  payload fields (scalar, container, non-dependent Sigma,
+  Vec/Mat, external family; validated in the boundary walk,
+  forged payload fields reject at typed and direct
+  boundaries) -- elaborates and compiles under
   strict codegen, at any chain position
   (`Option (Wrap (Tree n))`, `Wrap (Option (Tree n))`), for
   single families and mutual groups. The descriptor recurses
@@ -173,7 +176,9 @@
   existential packages. The Value codec fails closed for
   such a field, as for a higher-order field. Evidence:
   `tests/test_indexed_family_nested_inductive_occurrences.nim`,
-  `tests/test_indexed_family_nested_inductive_fold.nim`.
+  `tests/test_indexed_family_nested_inductive_fold.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_payloads.nim`,
+  `tests/test_indexed_family_nested_inductive_wrapper_mat_payload.nim`.
 
 - Container-of-higher-order occurrences admit (#581 Gate 3).
   A constructor field `Option (Nat -> Tree n)` -- and

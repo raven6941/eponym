@@ -1,0 +1,20 @@
+import "../../lib/nat.ep"
+import "../../lib/bool.ep"
+import "../../lib/option.ep"
+import "../../lib/vec.ep"
+
+data(Fam, Nat -> Univ) where
+| fLeaf : Fam zero
+| fSuc (n : Nat) (c : Fam n) : Fam (suc n)
+
+data(Wrap, [A: Univ], Univ) where
+| wExt (g : Fam (suc zero)) (x : A) : Wrap A
+| wVec (v : Vec Nat (suc (suc zero))) (x : A) : Wrap A
+| wSig (s : Sig(k: Nat, Bool)) (x : A) : Wrap A
+| wOpt (o : Option Nat) (x : A) : Wrap A
+| wNest (w : Wrap A) : Wrap A
+
+data(Tree, Nat -> Univ) where
+| tLeaf : Tree zero
+| tWrap (n : Nat) (p : Wrap (Tree n)) : Tree (suc n)
+| tOptWrap (n : Nat) (p : Option (Wrap (Tree n))) : Tree (suc n)

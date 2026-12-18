@@ -3118,7 +3118,9 @@ proc indexedPayloadScalarCheck(ctx: CodegenCtx, surfaceType,
         newDotExpr(copyNimTree(value), ident"isSome"),
         newStmtList(nested)))
   if name == "Sig" and args.len == 2:
-    let first = ctx.indexedPayloadScalarCheck(args[0],
+    let firstType = if args[0].kind == nnkExprColonExpr and
+        args[0].len == 2: args[0][1] else: args[0]
+    let first = ctx.indexedPayloadScalarCheck(firstType,
       newTree(nnkBracketExpr, copyNimTree(value), newLit(0)))
     let second = ctx.indexedPayloadScalarCheck(args[1],
       newTree(nnkBracketExpr, copyNimTree(value), newLit(1)))
@@ -3161,6 +3163,110 @@ proc indexedParameterSurfaceType(ctx: CodegenCtx, term: Term): NimNode =
   else:
     return nil
 
+proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
+    info: WrapperLayerInfo, node: NimNode,
+    ctorIndex: int): NimNode
+
+proc descriptorStoredIndexCode(ctx: CodegenCtx,
+    mapping: HostRuntimeType, node: NimNode,
+    expr: RuntimeNatIndexExpr,
+    sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil,
+    ctorIndex = -1): NimNode =
+  ## The Sigma binder leaf of a nested container payload
+  ## (#581) reads the stored other component instead of a
+  ## scalar argument. A payload leaf (#581) reads the stored
+  ## payload field of constructor `ctorIndex`.
+  let nativeBool = ctx.hasNativeBoolMapping
+  case expr.kind
+  of rnieLiteral:
+    newLit(expr.literal)
+  of rnieArgument:
+    if expr.argumentPosition == sigmaLeafPosition:
+      if sigmaLeafValue.isNil: return nil
+      return copyNimTree(sigmaLeafValue)
+    newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
+      newLit(expr.argumentPosition))
+  of rniePayloadArgument:
+    if ctorIndex < 0: return nil
+    let fieldIndex = mapping
+      .runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
+      .find(expr.argumentPosition)
+    if fieldIndex < 0: return nil
+    var payload = newCall(bindSym"runtimeIndexedFamilyPayload", node)
+    for _ in 0 ..< ctorIndex:
+      payload = newDotExpr(payload, ident"b")
+    if ctorIndex < mapping.runtimeIndexedFamilyConstructorNames.len - 1:
+      payload = newDotExpr(payload, ident"a")
+    newDotExpr(payload, ident("field" & $fieldIndex))
+  of rnieSuc, rnieNot:
+    if expr.operand.isNil: return nil
+    let operand = descriptorStoredIndexCode(ctx, mapping, node, expr.operand[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    if operand.isNil: return nil
+    if expr.kind == rnieSuc:
+      newCall(bindSym"natIndexSucc", operand)
+    else:
+      newCall(bindSym"boolIndexNot", operand)
+  of rnieAdd, rnieMul, rnieMin:
+    if expr.left.isNil or expr.right.isNil: return nil
+    let left = descriptorStoredIndexCode(ctx, mapping, node, expr.left[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    let right = descriptorStoredIndexCode(ctx, mapping, node, expr.right[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    if left.isNil or right.isNil: return nil
+    if expr.kind == rnieAdd:
+      newCall(bindSym"natIndexAdd", left, right)
+    elif expr.kind == rnieMul:
+      newCall(bindSym"natIndexMul", left, right)
+    else:
+      newCall(bindSym"natIndexMin", left, right)
+  of rnieIf:
+    if expr.condition.isNil or expr.thenIndex.isNil or
+        expr.elseIndex.isNil: return nil
+    let condition = descriptorStoredIndexCode(ctx, mapping, node, expr.condition[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    let thenIndex = descriptorStoredIndexCode(ctx, mapping, node, expr.thenIndex[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    let elseIndex = descriptorStoredIndexCode(ctx, mapping, node, expr.elseIndex[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    if condition.isNil or thenIndex.isNil or elseIndex.isNil:
+      return nil
+    newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
+  of rnieCall:
+    # Defined-function index (#867): evaluate through the callee's
+    # compiled representation proc, seeded into the block closure
+    # from the descriptor. Absent a compiled proc the descriptor
+    # cannot be threaded and the caller fails closed.
+    if expr.calleeRefId notin ctx.reprProcs: return nil
+    if ctx.reprProcs[expr.calleeRefId].bodyOnlyGeneric: return nil
+    var call = newCall(ident(ctx.reprProcs[expr.calleeRefId].name))
+    for i, arg in expr.callArgs:
+      if arg.isNil: return nil
+      let argCode = descriptorStoredIndexCode(ctx, mapping, node, arg[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+      if argCode.isNil: return nil
+      call.add(definedIndexCallArgCode(nativeBool,
+        i < expr.callArgIsBool.len and expr.callArgIsBool[i], argCode))
+    definedIndexCallResultCode(nativeBool,
+      expr.callResultIsBool, call, expr.callResultIsPayload)
+  of rnieConstructor:
+    var argCodes: seq[NimNode] = @[]
+    for arg in expr.ctorArgs:
+      if arg.isNil: return nil
+      let argCode = descriptorStoredIndexCode(ctx, mapping, node, arg[], sigmaLeafPosition,
+        sigmaLeafValue, ctorIndex)
+      if argCode.isNil: return nil
+      argCodes.add(argCode)
+    descriptorConstructorCode(expr, argCodes, nativeBool)
+  of rniePlaceholder:
+    ident(expr.placeholderName)
+  of rnieElim:
+    if expr.elimZero.isNil: return nil
+    let zero = descriptorStoredIndexCode(ctx, mapping, node, expr.elimZero[],
+      sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    if zero.isNil: return nil
+    if expr.elimHead == "eqElim": return zero
+    if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
+    let step = descriptorStoredIndexCode(ctx, mapping, node, expr.elimStep[],
+      sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    let scrut = descriptorStoredIndexCode(ctx, mapping, node, expr.elimScrut[],
+      sigmaLeafPosition, sigmaLeafValue, ctorIndex)
+    if step.isNil or scrut.isNil: return nil
+    descriptorElimCode(expr, zero, step, scrut)
+
 proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     value, expected: NimNode, nodeType: NimNode = nil,
     parameterSurfaceTypes: seq[NimNode] = @[]): NimNode =
@@ -3185,99 +3291,8 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
   proc storedIndex(node: NimNode, expr: RuntimeNatIndexExpr,
       sigmaLeafPosition = -1, sigmaLeafValue: NimNode = nil,
       ctorIndex = -1): NimNode =
-    ## The Sigma binder leaf of a nested container payload
-    ## (#581) reads the stored other component instead of a
-    ## scalar argument. A payload leaf (#581) reads the stored
-    ## payload field of constructor `ctorIndex`.
-    case expr.kind
-    of rnieLiteral:
-      newLit(expr.literal)
-    of rnieArgument:
-      if expr.argumentPosition == sigmaLeafPosition:
-        if sigmaLeafValue.isNil: return nil
-        return copyNimTree(sigmaLeafValue)
-      newCall(bindSym"runtimeIndexedFamilyNatArgument", node,
-        newLit(expr.argumentPosition))
-    of rniePayloadArgument:
-      if ctorIndex < 0: return nil
-      let fieldIndex = mapping
-        .runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
-        .find(expr.argumentPosition)
-      if fieldIndex < 0: return nil
-      var payload = newCall(bindSym"runtimeIndexedFamilyPayload", node)
-      for _ in 0 ..< ctorIndex:
-        payload = newDotExpr(payload, ident"b")
-      if ctorIndex < mapping.runtimeIndexedFamilyConstructorNames.len - 1:
-        payload = newDotExpr(payload, ident"a")
-      newDotExpr(payload, ident("field" & $fieldIndex))
-    of rnieSuc, rnieNot:
-      if expr.operand.isNil: return nil
-      let operand = storedIndex(node, expr.operand[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      if operand.isNil: return nil
-      if expr.kind == rnieSuc:
-        newCall(bindSym"natIndexSucc", operand)
-      else:
-        newCall(bindSym"boolIndexNot", operand)
-    of rnieAdd, rnieMul, rnieMin:
-      if expr.left.isNil or expr.right.isNil: return nil
-      let left = storedIndex(node, expr.left[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      let right = storedIndex(node, expr.right[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      if left.isNil or right.isNil: return nil
-      if expr.kind == rnieAdd:
-        newCall(bindSym"natIndexAdd", left, right)
-      elif expr.kind == rnieMul:
-        newCall(bindSym"natIndexMul", left, right)
-      else:
-        newCall(bindSym"natIndexMin", left, right)
-    of rnieIf:
-      if expr.condition.isNil or expr.thenIndex.isNil or
-          expr.elseIndex.isNil: return nil
-      let condition = storedIndex(node, expr.condition[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      let thenIndex = storedIndex(node, expr.thenIndex[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      let elseIndex = storedIndex(node, expr.elseIndex[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      if condition.isNil or thenIndex.isNil or elseIndex.isNil:
-        return nil
-      newCall(bindSym"natIndexCond", condition, thenIndex, elseIndex)
-    of rnieCall:
-      # Defined-function index (#867): evaluate through the callee's
-      # compiled representation proc, seeded into the block closure
-      # from the descriptor. Absent a compiled proc the descriptor
-      # cannot be threaded and the caller fails closed.
-      if expr.calleeRefId notin ctx.reprProcs: return nil
-      if ctx.reprProcs[expr.calleeRefId].bodyOnlyGeneric: return nil
-      var call = newCall(ident(ctx.reprProcs[expr.calleeRefId].name))
-      for i, arg in expr.callArgs:
-        if arg.isNil: return nil
-        let argCode = storedIndex(node, arg[], sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-        if argCode.isNil: return nil
-        call.add(definedIndexCallArgCode(nativeBool,
-          i < expr.callArgIsBool.len and expr.callArgIsBool[i], argCode))
-      definedIndexCallResultCode(nativeBool,
-        expr.callResultIsBool, call, expr.callResultIsPayload)
-    of rnieConstructor:
-      var argCodes: seq[NimNode] = @[]
-      for arg in expr.ctorArgs:
-        if arg.isNil: return nil
-        let argCode = storedIndex(node, arg[], sigmaLeafPosition,
-          sigmaLeafValue, ctorIndex)
-        if argCode.isNil: return nil
-        argCodes.add(argCode)
-      descriptorConstructorCode(expr, argCodes, nativeBool)
-    of rniePlaceholder:
-      ident(expr.placeholderName)
-    of rnieElim:
-      if expr.elimZero.isNil: return nil
-      let zero = storedIndex(node, expr.elimZero[],
-        sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      if zero.isNil: return nil
-      if expr.elimHead == "eqElim": return zero
-      if expr.elimStep.isNil or expr.elimScrut.isNil: return nil
-      let step = storedIndex(node, expr.elimStep[],
-        sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      let scrut = storedIndex(node, expr.elimScrut[],
-        sigmaLeafPosition, sigmaLeafValue, ctorIndex)
-      if step.isNil or scrut.isNil: return nil
-      descriptorElimCode(expr, zero, step, scrut)
+    descriptorStoredIndexCode(ctx, mapping, node, expr,
+      sigmaLeafPosition, sigmaLeafValue, ctorIndex)
   let validateName = genSym(nskProc, "validateIndexedFamilyDirect")
   let nodeSym = genSym(nskParam, "indexedFamilyDirectNode")
   let expectedSym = genSym(nskParam, "indexedFamilyDirectIndex")
@@ -3326,6 +3341,17 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       payload = newDotExpr(payload, ident"a")
     for fieldIndex, fieldType in
         mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
+      # Container/HO payload storage is erased (element seq /
+      # closure box), not the surface type: no scalar walk here;
+      # the container walk below validates elements and the
+      # Sigma other component.
+      if fieldIndex in
+          mapping.runtimeIndexedFamilyContainerPayloadFieldIndices[
+            ctorIndex] or
+          fieldIndex in
+          mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
+            ctorIndex]:
+        continue
       let field = newDotExpr(copyNimTree(payload),
         ident("field" & $fieldIndex))
       let instantiatedFieldType = if parameterSurfaceTypes.len == 0:
@@ -3504,7 +3530,11 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
           containerHoTeleCarriersOf(mapping, ctorIndex,
             containerIx).mapIt(
               substIndexedFamilyParameters(it,
-                parameterSurfaceTypes))))
+                parameterSurfaceTypes)),
+          validateWrapperPayload = proc(info: WrapperLayerInfo,
+              node: NimNode, ctorIndex: int): NimNode =
+            wrapperPayloadValidationCode(unsafeAddr ctx, info, node,
+              ctorIndex)))
         continue
       if chain.len > 1 or containerChainHasWrapper(chain):
         # Deep container chain (#581): walk the boxed layers,
@@ -3545,7 +3575,11 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
           @[],
           containerPayloadWrapperInfosTable(unsafeAddr mapping, ctorIndex,
             containerIx, unsafeAddr ctx.reps),
-          castNodeType))
+          castNodeType,
+          validateWrapperPayload = proc(info: WrapperLayerInfo,
+              node: NimNode, ctorIndex: int): NimNode =
+            wrapperPayloadValidationCode(unsafeAddr ctx, info, node,
+              ctorIndex)))
         continue
       let elements = case containerKind
         of containerPayloadSigmaSecond:
@@ -3665,6 +3699,118 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     newCall(validateName, value, expected)
   newTree(nnkBlockStmt, newEmptyNode(), newStmtList(
     validator, validatorCall))
+
+proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
+    info: WrapperLayerInfo, node: NimNode,
+    ctorIndex: int): NimNode =
+  ## Validate one nested-inductive wrapper node's own payload
+  ## fields (#581): scalar domains through containers/Sigma,
+  ## Vec/Mat payload dimensions, and external family payloads
+  ## recursed at their descriptor index -- the same walk the
+  ## wrapper family's own boundary performs. Member fields are
+  ## the chain walk's job. Returns nil when a payload shape
+  ## cannot be threaded (container-of-family or higher-order
+  ## payload inside the wrapper), failing closed.
+  if info.mapping.isNil: return nil
+  let mapping = info.mapping[]
+  if mapping
+        .runtimeIndexedFamilyContainerPayloadFieldIndices[
+          ctorIndex].len > 0 or
+      mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
+          ctorIndex].len > 0:
+    return nil
+  result = newStmtList()
+  var payload = newCall(bindSym"runtimeIndexedFamilyPayload", node)
+  for _ in 0 ..< ctorIndex:
+    payload = newDotExpr(payload, ident"b")
+  if ctorIndex < mapping.runtimeIndexedFamilyConstructorNames.len - 1:
+    payload = newDotExpr(payload, ident"a")
+  for fieldIndex, fieldType in
+      mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
+    let field = newDotExpr(copyNimTree(payload),
+      ident("field" & $fieldIndex))
+    let scalarCheck = ctx[].indexedPayloadScalarCheck(fieldType, field)
+    if not scalarCheck.isNil: result.add(scalarCheck)
+  let payloadPositions =
+    mapping.runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex]
+  for vecIx, position in
+      mapping.runtimeIndexedFamilyVectorPayloadArguments[ctorIndex]:
+    let fieldIndex = payloadPositions.find(position)
+    if fieldIndex < 0: return nil
+    let field = newDotExpr(copyNimTree(payload),
+      ident("field" & $fieldIndex))
+    let expectedLen = descriptorStoredIndexCode(ctx[], mapping, node,
+      mapping.runtimeIndexedFamilyVectorPayloadIndices[ctorIndex][
+        vecIx], ctorIndex = ctorIndex)
+    if expectedLen.isNil: return nil
+    result.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkInfix, ident"!=", newDotExpr(field, ident"len"),
+        expectedLen),
+      newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
+        ident"ValueError", newLit(
+          "runtime indexed-family nested-inductive wrapper Vec " &
+          "payload length does not match its index")))))))
+  for matrixIx, position in
+      mapping.runtimeIndexedFamilyMatrixPayloadArguments[ctorIndex]:
+    let fieldIndex = payloadPositions.find(position)
+    if fieldIndex < 0: return nil
+    let field = newDotExpr(copyNimTree(payload),
+      ident("field" & $fieldIndex))
+    let dims = mapping.runtimeIndexedFamilyMatrixPayloadIndices[
+      ctorIndex][matrixIx]
+    let rows = descriptorStoredIndexCode(ctx[], mapping, node, dims[0],
+      ctorIndex = ctorIndex)
+    let columns = descriptorStoredIndexCode(ctx[], mapping, node,
+      dims[1], ctorIndex = ctorIndex)
+    if rows.isNil or columns.isNil: return nil
+    result.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
+      newTree(nnkPrefix, ident"not",
+        newCall(bindSym"runtimeMatrixDimensionsMatch", field,
+          rows, columns)),
+      newStmtList(newTree(nnkRaiseStmt, newCall(bindSym"newException",
+        ident"ValueError", newLit(
+          "runtime indexed-family nested-inductive wrapper Mat " &
+          "payload dimensions do not match its indices")))))))
+  for externalIx, fieldIndex in
+      mapping.runtimeIndexedFamilyExternalPayloadFieldIndices[
+        ctorIndex]:
+    let familyName =
+      mapping.runtimeIndexedFamilyExternalPayloadFamilies[
+        ctorIndex][externalIx]
+    var childMapping: HostRuntimeType
+    var childFound = false
+    for _, candidate in ctx[].reps.pairs:
+      if candidate.eponymName == familyName and
+          candidate.isRuntimeIndexedFamily:
+        childMapping = candidate
+        childFound = true
+        break
+    if not childFound: continue
+    if fieldIndex < 0: return nil
+    let expectedChild = descriptorStoredIndexCode(ctx[], mapping, node,
+      mapping.runtimeIndexedFamilyExternalPayloadIndices[
+        ctorIndex][externalIx], ctorIndex = ctorIndex)
+    if expectedChild.isNil: return nil
+    let fieldType =
+      mapping.runtimeIndexedFamilyPayloadEponymTypes[
+        ctorIndex][fieldIndex]
+    var childParameterSurfaceTypes: seq[NimNode] = @[]
+    if childMapping.runtimeIndexedFamilyParameterCount > 0:
+      if fieldType.kind notin {nnkBracketExpr, nnkCall}:
+        return nil
+      for parameterIndex in 0 ..<
+          childMapping.runtimeIndexedFamilyParameterCount:
+        if parameterIndex + 1 >= fieldType.len:
+          return nil
+        childParameterSurfaceTypes.add(fieldType[parameterIndex + 1])
+    let field = newDotExpr(copyNimTree(payload),
+      ident("field" & $fieldIndex))
+    let childValidator = ctx[].indexedFamilyValidatorCall(
+      childMapping, field, expectedChild,
+      mapping.runtimeIndexedFamilyPayloadTypes[ctorIndex][fieldIndex],
+      childParameterSurfaceTypes)
+    if childValidator.isNil: return nil
+    result.add(childValidator)
 
 proc nimReprType*(rt: ReprType): NimNode
 
@@ -7082,6 +7228,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             let chainVecLengths =
               containerPayloadChainVecLengthsOf(mapping, ordinal,
                 containerOrdinal)
+            let ctxPtr = unsafeAddr ctx
             branch.add(containerPayloadValidateChainCode(effChain,
               effOtherKinds, storedSym, hoNativeBool,
               proc(layer: int): NimNode =
@@ -7101,7 +7248,11 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               hoTele,
               containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
                 containerOrdinal, unsafeAddr ctx.reps),
-              hoNodeType, hoTeleCarriers))
+              hoNodeType, hoTeleCarriers,
+              validateWrapperPayload = proc(info: WrapperLayerInfo,
+                  node: NimNode, ctorIndex: int): NimNode =
+                wrapperPayloadValidationCode(ctxPtr, info,
+                  node, ctorIndex)))
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -10718,6 +10869,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             let chainVecLengths =
               containerPayloadChainVecLengthsOf(mapping, ordinal,
                 containerOrdinal)
+            let ctxPtr = unsafeAddr ctx
             branch.add(containerPayloadValidateChainCode(effChain,
               effOtherKinds, storedSym, hoNativeBool,
               proc(layer: int): NimNode =
@@ -10737,7 +10889,11 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               hoTele,
               containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
                 containerOrdinal, unsafeAddr ctx.reps),
-              hoNodeType, hoTeleCarriers))
+              hoNodeType, hoTeleCarriers,
+              validateWrapperPayload = proc(info: WrapperLayerInfo,
+                  node: NimNode, ctorIndex: int): NimNode =
+                wrapperPayloadValidationCode(ctxPtr, info,
+                  node, ctorIndex)))
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):

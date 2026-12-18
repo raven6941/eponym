@@ -4049,7 +4049,9 @@ proc containerPayloadValidateChainCode*(chain,
     hoTeleIsBool: seq[bool] = @[],
     wrappers: seq[WrapperLayerInfo] = @[],
     nodeType: NimNode = nil,
-    hoTeleCarriers: seq[NimNode] = @[]): NimNode =
+    hoTeleCarriers: seq[NimNode] = @[],
+    validateWrapperPayload: proc(info: WrapperLayerInfo,
+      node: NimNode, ctorIndex: int): NimNode = nil): NimNode =
   ## Boundary walk of a deep container payload's erased storage
   ## (#581): forged counts, nil or non-box elements, Vec length
   ## mismatches, and noncanonical Sigma other components reject;
@@ -4057,6 +4059,11 @@ proc containerPayloadValidateChainCode*(chain,
   ## expected-index code may read the Sigma placeholders bound
   ## along the path). `vecLengthCode` evaluates a Vec layer's
   ## length expression in the placeholder scope.
+  ## `validateWrapperPayload` validates one wrapper node's own
+  ## payload fields (external/container/Vec/Mat/Sigma payloads,
+  ## #581) for the constructor being walked; the caller owns the
+  ## descriptor-index and external-family machinery. A wrapper
+  ## carrying such a payload with no callback fails closed.
   proc countCheck(elements: NimNode, exact: int,
       atMost = false): NimNode =
     newTree(nnkIfStmt, newTree(nnkElifBranch,
@@ -4216,6 +4223,32 @@ proc containerPayloadValidateChainCode*(chain,
                 newCall(bindSym"newException", ident"ValueError",
                   newLit("runtime indexed-family nested-inductive " &
                     "wrapper Bool payload is not canonical")))))))
+      if not validateWrapperPayload.isNil:
+        let payloadValidation = validateWrapperPayload(info,
+          copyNimTree(nodeSym), ctorIndex)
+        if payloadValidation.isNil:
+          raise newException(ValueError,
+            "runtimeIndexedFamily nested-inductive wrapper `" &
+            info.name & "` payload validation cannot be " &
+            "threaded at this boundary")
+        branch.add(payloadValidation)
+      elif mapping
+            .runtimeIndexedFamilyExternalPayloadFieldIndices[
+              ctorIndex].len > 0 or
+          mapping
+            .runtimeIndexedFamilyContainerPayloadFieldIndices[
+              ctorIndex].len > 0 or
+          mapping
+            .runtimeIndexedFamilyHoPayloadFieldIndices[
+              ctorIndex].len > 0 or
+          mapping.runtimeIndexedFamilyVectorPayloadArguments[
+              ctorIndex].len > 0 or
+          mapping.runtimeIndexedFamilyMatrixPayloadArguments[
+              ctorIndex].len > 0:
+        raise newException(ValueError,
+          "runtimeIndexedFamily nested-inductive wrapper `" &
+          info.name & "` carries a payload field this boundary " &
+          "cannot validate")
       for childIndex in 0 ..< mapping
           .runtimeIndexedFamilyRecursiveArgumentPositions[
             ctorIndex].len:

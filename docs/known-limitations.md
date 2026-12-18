@@ -489,12 +489,19 @@ chain position (`Option (Wrap (Tree n))`, `Wrap (Option (Tree
 n))`), for single families and mutual groups, with wrong-index
 rejection at typed and direct boundaries; the Value codec
 fails closed for such a field, as for a higher-order field,
-and a wrapper carrying its own external/container/
-higher-order/Vec/Mat payload, a parameter under a container or
-in a Pi domain inside the wrapper, and multi-parameter
-wrappers fail closed by name
+The wrapper's own payload fields -- scalar, container,
+non-dependent Sigma, Vec/Mat, and external family payloads --
+validate in the same walk (scalar domains, Vec/Mat
+dimensions, external node at its descriptor index), so forged
+payload fields reject at typed and direct boundaries; a
+container-of-family or higher-order payload inside the
+wrapper, a parameter under a container or in a Pi domain
+inside the wrapper, and multi-parameter wrappers fail closed
+by name
 (`test_indexed_family_nested_inductive_occurrences.nim`,
-`test_indexed_family_nested_inductive_fold.nim`).
+`test_indexed_family_nested_inductive_fold.nim`,
+`test_indexed_family_nested_inductive_wrapper_payloads.nim`,
+`test_indexed_family_nested_inductive_wrapper_mat_payload.nim`).
 Clause-style definitions over a single family with
 higher-order, container, or wrapper recursive fields compile
 through the eliminator (#581): the method induction hypotheses
