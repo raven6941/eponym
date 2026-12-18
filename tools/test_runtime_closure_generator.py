@@ -388,7 +388,7 @@ def nim_source(cases: list[Ty]) -> str:
         f"  try: discard eponymCompiledRepr_identity_{bool_list}(direct_mutated_bool)",
         "  except ValueError as err: bool_rejected = err.msg.contains(\"runtime Bool integer payload must be 0 or 1\")",
         "  doAssert bool_rejected, \"direct List[Bool] is revalidated after mutation\"",
-        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+8ximported-generic-List.map(identity;Option[Nat]-result;witness-checked;typed/direct)+imported-generic-map-chain(2/3-stages;heterogeneous;4096-values)"',
+        f'  echo "runtime closure generator passed: seed={SEED}, cases={len(cases)}, operations={len(list_cases)}xList.append+{len(list_cases)}xList.map(identity;invalid-result)+typed/direct+{sum(ty.form == "List" for ty in cases)}xList.map(Option[Nat])+{sum(ty.form == "List" for ty in cases)}xList.length+5xgeneric-List[A]-append+List[Option[Nat]].map(callback)+generic-identity+8ximported-generic-List.map(identity;Option[Nat]-result;witness-checked;typed/direct)+imported-generic-map-chain(2/3/4/8-stages;heterogeneous;4096-values)"',
     ]
     return "\n".join(lines) + "\n"
 
@@ -503,7 +503,7 @@ def list_length_source(ty: Ty) -> str:
 
 def imported_producer_source() -> str:
     """A producer module exporting a generic callback helper."""
-    return "\n".join([
+    lines = [
         "import std/options",
         "import eponym_mac",
         "",
@@ -543,6 +543,38 @@ def imported_producer_source() -> str:
         "      f: Pi(x: A, B), g: Pi(x: B, C), h: Pi(x: C, D),",
         "      xs: List[A]): List[D] =",
         "    importedGenericMapThree[A, B, C, D](f, g, h, xs)",
+    ]
+    # Generate deeper imported helper chains from a numeric depth. The depth-8
+    # helper composes two imported depth-4 helpers, so this covers transitive
+    # generic callback closure as well as a longer Pi telescope.
+    for depth in (4, 8):
+        type_vars = [f"A{i}" for i in range(depth + 1)]
+        generic_params = ", ".join(f"{name}: Univ" for name in type_vars)
+        callback_params = ", ".join(
+            f"f{i}: Pi(x: {type_vars[i]}, {type_vars[i + 1]})"
+            for i in range(depth))
+        signature = f"[{generic_params}]"
+        params = f"{callback_params}, xs: List[{type_vars[0]}]"
+        name = f"importedGenericMapChain{depth}"
+        if depth == 4:
+            body = f"map {type_vars[3]} {type_vars[4]} f3 ("
+            for i in range(2, -1, -1):
+                body += f"map {type_vars[i]} {type_vars[i + 1]} f{i} ("
+            body += "xs" + ")" * 4
+        else:
+            first_types = ", ".join(type_vars[:5])
+            second_types = ", ".join(type_vars[4:])
+            first_callbacks = ", ".join(f"f{i}" for i in range(4))
+            second_callbacks = ", ".join(f"f{i}" for i in range(4, 8))
+            body = (
+                f"importedGenericMapChain4[{second_types}]({second_callbacks}, "
+                f"importedGenericMapChain4[{first_types}]({first_callbacks}, xs))"
+            )
+        lines += [
+            f"  proc {name}{signature}({params}): List[{type_vars[-1]}] =",
+            f"    {body}",
+        ]
+    lines += [
         "  proc importedGenericListMap[A: Univ, B: Univ](f: Pi(x: A, B),",
         "      xs: List[A]): List[B] =",
         "    listElim[A, lam(ys: List[A]) => List[B]](",
@@ -566,12 +598,19 @@ def imported_producer_source() -> str:
         "  importedListOptChain, eponymCompiledRepr_importedListOptChain,",
         "  importedGenericChain, eponymCompiledRepr_importedGenericChain",
         "",
-    ])
+    ]
+    # Keep generated helpers part of the ordinary Nim module API, alongside
+    # their checked direct-representation exports.
+    lines[-2:-2] = [
+        "  importedGenericMapChain4, eponymCompiledRepr_importedGenericMapChain4,",
+        "  importedGenericMapChain8, eponymCompiledRepr_importedGenericMapChain8,",
+    ]
+    return "\n".join(lines)
 
 
 def imported_consumer_source() -> str:
     """Exercise typed and direct generic callback exports from another module."""
-    return "\n".join([
+    lines = [
         "import std/[options, strutils]",
         "import imported_producer",
         "",
@@ -611,6 +650,27 @@ def imported_consumer_source() -> str:
         "  var mappedTotal = 0",
         "  for value in mapped: mappedTotal += value",
         "  doAssert mappedTotal == (if call < 4: 16_781_312 else: 16_785_408)",
+    ]
+    lines += [
+        "let incrementForChain = proc(x: int): int = x + 1",
+    ]
+    for depth in (4, 8):
+        generic_types = ", ".join(["int"] * (depth + 1))
+        callbacks = ", ".join(["incrementForChain"] * depth + ["@[1, 10]"])
+        expected = f"@[{1 + depth}, {10 + depth}]"
+        for direct in (False, True):
+            call = ("eponymCompiledRepr_importedGenericMapChain"
+                    if direct else "importedGenericMapChain") + str(depth)
+            lines.append(
+                f"doAssert {call}[{generic_types}]({callbacks}) == {expected}")
+    lines += [
+        "doAssert importedGenericMapChain4[int, string, int, string, int](",
+        "  render, parseValue, render, parseValue, @[10, 20]) == @[10, 20]",
+        "doAssert eponymCompiledRepr_importedGenericMapChain4[",
+        "  int, string, int, string, int](render, parseValue, render,",
+        "  parseValue, @[10, 20]) == @[10, 20]",
+    ]
+    lines += [
         "doAssert importedListChain(@[1, 2]) == 4",
         "doAssert eponymCompiledRepr_importedListChain(@[1, 2]) == 4",
         "doAssert importedOptChain(some(5)) == some(6)",
@@ -640,7 +700,8 @@ def imported_consumer_source() -> str:
         '  doAssert rejected, "imported list/option chain rejection " & $attempt',
         'echo "imported generic callback boundaries passed"',
         "",
-    ])
+    ]
+    return "\n".join(lines)
 
 
 def imported_map_shape_source(ty: Ty) -> str:
@@ -1296,7 +1357,7 @@ def main() -> int:
               "callback names the no-O(n)-conversion rule and plan path")
     print("closure coverage: base grammar depth<=3 identity/append/map/"
           "length/generic/imported + imported generic callback chains "
-          "(heterogeneous;4096-value pipeline) + cross-product specimens x operations "
+          "(2/3/4/8 stages;heterogeneous;4096-value pipeline) + cross-product specimens x operations "
           "x contexts x typed/direct + imported list/option/vec helper "
           "chains + dependent Vec/Sigma/record/callable/"
           "closure/fold + indexed family container/HO/eliminator-index + "
