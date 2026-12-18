@@ -2179,6 +2179,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         seq[seq[seq[int]]] = @[]
       var indexedFamilyContainerPayloadWrapperNames:
         seq[string] = @[]
+      var indexedFamilyContainerPayloadWrapperLayers:
+        seq[WrapperLayerEntry] = @[]
       var indexedFamilyMaxChildren = 0
       var indexedFamilyHasIndex = false
       var indexedFamilyIndexIsBool = false
@@ -2546,6 +2548,45 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     $(indexedFamilyConstructorNames.len - 1) & "," &
                     $containerIx & "," & $layer & "," &
                     wrapperName)
+                  let layerMember = if containerIx <
+                      ctor.containerPayloadWrapperMembers.len and
+                      layer < ctor.containerPayloadWrapperMembers[
+                        containerIx].len:
+                    ctor.containerPayloadWrapperMembers[
+                      containerIx][layer]
+                  else: 0
+                  var layerArgs: seq[NimNode] = @[]
+                  if containerIx <
+                      ctor.containerPayloadWrapperArgs.len and
+                      layer < ctor.containerPayloadWrapperArgs[
+                        containerIx].len:
+                    for argIndex, argTerm in
+                        ctor.containerPayloadWrapperArgs[
+                          containerIx][layer]:
+                      if argIndex == layerMember:
+                        # The member argument's surface type is
+                        # not recorded: it may mention constructor
+                        # binders, and no consumer reads it (the
+                        # inner layer's checked type takes its
+                        # place).
+                        layerArgs.add(ident"_")
+                        continue
+                      let argSurface = runtimeTermTypeAst(
+                        argTerm, @[], refNames)
+                      if argSurface.isNil:
+                        error("runtimeIndexedFamily constructor `" &
+                          ctor.name & "` nested-inductive wrapper `" &
+                          wrapperName & "` parameter instantiation " &
+                          "has no surface type", st)
+                      layerArgs.add(argSurface)
+                  indexedFamilyContainerPayloadWrapperLayers.add(
+                    WrapperLayerEntry(
+                      ctorIndex:
+                        indexedFamilyConstructorNames.len - 1,
+                      containerIndex: containerIx,
+                      layer: layer,
+                      member: layerMember,
+                      args: layerArgs))
             # Nested-inductive wrapper layers (#581): the
             # wrapper must already be declared
             # runtimeIndexedFamily. Its own payload fields --
@@ -2553,13 +2594,21 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             # family -- validate in the chain walk through the
             # caller's wrapper-payload callback, and a uniform
             # recursive occurrence under container layers
-            # (`Option (Wrap A)`) validates through the chain
+            # (`Option (Wrap A B)`) validates through the chain
             # walk itself; a container-of-other-family or
             # higher-order payload inside the wrapper does not
             # admit yet.
-            for wrapperNames in ctor.containerPayloadWrapperNames:
-              for wrapperName in wrapperNames:
+            for containerIx, wrapperNames in
+                ctor.containerPayloadWrapperNames:
+              for layer, wrapperName in wrapperNames:
                 if wrapperName.len == 0: continue
+                let wrapperMember = if containerIx <
+                    ctor.containerPayloadWrapperMembers.len and
+                    layer < ctor.containerPayloadWrapperMembers[
+                      containerIx].len:
+                  ctor.containerPayloadWrapperMembers[
+                    containerIx][layer]
+                else: 0
                 var wrapperMapping: HostRuntimeType
                 var wrapperFound = false
                 for candidate in result:
@@ -2576,12 +2625,15 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     "runtimeIndexedFamily(" & wrapperName &
                     ") before this family", st)
                 if wrapperMapping
-                    .runtimeIndexedFamilyParameterCount != 1 or
+                    .runtimeIndexedFamilyParameterCount < 1 or
+                    wrapperMember < 0 or wrapperMember >=
+                      wrapperMapping
+                        .runtimeIndexedFamilyParameterCount or
                     wrapperMapping.runtimeIndexedFamilyHasIndex:
                   error("runtimeIndexedFamily constructor `" &
                     ctor.name & "` nested-inductive wrapper `" &
                     wrapperName & "` must be an unindexed " &
-                    "datatype with one Univ parameter", st)
+                    "datatype with Univ parameters", st)
                 var wrapperMappingRef = new HostRuntimeType
                 wrapperMappingRef[] = wrapperMapping
                 for wCtor in 0 ..< wrapperMapping
@@ -2590,7 +2642,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                         .runtimeIndexedFamilyContainerPayloadFieldIndices[
                           wCtor].anyIt(
                             wrapperFieldShape(wrapperMappingRef,
-                              wCtor, it).kind !=
+                              wCtor, it, wrapperMember).kind !=
                               "recursiveContainer") or
                       wrapperMapping
                         .runtimeIndexedFamilyHoPayloadFieldIndices[
@@ -3037,6 +3089,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyContainerPayloadChainSigmaOtherKinds,
         runtimeIndexedFamilyContainerPayloadWrapperNames:
           indexedFamilyContainerPayloadWrapperNames,
+        runtimeIndexedFamilyContainerPayloadWrapperLayers:
+          indexedFamilyContainerPayloadWrapperLayers,
         runtimeIndexedFamilyMaxChildren: indexedFamilyMaxChildren,
         runtimeFamilyKey: if isCExpr: cexprFamilyKey
           else: indexedNatFamilyKey,
@@ -5473,7 +5527,8 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
   if mapping
         .runtimeIndexedFamilyContainerPayloadFieldIndices[
           ctorIndex].anyIt(
-            wrapperFieldShape(info.mapping, ctorIndex, it).kind !=
+            wrapperFieldShape(info.mapping, ctorIndex, it,
+              info.member).kind !=
               "recursiveContainer") or
       mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
           ctorIndex].len > 0:
@@ -5486,7 +5541,8 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
     let field = newDotExpr(copyNimTree(payload),
       ident("field" & $fieldIndex))
     let scalarValidation = runtimeScalarDomainValidationExpr(
-      fieldType, field, mappings, records)
+      substWrapperPayloadParams(info, fieldType), field,
+      mappings, records)
     if not scalarValidation.isNil:
       result.add(scalarValidation)
   let payloadPositions =
