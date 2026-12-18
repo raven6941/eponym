@@ -27,8 +27,8 @@ static:
         [g[0], g[1]]))
 
 when isMainModule:
-  # The runtime path constructs the checked logistic AST. It does not evaluate
-  # that AST or remove trust in the host loss and gradient implementations.
+  # The runtime path constructs and evaluates the checked logistic AST, while
+  # retaining explicit host kernels for numerical operations, loss, and gradient.
   let checkedTerm = logistic.lrTerm(4, 2, logistic.smallA, logistic.smallB)
   let checkedProblem = logistic.lrProb(4, 2, logistic.smallA, logistic.smallB)
   doAssert logistic.minimize(checkedTerm) == checkedTerm
@@ -95,3 +95,13 @@ when isMainModule:
   doAssert abs(arr.weights[1] - checked.weights[1]) < 1e-9
   doAssert abs(arr.loss - checked.loss) < 1e-9
   echo "test_logistic_lbfgs: small checked/plain/array agree at w* = (0.5, 0.5)"
+
+  # Exercise the checked AST evaluator on the example's application-sized
+  # problem, separately from the host-implemented optimizer and gradient.
+  let large = logistic.makeLarge()
+  let largeTerm = logistic.lrTerm(500, 50, large.a, large.b)
+  let largeWeights = newSeq[float](50)
+  let largeAstLoss = logistic.checkedLogisticLoss(largeWeights, largeTerm)
+  let largeHostLoss = logistic.hostLogisticLoss(large.a, large.b, largeWeights)
+  doAssert abs(largeAstLoss - largeHostLoss) < 1e-8
+  echo "test_logistic_lbfgs: checked AST and host objective agree on 500x50 data"
