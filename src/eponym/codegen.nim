@@ -3819,9 +3819,13 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
   ## container-of-other-family payloads walked in their erased
   ## storage with each leaf recursed at its descriptor element
   ## index -- the same walk the wrapper family's own boundary
-  ## performs. Member fields are the chain walk's job.
-  ## Returns nil when a payload shape cannot be threaded (a
-  ## higher-order payload inside the wrapper), failing closed.
+  ## performs. Member fields are the chain walk's job. An
+  ## admitted higher-order payload (member/scalar/external,
+  ## #581) nil-checks here and validates its produced value
+  ## per invocation at read sites. Returns nil when a
+  ## payload shape cannot be threaded (a recursive or
+  ## other-parameter higher-order payload inside the
+  ## wrapper), failing closed.
   if info.mapping.isNil: return nil
   let mapping = info.mapping[]
   let hasContainerFields = mapping
@@ -3833,7 +3837,10 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
         .runtimeIndexedFamilyContainerPayloadFieldIndices[
           ctorIndex].anyIt(not wrapperContainerFieldAdmitted(
             info.mapping, ctorIndex, it, info.member))) or
-      hasHoFields:
+      (0 ..< mapping
+          .runtimeIndexedFamilyHoPayloadFieldIndices[
+            ctorIndex].len).anyIt(not wrapperHoFieldAdmitted(
+            info.mapping, ctorIndex, it, info.member)):
     return nil
   result = newStmtList()
   var payload = newCall(bindSym"runtimeIndexedFamilyPayload", node)
@@ -3883,9 +3890,11 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
             let otherCheck = ctx[].indexedPayloadScalarCheck(
               otherAst, otherValue)
             if not otherCheck.isNil: result.add(otherCheck)
-    elif not hasHoFields or fieldIndex notin
+    elif hasHoFields and fieldIndex in
         mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
           ctorIndex]:
+      result.add(hoPayloadNilCheckCode(field))
+    else:
       let scalarCheck = ctx[].indexedPayloadScalarCheck(
         substWrapperPayloadParams(info, fieldType), field)
       if not scalarCheck.isNil: result.add(scalarCheck)
@@ -4053,6 +4062,73 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
         proc(elem: NimNode): NimNode =
           ctx[].externalContainerLeafValidatorCode(externalName,
             elem, copyNimTree(expectedElement))))
+
+proc wrapperExternalHoPresentCode(ctx: ptr CodegenCtx,
+    info: WrapperLayerInfo, node: NimNode,
+    ctorIndex, fieldIndex: int, field: NimNode): NimNode =
+  ## Present an external higher-order payload field inside a
+  ## wrapper (`g : Nat -> Fam (suc zero)`, #581) as a
+  ## validating closure: the produced node validates through
+  ## the external family's own direct validator at the
+  ## descriptor index (earlier wrapper arguments read the
+  ## stored node; telescope arguments bind per invocation).
+  ## Nil when the target cannot be threaded; the caller
+  ## fails closed.
+  if info.mapping.isNil: return nil
+  let mapping = info.mapping
+  let hoInfo = wrapperHoFieldInfo(mapping, ctorIndex,
+    fieldIndex)
+  if hoInfo.hoIx < 0 or
+      hoInfo.tag != hoPayloadTargetExternal:
+    return nil
+  var externalNodeType: NimNode = nil
+  for _, candidate in ctx[].reps.pairs:
+    if candidate.eponymName == hoInfo.targetName and
+        candidate.isRuntimeIndexedFamily and
+        not candidate.isRuntimeIndexedFamilyGroup and
+        candidate.runtimeIndexedFamilyParameterCount == 0:
+      externalNodeType = copyNimTree(candidate.nimType)
+      break
+  if externalNodeType.isNil: return nil
+  let fieldPosition = mapping
+    .runtimeIndexedFamilyPayloadArgumentPositions[ctorIndex][
+      fieldIndex]
+  let indexExpr = hoIndexExprTelePlaceholders(
+    mapping.runtimeIndexedFamilyHoPayloadIndices[ctorIndex][
+      hoInfo.hoIx], fieldPosition, hoInfo.teleIsBool)
+  let expectedCode = descriptorStoredIndexCode(ctx[],
+    mapping[], node, indexExpr, ctorIndex = ctorIndex)
+  if expectedCode.isNil: return nil
+  let nativeBool = ctx[].hasNativeBoolMapping
+  let teleIsBool = hoInfo.teleIsBool
+  # The rebuilt wrapper node keeps the layout's erased
+  # `proc(tele): RootRef` field; the wrapper's own fold
+  # re-presents it at the checked type.
+  hoPayloadPresentClosureCode(field, teleIsBool,
+    hoInfo.teleDomains, nativeBool,
+    ident"RootRef",
+    proc(produced: NimNode,
+        teleSyms: seq[NimNode]): NimNode =
+      var validation = newStmtList()
+      for teleIx, teleSym in teleSyms:
+        validation.add(newLetStmt(
+          ident("eponymWrapperHoTele" & $teleIx),
+          if teleIsBool[teleIx] and nativeBool:
+            newCall(ident"ord", copyNimTree(teleSym))
+          else:
+            copyNimTree(teleSym)))
+      let validator = ctx[]
+        .externalContainerLeafValidatorCode(
+          hoInfo.targetName, produced,
+          copyNimTree(expectedCode))
+      if validator.isNil:
+        raise newException(CgUnsupported,
+          "runtimeIndexedFamily wrapper external " &
+          "higher-order payload target cannot be validated")
+      validation.add(validator)
+      validation,
+    castProduced = externalNodeType,
+    castResult = ident"RootRef")
 
 proc nimReprType*(rt: ReprType): NimNode
 
@@ -7516,6 +7592,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   node: NimNode, ctorIndex: int): NimNode =
                 wrapperPayloadValidationCode(ctxPtr, info,
                   node, ctorIndex)))
+          let ctxPtr = unsafeAddr ctx
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -7556,7 +7633,12 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                   body,
                 containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
                   containerOrdinal, unsafeAddr ctx.reps),
-                hoTeleCarriers)
+                hoTeleCarriers,
+                wrapWrapperHo = proc(info: WrapperLayerInfo,
+                    node: NimNode, ctorIndex, fieldIndex: int,
+                    field: NimNode): NimNode =
+                  wrapperExternalHoPresentCode(ctxPtr, info,
+                    node, ctorIndex, fieldIndex, field))
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))
@@ -11395,6 +11477,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   node: NimNode, ctorIndex: int): NimNode =
                 wrapperPayloadValidationCode(ctxPtr, info,
                   node, ctorIndex)))
+          let ctxPtr = unsafeAddr ctx
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -11435,7 +11518,12 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   body,
                 containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
                   containerOrdinal, unsafeAddr ctx.reps),
-                hoTeleCarriers)
+                hoTeleCarriers,
+                wrapWrapperHo = proc(info: WrapperLayerInfo,
+                    node: NimNode, ctorIndex, fieldIndex: int,
+                    field: NimNode): NimNode =
+                  wrapperExternalHoPresentCode(ctxPtr, info,
+                    node, ctorIndex, fieldIndex, field))
             else:
               containerPayloadReconstructCode(containerKind,
                 storedSym, hoNodeType)))

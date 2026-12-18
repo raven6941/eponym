@@ -2757,9 +2757,15 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
             # (`Option (Wrap A B)`) validates through the chain
             # walk itself; a container-of-other-family payload
             # inside the wrapper validates through the same
-            # callback at its descriptor element index, while a
-            # higher-order payload inside the wrapper does not
-            # admit yet.
+            # callback at its descriptor element index. A
+            # higher-order payload inside the wrapper admits
+            # when its target is the member parameter
+            # (`Nat -> A`, only directly over the leaf), a
+            # scalar (`Nat -> Nat`), or an external family
+            # (`Nat -> Fam (suc zero)`); a recursive
+            # (`Nat -> Wrap A`), other-parameter, or
+            # container-of-higher-order (`Option (Nat -> A)`)
+            # field does not admit.
             for containerIx, wrapperNames in
                 ctor.containerPayloadWrapperNames:
               for layer, wrapperName in wrapperNames:
@@ -2798,6 +2804,14 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     "datatype with Univ parameters", st)
                 var wrapperMappingRef = new HostRuntimeType
                 wrapperMappingRef[] = wrapperMapping
+                let wrapperChain = if containerIx < ctor
+                      .containerPayloadChains.len:
+                    ctor.containerPayloadChains[containerIx]
+                  else: @[]
+                let wrapperHoTele = containerIx < ctor
+                      .containerPayloadHoTeleIsBool.len and
+                    ctor.containerPayloadHoTeleIsBool[
+                      containerIx].len > 0
                 for wCtor in 0 ..< wrapperMapping
                     .runtimeIndexedFamilyConstructorNames.len:
                   if wrapperMapping
@@ -2805,15 +2819,53 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                           wCtor].anyIt(not
                             wrapperContainerFieldAdmitted(
                               wrapperMappingRef, wCtor, it,
-                              wrapperMember)) or
-                      wrapperMapping
-                        .runtimeIndexedFamilyHoPayloadFieldIndices[
-                          wCtor].len > 0:
+                              wrapperMember)):
                     error("runtimeIndexedFamily constructor `" &
                       ctor.name & "` nested-inductive wrapper `" &
                       wrapperName & "` has a constructor with " &
-                      "a higher-order payload field, which does " &
-                      "not admit yet", st)
+                      "a container payload field that does not " &
+                      "admit inside the wrapper (a " &
+                      "container-of-higher-order field such as " &
+                      "`Option (Nat -> A)` does not admit yet)",
+                      st)
+                  for hoIx, hoField in wrapperMapping
+                      .runtimeIndexedFamilyHoPayloadFieldIndices[
+                        wCtor]:
+                    let hoTag = wrapperMapping
+                      .runtimeIndexedFamilyHoPayloadFamilies[
+                        wCtor][hoIx]
+                    let hoTarget = hoPayloadTargetNameOf(
+                      unsafeAddr wrapperMapping, wCtor, hoIx)
+                    if hoTag >= 0:
+                      error("runtimeIndexedFamily constructor `" &
+                        ctor.name & "` nested-inductive " &
+                        "wrapper `" & wrapperName & "` has a " &
+                        "recursive higher-order payload field " &
+                        "(`Nat -> " & wrapperName & " A`), " &
+                        "which does not admit inside the " &
+                        "wrapper", st)
+                    if hoTag == hoPayloadTargetParameter:
+                      if hoTarget != wrapperMapping
+                            .runtimeIndexedFamilyParameterNames[
+                              wrapperMember]:
+                        error("runtimeIndexedFamily " &
+                          "constructor `" & ctor.name & "` " &
+                          "nested-inductive wrapper `" &
+                          wrapperName & "` higher-order " &
+                          "payload target `" & hoTarget & "` " &
+                          "is not the member parameter; a " &
+                          "parameter higher-order payload " &
+                          "admits only for the member " &
+                          "parameter", st)
+                      if layer + 1 != wrapperChain.len or
+                          wrapperHoTele:
+                        error("runtimeIndexedFamily " &
+                          "constructor `" & ctor.name & "` " &
+                          "nested-inductive wrapper `" &
+                          wrapperName & "` higher-order " &
+                          "member field does not admit above " &
+                          "a container or higher-order leaf " &
+                          "layer", st)
             var product = newNimNode(nnkTupleTy)
             var payloadHostTypes: seq[NimNode] = @[]
             var payloadEponymTypes: seq[NimNode] = @[]
@@ -5937,9 +5989,12 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
   ## overrides, and container-of-other-family payloads walked
   ## in their erased storage with each leaf recursed at its
   ## descriptor element index. Member fields are the chain
-  ## walk's job. Returns nil when a payload shape cannot be
-  ## threaded (a higher-order payload inside the wrapper),
-  ## failing closed.
+  ## walk's job. An admitted higher-order payload (member/
+  ## scalar/external, #581) nil-checks here and validates
+  ## its produced value per invocation at read sites.
+  ## Returns nil when a payload shape cannot be threaded (a
+  ## recursive or other-parameter higher-order payload
+  ## inside the wrapper), failing closed.
   if info.mapping.isNil: return nil
   let mapping = info.mapping[]
   let hasContainerFields = mapping
@@ -5951,7 +6006,10 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
         .runtimeIndexedFamilyContainerPayloadFieldIndices[
           ctorIndex].anyIt(not wrapperContainerFieldAdmitted(
             info.mapping, ctorIndex, it, info.member))) or
-      hasHoFields:
+      (0 ..< mapping
+          .runtimeIndexedFamilyHoPayloadFieldIndices[
+            ctorIndex].len).anyIt(not wrapperHoFieldAdmitted(
+            info.mapping, ctorIndex, it, info.member)):
     return nil
   result = newStmtList()
   let payload = wrapperPayloadBranchCode(node, ctorIndex,
@@ -5991,9 +6049,11 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
               otherValue, mappings, records)
           if not otherValidation.isNil:
             result.add(otherValidation)
-    elif not hasHoFields or fieldIndex notin
+    elif hasHoFields and fieldIndex in
         mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
           ctorIndex]:
+      result.add(hoPayloadNilCheckCode(field))
+    else:
       let scalarValidation = runtimeScalarDomainValidationExpr(
         substWrapperPayloadParams(info, fieldType), field,
         mappings, records)
