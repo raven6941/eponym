@@ -222,6 +222,7 @@ run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_ind
 # container-of-other-family payload checks in the wrapper
 # callback pushed it just over the default.
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off --maxLoopIterationsVM:11000000 $P "tests/test_indexed_family_nested_inductive_fold.nim"
+run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_ho_scalar_external_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_payloads.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_mat_payload.nim"
 run_step nim c -r -d:eponymRuntimeBridgeTests $NC --hints:off $P "tests/test_indexed_family_nested_inductive_wrapper_containers.nim"

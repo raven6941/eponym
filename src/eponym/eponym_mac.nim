@@ -2155,6 +2155,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         seq[seq[RuntimeNatIndexExpr]] = @[]
       var indexedFamilyHoPayloadFieldIndices: seq[seq[int]] = @[]
       var indexedFamilyHoPayloadFamilies: seq[seq[int]] = @[]
+      var indexedFamilyHoPayloadTargetNames: seq[string] = @[]
       var indexedFamilyHoPayloadIndices:
         seq[seq[RuntimeNatIndexExpr]] = @[]
       var indexedFamilyHoPayloadTeleIsBool: seq[seq[seq[bool]]] = @[]
@@ -2483,14 +2484,99 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                 ctor.payloadArgumentPositions.find(hoPosition))
               let hoTarget = ctor.hoPayloadFamilies[hoIx]
               if isIndexedFamilyGroup:
+                # Group derivation already rejected a
+                # parameter/scalar/external target by name.
                 hoFamilyTags.add(indexedFamilyNames.find(hoTarget))
               elif hoTarget == name:
                 hoFamilyTags.add(0)
+              elif hoTarget in indexedFamilyParameterNames:
+                # Parameter codomain (`Nat -> A`, #581): the
+                # stored closure produces the member
+                # instantiation's carrier; read sites validate
+                # the produced value where the instantiation is
+                # a family node (the wrapper chain walk).
+                hoFamilyTags.add(hoPayloadTargetParameter)
+                indexedFamilyHoPayloadTargetNames.add(
+                  $(indexedFamilyConstructorNames.len - 1) & "," &
+                  $hoIx & "," & hoTarget)
+              elif hoTarget in ["Nat", "Bool"]:
+                # Scalar codomain (`Nat -> Nat`): the scalar
+                # mapping must be the plain-int / native-bool
+                # carrier the layout spells.
+                var scalarMapped = false
+                for candidate in result:
+                  if candidate.eponymName == hoTarget and
+                      candidate.nimType.kind == nnkIdent and
+                      $candidate.nimType in ["int", "bool"]:
+                    scalarMapped = true
+                if not scalarMapped:
+                  error("runtimeIndexedFamily constructor `" &
+                    ctor.name & "` higher-order payload target `" &
+                    hoTarget & "` needs runtimeType(" & hoTarget &
+                    ", " & (if hoTarget == "Nat": "int"
+                      else: "bool") & ") declared before this " &
+                    "family", st)
+                hoFamilyTags.add(hoPayloadTargetScalar)
+                indexedFamilyHoPayloadTargetNames.add(
+                  $(indexedFamilyConstructorNames.len - 1) & "," &
+                  $hoIx & "," & hoTarget)
               else:
-                error("runtimeIndexedFamily constructor `" & ctor.name &
-                  "` higher-order payload target `" & hoTarget &
-                  "` is not this family; declare the group with " &
-                  "runtimeIndexedFamilyGroup", st)
+                # External family codomain (`Nat -> Fam
+                # (suc zero)`, #581): the target must already
+                # be declared standalone and unparameterized,
+                # like a container-of-other-family leaf, and
+                # the telescope scalar-only (a group member
+                # target keeps compound telescopes; this is
+                # the standalone declaration site).
+                if hoIx < ctor.hoPayloadParameterArgs.len and
+                    ctor.hoPayloadParameterArgs[hoIx].len > 0:
+                  error("runtimeIndexedFamily constructor `" &
+                    ctor.name & "` parameterized higher-order " &
+                    "payload target `" & hoTarget & "` does not " &
+                    "admit yet", st)
+                for desc in ctor.hoPayloadTeleDomains[hoIx]:
+                  if desc.tree notin ["nat", "bool", "unit"]:
+                    error("runtimeIndexedFamily constructor `" &
+                      ctor.name & "` higher-order payload " &
+                      "telescope domain `" & desc.tree & "` does " &
+                      "not admit for an external-family target; " &
+                      "non-recursive higher-order payload " &
+                      "telescopes must be Nat, Bool, or unit " &
+                      "domains mentioning no family parameter", st)
+                var targetMapping: HostRuntimeType
+                var targetFound = false
+                var targetIsGroup = false
+                for candidate in result:
+                  if candidate.eponymName == hoTarget and
+                      candidate.isRuntimeIndexedFamily:
+                    if candidate.isRuntimeIndexedFamilyGroup:
+                      targetIsGroup = true
+                    else:
+                      targetMapping = candidate
+                      targetFound = true
+                    break
+                if targetIsGroup and not targetFound:
+                  error("runtimeIndexedFamily constructor `" &
+                    ctor.name & "` higher-order payload target `" &
+                    hoTarget & "` is a mutual-group member; " &
+                    "external higher-order payloads need a " &
+                    "standalone target", st)
+                if not targetFound:
+                  error("runtimeIndexedFamily constructor `" &
+                    ctor.name & "` higher-order payload target `" &
+                    hoTarget & "` is not declared; declare " &
+                    "runtimeIndexedFamily(" & hoTarget & ") " &
+                    "before this family", st)
+                if targetMapping
+                      .runtimeIndexedFamilyParameterCount > 0:
+                  error("runtimeIndexedFamily constructor `" &
+                    ctor.name & "` parameterized higher-order " &
+                    "payload target `" & hoTarget & "` does not " &
+                    "admit yet", st)
+                hoFamilyTags.add(hoPayloadTargetExternal)
+                indexedFamilyHoPayloadTargetNames.add(
+                  $(indexedFamilyConstructorNames.len - 1) & "," &
+                  $hoIx & "," & hoTarget)
             indexedFamilyHoPayloadFieldIndices.add(hoFieldIndices)
             indexedFamilyHoPayloadFamilies.add(hoFamilyTags)
             indexedFamilyHoPayloadIndices.add(ctor.hoPayloadIndices)
@@ -2767,14 +2853,30 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               var hostFieldType: NimNode
               let hoIx = ctor.hoPayloadArguments.find(payloadPosition)
               if hoIx >= 0:
-                # Higher-order recursive payload (#581): the layout
-                # stores a type-erased closure returning RootRef --
-                # the structural layout cannot spell its own node
-                # type (illegal type recursion through a tuple).
-                # Generated construction/read sites wrap it and
-                # validate the produced node per invocation.
+                # Higher-order payload (#581): a family target
+                # stores a type-erased closure returning RootRef
+                # -- the structural layout cannot spell its own
+                # node type (illegal type recursion through a
+                # tuple); a parameter target stores the
+                # parameter placeholder and a scalar target its
+                # canonical carrier. Generated read sites wrap
+                # it and validate the produced value per
+                # invocation.
                 var formal = newNimNode(nnkFormalParams)
-                formal.add(ident"RootRef")
+                let hoTag = hoFamilyTags[hoIx]
+                formal.add(
+                  if hoTag == hoPayloadTargetParameter:
+                    ident(indexedFamilyParameterPlaceholder(
+                      indexedFamilyParameterNames.find(
+                        ctor.hoPayloadFamilies[hoIx])))
+                  elif hoTag == hoPayloadTargetScalar:
+                    if ctor.hoPayloadFamilies[hoIx] == "Bool" and
+                        teleNativeBool:
+                      ident"bool"
+                    else:
+                      ident"int"
+                  else:
+                    ident"RootRef")
                 for teleIx, teleIsBool in
                     ctor.hoPayloadTeleIsBool[hoIx]:
                   formal.add(newIdentDefs(
@@ -3157,6 +3259,8 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
           indexedFamilyHoPayloadFieldIndices,
         runtimeIndexedFamilyHoPayloadFamilies:
           indexedFamilyHoPayloadFamilies,
+        runtimeIndexedFamilyHoPayloadTargetNames:
+          indexedFamilyHoPayloadTargetNames,
         runtimeIndexedFamilyHoPayloadIndices:
           indexedFamilyHoPayloadIndices,
         runtimeIndexedFamilyHoPayloadTeleIsBool:
@@ -5331,15 +5435,17 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
         # external-boundary walk; opaque/custom payloads stay trusted.
         for fieldIndex, fieldType in
             mapping.runtimeIndexedFamilyPayloadEponymTypes[ctorIndex]:
+          let field = newDotExpr(copyNimTree(payload),
+            ident("field" & $fieldIndex))
           # Higher-order payload (#581): a stored closure has no
-          # scalar domain to walk; its produced node is validated
-          # per invocation at read sites.
+          # scalar domain to walk; its produced value is
+          # validated per invocation at read sites. A nil
+          # closure has no invocation, so it rejects here.
           if fieldIndex in
               mapping.runtimeIndexedFamilyHoPayloadFieldIndices[
                 ctorIndex]:
+            branch.add(hoPayloadNilCheckCode(field))
             continue
-          let field = newDotExpr(copyNimTree(payload),
-            ident("field" & $fieldIndex))
           let instantiatedFieldType =
             if mapping.runtimeIndexedFamilyParameterCount > 0:
               substIndexedFamilyParameterNames(fieldType,
