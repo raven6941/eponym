@@ -2,10 +2,20 @@
 
 What the checked Eponym -> Nim boundary costs over plain Nim doing
 the same body work, measured 2026-12-15 on the shared-CPU VM
-(Nim 2.4.0, `-d:release`). Driver: `tools/bench_boundary_costs.nim`,
+(Nim 2.4.0, `-d:release`); allocation counts and the checked-in
+baseline added 2026-12-18. Driver: `tools/bench_boundary_costs.nim`,
 runner: `sh tools/bench-boundary.sh`. Dev-only instrument, not a CI
-gate (#432 precedent); timings are reported evidence until a stable
-baseline exists, per Gate 4.
+gate (#432 precedent). The baseline file
+`tools/bench_boundary_baseline.json` records every row (timings,
+ratios, allocation counts); `sh tools/bench-boundary.sh
+--compare=tools/bench_boundary_baseline.json` re-measures and flags
+drift -- allocation counts must match exactly, ratios flag past a
+0.35 relative tolerance (sub-10ns plain-baseline rows are
+denominator noise and flag on allocation count only). Regenerate
+with `--write-baseline=tools/bench_boundary_baseline.json` after a
+deliberate codegen change. This is a stable baseline for counts and
+a drift alarm for ratios on this machine, not a gate and not a
+stable-machine timing claim.
 
 Method: same-session plain-Nim baseline per case, median of 7
 batches, two full runs agreeing within a few percent on every row.
@@ -100,10 +110,50 @@ meaningless and the slope is the number to read.
   `test_indexed_family_validation_authority.nim`.
 - **Net allocation retention is zero** in identity, Bool-rebuild,
   and fold cases over 100k calls (occupied-memory delta 0 B).
-  That measures retention, not allocation count: the Bool
-  rebuild and identity seq return do allocate per call and free
-  on scope exit. Allocation counting needs an instrumented
-  allocator and is not claimed here.
+  Allocation counts per call are measured separately, below.
+
+## Allocation counts per boundary shape
+
+Measured with the Nim allocator's own statistics
+(`-d:nimAllocStats`, `getAllocStats`): allocator calls per
+invocation, plain vs Eponym side of the same case. Counts are
+exact integers per call for a fixed generated-code shape --
+identical across back-to-back runs, unlike timings -- which is
+what makes them the stable part of the baseline. Representative
+rows (full set in the baseline file):
+
+| Shape | Plain allocs/call | Eponym allocs/call |
+| --- | ---: | ---: |
+| Vec fold bodies (`vecIntSum`, `vecNatSum`, Bool count, tail folds), any size > 0 | 0 | 1 |
+| Identity `Vec[Int, n]` return | 1 | 1 |
+| Identity `Vec[Bool, n]` typed (rebuild in + out) | 1 | 2 |
+| Nested identity `Vec[Option[Vec[Int, 3]], m]` | m + 1 | m + 1 |
+| Nested `Vec[Vec[Nat, 3], m]` identity | 0 (plain side elides the copy) | m + 1 |
+| Dependent Sigma / record projection (validation scan) | 0 | 0 |
+| `Nat -> Nat` callback invocation | 0 | 1 |
+| `Bool -> Bool` callback, typed | 0 | 2 |
+| `Vec[Nat, n]` callback domain invocation | 0 | 3 |
+| Generics (`swap`, `comp`, `mapOption`, helper chain) | 0 | 0 |
+| Indexed-family validation (`passAny`, any depth) | 0 | 0 |
+
+Reading: validation is allocation-free everywhere measured --
+scalar scans, dependent Sigma/record checks, and indexed-family
+descriptor walks allocate nothing per call. Allocations sit
+exactly where a carrier is rebuilt or copied: Bool-as-int
+conversion (one per direction), identity returns (the seq copy,
+same as plain), nested identity (outer plus one per inner seq,
+same as plain where plain actually copies), and callback
+adapters (one closure environment per invocation, plus
+conversion carriers for Bool/Vec domains).
+
+One redundant-work candidate the counts expose: every Vec-fold
+crossing allocates once where plain allocates zero, at any size.
+The generated typed wrapper `eqcopy`s the Vec argument into a
+local before the fold; plain Nim's by-value seq parameter is
+borrow-elided at the same signature. That is one allocation plus
+an O(n) copy per Vec-argument crossing even when the body only
+reads. Recorded here as a candidate (borrowed/sink parameter
+emission); not fixed in the measurement slice.
 
 ## `vecElim` folds avoid unused tail copies
 
@@ -167,12 +217,13 @@ material describes representation and checking only.
 
 ## Remainder
 
-- Allocation counts (not just net retention) via an instrumented
-  allocator.
-- The Vec-callback adapter slope: measure again after any fix,
-  same driver. (The record double scan candidate is fixed and
-  re-measured above; scrutinee-only tail inspection no longer
-  copies suffixes, above.)
-- A stable-machine baseline before any of these numbers become
-  a gate; structural emitted-code tests remain the enforced
-  layer.
+- The Vec-argument wrapper copy (one allocation + O(n) copy per
+  crossing, above) and the Vec-callback adapter slope: measure
+  again after any fix, same driver, and regenerate the baseline.
+  (The record double scan candidate is fixed and re-measured
+  above; scrutinee-only tail inspection no longer copies
+  suffixes, above.)
+- A stable-machine baseline before any timing number becomes a
+  gate; the checked-in baseline is exact for allocation counts
+  and a same-machine drift alarm for ratios. Structural
+  emitted-code tests remain the enforced layer.

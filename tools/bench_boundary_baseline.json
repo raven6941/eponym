@@ -1,0 +1,469 @@
+{
+  "meta": {
+    "generated": "2026-12-19",
+    "nimVersion": "2.4.0",
+    "note": "shared-CPU VM; alloc counts exact, ratios same-session evidence",
+    "allocStats": true
+  },
+  "rows": [
+    {
+      "name": "vecIntSum (no scan)",
+      "size": 0,
+      "plainNs": 3.2408935,
+      "eponymNs": 12.778422,
+      "ratio": 3.9428700757985418,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "vecNatSum (Nat scan+fold)",
+      "size": 0,
+      "plainNs": 3.30857,
+      "eponymNs": 14.196129,
+      "ratio": 4.2907144174069165,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "vecBoolCount typed (rebuild)",
+      "size": 0,
+      "plainNs": 3.78471,
+      "eponymNs": 19.1433285,
+      "ratio": 5.058070103125471,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "vecBoolCount direct (canon scan)",
+      "size": 0,
+      "plainNs": 3.210423,
+      "eponymNs": 14.3490785,
+      "ratio": 4.469528937464004,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "vecIntSum (no scan)",
+      "size": 10,
+      "plainNs": 6.81828,
+      "eponymNs": 49.027625,
+      "ratio": 7.19061478848038,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecNatSum (Nat scan+fold)",
+      "size": 10,
+      "plainNs": 6.926445,
+      "eponymNs": 85.53451,
+      "ratio": 12.34897700046705,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecBoolCount typed (rebuild)",
+      "size": 10,
+      "plainNs": 7.3313,
+      "eponymNs": 93.88489,
+      "ratio": 12.806035764461965,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecBoolCount direct (canon scan)",
+      "size": 10,
+      "plainNs": 9.24182,
+      "eponymNs": 82.849885,
+      "ratio": 8.964672001835137,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecIntSum (no scan)",
+      "size": 100,
+      "plainNs": 48.636,
+      "eponymNs": 131.11775,
+      "ratio": 2.695899128217781,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecNatSum (Nat scan+fold)",
+      "size": 100,
+      "plainNs": 48.6951,
+      "eponymNs": 683.12765,
+      "ratio": 14.028673316206355,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecBoolCount typed (rebuild)",
+      "size": 100,
+      "plainNs": 69.54085,
+      "eponymNs": 685.9539,
+      "ratio": 9.864042501637526,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecBoolCount direct (canon scan)",
+      "size": 100,
+      "plainNs": 56.3761,
+      "eponymNs": 623.74355,
+      "ratio": 11.063971257323583,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecIntSum (no scan)",
+      "size": 400,
+      "plainNs": 226.3516,
+      "eponymNs": 577.771,
+      "ratio": 2.552537733331684,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecNatSum (Nat scan+fold)",
+      "size": 400,
+      "plainNs": 226.3818,
+      "eponymNs": 2450.7838,
+      "ratio": 10.825887063359334,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecBoolCount typed (rebuild)",
+      "size": 400,
+      "plainNs": 259.3412,
+      "eponymNs": 2559.3288,
+      "ratio": 9.86857776550737,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "vecBoolCount direct (canon scan)",
+      "size": 400,
+      "plainNs": 282.0172,
+      "eponymNs": 2237.6882,
+      "ratio": 7.934580585864976,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "adjHeads (tail view)",
+      "size": 100,
+      "plainNs": 104.1979,
+      "eponymNs": 296.1319,
+      "ratio": 2.8420140904951054,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "tailSums (nested tail fold)",
+      "size": 100,
+      "plainNs": 48.0725,
+      "eponymNs": 7580.625,
+      "ratio": 157.69150761870094,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "adjHeads (tail view)",
+      "size": 400,
+      "plainNs": 430.3458,
+      "eponymNs": 1215.0634,
+      "ratio": 2.8234582514805537,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "tailSums (nested tail fold)",
+      "size": 400,
+      "plainNs": 223.63,
+      "eponymNs": 110330.77,
+      "ratio": 493.36301032956226,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "adjHeads (tail view)",
+      "size": 1600,
+      "plainNs": 1704.0048,
+      "eponymNs": 4518.7088,
+      "ratio": 2.651816943238658,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "tailSums (nested tail fold)",
+      "size": 1600,
+      "plainNs": 849.68,
+      "eponymNs": 1694317.48,
+      "ratio": 1994.0653893230394,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "idVecInt",
+      "size": 10,
+      "plainNs": 37.02486,
+      "eponymNs": 87.189895,
+      "ratio": 2.354901409485411,
+      "plainAllocs": 1.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "idVecBool typed (2 rebuilds)",
+      "size": 10,
+      "plainNs": 35.84299,
+      "eponymNs": 167.89857,
+      "ratio": 4.684279129615024,
+      "plainAllocs": 1.0,
+      "eponymAllocs": 2.0
+    },
+    {
+      "name": "idVecInt",
+      "size": 100,
+      "plainNs": 49.74565,
+      "eponymNs": 98.3406,
+      "ratio": 1.9768683291905926,
+      "plainAllocs": 1.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "idVecBool typed (2 rebuilds)",
+      "size": 100,
+      "plainNs": 36.0586,
+      "eponymNs": 905.0572,
+      "ratio": 25.099621172203026,
+      "plainAllocs": 1.0,
+      "eponymAllocs": 2.0
+    },
+    {
+      "name": "idVecInt",
+      "size": 1000,
+      "plainNs": 179.7845,
+      "eponymNs": 236.56,
+      "ratio": 1.3157975242582092,
+      "plainAllocs": 1.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "idVecBool typed (2 rebuilds)",
+      "size": 1000,
+      "plainNs": 47.7015,
+      "eponymNs": 8000.5565,
+      "ratio": 167.72127710868628,
+      "plainAllocs": 1.0,
+      "eponymAllocs": 2.0
+    },
+    {
+      "name": "idNested Vec[Option[Vec]]",
+      "size": 10,
+      "plainNs": 383.90648,
+      "eponymNs": 419.138855,
+      "ratio": 1.0917733271915597,
+      "plainAllocs": 11.0,
+      "eponymAllocs": 11.0
+    },
+    {
+      "name": "nestedNatId Vec[Vec[Nat,3]]",
+      "size": 10,
+      "plainNs": 3.71072,
+      "eponymNs": 612.35061,
+      "ratio": 165.0220469342877,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 11.0
+    },
+    {
+      "name": "idNested Vec[Option[Vec]]",
+      "size": 100,
+      "plainNs": 3580.15475,
+      "eponymNs": 3799.1364,
+      "ratio": 1.061165414707283,
+      "plainAllocs": 101.0,
+      "eponymAllocs": 101.0
+    },
+    {
+      "name": "nestedNatId Vec[Vec[Nat,3]]",
+      "size": 100,
+      "plainNs": 2.58935,
+      "eponymNs": 5598.43005,
+      "ratio": 2162.09861548265,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 101.0
+    },
+    {
+      "name": "idNested Vec[Option[Vec]]",
+      "size": 1000,
+      "plainNs": 36090.5765,
+      "eponymNs": 38501.004,
+      "ratio": 1.0667882792063463,
+      "plainAllocs": 1001.0,
+      "eponymAllocs": 1001.0
+    },
+    {
+      "name": "nestedNatId Vec[Vec[Nat,3]]",
+      "size": 1000,
+      "plainNs": 3.6255,
+      "eponymNs": 58053.201,
+      "ratio": 16012.46752172114,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1001.0
+    },
+    {
+      "name": "packLen Sig(n,Vec[Nat,n])",
+      "size": 10,
+      "plainNs": 2.65874,
+      "eponymNs": 37.512295,
+      "ratio": 14.10904977545755,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "recLen SizedRec",
+      "size": 10,
+      "plainNs": 3.70686,
+      "eponymNs": 37.12772,
+      "ratio": 10.01594880842546,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "packLen Sig(n,Vec[Nat,n])",
+      "size": 100,
+      "plainNs": 3.62895,
+      "eponymNs": 306.82895,
+      "ratio": 84.5503382521115,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "recLen SizedRec",
+      "size": 100,
+      "plainNs": 3.62395,
+      "eponymNs": 304.81145,
+      "ratio": 84.11028021909794,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "packLen Sig(n,Vec[Nat,n])",
+      "size": 1000,
+      "plainNs": 3.6505,
+      "eponymNs": 2694.774,
+      "ratio": 738.1931242295575,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "recLen SizedRec",
+      "size": 1000,
+      "plainNs": 5.528,
+      "eponymNs": 2690.693,
+      "ratio": 486.738965267728,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "applyNat",
+      "size": 1,
+      "plainNs": 4.2683905,
+      "eponymNs": 48.7905755,
+      "ratio": 11.430672873065387,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 1.0
+    },
+    {
+      "name": "applyBool typed",
+      "size": 1,
+      "plainNs": 5.805828,
+      "eponymNs": 99.6093145,
+      "ratio": 17.156780135408763,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 2.0
+    },
+    {
+      "name": "applyVecCb Vec[Nat,n] domain",
+      "size": 10,
+      "plainNs": 5.780725,
+      "eponymNs": 201.826685,
+      "ratio": 34.913732274065964,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 3.0
+    },
+    {
+      "name": "applyVecCb Vec[Nat,n] domain",
+      "size": 100,
+      "plainNs": 4.656,
+      "eponymNs": 1282.1076,
+      "ratio": 275.36675257731963,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 3.0
+    },
+    {
+      "name": "swap[int,int]",
+      "size": 1,
+      "plainNs": 2.643572,
+      "eponymNs": 2.813878,
+      "ratio": 1.06442268264303,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "comp[int,int,int] inc,inc",
+      "size": 1,
+      "plainNs": 5.383719,
+      "eponymNs": 7.1245265,
+      "ratio": 1.323346649407222,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "inc3 checked helper chain",
+      "size": 1,
+      "plainNs": 2.7171325,
+      "eponymNs": 13.3141755,
+      "ratio": 4.900083267930437,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "mapOption[int,int]",
+      "size": 1,
+      "plainNs": 4.949307,
+      "eponymNs": 22.704553,
+      "ratio": 4.587420622725565,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "passAny Flag[true] chain",
+      "size": 1,
+      "plainNs": 8.9459705,
+      "eponymNs": 36.9029355,
+      "ratio": 4.125090229170776,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "passAny Flag[true] chain",
+      "size": 10,
+      "plainNs": 14.915935,
+      "eponymNs": 166.076485,
+      "ratio": 11.134165240060378,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    },
+    {
+      "name": "passAny Flag[true] chain",
+      "size": 100,
+      "plainNs": 173.2635,
+      "eponymNs": 1541.41975,
+      "ratio": 8.896390468852355,
+      "plainAllocs": 0.0,
+      "eponymAllocs": 0.0
+    }
+  ]
+}

@@ -11,7 +11,12 @@
 # ratios against the plain-Nim baseline in the driver are the
 # reported quantity (docs/boundary-costs.md).
 #
-# Usage: sh tools/bench-boundary.sh
+# Usage: sh tools/bench-boundary.sh [--compare=<baseline.json>]
+#        sh tools/bench-boundary.sh --write-baseline=<path>
+# With arguments, they are forwarded to the driver and the generic
+# instantiation scaling section is skipped. The checked-in baseline
+# is tools/bench_boundary_baseline.json; compare is a dev instrument,
+# not a gate (allocation counts exact, ratio drift tolerance).
 
 set -e
 cd "$(dirname "$0")/.."
@@ -23,12 +28,16 @@ mkdir -p "$TMP"
 echo "### compile driver (cold nimcache)"
 rm -rf "$TMP/nimcache"
 start=$(date +%s.%N)
-nim c -d:release --hints:off $P --nimcache:"$TMP/nimcache" \
+nim c -d:release -d:nimAllocStats --hints:off $P --nimcache:"$TMP/nimcache" \
   -o:"$TMP/bench_boundary_costs" tools/bench_boundary_costs.nim
 end=$(date +%s.%N)
 echo "driver compile: $(awk -v a="$start" -v b="$end" 'BEGIN{printf "%.2f", b-a}')s, binary $(wc -c < "$TMP/bench_boundary_costs") bytes"
 
 echo "### runtime"
+if [ "$#" -gt 0 ]; then
+  "$TMP/bench_boundary_costs" "$@"
+  exit $?
+fi
 "$TMP/bench_boundary_costs"
 
 echo "### generic instantiation scaling (swap/mapOption at k types)"
