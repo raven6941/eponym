@@ -92,6 +92,25 @@ for definition in vecChecked.allDefs:
     discard eraseQ0Arguments(definition.tmTm)
 expect(foundVappend, "length-indexed vector append erases without refId collisions")
 
+# Spine erasure (#581): q0 arguments sit mid-spine, so threading the
+# function type through the spine must advance binder by binder while
+# the erased term replaces only the q0 arguments with unit.
+let spineFnTy = eval(tmPi(tmC(cStar), "A",
+  tmPi(tmC(cOne), "x",
+    tmPi(tmC(cStar), "B",
+      tmPi(tmC(cOne), "y", tmC(cOne)), qty = q0), qty = q1), qty = q0), @[])
+let spineFn = newPostulateRef(supply, spineFnTy)
+let spineSource = tmApp(tmApp(tmApp(tmApp(spineFn, tmC(cOne)),
+  effectfulArg), tmC(cOne)), effectfulArg)
+let spineErased = eraseQ0Arguments(spineSource)
+expect(spineErased.kind == tApp and spineErased.arg.kind == tApp and
+       spineErased.fn.kind == tApp and spineErased.fn.arg.kind == tC and
+       spineErased.fn.fn.kind == tApp and
+       spineErased.fn.fn.arg.kind == tApp and
+       spineErased.fn.fn.fn.kind == tApp and
+       spineErased.fn.fn.fn.arg.kind == tC,
+       "spine erasure replaces mid-spine q0 arguments and keeps runtime ones")
+
 var indexedUsageDrv = initModuleDriver()
 discard indexedUsageDrv.elabFile(repoRoot / "lib/vec.ep")
 let indexedUsageDefs = indexedUsageDrv.elabDeclsDir(parseProgram("""
