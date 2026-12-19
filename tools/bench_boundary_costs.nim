@@ -12,11 +12,34 @@
 ## scans, conversion rebuilds, invocation adapters -- is the cost
 ## being measured, not the checked computation.
 ##
+## Allocation counts per shape come from the Nim allocator's own
+## statistics (`-d:nimAllocStats`, `getAllocStats`): allocs/call for
+## the plain and Eponym sides of every case. Counts are exact
+## integers per call (deterministic for a given generated-code
+## shape), unlike timings, so they are the stable part of the
+## baseline. Without `-d:nimAllocStats` the counts read zero and
+## the baseline modes refuse to run.
+##
+## Baseline/compare (dev-only, still not a gate):
+##   --write-baseline=<path>  write rows as JSON (the checked-in
+##                            baseline is tools/bench_boundary_baseline.json)
+##   --compare=<path>         re-measure and compare against a
+##                            baseline file: allocation counts must
+##                            match exactly; a ratio drifting more
+##                            than --tolerance (default 0.35,
+##                            relative) and 0.5 absolute is flagged
+##                            (rows with a sub-10ns plain baseline
+##                            are denominator noise and flag on
+##                            allocation count only).
+##                            Exit 1 when anything is flagged.
+##   --json                   print rows as JSON instead of the table
+##
 ## Build/run: sh tools/bench-boundary.sh
-##   (nim c -d:release --path:src --path:src/eponym \
+##   (nim c -d:release -d:nimAllocStats --path:src --path:src/eponym \
 ##     tools/bench_boundary_costs.nim)
 
-import std/[algorithm, monotimes, options, sequtils, strformat, times]
+import std/[algorithm, json, monotimes, options, os, sequtils,
+            strformat, strutils, times]
 import eponym_mac
 import eponym_embed
 
@@ -151,10 +174,48 @@ proc plainPassAny(index: int, v: PlainNode): PlainNode =
 
 var sink: int
 
+type Row = object
+  name: string
+  size: int
+  plainNs, eponymNs, ratio: float
+  plainAllocs, eponymAllocs: float # allocator calls per invocation
+
+var rows: seq[Row]
+var jsonMode = false
+
+proc section(title: string) =
+  if not jsonMode: echo title
+
+proc parseAllocCount(stats: string): int =
+  ## AllocStats fields are unexported; its `$` is
+  ## "(allocCount: N, deallocCount: M)". Parse after the snapshots,
+  ## so the string allocation itself is never counted.
+  let key = "allocCount: "
+  let start = stats.find(key)
+  doAssert start >= 0, "unexpected AllocStats format: " & stats
+  var i = start + key.len
+  var digits = ""
+  while i < stats.len and stats[i] in {'0'..'9', '-'}:
+    digits.add stats[i]
+    inc i
+  parseInt(digits)
+
+proc allocsPerCall(body: proc(): int {.closure.}, iters: int): float =
+  sink += body() # warmup: lazy one-time allocations land here
+  let allocIters = min(max(iters, 200), 100_000)
+  let before = getAllocStats()
+  var acc = 0
+  for i in 0 ..< allocIters:
+    acc += body()
+  let after = getAllocStats()
+  sink += acc
+  parseAllocCount($(after - before)).float / allocIters.float
+
 proc bench(name: string, size: int, iters: int,
            plain: proc(): int {.closure.},
            eponym: proc(): int {.closure.}) =
-  ## Median ns/call over 7 batches each; ratio eponym/plain.
+  ## Median ns/call over 7 batches each; ratio eponym/plain;
+  ## allocator calls per invocation on both sides.
   proc medianNs(body: proc(): int {.closure.}): float =
     var samples: seq[float]
     for rep in 0 ..< 7:
@@ -171,8 +232,14 @@ proc bench(name: string, size: int, iters: int,
   sink += plain() + eponym()
   let p = medianNs(plain)
   let e = medianNs(eponym)
-  echo &"{name:<34} size={size:<6} plain={p:9.1f}ns " &
-       &"eponym={e:9.1f}ns ratio={e / p:6.2f}x"
+  let pa = allocsPerCall(plain, iters)
+  let ea = allocsPerCall(eponym, iters)
+  rows.add Row(name: name, size: size, plainNs: p, eponymNs: e,
+               ratio: e / p, plainAllocs: pa, eponymAllocs: ea)
+  if not jsonMode:
+    echo &"{name:<34} size={size:<6} plain={p:9.1f}ns " &
+         &"eponym={e:9.1f}ns ratio={e / p:6.2f}x " &
+         &"allocs plain={pa:.2f} eponym={ea:.2f}"
 
 proc allocDelta(name: string, iters: int,
                 body: proc(): int {.closure.}) =
@@ -186,11 +253,107 @@ proc allocDelta(name: string, iters: int,
     acc += body()
   sink += acc
   let delta = getOccupiedMem() - before
-  echo &"alloc-net {name:<28} iters={iters} delta={delta}B " &
+  if not jsonMode: echo &"alloc-net {name:<28} iters={iters} delta={delta}B " &
        &"({delta.float / iters.float:.2f} B/call net)"
 
+proc rowsJson(): JsonNode =
+  result = %*{
+    "meta": {
+      "generated": now().format("yyyy-MM-dd"),
+      "nimVersion": NimVersion,
+      "note": getEnv("EPONYM_BENCH_NOTE",
+        "shared-CPU VM; alloc counts exact, ratios same-session evidence"),
+      "allocStats": defined(nimAllocStats),
+    },
+    "rows": [],
+  }
+  for r in rows:
+    result["rows"].add %*{
+      "name": r.name, "size": r.size,
+      "plainNs": r.plainNs, "eponymNs": r.eponymNs,
+      "ratio": r.ratio,
+      "plainAllocs": r.plainAllocs, "eponymAllocs": r.eponymAllocs,
+    }
+
+proc compareBaseline(path: string, tolerance: float): int =
+  ## Returns the number of flagged rows. Allocation counts are
+  ## exact integers per call for a fixed generated-code shape, so
+  ## any change is a real codegen change; ratios drift with the
+  ## machine, so they flag only past the relative tolerance and a
+  ## 0.5 absolute move (tiny-body ratios jitter by more than the
+  ## tolerance in relative terms alone).
+  let baseline = parseFile(path)
+  var flagged = 0
+  for brow in baseline["rows"]:
+    let name = brow["name"].getStr
+    let size = brow["size"].getInt
+    var cur: Row
+    var found = false
+    for r in rows:
+      if r.name == name and r.size == size:
+        cur = r
+        found = true
+        break
+    if not found:
+      echo &"MISSING {name} size={size} (in baseline, not measured)"
+      inc flagged
+      continue
+    let bpa = brow["plainAllocs"].getFloat
+    let bea = brow["eponymAllocs"].getFloat
+    if abs(cur.plainAllocs - bpa) > 0.001 or
+       abs(cur.eponymAllocs - bea) > 0.001:
+      echo &"ALLOC {name} size={size}: plain {bpa:.2f} -> " &
+           &"{cur.plainAllocs:.2f}, eponym {bea:.2f} -> " &
+           &"{cur.eponymAllocs:.2f} allocs/call"
+      inc flagged
+    let bratio = brow["ratio"].getFloat
+    # Rows whose plain baseline is a few ns (unchecked projection)
+    # have denominator noise, not ratio signal -- measured swings
+    # of 15k -> 21k on nestedNatId between back-to-back runs. Their
+    # slope is the evidence (docs/boundary-costs.md); only the
+    # allocation count flags them.
+    if brow["plainNs"].getFloat >= 10.0 and bratio > 0 and
+       abs(cur.ratio - bratio) / bratio > tolerance and
+       abs(cur.ratio - bratio) > 0.5:
+      echo &"RATIO {name} size={size}: {bratio:.2f}x -> " &
+           &"{cur.ratio:.2f}x (tolerance {tolerance:.2f})"
+      inc flagged
+  for r in rows:
+    var inBaseline = false
+    for brow in baseline["rows"]:
+      if brow["name"].getStr == r.name and
+         brow["size"].getInt == r.size:
+        inBaseline = true
+        break
+    if not inBaseline:
+      echo &"NEW {r.name} size={r.size} (measured, not in baseline)"
+  flagged
+
 when isMainModule:
-  echo "== identity transport / validation scans (length bodies) =="
+  var writeBaseline = ""
+  var comparePath = ""
+  var tolerance = 0.35
+  for param in commandLineParams():
+    if param == "--json":
+      jsonMode = true
+    elif param.startsWith("--write-baseline="):
+      writeBaseline = param.split("=", 1)[1]
+    elif param.startsWith("--compare="):
+      comparePath = param.split("=", 1)[1]
+    elif param.startsWith("--tolerance="):
+      tolerance = parseFloat(param.split("=", 1)[1])
+    else:
+      stderr.writeLine "unknown argument: " & param
+      quit(2)
+  if (writeBaseline.len > 0 or comparePath.len > 0) and
+     not defined(nimAllocStats):
+    stderr.writeLine "baseline modes need -d:nimAllocStats " &
+      "(allocation counts read zero without it)"
+    quit(2)
+  if not defined(nimAllocStats):
+    stderr.writeLine "warning: built without -d:nimAllocStats; " &
+      "alloc counts read zero"
+  section "== identity transport / validation scans (length bodies) =="
   for size in [0, 10, 100, 400]:
     let xs = newSeqWith(size, 1)
     let iters = max(2000, 2_000_000 div max(size, 1))
@@ -208,7 +371,7 @@ when isMainModule:
     bench("vecBoolCount direct (canon scan)", size, iters,
       proc(): int = plainVecSum(size, bints),
       proc(): int = eponymCompiledRepr_vecBoolCount(size, bints))
-  echo "== tail-inspecting folds (tail view) =="
+  section "== tail-inspecting folds (tail view) =="
   for size in [100, 400, 1600]:
     let xs = newSeqWith(size, 1)
     let iters = max(200, 2_000_000 div max(size, 1))
@@ -218,7 +381,7 @@ when isMainModule:
     bench("tailSums (nested tail fold)", size, max(20, iters div 50),
       proc(): int = plainVecSum(size, xs),
       proc(): int = tailSums(size, xs))
-  echo "== identity return (seq copy on both sides) =="
+  section "== identity return (seq copy on both sides) =="
   for size in [10, 100, 1000]:
     let xs = newSeqWith(size, 1)
     let bs = newSeqWith(size, true)
@@ -229,7 +392,7 @@ when isMainModule:
     bench("idVecBool typed (2 rebuilds)", size, iters,
       proc(): int = plainIdVecBool(size, bs)[1].len,
       proc(): int = idVecBool(size, bs)[1].len)
-  echo "== nested identity / nested scan =="
+  section "== nested identity / nested scan =="
   for size in [10, 100, 1000]:
     var nested: seq[Option[seq[int]]]
     var rows: seq[seq[int]]
@@ -243,7 +406,7 @@ when isMainModule:
     bench("nestedNatId Vec[Vec[Nat,3]]", size, iters,
       proc(): int = (size, rows)[1].len,
       proc(): int = nestedNatId(size, rows)[1].len)
-  echo "== dependent Sigma / record =="
+  section "== dependent Sigma / record =="
   for size in [10, 100, 1000]:
     let xs = newSeqWith(size, 1)
     let pack = (size, xs)
@@ -255,7 +418,7 @@ when isMainModule:
     bench("recLen SizedRec", size, iters,
       proc(): int = plainRecLen(rec),
       proc(): int = recLen(rec))
-  echo "== callbacks (per invocation) =="
+  section "== callbacks (per invocation) =="
   let incCb = proc(x: int): int = x + 1
   let notCb = proc(b: bool): bool = not b
   bench("applyNat", 1, 2_000_000,
@@ -270,7 +433,7 @@ when isMainModule:
     bench("applyVecCb Vec[Nat,n] domain", size, 200_000 div size * 10,
       proc(): int = lenCb(xs) + size,
       proc(): int = applyVecCb(size, lenCb, xs))
-  echo "== generics =="
+  section "== generics =="
   bench("swap[int,int]", 1, 2_000_000,
     proc(): int = plainSwap[int, int]((1, 2))[0],
     proc(): int = swap[int, int]((1, 2))[0])
@@ -283,7 +446,7 @@ when isMainModule:
   bench("mapOption[int,int]", 1, 2_000_000,
     proc(): int = plainMapOption[int, int](incCb, some(41)).get,
     proc(): int = mapOption[int, int](incCb, some(41)).get)
-  echo "== indexed family (chain depth) =="
+  section "== indexed family (chain depth) =="
   for depth in [1, 10, 100]:
     var node = mkOn(1)
     var plain = PlainNode(index: 1)
@@ -294,7 +457,7 @@ when isMainModule:
     bench("passAny Flag[true] chain", depth, iters,
       proc(): int = ord(plainPassAny(1, plain) != nil),
       proc(): int = runtimeIndexedFamilyIndex(passAny(true, node)))
-  echo "== net allocation retention =="
+  section "== net allocation retention =="
   let xs100 = newSeqWith(100, 1)
   let bs100 = newSeqWith(100, true)
   allocDelta("idVecInt 100", 100_000,
@@ -303,4 +466,16 @@ when isMainModule:
     proc(): int = idVecBool(100, bs100)[1].len)
   allocDelta("vecNatSum 100", 100_000,
     proc(): int = vecNatSum(100, xs100))
-  echo "sink=", sink
+  section "sink=" & $sink
+  if jsonMode:
+    echo rowsJson().pretty
+  if writeBaseline.len > 0:
+    writeFile(writeBaseline, rowsJson().pretty & "\n")
+    echo "baseline written: " & writeBaseline &
+         " (" & $rows.len & " rows)"
+  if comparePath.len > 0:
+    let flagged = compareBaseline(comparePath, tolerance)
+    if flagged > 0:
+      echo &"compare: {flagged} flagged row(s) vs {comparePath}"
+      quit(1)
+    echo "compare: no drift vs " & comparePath
