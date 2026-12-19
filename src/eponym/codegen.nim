@@ -5209,7 +5209,8 @@ proc annotateArrayNames(rt: var ReprType, binderPos: int,
                         binderNames: seq[string])
 
 proc annotateIndexPlans(ctx: CodegenCtx, rt: var ReprType,
-                        binderPos: int, binderNames: seq[string])
+                        binderPos: int, binderNames: seq[string],
+                        binderTypes: seq[Term] = @[])
 
 proc annotateSourcePaths*(rt: var ReprType, path: string) =
   ## Root a descriptor in its signature plan: record the position path
@@ -5242,6 +5243,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   var t = ty
   var pos = 0
   var binderNames: seq[string] = @[]
+  var binderTypes: seq[Term] = @[]
   while t != nil and t.kind == tPi:
     if t.qty != q0:
       # Issue #386: a binder domain outside the representation fragment
@@ -5251,7 +5253,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
       try:
         var rt = ctx.reprTypeOf(t.dom, allowArray = true)
         annotateArrayNames(rt, pos, binderNames)
-        annotateIndexPlans(ctx, rt, pos, binderNames)
+        annotateIndexPlans(ctx, rt, pos, binderNames, binderTypes)
         annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
@@ -5261,6 +5263,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
           if e.path.len > 0: e.path else: "arg" & $result.len,
           e.selfExplaining)
     binderNames.add(t.scope.adv)
+    binderTypes.add(t.dom)
     inc pos
     t = t.scope.bdy
   var res: ReprType
@@ -5270,7 +5273,7 @@ proc reprSigOfType*(ctx: CodegenCtx, ty: Term): seq[ReprType] =
     raise cgUnsupported("result (" & e.msg & ")",
       if e.path.len > 0: e.path else: "result", e.selfExplaining)
   annotateArrayNames(res, pos, binderNames)
-  annotateIndexPlans(ctx, res, pos, binderNames)
+  annotateIndexPlans(ctx, res, pos, binderNames, binderTypes)
   annotateSourcePaths(res, "result")
   result.add(res)
 
@@ -5563,6 +5566,7 @@ proc genericTypeName(binder: Term, binderPos: int): NimNode =
 proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
   var typeVars: seq[NimNode] = @[]
   var binderNames: seq[string] = @[]
+  var binderTypes: seq[Term] = @[]
   var cur = ty
   var pos = 0
   while cur != nil and cur.kind == tPi:
@@ -5576,7 +5580,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
         var rt = ctx.reprTypeOf(cur.dom, allowArray = true,
                                 typeVars = typeVars)
         annotateArrayNames(rt, pos, binderNames)
-        annotateIndexPlans(ctx, rt, pos, binderNames)
+        annotateIndexPlans(ctx, rt, pos, binderNames, binderTypes)
         annotateSourcePaths(rt, "arg" & $result.len)
         result.add(rt)
       except CgUnsupported as e:
@@ -5588,6 +5592,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
     typeVars = @[if ctx.isUniverseDomain(cur.dom):
       genericTypeName(cur, pos) else: NimNode(nil)] & typeVars
     binderNames.add(cur.scope.adv)
+    binderTypes.add(cur.dom)
     inc pos
     cur = cur.scope.bdy
   var rt: ReprType
@@ -5597,7 +5602,7 @@ proc reprSigWithArrayNames(ctx: CodegenCtx, ty: Term): seq[ReprType] =
     raise cgUnsupported("result (" & e.msg & ")",
       if e.path.len > 0: e.path else: "result", e.selfExplaining)
   annotateArrayNames(rt, pos, binderNames)
-  annotateIndexPlans(ctx, rt, pos, binderNames)
+  annotateIndexPlans(ctx, rt, pos, binderNames, binderTypes)
   annotateSourcePaths(rt, "result")
   result.add(rt)
 
@@ -13915,7 +13920,8 @@ proc sigmaMarkerPlanName*(refId: int): string =
   "eponymSigmaMarker" & $(-refId)
 
 proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
-    binderPos: int, binderNames: seq[string]): NatIndexPlan
+    binderPos: int, binderNames: seq[string],
+    binderTypes: seq[Term] = @[]): NatIndexPlan
 
 proc classifyBoolCanonicalTemplate(ctx: CodegenCtx, term: Term,
     binderPos: int, binderNames: seq[string]): NatIndexPlan
@@ -14313,7 +14319,8 @@ proc classifyBoolCanonicalTemplate(ctx: CodegenCtx, term: Term,
     return nil
 
 proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
-    binderPos: int, binderNames: seq[string]): NatIndexPlan =
+    binderPos: int, binderNames: seq[string],
+    binderTypes: seq[Term]): NatIndexPlan =
   ## Classify a checked Vec length index term into a denotation
   ## template against the recorded binder environment (#805 Gate 1):
   ## the arithmetic index language (literals, denoted binders,
@@ -14354,6 +14361,40 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
       args.add(head.arg)
       head = head.fn
     args.reverse()
+    if not head.isNil and head.kind == tV:
+      # A runtime function binder may define a Vec length, e.g.
+      # `xs: Vec[A, sizeOf n]` where `sizeOf: Nat -> Nat`. Keep the
+      # callable in the recorded plan so the typed adapter resolves it
+      # through the same binder overrides used for ordinary leaves.
+      # Restrict arguments to this Nat-index language; unsupported
+      # dependent callable telescopes remain fail-closed.
+      let callee = indexTemplateBinderLeaf(binderPos, binderNames,
+        head.idx)
+      if callee.isNil: return nil
+      let binder = binderPos - 1 - head.idx
+      if binder < 0 or binder >= binderTypes.len or args.len != 1:
+        return nil
+      let functionType = binderTypes[binder]
+      template isNatType(t: Term): bool =
+        not t.isNil and t.kind == tR and t.refId in ctx.refs and
+          ctx.refs[t.refId].name == "Nat"
+      if functionType.kind != tPi or functionType.qty == q0 or
+          not isNatType(functionType.dom) or
+          not isNatType(functionType.scope.bdy):
+        return nil
+      if args[0].kind == tV:
+        let argBinder = binderPos - 1 - args[0].idx
+        if argBinder < 0 or argBinder >= binderTypes.len or
+            not isNatType(binderTypes[argBinder]):
+          return nil
+      var plan = NatIndexPlan(kind: nipCall, callee: $callee,
+        calleeIsDefName: false)
+      for arg in args:
+        let argPlan = classifyIndexTemplate(ctx, arg, binderPos,
+          binderNames, binderTypes)
+        if argPlan.isNil: return nil
+        plan.args.add(argPlan)
+      return plan
     if not head.isNil and head.kind == tR and head.refId in ctx.refs:
       let name = ctx.refs[head.refId].name
       if name == "suc" and args.len == 1:
@@ -14461,7 +14502,8 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
     return nil
 
 proc annotateIndexPlans(ctx: CodegenCtx, rt: var ReprType,
-                        binderPos: int, binderNames: seq[string]) =
+                        binderPos: int, binderNames: seq[string],
+                        binderTypes: seq[Term]) =
   ## Record each Vec node's length denotation in the plan (#805
   ## Gate 1), classified from the checked index term against the
   ## signature's recorded binder environment, so the typed adapter
@@ -14472,29 +14514,29 @@ proc annotateIndexPlans(ctx: CodegenCtx, rt: var ReprType,
   of repSeq:
     if rt.isVector and not rt.index.isNil:
       rt.indexPlan = classifyIndexTemplate(ctx, rt.index, binderPos,
-        binderNames)
+        binderNames, binderTypes)
     if not rt.elem.isNil:
-      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames)
+      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames, binderTypes)
   of repArray:
     if rt.arrayLen < 0 and not rt.arrayLenTerm.isNil:
       rt.indexPlan = classifyIndexTemplate(ctx, rt.arrayLenTerm,
-        binderPos, binderNames)
+        binderPos, binderNames, binderTypes)
     if not rt.elem.isNil:
-      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames)
+      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames, binderTypes)
   of repOption:
     if not rt.elem.isNil:
-      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames)
+      annotateIndexPlans(ctx, rt.elem[], binderPos, binderNames, binderTypes)
   of repSigma:
     for f in rt.sigmaFields.mitems:
-      annotateIndexPlans(ctx, f, binderPos, binderNames)
+      annotateIndexPlans(ctx, f, binderPos, binderNames, binderTypes)
   of repFunc:
     if not rt.funcDom.isNil:
-      annotateIndexPlans(ctx, rt.funcDom[], binderPos, binderNames)
+      annotateIndexPlans(ctx, rt.funcDom[], binderPos, binderNames, binderTypes)
     if not rt.funcCod.isNil:
-      annotateIndexPlans(ctx, rt.funcCod[], binderPos, binderNames)
+      annotateIndexPlans(ctx, rt.funcCod[], binderPos, binderNames, binderTypes)
   of repOpaque:
     for f in rt.recordFields.mitems:
-      annotateIndexPlans(ctx, f.rt, binderPos, binderNames)
+      annotateIndexPlans(ctx, f.rt, binderPos, binderNames, binderTypes)
   else: discard
 
 proc cgVecIndexExpr(ctx: var CodegenCtx, indexTerm: Term,
