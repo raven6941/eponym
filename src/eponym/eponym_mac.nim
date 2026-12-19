@@ -2076,7 +2076,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
         except DeriveError as e:
           error("runtimeDerive(" & name & "): " & e.msg, st)
         let prefix = name & "Derived"
-        var mapping: HostRuntimeType
+        var mapping: HostRuntimeType = HostRuntimeType()
         try:
           case spec.kind
           of dkInt, dkNat, dkBool, dkOpaque, dkVector, dkVariant:
@@ -2549,7 +2549,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                       "non-recursive higher-order payload " &
                       "telescopes must be Nat, Bool, or unit " &
                       "domains mentioning no family parameter", st)
-                var targetMapping: HostRuntimeType
+                var targetMapping: HostRuntimeType = HostRuntimeType()
                 var targetFound = false
                 var targetIsGroup = false
                 for candidate in result:
@@ -2639,7 +2639,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     ctor.name & "` nested-inductive wrapper " &
                     "layer over other family `" &
                     containerTarget & "` does not admit yet", st)
-                var targetMapping: HostRuntimeType
+                var targetMapping: HostRuntimeType = HostRuntimeType()
                 var targetFound = false
                 var targetIsGroup = false
                 for candidate in result:
@@ -2783,7 +2783,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                   ctor.containerPayloadWrapperMembers[
                     containerIx][layer]
                 else: 0
-                var wrapperMapping: HostRuntimeType
+                var wrapperMapping: HostRuntimeType = HostRuntimeType()
                 var wrapperFound = false
                 for candidate in result:
                   if candidate.eponymName == wrapperName and
@@ -2808,8 +2808,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                     ctor.name & "` nested-inductive wrapper `" &
                     wrapperName & "` must be an unindexed " &
                     "datatype with Univ parameters", st)
-                var wrapperMappingRef = new HostRuntimeType
-                wrapperMappingRef[] = wrapperMapping
+                var wrapperMappingRef = cloneHostRuntimeType(wrapperMapping)
                 let wrapperChain = if containerIx < ctor
                       .containerPayloadChains.len:
                     ctor.containerPayloadChains[containerIx]
@@ -2841,7 +2840,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
                       .runtimeIndexedFamilyHoPayloadFamilies[
                         wCtor][hoIx]
                     let hoTarget = hoPayloadTargetNameOf(
-                      unsafeAddr wrapperMapping, wCtor, hoIx)
+                      wrapperMapping, wCtor, hoIx)
                     if hoTag >= 0:
                       error("runtimeIndexedFamily constructor `" &
                         ctor.name & "` nested-inductive " &
@@ -3425,7 +3424,7 @@ proc hostRuntimeTypes*(body: NimNode, checkedGlobals: Globals,
               (members: indexedFamilyNames, triggers: triggers)
       if isIndexedFamilyGroup:
         for familyTag, familyName in indexedFamilyNames:
-          var memberMapping = manual
+          var memberMapping = cloneHostRuntimeType(manual)
           memberMapping.eponymName = familyName
           memberMapping.runtimeIndexedFamilyFamilyTag = familyTag
           if familyTag < indexedFamilyMemberIndexIsBool.len:
@@ -5469,7 +5468,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
       let guardNodeType = indexedFamilyNodeType(mapping, eponymType,
         mappings, records)
       if guardNodeType.isNil: return nil
-      var guardMappingRef: ref HostRuntimeType
+      var guardMappingRef: HostRuntimeType
       var dispatch = newNimNode(nnkCaseStmt)
       dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
       for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
@@ -5555,8 +5554,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
               (nimNodeMentionsName(fieldType, "Vec") or
                 containsDependentSigma(instantiatedFieldType)):
             if guardMappingRef.isNil:
-              guardMappingRef = new HostRuntimeType
-              guardMappingRef[] = mapping
+              guardMappingRef = cloneHostRuntimeType(mapping)
             for memberPos in 0 ..<
                 mapping.runtimeIndexedFamilyParameterNames.len:
               let shape = wrapperFieldShape(guardMappingRef,
@@ -5715,7 +5713,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                   .runtimeIndexedFamilyContainerPayloadWrapperNames
                   .len == 0: ""
               else: containerPayloadExternalNameOf(
-                unsafeAddr mapping, ctorIndex, containerIx)
+                mapping, ctorIndex, containerIx)
             if externalName.len > 0 and hoTele.len > 0:
               # Container-of-higher-order leaf returning the
               # other family does not admit (declaration gate);
@@ -5751,7 +5749,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                 proc(elem: NimNode): NimNode =
                   newTree(nnkDiscardStmt, elem),
                 hoTele,
-                containerPayloadWrapperInfos(unsafeAddr mapping, ctorIndex,
+                containerPayloadWrapperInfos(mapping, ctorIndex,
                   containerIx, mappings),
                 guardNodeType,
                 containerHoTeleCarriersOf(mapping, ctorIndex,
@@ -5812,7 +5810,7 @@ proc runtimeIndexedNatGuardExpr(eponymType, value: NimNode,
                         copyNimTree(guardNodeType), elem),
                       copyNimTree(expectedElement)),
                 @[],
-                containerPayloadWrapperInfos(unsafeAddr mapping, ctorIndex,
+                containerPayloadWrapperInfos(mapping, ctorIndex,
                   containerIx, mappings),
                 guardNodeType,
                 validateWrapperPayload = proc(info: WrapperLayerInfo,
@@ -6005,7 +6003,7 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
   if not wrapperPayloadNeedsValidation(info.mapping,
       ctorIndex, info.member):
     return newStmtList()
-  let mapping = info.mapping[]
+  let mapping = info.mapping
   let hasContainerFields = mapping
     .runtimeIndexedFamilyContainerPayloadFieldIndices[
       ctorIndex].len > 0
@@ -6169,7 +6167,7 @@ proc wrapperPayloadValidationCode(info: WrapperLayerInfo,
     for containerIx, fieldIndex in mapping
         .runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex]:
       let externalName = containerPayloadExternalNameOf(
-        unsafeAddr mapping, ctorIndex, containerIx)
+        mapping, ctorIndex, containerIx)
       if externalName.len == 0: continue
       if fieldIndex < 0: return nil
       let chain = containerPayloadChainOf(mapping, ctorIndex,
@@ -7376,7 +7374,7 @@ proc indexedFamilyCodecExpr(eponymType, value: NimNode, toValue: bool,
       groupGuard.add(expectedFamilySym)
       for familyTag, familyMember in
           mapping.runtimeIndexedFamilyMemberNames:
-        var familyMapping: HostRuntimeType
+        var familyMapping: HostRuntimeType = HostRuntimeType()
         var found = false
         for candidate in mappings:
           if candidate.eponymName == familyMember and
@@ -9419,7 +9417,7 @@ proc genericRuntimeInfo(decl: NimNode,
       not records[hostRecordIndex].isVariant and
       not runtimeNimType(param[^2], mappings, records,
         allowDependentSigma).isNil
-    var mappedBinder: HostRuntimeType
+    var mappedBinder: HostRuntimeType = HostRuntimeType()
     var hasMappedBinder = false
     var hasStructuralValueCodec =
       not runtimeSigmaComponentsForCodec(param[^2], mappings,
