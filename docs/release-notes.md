@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Callback adapter allocations reduced (#581 Gate 4). When the
+  checked body only invokes a host callback and it never
+  escapes, the direct entry inlines the invocation adapter's
+  validation at each call site instead of allocating a closure
+  environment per crossing; an unused callback drops its
+  adapter, and an escaping callback keeps its validating
+  closure. The validation-only checked argument is a
+  `{.cursor.}` let, so a seq argument is no longer copied per
+  invocation. Measured allocation counts per crossing:
+  `Nat -> Nat` callback 1 -> 0, Bool typed 2 -> 1 (the typed
+  wrapper's conversion closure), Vec-domain callback 3 -> 1
+  (the `sink` copy protecting the caller's buffer).
+
 - Read-only Vec/List arguments borrow at the boundary (#581
   Gate 4). A quantity-1 `seq` parameter whose generated body
   only reads the buffer (eliminator fold, length/index reads,
