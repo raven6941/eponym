@@ -1259,6 +1259,16 @@ value, and `(Nat -> Nat) -> Nat` stays higher-order) and curried
 `bindPostulatePair` postulates. See
 [`test_curried_callback_adaptation.nim`](../tests/test_curried_callback_adaptation.nim)
 and `test_runtime_value_bridge.nim`.
+One allocation exception to the conversion-closure shape: a scalar
+Bool-as-int callback argument (Bool/Nat/Int/unit leaves) that the
+checked body only invokes crosses the typed wrapper unwrapped,
+through a private surface-callback entry that takes the callback at
+its surface spelling and inlines the leaf conversions (and the
+Nat-result validation) at each invoke site. An escaping callback, a
+callback passed on to another definition, or a container/nested
+callback leaf keeps the conversion closure and its per-crossing
+environment allocation. See
+[`test_bool_callback_surface_entry.nim`](../tests/test_bool_callback_surface_entry.nim).
 A checked lambda passed to a higher-order callback binder compiles at the
 binder domain's closure representation: `g(lam(x: Nat) => suc(x))` where
 `g: (Nat -> Nat) -> Nat` is a definition parameter, and likewise for

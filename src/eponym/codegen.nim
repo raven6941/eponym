@@ -385,6 +385,13 @@ type
       ## parameters in order, for explicit instantiation when a type
       ## parameter is mentioned only in the body (no call can infer it).
     reprBodyOnlyGeneric*: bool
+    reprSurfaceSymbol*: NimNode
+      ## #581 Gate 4: genSym symbol of the private surface-callback
+      ## entry (scalar Bool-as-int callback parameters at their
+      ## surface spelling, conversion inlined at invoke sites), or
+      ## nil. Threaded like `reprBodySymbol` so a later block's
+      ## converting wrapper passes the host callback through
+      ## unwrapped instead of allocating a conversion closure.
     reprBodySymbol*: NimNode
       ## Issue #805: genSym symbol of the private body entry (Bool
       ## canonicality discharged) for an import-origin definition, or
@@ -405,6 +412,7 @@ type
     reprTypes*: seq[ReprType]
     q0Types*: seq[Q0SlotPlan] ## recorded q0 slot classification (#805)
     reprBodySymbol*: NimNode ## private body-entry symbol, or nil (#805)
+    reprSurfaceSymbol*: NimNode ## private surface-callback entry, or nil (#581)
     reprGenericArgs*: seq[string] ## generic parameter names, in order (#581)
     reprBodyOnlyGeneric*: bool
     postulatesUsed*: seq[string]
@@ -16661,6 +16669,325 @@ proc reprSigWrapperCanSelectBodyEntry*(sig: seq[ReprType]): bool =
       reprArgObligationsWrapperDischarged(it)) and
     reprResultObligationsWrapperDischarged(sig[^1])
 
+proc reprScalarCallbackLeaves(rt: ReprType):
+    tuple[ok: bool, doms: seq[ReprType], cod: ReprType,
+          hasBoolInt: bool] =
+  ## A callback whose flattened telescope leaves are all scalars
+  ## with an identity or Bool-as-int surface spelling (`Bool`,
+  ## `Nat`, `Int`, native `bool`, unit), at least one of them a
+  ## Bool-as-int leaf -- the shape whose typed-wrapper conversion
+  ## is a pure scalar expression per leaf, so it can inline at
+  ## invoke sites instead of allocating a conversion closure
+  ## (#581 Gate 4). A container, Sigma, nested-callback, opaque,
+  ## or indexed leaf keeps the conversion closure: its conversion
+  ## rebuilds or validates structure the scalar inline cannot.
+  if rt.kind != repFunc or rt.recordFields.len > 0:
+    return (false, @[], rt, false)
+  var doms: seq[ReprType] = @[]
+  var cur = rt
+  while cur.kind == repFunc:
+    if cur.funcDom.isNil or cur.funcCod.isNil or
+        cur.recordFields.len > 0:
+      return (false, @[], rt, false)
+    doms.add(cur.funcDom[])
+    cur = cur.funcCod[]
+  var hasBoolInt = false
+  for leaf in doms & @[cur]:
+    if leaf.recordFields.len > 0:
+      return (false, @[], rt, false)
+    case leaf.kind
+    of repUnit, repBool:
+      discard
+    of repInt:
+      if leaf.identityName notin ["Bool", "Nat", "Int"]:
+        return (false, @[], rt, false)
+      if leaf.identityName == "Bool":
+        hasBoolInt = true
+    else:
+      return (false, @[], rt, false)
+  (true, doms, cur, hasBoolInt)
+
+proc reprIsScalarBoolCallback(rt: ReprType): bool =
+  # Allocation-free walk: this predicate runs for every
+  # definition in a block at macro time, and big blocks sit
+  # near the Nim VM iteration limit.
+  if rt.kind != repFunc or rt.recordFields.len > 0:
+    return false
+  var hasBoolInt = false
+  var cur = rt
+  while cur.kind == repFunc:
+    if cur.funcDom.isNil or cur.funcCod.isNil or
+        cur.recordFields.len > 0:
+      return false
+    let leaf = cur.funcDom[]
+    if leaf.recordFields.len > 0:
+      return false
+    case leaf.kind
+    of repUnit, repBool:
+      discard
+    of repInt:
+      if leaf.identityName notin ["Bool", "Nat", "Int"]:
+        return false
+      if leaf.identityName == "Bool":
+        hasBoolInt = true
+    else:
+      return false
+    cur = cur.funcCod[]
+  if cur.recordFields.len > 0:
+    return false
+  case cur.kind
+  of repUnit, repBool:
+    discard
+  of repInt:
+    if cur.identityName notin ["Bool", "Nat", "Int"]:
+      return false
+    if cur.identityName == "Bool":
+      hasBoolInt = true
+  else:
+    return false
+  hasBoolInt
+
+proc reprSurfaceResultDischarged(rt: ReprType): bool =
+  ## Result counterpart for the surface-callback entry: the body
+  ## produces canonical values from canonical inputs, and a
+  ## surface callback's Bool result converts to a canonical int
+  ## while its Nat result validates at the invoke site, so scalar
+  ## Bool/Nat/Int result leaves need no checked-entry walk. A
+  ## returned callback or live Vec keeps the checked entry, whose
+  ## invocation adapter / length walk is the authority there.
+  if rt.recordFields.len > 0:
+    return reprResultObligationsWrapperDischarged(rt)
+  case rt.kind
+  of repIndexedNat, repUnit, repBool:
+    true
+  of repInt:
+    rt.identityName in ["Bool", "Nat", "Int"]
+  of repSigma:
+    rt.sigmaFields.allIt(reprSurfaceResultDischarged(it))
+  of repSeq:
+    not rt.isVector and not rt.elem.isNil and
+      reprSurfaceResultDischarged(rt.elem[])
+  of repArray, repOption:
+    not rt.elem.isNil and reprSurfaceResultDischarged(rt.elem[])
+  of repFunc:
+    false
+  else:
+    not reprPositionHasValidationObligation(rt)
+
+proc reprSigWrapperCanSelectSurfaceEntry*(sig: seq[ReprType]): bool =
+  ## Typed-wrapper selection of the surface-callback entry
+  ## (#581 Gate 4): at least one argument is a scalar Bool-as-int
+  ## callback the entry takes at its surface spelling, every
+  ## other argument obligation is wrapper-discharged exactly as
+  ## for the body entry, and the result is surface-discharged.
+  ## The wrapper side additionally verifies its own adapter plan
+  ## for each callback argument is the scalar conversion and
+  ## that any indexed-family guard was actually emitted.
+  if sig.len == 0:
+    return false
+  # Cheap pre-scan first: this predicate runs for every
+  # definition in a block at macro time, and the discharged
+  # walks below recurse whole descriptor types -- evaluating
+  # them for definitions with no scalar Bool callback is
+  # macro VM work big blocks cannot spare.
+  var hasScalarCallback = false
+  for rt in sig[0 ..< sig.len - 1]:
+    if reprIsScalarBoolCallback(rt):
+      hasScalarCallback = true
+      break
+  if not hasScalarCallback:
+    return false
+  for rt in sig[0 ..< sig.len - 1]:
+    if not reprIsScalarBoolCallback(rt) and
+        not reprArgObligationsWrapperDischarged(rt):
+      return false
+  reprSurfaceResultDischarged(sig[^1])
+
+proc surfaceCallbackEntryNode(procNode: NimNode,
+                              sig: seq[ReprType]): NimNode =
+  ## Rewrite a discharged body entry into the surface-callback
+  ## entry (#581 Gate 4): each scalar Bool-as-int callback
+  ## parameter takes its surface proc type (`proc(bool): bool`
+  ## where the direct entry takes `proc(int): int`), and every
+  ## invoke site inlines the leaf conversions -- Bool arguments
+  ## convert canonical int to bool, a Bool result converts back
+  ## to a canonical int, a Nat result validates nonnegativity,
+  ## exactly the obligations the typed wrapper's conversion
+  ## closure plus the direct entry's invocation adapter
+  ## discharged between them. The typed wrapper then passes the
+  ## host callback through unwrapped, allocating no conversion
+  ## closure environment per crossing. Returns nil when a
+  ## callback escapes (returned, stored, passed on, aliased,
+  ## partially applied) or is invoked from more than eight call
+  ## sites: that shape keeps the conversion closure, so
+  ## conversion still runs on every host invocation after the
+  ## definition returns.
+  if procNode.isNil or procNode.kind != nnkProcDef or
+      procNode.len < 7 or procNode[3].kind != nnkFormalParams or
+      procNode[6].kind != nnkStmtList:
+    return nil
+  # Freshen every locally declared symbol: the surface entry
+  # may be a copy of the body entry, and one genSym cannot be
+  # declared by two procs (the callback parameter even carries
+  # a different proc type in each). External symbols -- callees,
+  # validators, constructors -- keep their identity.
+  var declared: seq[tuple[old, fresh: NimNode]] = @[]
+  proc collectDeclared(node: NimNode) =
+    if node.isNil:
+      return
+    case node.kind
+    of nnkLetSection, nnkVarSection, nnkConstSection:
+      for defs in node:
+        if defs.kind == nnkIdentDefs:
+          for i in 0 ..< defs.len - 2:
+            var nameNode = defs[i]
+            if nameNode.kind == nnkPragmaExpr:
+              nameNode = nameNode[0]
+            if nameNode.kind == nnkPostfix:
+              nameNode = nameNode[1]
+            if nameNode.kind in {nnkIdent, nnkSym}:
+              declared.add((nameNode, genSym(
+                if node.kind == nnkVarSection: nskVar else: nskLet,
+                $nameNode)))
+    of nnkFormalParams:
+      for defs in node:
+        if defs.kind == nnkIdentDefs:
+          for i in 0 ..< defs.len - 2:
+            var nameNode = defs[i]
+            if nameNode.kind == nnkPragmaExpr:
+              nameNode = nameNode[0]
+            if nameNode.kind in {nnkIdent, nnkSym}:
+              declared.add((nameNode,
+                genSym(nskParam, $nameNode)))
+    of nnkForStmt:
+      for i in 0 ..< node.len - 2:
+        if node[i].kind in {nnkIdent, nnkSym}:
+          declared.add((node[i], genSym(nskForVar, $node[i])))
+    else:
+      discard
+    for child in node:
+      collectDeclared(child)
+  collectDeclared(procNode[3])
+  collectDeclared(procNode[6])
+  proc freshen(node: NimNode): NimNode =
+    if node.isNil:
+      return node
+    if node.kind in {nnkIdent, nnkSym}:
+      for pair in declared:
+        if node.kind == nnkSym and pair.old.kind == nnkSym and
+            node.repr == pair.old.repr:
+          return copyTreePreservingSymbols(pair.fresh)
+      return copyTreePreservingSymbols(node)
+    if node.len == 0:
+      return copyTreePreservingSymbols(node)
+    result = newNimNode(node.kind)
+    result.copyLineInfo(node)
+    for child in node:
+      result.add(freshen(child))
+  procNode[3] = freshen(procNode[3])
+  procNode[6] = freshen(procNode[6])
+  let formal = procNode[3]
+  if formal.len - 1 != sig.len - 1:
+    return nil
+  type SurfaceParam = object
+    sym: NimNode
+    doms: seq[ReprType]
+    cod: ReprType
+    calls: int
+  var params: seq[SurfaceParam] = @[]
+  for i, rt in sig[0 ..< sig.len - 1]:
+    if not reprIsScalarBoolCallback(rt):
+      continue
+    let leaves = reprScalarCallbackLeaves(rt)
+    let defs = formal[i + 1]
+    if defs.kind != nnkIdentDefs or defs.len != 3:
+      return nil
+    var sym = defs[0]
+    if sym.kind == nnkPragmaExpr:
+      sym = sym[0]
+    if sym.kind notin {nnkIdent, nnkSym}:
+      return nil
+    let surfaceType = nimSurfaceType(rt)
+    if surfaceType.isNil:
+      return nil
+    defs[1] = surfaceType
+    params.add(SurfaceParam(sym: sym, doms: leaves.doms,
+      cod: leaves.cod, calls: 0))
+  if params.len == 0:
+    return nil
+  proc isSym(node, sym: NimNode): bool =
+    # Symbol identity, not name equality, as in
+    # `inlineCallbackAdapterCalls`: distinct genSyms share a base
+    # name across definitions.
+    if node.isNil or node.kind notin {nnkIdent, nnkSym}:
+      return false
+    if node.kind == nnkSym and sym.kind == nnkSym:
+      node.repr == sym.repr
+    else:
+      eqIdent(node, sym)
+  proc paramIndex(node: NimNode): int =
+    for i, param in params:
+      if isSym(node, param.sym):
+        return i
+    -1
+  var escaped = false
+  proc convertArg(value: NimNode, leaf: ReprType): NimNode =
+    # Repr to surface: a canonical Bool int to bool; every other
+    # admitted leaf crosses identically.
+    if leaf.kind == repInt and leaf.identityName == "Bool":
+      newTree(nnkInfix, ident"!=", value, newLit(0))
+    else:
+      value
+  proc convertResult(call: NimNode, leaf: ReprType): NimNode =
+    # Surface to repr: a Bool result to its canonical int; a Nat
+    # result validates, as the invocation adapter did -- the
+    # host callback is untrusted in that leaf.
+    if leaf.kind == repInt and leaf.identityName == "Bool":
+      newTree(nnkIfExpr,
+        newTree(nnkElifBranch, call, newStmtList(newLit(1))),
+        newTree(nnkElse, newStmtList(newLit(0))))
+    elif leaf.kind == repInt and leaf.identityName == "Nat":
+      let resultSym = genSym(nskLet, "cgSurfaceCallbackResult")
+      newTree(nnkBlockExpr, newEmptyNode(), newStmtList(
+        newLetStmt(resultSym, call),
+        newCall(bindSym"validateRuntimeNatPayload",
+          copyTreePreservingSymbols(resultSym)),
+        copyTreePreservingSymbols(resultSym)))
+    else:
+      call
+  proc rewrite(node: NimNode): NimNode =
+    if escaped or node.isNil:
+      return node
+    if node.kind in {nnkCall, nnkCommand} and node.len > 0:
+      let index = paramIndex(node[0])
+      if index >= 0:
+        inc params[index].calls
+        if params[index].calls > 8 or
+            node.len - 1 != params[index].doms.len:
+          escaped = true
+          return node
+        var call = newCall(copyTreePreservingSymbols(node[0]))
+        for j, dom in params[index].doms:
+          let arg = node[j + 1]
+          if arg.kind in {nnkExprEqExpr, nnkExprColonExpr}:
+            escaped = true
+            return node
+          call.add(convertArg(rewrite(arg), dom))
+        return convertResult(call, params[index].cod)
+    if paramIndex(node) >= 0:
+      escaped = true
+      return node
+    if node.len == 0:
+      return copyTreePreservingSymbols(node)
+    result = newNimNode(node.kind)
+    result.copyLineInfo(node)
+    for child in node:
+      result.add(rewrite(child))
+  procNode[6] = rewrite(procNode[6])
+  if escaped:
+    return nil
+  procNode
+
 proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
                         baseDir, src, locFile: string,
                         userLines: Table[string, int],
@@ -16678,6 +17005,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
     tuple[procs: seq[NimNode], compiled: Table[string, string],
           compiledRepr: Table[string, string],
           compiledReprBodySymbol: Table[string, NimNode],
+          compiledReprSurfaceSymbol: Table[string, NimNode],
           compiledReprGenericArgs: Table[string, seq[string]],
           reprTypes: Table[string, seq[ReprType]],
           q0Types: Table[string, seq[Q0SlotPlan]],
@@ -16975,6 +17303,7 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
   result = (procs: @[], compiled: initTable[string, string](),
             compiledRepr: initTable[string, string](),
             compiledReprBodySymbol: initTable[string, NimNode](),
+            compiledReprSurfaceSymbol: initTable[string, NimNode](),
             compiledReprGenericArgs: initTable[string, seq[string]](),
             reprTypes: initTable[string, seq[ReprType]](),
             q0Types: initTable[string, seq[Q0SlotPlan]](),
@@ -17378,6 +17707,57 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       if bodyNode.isNil:
         bodySymbol = nil
         ctx.reprBodySymbols.del(refId)
+    # Surface-callback entry (#581 Gate 4): when a scalar
+    # Bool-as-int callback argument is the typed wrapper's only
+    # conversion-closure obligation, also emit a private entry
+    # taking that callback at its surface spelling with the leaf
+    # conversions inlined at invoke sites, so the wrapper passes
+    # the host callback through unwrapped instead of allocating
+    # a conversion closure environment per crossing. The entry
+    # is a discharged body entry rewritten by
+    # `surfaceCallbackEntryNode`; an escaping callback (or a
+    # self-call passing it on) makes the rewrite fail and no
+    # surface entry exists -- the wrapper keeps its closure.
+    # Checked bodies never select it: they hold the callback at
+    # the repr spelling and call the body/checked entries. An
+    # imported inline generic gets none, for the same dead-entry
+    # macro-budget reason as the body entry above.
+    var surfaceNode: NimNode = nil
+    var surfaceSymbol: NimNode = nil
+    if reprSigWrapperCanSelectSurfaceEntry(sig) and
+        not (importOrigin and refId in ctx.inlineGenericDefs):
+      var surfaceName = reprName & "_surface"
+      if surfaceName in takenReprNames:
+        var n = 2
+        while surfaceName & "_" & $n in takenReprNames: inc n
+        surfaceName = surfaceName & "_" & $n
+      takenReprNames.incl(surfaceName)
+      bodyEntryNames.incl(surfaceName)
+      surfaceSymbol = genSym(nskProc, surfaceName)
+      var surfaceFailure = ""
+      var surfaceFailurePath = ""
+      var surfaceFailureSelfExplaining = false
+      # Reuse the body entry's emission when it exists: the
+      # surface entry is the same discharged body rewritten, and
+      # recompiling it costs macro VM iterations big blocks
+      # cannot spare. Only a definition with no body entry --
+      # the common wrapper-only shape -- compiles the surface
+      # body directly.
+      let surfaceBody = if not bodyNode.isNil:
+          let copied = copyTreePreservingSymbols(bodyNode)
+          copied[0] = surfaceSymbol
+          copied
+        else:
+          compileDefProcRepr(d, ctx, locFile,
+            userLines.getOrDefault(name, 1), surfaceFailure,
+            surfaceName, dischargeCheckedBody = true,
+            reprSymbol = surfaceSymbol,
+            failurePath = surfaceFailurePath,
+            failureSelfExplaining = surfaceFailureSelfExplaining)
+      if not surfaceBody.isNil:
+        surfaceNode = surfaceCallbackEntryNode(surfaceBody, sig)
+      if surfaceNode.isNil:
+        surfaceSymbol = nil
     var failureReason = ""
     var failurePath = ""
     var failureSelfExplaining = false
@@ -17412,6 +17792,13 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
         reprBodies.add(bodyNode)
         result.compiledReprBodySymbol[name] = bodySymbol
       reprBodies.add(procNode)
+      if not surfaceNode.isNil:
+        # After the checked entry: the surface body may call it
+        # (a self-call that does not pass the callback on), and
+        # only the typed wrapper calls the surface entry, after
+        # every repr body in emission order.
+        reprBodies.add(surfaceNode)
+        result.compiledReprSurfaceSymbol[name] = surfaceSymbol
       result.compiledRepr[name] = reprName
       result.reprTypes[name] = sig
       result.q0Types[name] = q0SlotTypes
@@ -17450,6 +17837,8 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
         result.q0Types[d.name] = e.q0Types
         if not e.reprBodySymbol.isNil:
           result.compiledReprBodySymbol[d.name] = e.reprBodySymbol
+        if not e.reprSurfaceSymbol.isNil:
+          result.compiledReprSurfaceSymbol[d.name] = e.reprSurfaceSymbol
         result.compiledReprGenericArgs[d.name] = e.reprGenericArgs
       continue
     var entry = CodegenReportEntry(tier: cgtInterpreter,
@@ -17553,6 +17942,10 @@ proc compileBlockProcs*(defs: seq[ElabDef], globals: Globals,
       reprBodySymbol: if reprProc != "":
                         result.compiledReprBodySymbol.getOrDefault(d.name)
                       else: nil,
+      reprSurfaceSymbol: if reprProc != "":
+                           result.compiledReprSurfaceSymbol.getOrDefault(
+                             d.name)
+                         else: nil,
       reprGenericArgs: if reprProc != "":
                          result.compiledReprGenericArgs.getOrDefault(d.name)
                        else: @[],

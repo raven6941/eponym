@@ -378,11 +378,11 @@
     {
       "name": "applyBool typed",
       "size": 1,
-      "plainNs": 4.83567,
-      "eponymNs": 51.376894,
-      "ratio": 10.624565778888964,
+      "plainNs": 5.855597,
+      "eponymNs": 4.973941,
+      "ratio": 0.8494336273483301,
       "plainAllocs": 0.0,
-      "eponymAllocs": 1.0
+      "eponymAllocs": 0.0
     },
     {
       "name": "applyVecCb Vec[Nat,n] domain",

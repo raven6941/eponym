@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Bool typed-wrapper conversion closure eliminated for scalar
+  invoke-only callbacks (#581 Gate 4). A `Bool -> Bool`
+  callback argument under the Bool-as-int mapping crossed the
+  typed wrapper behind a conversion closure, allocating one
+  environment per crossing; codegen now emits a private
+  surface-callback entry taking the callback at its surface
+  spelling with leaf conversions (and Nat-result validation)
+  inlined at invoke sites, and the wrapper passes the host
+  callback through unwrapped. Measured: `applyBool` typed
+  1 -> 0 allocations per crossing, roughly plain cost. An
+  escaping or passed-on callback keeps its closure. The
+  `Vec[Bool]` typed rebuilds stay one allocation per
+  direction: that is the `seq[bool]`/`seq[int]` carrier
+  conversion itself, with no redundant copy.
+
 - Callback adapter allocations reduced (#581 Gate 4). When the
   checked body only invokes a host callback and it never
   escapes, the direct entry inlines the invocation adapter's
