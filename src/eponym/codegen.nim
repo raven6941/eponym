@@ -496,7 +496,10 @@ type
     procName*: string
     isTypeBinder*: seq[bool]
 
-  CodegenCtx* = object
+  CodegenCtx* = ref object
+    ## Ref object (#581 VM budget): by-value helper parameters
+    ## copied its tables on every call in the macro VM. Probes
+    ## that must not leak mutations clone (`cloneCodegenCtx`).
     generatedSymCount: int
     refs*: Table[int, CgRef]
     inlineGenericDefs*: Table[int, ElabDef]
@@ -3191,7 +3194,7 @@ proc indexedParameterSurfaceType(ctx: CodegenCtx, term: Term): NimNode =
   else:
     return nil
 
-proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
+proc wrapperPayloadValidationCode(ctx: CodegenCtx,
     info: WrapperLayerInfo, node: NimNode,
     ctorIndex: int): NimNode
 
@@ -3353,7 +3356,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
     newStmtList(newCall(
       bindSym"validateRuntimeIndexedFamilyValueShallow", nodeSym,
       expectedSym, fixedIndices, childCountsAst))
-  var validatorMappingRef: ref HostRuntimeType
+  var validatorMappingRef: HostRuntimeType
   var dispatch = newNimNode(nnkCaseStmt)
   dispatch.add(newCall(bindSym"runtimeIndexedFamilyConstructor", nodeSym))
   for ctorIndex in 0 ..< mapping.runtimeIndexedFamilyConstructorNames.len:
@@ -3412,8 +3415,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       if mapping.runtimeIndexedFamilyParameterCount > 0 and
           nimNodeMentionsName(fieldType, "Vec"):
         if validatorMappingRef.isNil:
-          validatorMappingRef = new HostRuntimeType
-          validatorMappingRef[] = mapping
+          validatorMappingRef = cloneHostRuntimeType(mapping)
         for memberPos in 0 ..<
             mapping.runtimeIndexedFamilyParameterNames.len:
           let shape = wrapperFieldShape(validatorMappingRef,
@@ -3476,7 +3478,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       let familyName =
         mapping.runtimeIndexedFamilyExternalPayloadFamilies[
           ctorIndex][externalIx]
-      var childMapping: HostRuntimeType
+      var childMapping: HostRuntimeType = HostRuntimeType()
       var childFound = false
       for _, candidate in ctx.reps.pairs:
         if candidate.eponymName == familyName and
@@ -3560,7 +3562,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
       let hoTele = containerPayloadHoTeleOf(mapping, ctorIndex,
         containerIx)
       let externalName = containerPayloadExternalNameOf(
-        unsafeAddr mapping, ctorIndex, containerIx)
+        mapping, ctorIndex, containerIx)
       if externalName.len > 0 and hoTele.len > 0:
         return nil
       if containerKind in {containerPayloadSigmaSecond,
@@ -3629,7 +3631,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
           proc(elem: NimNode): NimNode =
             newTree(nnkDiscardStmt, elem),
           hoTele,
-          containerPayloadWrapperInfosTable(unsafeAddr mapping, ctorIndex,
+          containerPayloadWrapperInfosTable(mapping, ctorIndex,
             containerIx, unsafeAddr ctx.reps),
           if nodeType.isNil: copyNimTree(mapping.nimType)
           else: copyNimTree(nodeType),
@@ -3639,7 +3641,7 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
                 parameterSurfaceTypes)),
           validateWrapperPayload = proc(info: WrapperLayerInfo,
               node: NimNode, ctorIndex: int): NimNode =
-            wrapperPayloadValidationCode(unsafeAddr ctx, info, node,
+            wrapperPayloadValidationCode(ctx, info, node,
               ctorIndex)))
         continue
       if chain.len > 1 or containerChainHasWrapper(chain):
@@ -3687,12 +3689,12 @@ proc indexedFamilyValidatorCall(ctx: CodegenCtx, mapping: HostRuntimeType,
                 newTree(nnkCast, copyNimTree(castNodeType), elem),
                 copyNimTree(expectedElement)),
           @[],
-          containerPayloadWrapperInfosTable(unsafeAddr mapping, ctorIndex,
+          containerPayloadWrapperInfosTable(mapping, ctorIndex,
             containerIx, unsafeAddr ctx.reps),
           castNodeType,
           validateWrapperPayload = proc(info: WrapperLayerInfo,
               node: NimNode, ctorIndex: int): NimNode =
-            wrapperPayloadValidationCode(unsafeAddr ctx, info, node,
+            wrapperPayloadValidationCode(ctx, info, node,
               ctorIndex)))
         continue
       let elements = case containerKind
@@ -3837,7 +3839,7 @@ proc externalContainerLeafValidatorCode(ctx: CodegenCtx,
       expected)
   nil
 
-proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
+proc wrapperPayloadValidationCode(ctx: CodegenCtx,
     info: WrapperLayerInfo, node: NimNode,
     ctorIndex: int): NimNode =
   ## Validate one nested-inductive wrapper node's own payload
@@ -3858,7 +3860,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
   if not wrapperPayloadNeedsValidation(info.mapping,
       ctorIndex, info.member):
     return newStmtList()
-  let mapping = info.mapping[]
+  let mapping = info.mapping
   let hasContainerFields = mapping
     .runtimeIndexedFamilyContainerPayloadFieldIndices[
       ctorIndex].len > 0
@@ -3908,7 +3910,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
         if otherKind >= 0:
           result.add(newTree(nnkDiscardStmt,
             containerOtherCanonicalCode(otherKind,
-              ctx[].hasNativeBoolMapping, otherValue)))
+              ctx.hasNativeBoolMapping, otherValue)))
         else:
           let surface = substWrapperPayloadParams(info, fieldType)
           if not surface.isNil and
@@ -3918,7 +3920,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
             if otherAst.kind == nnkExprColonExpr and
                 otherAst.len == 2:
               otherAst = otherAst[1]
-            let otherCheck = ctx[].indexedPayloadScalarCheck(
+            let otherCheck = ctx.indexedPayloadScalarCheck(
               otherAst, otherValue)
             if not otherCheck.isNil: result.add(otherCheck)
     elif hasHoFields and fieldIndex in
@@ -3926,7 +3928,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
           ctorIndex]:
       result.add(hoPayloadNilCheckCode(field))
     else:
-      let scalarCheck = ctx[].indexedPayloadScalarCheck(
+      let scalarCheck = ctx.indexedPayloadScalarCheck(
         substWrapperPayloadParams(info, fieldType), field)
       if not scalarCheck.isNil: result.add(scalarCheck)
     # Member-container length/canonical obligation (#581
@@ -3944,7 +3946,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
         if shape.kind == "memberContainer":
           let check = wrapperMemberContainerCheckCode(shape,
             field, info.mapping, ctorIndex, node,
-            ctx[].hasNativeBoolMapping)
+            ctx.hasNativeBoolMapping)
           if check.isNil: return nil
           result.add(check)
           break
@@ -3956,7 +3958,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
     if fieldIndex < 0: return nil
     let field = newDotExpr(copyNimTree(payload),
       ident("field" & $fieldIndex))
-    let expectedLen = descriptorStoredIndexCode(ctx[], mapping, node,
+    let expectedLen = descriptorStoredIndexCode(ctx, mapping, node,
       mapping.runtimeIndexedFamilyVectorPayloadIndices[ctorIndex][
         vecIx], ctorIndex = ctorIndex)
     if expectedLen.isNil: return nil
@@ -3975,9 +3977,9 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
       ident("field" & $fieldIndex))
     let dims = mapping.runtimeIndexedFamilyMatrixPayloadIndices[
       ctorIndex][matrixIx]
-    let rows = descriptorStoredIndexCode(ctx[], mapping, node, dims[0],
+    let rows = descriptorStoredIndexCode(ctx, mapping, node, dims[0],
       ctorIndex = ctorIndex)
-    let columns = descriptorStoredIndexCode(ctx[], mapping, node,
+    let columns = descriptorStoredIndexCode(ctx, mapping, node,
       dims[1], ctorIndex = ctorIndex)
     if rows.isNil or columns.isNil: return nil
     result.add(newTree(nnkIfStmt, newTree(nnkElifBranch,
@@ -3994,9 +3996,9 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
     let familyName =
       mapping.runtimeIndexedFamilyExternalPayloadFamilies[
         ctorIndex][externalIx]
-    var childMapping: HostRuntimeType
+    var childMapping: HostRuntimeType = HostRuntimeType()
     var childFound = false
-    for _, candidate in ctx[].reps.pairs:
+    for _, candidate in ctx.reps.pairs:
       if candidate.eponymName == familyName and
           candidate.isRuntimeIndexedFamily:
         childMapping = candidate
@@ -4004,7 +4006,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
         break
     if not childFound: continue
     if fieldIndex < 0: return nil
-    let expectedChild = descriptorStoredIndexCode(ctx[], mapping, node,
+    let expectedChild = descriptorStoredIndexCode(ctx, mapping, node,
       mapping.runtimeIndexedFamilyExternalPayloadIndices[
         ctorIndex][externalIx], ctorIndex = ctorIndex)
     if expectedChild.isNil: return nil
@@ -4022,7 +4024,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
         childParameterSurfaceTypes.add(fieldType[parameterIndex + 1])
     let field = newDotExpr(copyNimTree(payload),
       ident("field" & $fieldIndex))
-    let childValidator = ctx[].indexedFamilyValidatorCall(
+    let childValidator = ctx.indexedFamilyValidatorCall(
       childMapping, field, expectedChild,
       mapping.runtimeIndexedFamilyPayloadTypes[ctorIndex][fieldIndex],
       childParameterSurfaceTypes)
@@ -4039,7 +4041,7 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
     for containerIx, fieldIndex in mapping
         .runtimeIndexedFamilyContainerPayloadFieldIndices[ctorIndex]:
       let externalName = containerPayloadExternalNameOf(
-        unsafeAddr mapping, ctorIndex, containerIx)
+        mapping, ctorIndex, containerIx)
       if externalName.len == 0: continue
       if fieldIndex < 0: return nil
       let chain = containerPayloadChainOf(mapping, ctorIndex,
@@ -4063,38 +4065,38 @@ proc wrapperPayloadValidationCode(ctx: ptr CodegenCtx,
           containerKind == containerPayloadSigmaSecond and
           effOtherKinds[0] >= 0:
         sigmaLeafValue = containerOtherCanonicalCode(
-          effOtherKinds[0], ctx[].hasNativeBoolMapping,
+          effOtherKinds[0], ctx.hasNativeBoolMapping,
           newTree(nnkBracketExpr, copyNimTree(field), newLit(0)))
-      let expectedElement = descriptorStoredIndexCode(ctx[],
+      let expectedElement = descriptorStoredIndexCode(ctx,
         mapping, node, mapping
           .runtimeIndexedFamilyContainerPayloadIndices[ctorIndex][
             containerIx],
         if chain.len <= 1: fieldPosition else: -1,
         sigmaLeafValue, ctorIndex)
       if expectedElement.isNil: return nil
-      if ctx[].externalContainerLeafValidatorCode(externalName,
+      if ctx.externalContainerLeafValidatorCode(externalName,
           ident"eponymExternalLeafDummy",
           copyNimTree(expectedElement)).isNil:
         return nil
       let chainVecLengths = containerPayloadChainVecLengthsOf(
         mapping, ctorIndex, containerIx)
       result.add(containerPayloadValidateChainCode(effChain,
-        effOtherKinds, field, ctx[].hasNativeBoolMapping,
+        effOtherKinds, field, ctx.hasNativeBoolMapping,
         proc(layer: int): NimNode =
           if layer < chainVecLengths.len:
-            descriptorStoredIndexCode(ctx[], mapping, node,
+            descriptorStoredIndexCode(ctx, mapping, node,
               chainVecLengths[layer], ctorIndex = ctorIndex)
           elif containerKind == containerPayloadVec:
-            descriptorStoredIndexCode(ctx[], mapping, node,
+            descriptorStoredIndexCode(ctx, mapping, node,
               mapping
                 .runtimeIndexedFamilyContainerPayloadVecLengths[
                   ctorIndex][containerIx], ctorIndex = ctorIndex)
           else: nil,
         proc(elem: NimNode): NimNode =
-          ctx[].externalContainerLeafValidatorCode(externalName,
+          ctx.externalContainerLeafValidatorCode(externalName,
             elem, copyNimTree(expectedElement))))
 
-proc wrapperExternalHoPresentCode(ctx: ptr CodegenCtx,
+proc wrapperExternalHoPresentCode(ctx: CodegenCtx,
     info: WrapperLayerInfo, node: NimNode,
     ctorIndex, fieldIndex: int, field: NimNode): NimNode =
   ## Present an external higher-order payload field inside a
@@ -4113,7 +4115,7 @@ proc wrapperExternalHoPresentCode(ctx: ptr CodegenCtx,
       hoInfo.tag != hoPayloadTargetExternal:
     return nil
   var externalNodeType: NimNode = nil
-  for _, candidate in ctx[].reps.pairs:
+  for _, candidate in ctx.reps.pairs:
     if candidate.eponymName == hoInfo.targetName and
         candidate.isRuntimeIndexedFamily and
         not candidate.isRuntimeIndexedFamilyGroup and
@@ -4127,10 +4129,10 @@ proc wrapperExternalHoPresentCode(ctx: ptr CodegenCtx,
   let indexExpr = hoIndexExprTelePlaceholders(
     mapping.runtimeIndexedFamilyHoPayloadIndices[ctorIndex][
       hoInfo.hoIx], fieldPosition, hoInfo.teleIsBool)
-  let expectedCode = descriptorStoredIndexCode(ctx[],
-    mapping[], node, indexExpr, ctorIndex = ctorIndex)
+  let expectedCode = descriptorStoredIndexCode(ctx,
+    mapping, node, indexExpr, ctorIndex = ctorIndex)
   if expectedCode.isNil: return nil
-  let nativeBool = ctx[].hasNativeBoolMapping
+  let nativeBool = ctx.hasNativeBoolMapping
   let teleIsBool = hoInfo.teleIsBool
   # The rebuilt wrapper node keeps the layout's erased
   # `proc(tele): RootRef` field; the wrapper's own fold
@@ -4148,7 +4150,7 @@ proc wrapperExternalHoPresentCode(ctx: ptr CodegenCtx,
             newCall(ident"ord", copyNimTree(teleSym))
           else:
             copyNimTree(teleSym)))
-      let validator = ctx[]
+      let validator = ctx
         .externalContainerLeafValidatorCode(
           hoInfo.targetName, produced,
           copyNimTree(expectedCode))
@@ -5888,6 +5890,30 @@ proc boundaryPreviewReport*(d: ElabDef, globals: Globals, baseDir, src: string,
   reportText.add("  compilation tier: " & tierName & " (" & reason & ").\n")
   reportText
 
+
+proc cloneCodegenCtx(ctx: CodegenCtx): CodegenCtx =
+  ## Snapshot for probes (#581 VM budget): `CodegenCtx` is a ref
+  ## object so the many by-value helper parameters do not copy
+  ## its tables on every call in the macro VM; a probe that must
+  ## not leak mutations into the caller's context clones first.
+  CodegenCtx(generatedSymCount: ctx.generatedSymCount,
+    refs: ctx.refs, inlineGenericDefs: ctx.inlineGenericDefs,
+    reprTypeVars: ctx.reprTypeVars, elimSuffix: ctx.elimSuffix,
+    reprEnvBaseLen: ctx.reprEnvBaseLen, baseDir: ctx.baseDir,
+    src: ctx.src, postulateRefs: ctx.postulateRefs,
+    badElims: ctx.badElims, usedElims: ctx.usedElims,
+    reps: ctx.reps, reprProcs: ctx.reprProcs,
+    reprBodySymbols: ctx.reprBodySymbols,
+    reprPostulateQtys: ctx.reprPostulateQtys,
+    reprPostulateIndexPositions: ctx.reprPostulateIndexPositions,
+    postulateAdapters: ctx.postulateAdapters,
+    postulateReprAdapters: ctx.postulateReprAdapters,
+    binderReprTypes: ctx.binderReprTypes,
+    expectSeqVec: ctx.expectSeqVec, recordPlans: ctx.recordPlans,
+    recordPlanStack: ctx.recordPlanStack,
+    expectedRepr: ctx.expectedRepr,
+    hasExpectedRepr: ctx.hasExpectedRepr)
+
 proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
                               reason: var string,
                               reasonPath: var string,
@@ -7027,7 +7053,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                 containerOrdinal),
               containerPayloadHoTeleOf(mapping, ordinal,
                 containerOrdinal).len,
-              containerPayloadWrapperNamesOf(unsafeAddr mapping, ordinal,
+              containerPayloadWrapperNamesOf(mapping, ordinal,
                 containerOrdinal)):
             raise newException(CgUnsupported,
               "runtimeIndexedFamilyGroup nested container induction " &
@@ -7598,7 +7624,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
             let chainVecLengths =
               containerPayloadChainVecLengthsOf(mapping, ordinal,
                 containerOrdinal)
-            let ctxPtr = unsafeAddr ctx
+            let ctxPtr = ctx
             branch.add(containerPayloadValidateChainCode(effChain,
               effOtherKinds, storedSym, hoNativeBool,
               proc(layer: int): NimNode =
@@ -7616,14 +7642,14 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
               proc(elem: NimNode): NimNode =
                 newTree(nnkDiscardStmt, elem),
               hoTele,
-              containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+              containerPayloadWrapperInfosTable(mapping, ordinal,
                 containerOrdinal, unsafeAddr ctx.reps),
               hoNodeType, hoTeleCarriers,
               validateWrapperPayload = proc(info: WrapperLayerInfo,
                   node: NimNode, ctorIndex: int): NimNode =
                 wrapperPayloadValidationCode(ctxPtr, info,
                   node, ctorIndex)))
-          let ctxPtr = unsafeAddr ctx
+          let ctxPtr = ctx
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -7662,7 +7688,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                           "a node of the wrong family or index")))))))
                   body.add(producedSym)
                   body,
-                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                containerPayloadWrapperInfosTable(mapping, ordinal,
                   containerOrdinal, unsafeAddr ctx.reps),
                 hoTeleCarriers,
                 wrapWrapperHo = proc(info: WrapperLayerInfo,
@@ -7728,7 +7754,7 @@ proc cgReprIndexedFamilyGroupElim(ctx: var CodegenCtx, r: CgRef,
                     newLit(targetFamily),
                     containerExpected(teleSyms)))
                   body,
-                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                containerPayloadWrapperInfosTable(mapping, ordinal,
                   containerOrdinal, unsafeAddr ctx.reps),
                 hoTeleCarriers)
             else:
@@ -8381,7 +8407,7 @@ proc cgReprInternalIndexedVecCallback(ctx: var CodegenCtx, t: Term,
     raise newException(CgUnsupported,
       "internal indexed Vec callback arguments do not match its checked type")
   if not sameReprType(spec.outputElem,
-      spec.reprType.funcCod[].funcCod[].elem[]):
+      spec.reprType.funcCod.funcCod.elem[]):
     raise newException(CgUnsupported,
       "internal indexed Vec callback result does not match its checked type")
 
@@ -8395,7 +8421,7 @@ proc cgReprInternalIndexedVecCallback(ctx: var CodegenCtx, t: Term,
   body.add(newCall(bindSym"validateRuntimeVectorLength", resultSym,
     newCall(bindSym"min", outerIndex, nSym)))
   body.add(newTree(nnkReturnStmt, resultSym))
-  var formal: seq[NimNode] = @[nimReprType(spec.reprType.funcCod[].funcCod[])]
+  var formal: seq[NimNode] = @[nimReprType(spec.reprType.funcCod.funcCod[])]
   formal.add(newIdentDefs(nSym, ident"int", newEmptyNode()))
   formal.add(newIdentDefs(ysSym,
     newTree(nnkBracketExpr, ident"seq", nimReprType(spec.inputElem)),
@@ -9873,7 +9899,7 @@ proc cgReprElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     # descriptor. Fail closed by name where selection could matter
     # instead of letting the descriptor leak into scrutinee or
     # method compilation.
-    var familyMapping: HostRuntimeType
+    var familyMapping: HostRuntimeType = HostRuntimeType()
     var found = false
     for ctorId, _ in r.cases.pairs:
       if ctorId notin ctx.refs or ctx.refs[ctorId].kind != cgkCtor:
@@ -10494,7 +10520,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
     ## Container-of-other-family leaf name (#581), or "" for a
     ## recursive container field. An external field carries no
     ## induction hypothesis in the eliminator contractum.
-    containerPayloadExternalNameOf(unsafeAddr mapping, ordinal,
+    containerPayloadExternalNameOf(mapping, ordinal,
       containerIx)
 
   proc hoTargetTag(ordinal, hoOrdinal: int): int =
@@ -10835,7 +10861,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               containerOrdinal),
             containerPayloadHoTeleOf(mapping, ordinal,
               containerOrdinal).len,
-            containerPayloadWrapperNamesOf(unsafeAddr mapping, ordinal,
+            containerPayloadWrapperNamesOf(mapping, ordinal,
               containerOrdinal)):
           raise newException(CgUnsupported,
             "runtimeIndexedFamily nested container induction " &
@@ -11158,7 +11184,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             # reconstruct/IH), not in this standalone fold.
             let hoTag = hoTargetTag(ordinal, hoOrdinal)
             let targetName = hoPayloadTargetNameOf(
-              unsafeAddr mapping, ordinal, hoOrdinal)
+              mapping, ordinal, hoOrdinal)
             case hoTag
             of hoPayloadTargetParameter:
               let parameterIndex = mapping
@@ -11210,7 +11236,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               let indexExpr = mapping
                 .runtimeIndexedFamilyHoPayloadIndices[ordinal][
                   hoOrdinal]
-              let ctxPtr = unsafeAddr ctx
+              let ctxPtr = ctx
               branch.add(newLetStmt(fieldSym,
                 hoPayloadPresentClosureCode(storedSym, teleIsBool,
                   teleDomains, hoNativeBool,
@@ -11221,7 +11247,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                       hoReprProcs, nodeSym, indexExpr, position,
                       teleSyms, teleIsBool, ordinal)
                     let validation =
-                      externalContainerLeafValidatorCode(ctxPtr[],
+                      externalContainerLeafValidatorCode(ctxPtr,
                         targetName, produced, expectedCode)
                     if validation.isNil:
                       raise newException(CgUnsupported,
@@ -11456,7 +11482,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             let chainVecLengths =
               containerPayloadChainVecLengthsOf(mapping, ordinal,
                 containerOrdinal)
-            let ctxPtr = unsafeAddr ctx
+            let ctxPtr = ctx
             branch.add(containerPayloadValidateChainCode(
               effChain, effOtherKinds, storedSym, hoNativeBool,
               proc(layer: int): NimNode =
@@ -11472,7 +11498,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                     @[], ordinal)
                 else: nil,
               proc(elem: NimNode): NimNode =
-                ctxPtr[].externalContainerLeafValidatorCode(
+                ctxPtr.externalContainerLeafValidatorCode(
                   externalName, elem, copyNimTree(expectedCode)),
               nodeType = famNodeType))
             branch.add(newLetStmt(fieldSym,
@@ -11549,7 +11575,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
             let chainVecLengths =
               containerPayloadChainVecLengthsOf(mapping, ordinal,
                 containerOrdinal)
-            let ctxPtr = unsafeAddr ctx
+            let ctxPtr = ctx
             branch.add(containerPayloadValidateChainCode(effChain,
               effOtherKinds, storedSym, hoNativeBool,
               proc(layer: int): NimNode =
@@ -11567,14 +11593,14 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
               proc(elem: NimNode): NimNode =
                 newTree(nnkDiscardStmt, elem),
               hoTele,
-              containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+              containerPayloadWrapperInfosTable(mapping, ordinal,
                 containerOrdinal, unsafeAddr ctx.reps),
               hoNodeType, hoTeleCarriers,
               validateWrapperPayload = proc(info: WrapperLayerInfo,
                   node: NimNode, ctorIndex: int): NimNode =
                 wrapperPayloadValidationCode(ctxPtr, info,
                   node, ctorIndex)))
-          let ctxPtr = unsafeAddr ctx
+          let ctxPtr = ctx
           branch.add(newLetStmt(fieldSym,
             if chain.len > 1 or hoTele.len > 0 or
               containerChainHasWrapper(chain):
@@ -11613,7 +11639,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                           "a node of the wrong index")))))))
                   body.add(producedSym)
                   body,
-                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                containerPayloadWrapperInfosTable(mapping, ordinal,
                   containerOrdinal, unsafeAddr ctx.reps),
                 hoTeleCarriers,
                 wrapWrapperHo = proc(info: WrapperLayerInfo,
@@ -11674,7 +11700,7 @@ proc cgReprIndexedFamilyElim(ctx: var CodegenCtx, r: CgRef,
                   body.add(newCall(foldSym, call,
                     containerExpected(teleSyms)))
                   body,
-                containerPayloadWrapperInfosTable(unsafeAddr mapping, ordinal,
+                containerPayloadWrapperInfosTable(mapping, ordinal,
                   containerOrdinal, unsafeAddr ctx.reps),
                 hoTeleCarriers)
             else:
@@ -12547,7 +12573,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           if hoTag == hoPayloadTargetParameter:
             let parameterIndex = m
               .runtimeIndexedFamilyParameterNames.find(
-                hoPayloadTargetNameOf(unsafeAddr m, ctorIndex,
+                hoPayloadTargetNameOf(m, ctorIndex,
                   hoIx))
             if parameterIndex < 0 or
                 parameterIndex >= ctorParameterCarriers.len:
@@ -12556,7 +12582,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                 "payload target is not a family parameter")
             copyNimTree(ctorParameterCarriers[parameterIndex])
           elif hoTag == hoPayloadTargetScalar:
-            if hoPayloadTargetNameOf(unsafeAddr m, ctorIndex,
+            if hoPayloadTargetNameOf(m, ctorIndex,
                 hoIx) == "Bool" and ctx.hasNativeBoolMapping:
               ident"bool"
             else:
@@ -12610,7 +12636,7 @@ proc cgReprCtor(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
                 .runtimeIndexedFamilyContainerPayloadSigmaOtherKinds[
                   ctorIndex][containerIx]],
               payloadCode, ctx.hasNativeBoolMapping, hoTele,
-              containerPayloadWrapperInfosTable(unsafeAddr m, ctorIndex,
+              containerPayloadWrapperInfosTable(m, ctorIndex,
                 containerIx, unsafeAddr ctx.reps),
               containerHoTeleCarriersOf(m, ctorIndex,
                 containerIx).mapIt(
@@ -15969,8 +15995,8 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
         let ysSym = genSym(nskLet, "cgCallbackYs")
         let checkedSym = genSym(nskLet, "cgCheckedCallback")
         let intType = ident"int"
-        let inputVectorType = nimReprType(rt.funcCod[].funcDom[])
-        let outputVectorType = nimReprType(rt.funcCod[].funcCod[])
+        let inputVectorType = nimReprType(rt.funcCod.funcDom[])
+        let outputVectorType = nimReprType(rt.funcCod.funcCod[])
         # Scalar element domains (e.g. Vec[Bool, n] under Bool-as-int)
         # validate like every other callback position; the dedicated
         # adapter checks lengths, so add the scalar checks beside them.
@@ -16343,7 +16369,7 @@ proc canCompileGenericDefRepr(ctx: CodegenCtx, d: ElabDef,
   ## backend can lower the checked body with the declared type parameters.
   ## Unsupported operations still keep the established call-site
   ## specialization path.
-  var probeCtx = ctx
+  var probeCtx = cloneCodegenCtx(ctx)
   try: discard ctx.compiledReprInfo(d)
   except CgUnsupported as e:
     reason = e.msg

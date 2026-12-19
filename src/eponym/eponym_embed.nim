@@ -188,7 +188,13 @@ type
     member*: int
     args*: seq[NimNode]
 
-  HostRuntimeType* = object
+  HostRuntimeType* = ref object
+    ## Ref object (#581 VM budget): the ~90-field descriptor was
+    ## copied by value through seq/table/helper parameters on
+    ## every classification and descriptor walk in the macro VM.
+    ## Sites that need an isolated snapshot clone explicitly
+    ## (`cloneHostRuntimeType`); group members clone the manual
+    ## template before stamping name/tag.
     ## One `runtimeType`/`runtimeTypeWitness`/`runtimeVector`/`runtimeList`/`runtimeOption`/
     ## `runtimeVariant`/`runtimeIndexedNat`/`runtimeCodec` declaration from an `eponymBlock` body:
     ## the host representation the typed wrappers convert to at the boundary.
@@ -442,6 +448,106 @@ type
     data*: ptr UncheckedArray[T]
     start*: int
     total*: int
+
+
+proc cloneHostRuntimeType*(m: HostRuntimeType): HostRuntimeType =
+  ## Snapshot copy (#581 VM budget): `HostRuntimeType` is a ref
+  ## object so mapping/seq/table copies in the macro VM are
+  ## pointer copies; sites that previously copied the object
+  ## into a fresh ref to isolate later mutation clone instead.
+  if m.isNil: return nil
+  result = HostRuntimeType()
+  result.eponymName = m.eponymName
+  result.nimType = m.nimType
+  result.isRuntimeTypeWitness = m.isRuntimeTypeWitness
+  result.isDerivedTypeWitness = m.isDerivedTypeWitness
+  result.eponymType = m.eponymType
+  result.isRuntimeVector = m.isRuntimeVector
+  result.isRuntimeList = m.isRuntimeList
+  result.isRuntimeOption = m.isRuntimeOption
+  result.isRuntimeVariant = m.isRuntimeVariant
+  result.isRuntimeIndexedNat = m.isRuntimeIndexedNat
+  result.isRuntimeIndexedNatRecursive = m.isRuntimeIndexedNatRecursive
+  result.isRuntimeIndexedFamily = m.isRuntimeIndexedFamily
+  result.isRuntimeIndexedFamilyGroup = m.isRuntimeIndexedFamilyGroup
+  result.runtimeIndexedFamilyMemberNames = m.runtimeIndexedFamilyMemberNames
+  result.runtimeIndexedFamilyMemberHasIndex = m.runtimeIndexedFamilyMemberHasIndex
+  result.runtimeIndexedFamilyHasIndex = m.runtimeIndexedFamilyHasIndex
+  result.runtimeIndexedFamilyIndexIsBool = m.runtimeIndexedFamilyIndexIsBool
+  result.runtimeIndexedFamilyParameterCount = m.runtimeIndexedFamilyParameterCount
+  result.runtimeIndexedFamilyParameterNames = m.runtimeIndexedFamilyParameterNames
+  result.runtimeIndexedFamilyBoolArgumentPositions = m.runtimeIndexedFamilyBoolArgumentPositions
+  result.runtimeIndexedFamilyFamilyTag = m.runtimeIndexedFamilyFamilyTag
+  result.runtimeIndexedFamilyConstructorRefIds = m.runtimeIndexedFamilyConstructorRefIds
+  result.runtimeIndexedFamilyConstructorNames = m.runtimeIndexedFamilyConstructorNames
+  result.runtimeIndexedFamilyArgumentCounts = m.runtimeIndexedFamilyArgumentCounts
+  result.runtimeIndexedFamilyErasedArgumentPositions = m.runtimeIndexedFamilyErasedArgumentPositions
+  result.runtimeIndexedFamilyNatArgumentPositions = m.runtimeIndexedFamilyNatArgumentPositions
+  result.runtimeIndexedFamilyNatArgumentBinderNames = m.runtimeIndexedFamilyNatArgumentBinderNames
+  result.runtimeIndexedFamilyIndexArgumentPositions = m.runtimeIndexedFamilyIndexArgumentPositions
+  result.runtimeIndexedFamilyResultIndices = m.runtimeIndexedFamilyResultIndices
+  result.runtimeIndexedFamilyIndexBinderNames = m.runtimeIndexedFamilyIndexBinderNames
+  result.runtimeIndexedFamilyFixedIndices = m.runtimeIndexedFamilyFixedIndices
+  result.runtimeIndexedFamilyPayloadArgumentPositions = m.runtimeIndexedFamilyPayloadArgumentPositions
+  result.runtimeIndexedFamilyPayloadTypes = m.runtimeIndexedFamilyPayloadTypes
+  result.runtimeIndexedFamilyPayloadEponymTypes = m.runtimeIndexedFamilyPayloadEponymTypes
+  result.runtimeIndexedFamilyRecursiveArgumentPositions = m.runtimeIndexedFamilyRecursiveArgumentPositions
+  result.runtimeIndexedFamilyRecursiveArgumentIndices = m.runtimeIndexedFamilyRecursiveArgumentIndices
+  result.runtimeIndexedFamilyConstructorFamilyTags = m.runtimeIndexedFamilyConstructorFamilyTags
+  result.runtimeIndexedFamilyRecursiveArgumentFamilies = m.runtimeIndexedFamilyRecursiveArgumentFamilies
+  result.runtimeIndexedFamilyVectorPayloadArguments = m.runtimeIndexedFamilyVectorPayloadArguments
+  result.runtimeIndexedFamilyVectorPayloadIndices = m.runtimeIndexedFamilyVectorPayloadIndices
+  result.runtimeIndexedFamilyMatrixPayloadArguments = m.runtimeIndexedFamilyMatrixPayloadArguments
+  result.runtimeIndexedFamilyMatrixPayloadIndices = m.runtimeIndexedFamilyMatrixPayloadIndices
+  result.runtimeIndexedFamilyExternalPayloadFieldIndices = m.runtimeIndexedFamilyExternalPayloadFieldIndices
+  result.runtimeIndexedFamilyExternalPayloadFamilies = m.runtimeIndexedFamilyExternalPayloadFamilies
+  result.runtimeIndexedFamilyExternalPayloadIndices = m.runtimeIndexedFamilyExternalPayloadIndices
+  result.runtimeIndexedFamilyHoPayloadFieldIndices = m.runtimeIndexedFamilyHoPayloadFieldIndices
+  result.runtimeIndexedFamilyHoPayloadFamilies = m.runtimeIndexedFamilyHoPayloadFamilies
+  result.runtimeIndexedFamilyHoPayloadTargetNames = m.runtimeIndexedFamilyHoPayloadTargetNames
+  result.runtimeIndexedFamilyHoPayloadIndices = m.runtimeIndexedFamilyHoPayloadIndices
+  result.runtimeIndexedFamilyHoPayloadTeleIsBool = m.runtimeIndexedFamilyHoPayloadTeleIsBool
+  result.runtimeIndexedFamilyHoPayloadTeleDomains = m.runtimeIndexedFamilyHoPayloadTeleDomains
+  result.runtimeIndexedFamilyHoPayloadTeleCarriers = m.runtimeIndexedFamilyHoPayloadTeleCarriers
+  result.runtimeIndexedFamilyContainerPayloadFieldIndices = m.runtimeIndexedFamilyContainerPayloadFieldIndices
+  result.runtimeIndexedFamilyContainerPayloadKinds = m.runtimeIndexedFamilyContainerPayloadKinds
+  result.runtimeIndexedFamilyContainerPayloadHoTeleIsBool = m.runtimeIndexedFamilyContainerPayloadHoTeleIsBool
+  result.runtimeIndexedFamilyContainerPayloadHoTeleDomains = m.runtimeIndexedFamilyContainerPayloadHoTeleDomains
+  result.runtimeIndexedFamilyContainerPayloadHoTeleCarriers = m.runtimeIndexedFamilyContainerPayloadHoTeleCarriers
+  result.runtimeIndexedFamilyContainerPayloadFamilies = m.runtimeIndexedFamilyContainerPayloadFamilies
+  result.runtimeIndexedFamilyContainerPayloadIndices = m.runtimeIndexedFamilyContainerPayloadIndices
+  result.runtimeIndexedFamilyContainerPayloadVecLengths = m.runtimeIndexedFamilyContainerPayloadVecLengths
+  result.runtimeIndexedFamilyContainerPayloadSigmaOtherKinds = m.runtimeIndexedFamilyContainerPayloadSigmaOtherKinds
+  result.runtimeIndexedFamilyContainerPayloadChains = m.runtimeIndexedFamilyContainerPayloadChains
+  result.runtimeIndexedFamilyContainerPayloadChainVecLengths = m.runtimeIndexedFamilyContainerPayloadChainVecLengths
+  result.runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds = m.runtimeIndexedFamilyContainerPayloadChainSigmaOtherKinds
+  result.runtimeIndexedFamilyContainerPayloadWrapperNames = m.runtimeIndexedFamilyContainerPayloadWrapperNames
+  result.runtimeIndexedFamilyContainerPayloadWrapperLayers = m.runtimeIndexedFamilyContainerPayloadWrapperLayers
+  result.runtimeIndexedFamilyMaxChildren = m.runtimeIndexedFamilyMaxChildren
+  result.runtimeFamilyKey = m.runtimeFamilyKey
+  result.runtimeConstructorName = m.runtimeConstructorName
+  result.runtimeFixedConstructorName = m.runtimeFixedConstructorName
+  result.runtimeConstructorNames = m.runtimeConstructorNames
+  result.runtimeIndexedNatHasVecPayload = m.runtimeIndexedNatHasVecPayload
+  result.runtimeIndexedNatHasVectorDataPayload = m.runtimeIndexedNatHasVectorDataPayload
+  result.runtimeIndexedNatRecursiveVarName = m.runtimeIndexedNatRecursiveVarName
+  result.runtimeIndexedNatRecursiveDataName = m.runtimeIndexedNatRecursiveDataName
+  result.runtimeIndexedNatRecursiveMinusName = m.runtimeIndexedNatRecursiveMinusName
+  result.runtimeIndexedNatRecursiveMatVecName = m.runtimeIndexedNatRecursiveMatVecName
+  result.runtimeIndexedNatRecursiveHasMatVec = m.runtimeIndexedNatRecursiveHasMatVec
+  result.isRuntimeCExpr = m.isRuntimeCExpr
+  result.runtimeCExprConstructorNames = m.runtimeCExprConstructorNames
+  result.runtimeCExprLogSumConstructorName = m.runtimeCExprLogSumConstructorName
+  result.runtimeCExprAddConstructorName = m.runtimeCExprAddConstructorName
+  result.runtimeCExprConstantConstructorName = m.runtimeCExprConstantConstructorName
+  result.runtimeCExprScaleConstructorName = m.runtimeCExprScaleConstructorName
+  result.runtimeCExprFamilyName = m.runtimeCExprFamilyName
+  result.isRuntimeCodec = m.isRuntimeCodec
+  result.runtimeProductFieldTypes = m.runtimeProductFieldTypes
+  result.hasRecordCodec = m.hasRecordCodec
+  result.isGenericTypeWitnessable = m.isGenericTypeWitnessable
+  result.encoder = m.encoder
+  result.decoder = m.decoder
 
 proc eponymSeqLen*[T](xs: seq[T]): int {.inline.} = xs.len
 proc eponymSeqLen*[T](xs: EponymSeqView[T]): int {.inline.} =
@@ -2622,7 +2728,7 @@ type WrapperLayerInfo* = object
   ## member parameter position and the parameter arguments'
   ## surface types. Empty name for a container layer.
   name*: string
-  mapping*: ref HostRuntimeType
+  mapping*: HostRuntimeType
   member*: int
   args*: seq[NimNode]
 
@@ -2743,12 +2849,12 @@ proc wrapperInfoAt*(wrappers: seq[WrapperLayerInfo],
   if layer < wrappers.len: wrappers[layer]
   else: WrapperLayerInfo()
 
-proc containerPayloadWrapperNamesOf*(mapping: ptr HostRuntimeType,
+proc containerPayloadWrapperNamesOf*(mapping: HostRuntimeType,
     ctorIndex, containerIx: int): seq[string] =
   ## Per-layer wrapper names for one container payload,
   ## decoded from the flat sparse entries ("" for a container
   ## layer); empty when the chain has no wrapper layer.
-  for entry in mapping[]
+  for entry in mapping
       .runtimeIndexedFamilyContainerPayloadWrapperNames:
     var parts: seq[string] = @[]
     var start = 0
@@ -2769,13 +2875,13 @@ proc containerPayloadWrapperNamesOf*(mapping: ptr HostRuntimeType,
 proc containerChainHasWrapper*(chain: seq[int]): bool =
   containerPayloadWrapper in chain
 
-proc hoPayloadTargetNameOf*(mapping: ptr HostRuntimeType,
+proc hoPayloadTargetNameOf*(mapping: HostRuntimeType,
     ctorIndex, hoIx: int): string =
   ## The recorded target name of one non-recursive
   ## higher-order payload (#581), decoded from the sparse
   ## entries; "" for a recursive target.
   let prefix = $ctorIndex & "," & $hoIx & ","
-  for entry in mapping[]
+  for entry in mapping
       .runtimeIndexedFamilyHoPayloadTargetNames:
     if entry.len > prefix.len and
         entry[0 ..< prefix.len] == prefix:
@@ -2794,35 +2900,35 @@ proc hoPayloadNilCheckCode*(field: NimNode): NimNode =
         newLit("runtime indexed-family higher-order payload " &
           "closure is nil"))))))
 
-proc containerPayloadExternalNameOf*(mapping: ptr HostRuntimeType,
+proc containerPayloadExternalNameOf*(mapping: HostRuntimeType,
     ctorIndex, containerIx: int): string =
   ## The external leaf family name of one container payload
   ## (#581 container-of-other-family), decoded from the
   ## layer -1 wrapper-names entries; "" when the leaf is
   ## this family or a group member (target tag -1 marks the
   ## external leaf, so own/group containers skip the scan).
-  if ctorIndex >= mapping[]
+  if ctorIndex >= mapping
         .runtimeIndexedFamilyContainerPayloadFamilies.len or
-      containerIx >= mapping[]
+      containerIx >= mapping
         .runtimeIndexedFamilyContainerPayloadFamilies[
           ctorIndex].len or
-      mapping[].runtimeIndexedFamilyContainerPayloadFamilies[
+      mapping.runtimeIndexedFamilyContainerPayloadFamilies[
         ctorIndex][containerIx] != -1:
     return ""
   let prefix = $ctorIndex & "," & $containerIx & ",-1,"
-  for entry in mapping[]
+  for entry in mapping
       .runtimeIndexedFamilyContainerPayloadWrapperNames:
     if entry.len > prefix.len and
         entry[0 ..< prefix.len] == prefix:
       return entry[prefix.len .. ^1]
   ""
 
-proc wrapperLayerEntryOf*(mapping: ptr HostRuntimeType,
+proc wrapperLayerEntryOf*(mapping: HostRuntimeType,
     ctorIndex, containerIx, layer: int): WrapperLayerEntry =
   ## The recorded instantiation of one wrapper layer (#581),
   ## or a default entry (member 0, no arguments) when the
   ## mapping predates multi-parameter recording.
-  for entry in mapping[]
+  for entry in mapping
       .runtimeIndexedFamilyContainerPayloadWrapperLayers:
     if entry.ctorIndex == ctorIndex and
         entry.containerIndex == containerIx and
@@ -2849,12 +2955,11 @@ proc wrapperLayerInfos*(names: seq[string],
         if candidate.eponymName == name and
             candidate.isRuntimeIndexedFamily and
             not candidate.isRuntimeIndexedFamilyGroup:
-          info.mapping = new HostRuntimeType
-          info.mapping[] = candidate
+          info.mapping = candidate
           break
     result.add(info)
 
-proc containerPayloadWrapperInfos*(mapping: ptr HostRuntimeType,
+proc containerPayloadWrapperInfos*(mapping: HostRuntimeType,
     ctorIndex, containerIx: int,
     mappings: openArray[HostRuntimeType]): seq[WrapperLayerInfo] =
   let names = containerPayloadWrapperNamesOf(mapping,
@@ -2866,7 +2971,7 @@ proc containerPayloadWrapperInfos*(mapping: ptr HostRuntimeType,
   wrapperLayerInfos(names, mappings, entries)
 
 proc containerPayloadWrapperInfosTable*(
-    mapping: ptr HostRuntimeType, ctorIndex, containerIx: int,
+    mapping: HostRuntimeType, ctorIndex, containerIx: int,
     reps: ptr Table[int, HostRuntimeType]): seq[WrapperLayerInfo] =
   ## Resolve wrapper layers against a representation table
   ## without copying every mapping (HostRuntimeType copies are
@@ -2883,8 +2988,7 @@ proc containerPayloadWrapperInfosTable*(
         if candidate.eponymName == name and
             candidate.isRuntimeIndexedFamily and
             not candidate.isRuntimeIndexedFamilyGroup:
-          info.mapping = new HostRuntimeType
-          info.mapping[] = candidate
+          info.mapping = candidate
           break
     result.add(info)
 
@@ -2896,7 +3000,7 @@ proc wrapperPayloadBranchCode*(node: NimNode, ctorIndex,
   if ctorIndex < constructorCount - 1:
     result = newDotExpr(result, ident"a")
 
-proc wrapperFieldIsMember*(mapping: ref HostRuntimeType,
+proc wrapperFieldIsMember*(mapping: HostRuntimeType,
     ctorIndex, fieldIndex: int, memberPos: int = 0): bool =
   ## A wrapper payload field holding the member parameter
   ## itself.
@@ -2927,7 +3031,7 @@ type WrapperFieldShape* = object
   sigmaBinders*: seq[string]
   hoTeleIsBool*: seq[bool]
 
-proc wrapperHoFieldInfo*(mapping: ref HostRuntimeType,
+proc wrapperHoFieldInfo*(mapping: HostRuntimeType,
     ctorIndex, fieldIndex: int): tuple[hoIx, tag: int,
       targetName: string, teleIsBool: seq[bool],
       teleDomains: seq[TeleDomainDesc]] =
@@ -2946,7 +3050,7 @@ proc wrapperHoFieldInfo*(mapping: ref HostRuntimeType,
   result.tag = mapping
     .runtimeIndexedFamilyHoPayloadFamilies[ctorIndex][hoIx]
   result.targetName = hoPayloadTargetNameOf(
-    unsafeAddr mapping[], ctorIndex, hoIx)
+    mapping, ctorIndex, hoIx)
   result.teleIsBool = mapping
     .runtimeIndexedFamilyHoPayloadTeleIsBool[ctorIndex][hoIx]
   if ctorIndex < mapping
@@ -2956,7 +3060,7 @@ proc wrapperHoFieldInfo*(mapping: ref HostRuntimeType,
     result.teleDomains = mapping
       .runtimeIndexedFamilyHoPayloadTeleDomains[ctorIndex][hoIx]
 
-proc wrapperHoFieldAdmitted*(mapping: ref HostRuntimeType,
+proc wrapperHoFieldAdmitted*(mapping: HostRuntimeType,
     ctorIndex, hoIx, memberPos: int): bool =
   ## Whether one wrapper higher-order payload field admits
   ## (#581): scalar and external targets always, a parameter
@@ -2969,14 +3073,14 @@ proc wrapperHoFieldAdmitted*(mapping: ref HostRuntimeType,
   tag == hoPayloadTargetParameter and memberPos >= 0 and
     memberPos < mapping
       .runtimeIndexedFamilyParameterNames.len and
-    hoPayloadTargetNameOf(unsafeAddr mapping[], ctorIndex,
+    hoPayloadTargetNameOf(mapping, ctorIndex,
       hoIx) == mapping.runtimeIndexedFamilyParameterNames[
         memberPos]
 
 proc nimNodeMentionsName*(node: NimNode, name: string): bool
 
 proc wrapperPayloadNeedsValidation*(
-    mapping: ref HostRuntimeType, ctorIndex: int,
+    mapping: HostRuntimeType, ctorIndex: int,
     memberPos: int = -1): bool =
   ## Whether one wrapper constructor carries any payload
   ## field the wrapper-payload validation walk can check
@@ -3014,7 +3118,7 @@ proc wrapperPayloadNeedsValidation*(
         return true
   false
 
-proc wrapperHasHoFields*(mapping: ref HostRuntimeType): bool =
+proc wrapperHasHoFields*(mapping: HostRuntimeType): bool =
   ## Whether any wrapper constructor carries a higher-order
   ## payload field (#581) -- the reconstruct walk rebuilds
   ## the node wrapping those closures only then.
@@ -3023,7 +3127,7 @@ proc wrapperHasHoFields*(mapping: ref HostRuntimeType): bool =
     if fields.len > 0: return true
   false
 
-proc wrapperFieldShape*(mapping: ref HostRuntimeType,
+proc wrapperFieldShape*(mapping: HostRuntimeType,
     ctorIndex, fieldIndex: int,
     memberPos: int = 0): WrapperFieldShape =
   ## Classify a wrapper payload field from its recorded
@@ -3164,7 +3268,7 @@ proc wrapperFieldShape*(mapping: ref HostRuntimeType,
   result.vecLens = vecLens
   result.sigmaBinders = sigmaBinders
 
-proc wrapperContainerFieldAdmitted*(mapping: ref HostRuntimeType,
+proc wrapperContainerFieldAdmitted*(mapping: HostRuntimeType,
     ctorIndex, fieldIndex, memberPos: int): bool =
   ## A wrapper constructor's container payload field the chain
   ## walk and payload callbacks can validate (#581): a uniform
@@ -3180,7 +3284,7 @@ proc wrapperContainerFieldAdmitted*(mapping: ref HostRuntimeType,
     .find(fieldIndex)
   if containerIx < 0:
     return false
-  if containerPayloadExternalNameOf(unsafeAddr mapping[], ctorIndex,
+  if containerPayloadExternalNameOf(mapping, ctorIndex,
       containerIx).len == 0:
     return false
   ctorIndex >= mapping
@@ -3527,7 +3631,7 @@ proc wrapperSigmaPlaceholder*(layer: int): string =
   "eponymWrapperSigma" & $layer
 
 proc wrapperFieldVecLengthCode*(shape: WrapperFieldShape,
-    layer: int, mapping: ref HostRuntimeType, ctorIndex: int,
+    layer: int, mapping: HostRuntimeType, ctorIndex: int,
     wrapperNode: NimNode,
     sigmaPlaceholder: proc(layer: int): string =
       containerSigmaPlaceholder): NimNode =
@@ -3591,7 +3695,7 @@ proc wrapperFieldVecLengthCode*(shape: WrapperFieldShape,
   eval(shape.vecLens[layer])
 
 proc wrapperMemberContainerCheckCode*(shape: WrapperFieldShape,
-    field: NimNode, mapping: ref HostRuntimeType,
+    field: NimNode, mapping: HostRuntimeType,
     ctorIndex: int, wrapperNode: NimNode,
     nativeBool: bool): NimNode =
   ## Shape-derived length/canonical check of one checked
@@ -4815,9 +4919,9 @@ proc containerPayloadReconstructChainCode*(chain,
                 "container field has no descriptor container " &
                 "payload")
             var fieldChain = containerPayloadChainOf(
-              mapping[], ctorIndex, containerIx)
+              mapping, ctorIndex, containerIx)
             var fieldOtherKinds =
-              containerPayloadChainOtherKindsOf(mapping[],
+              containerPayloadChainOtherKindsOf(mapping,
                 ctorIndex, containerIx)
             if fieldChain.len == 0:
               fieldChain = @[mapping
@@ -5193,10 +5297,10 @@ proc containerPayloadIhChainCode*(chain, otherKinds: seq[int],
                 "runtimeIndexedFamily nested-inductive wrapper `" &
                 info.name & "` recursive container field has no " &
                 "descriptor container payload")
-            var fieldChain = containerPayloadChainOf(mapping[],
+            var fieldChain = containerPayloadChainOf(mapping,
               ctorIndex, containerIx)
             var fieldOtherKinds =
-              containerPayloadChainOtherKindsOf(mapping[],
+              containerPayloadChainOtherKindsOf(mapping,
                 ctorIndex, containerIx)
             if fieldChain.len == 0:
               fieldChain = @[mapping
@@ -5500,10 +5604,10 @@ proc containerPayloadValidateChainCode*(chain,
           "runtimeIndexedFamily nested-inductive wrapper `" &
           info.name & "` recursive container field has no " &
           "descriptor container payload")
-      var fieldChain = containerPayloadChainOf(mapping[],
+      var fieldChain = containerPayloadChainOf(mapping,
         ctorIndex, containerIx)
       var fieldOtherKinds = containerPayloadChainOtherKindsOf(
-        mapping[], ctorIndex, containerIx)
+        mapping, ctorIndex, containerIx)
       if fieldChain.len == 0:
         fieldChain = @[mapping
           .runtimeIndexedFamilyContainerPayloadKinds[
@@ -5630,7 +5734,7 @@ proc containerPayloadValidateChainCode*(chain,
                     .runtimeIndexedFamilyHoPayloadFamilies[
                       ctorIndex][it] ==
                     hoPayloadTargetParameter and
-                  hoPayloadTargetNameOf(unsafeAddr mapping[],
+                  hoPayloadTargetNameOf(mapping,
                     ctorIndex, it) !=
                     mapping
                       .runtimeIndexedFamilyParameterNames[
