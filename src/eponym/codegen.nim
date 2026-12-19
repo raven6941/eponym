@@ -8987,6 +8987,21 @@ proc dpsFilterShape(ctx: CodegenCtx, body: Term):
     return
   result = (cond, head)
 
+proc cgBorrowLetStmt(sym, code: NimNode): NimNode =
+  ## Bind an eliminator scrutinee without copying its seq buffer
+  ## (#581 Gate 4): when the scrutinee is an lvalue (a parameter or
+  ## an earlier binding), a `{.cursor.}` let borrows it -- the fold
+  ## only reads through the binding, and the owner's lifetime covers
+  ## the fold. A temporary scrutinee (a call, a slice, a literal)
+  ## keeps an owning let so the buffer lives for the fold.
+  if code.kind in {nnkIdent, nnkSym}:
+    newTree(nnkLetSection, newTree(nnkIdentDefs,
+      newTree(nnkPragmaExpr, sym,
+        newTree(nnkPragma, ident"cursor")),
+      newEmptyNode(), code))
+  else:
+    newLetStmt(sym, code)
+
 proc cgDpsFoldBlock(xsCode, nilCode, headCode, resultElemType: NimNode,
                     kSym, xSym, iSym: NimNode): NimNode =
   ## #331 destination-passing fold over `xsCode` (a `seq[int]` expression):
@@ -9002,8 +9017,8 @@ proc cgDpsFoldBlock(xsCode, nilCode, headCode, resultElemType: NimNode,
   let dstSym = genSym(nskVar, "cgDpsDst")
   let jSym = genSym(nskForVar, "cgDpsJ")
   var stmts = newStmtList()
-  stmts.add(newLetStmt(xsSym, xsCode))
-  stmts.add(newLetStmt(acc0Sym, nilCode))
+  stmts.add(cgBorrowLetStmt(xsSym, xsCode))
+  stmts.add(cgBorrowLetStmt(acc0Sym, nilCode))
   stmts.add(newLetStmt(mSym, newCall(bindSym"eponymSeqLen", xsSym)))
   stmts.add(newVarStmt(dstSym,
       newTree(nnkCall,
@@ -9066,8 +9081,8 @@ proc cgDpsFilterBlock(xsCode, nilCode, condCode, headCode, elemType: NimNode,
   let wSym = genSym(nskVar, "cgDpsFW")
   let jSym = genSym(nskForVar, "cgDpsFJ")
   var stmts = newStmtList()
-  stmts.add(newLetStmt(xsSym, xsCode))
-  stmts.add(newLetStmt(acc0Sym, nilCode))
+  stmts.add(cgBorrowLetStmt(xsSym, xsCode))
+  stmts.add(cgBorrowLetStmt(acc0Sym, nilCode))
   stmts.add(newLetStmt(mSym, newCall(bindSym"eponymSeqLen", xsSym)))
   stmts.add(newVarStmt(dstSym,
       newTree(nnkCall,
@@ -9136,7 +9151,7 @@ proc cgDpsPiFoldBlock(xsCode, nilCode, headCode, elemType: NimNode,
   let mSym = genSym(nskLet, "cgDpsPiM")
   let dstSym = genSym(nskVar, "cgDpsPiDst")
   var stmts = newStmtList()
-  stmts.add(newLetStmt(xsSym, xsCode))
+  stmts.add(cgBorrowLetStmt(xsSym, xsCode))
   stmts.add(newLetStmt(f0Sym, nilCode))
   stmts.add(newLetStmt(mSym, newCall(bindSym"eponymSeqLen", xsSym)))
   stmts.add(newVarStmt(dstSym,
@@ -9196,7 +9211,7 @@ proc cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym,
   ## for List.
   let xsSym = genSym(nskLet, "cgHeadXs")
   var stmts = newStmtList()
-  stmts.add(newLetStmt(xsSym, xsCode))
+  stmts.add(cgBorrowLetStmt(xsSym, xsCode))
   var elseBody = newStmtList()
   if not iSym.isNil:
     elseBody.add(newLetStmt(iSym,
@@ -9336,7 +9351,7 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           "listElim")
         return cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym, nil)
       var stmts = newStmtList()
-      stmts.add(newLetStmt(xsSym, xsCode))
+      stmts.add(cgBorrowLetStmt(xsSym, xsCode))
       var loopBody = newStmtList()
       loopBody.add(newLetStmt(xSym,
         newCall(bindSym"eponymSeqAt", xsSym, kSym)))
@@ -9526,7 +9541,7 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
           "vecElim")
         return cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym, iSym)
       var stmts = newStmtList()
-      stmts.add(newLetStmt(xsSym, xsCode))
+      stmts.add(cgBorrowLetStmt(xsSym, xsCode))
       var loopBody = newStmtList()
       loopBody.add(newLetStmt(iSym,
         newTree(nnkInfix, ident"-",
@@ -15198,6 +15213,165 @@ proc appendBoundaryChecks(ctx: var CodegenCtx, rt: ReprType,
       scalarChecks.add(newTree(nnkForStmt, item, copyNimTree(value),
         nestedScalar))
 
+proc seqParamNeedsOwnership(param: NimNode,
+                            roots: seq[NimNode]): bool =
+  ## #581 Gate 4: a quantity-1 `seq` parameter is emitted `sink`
+  ## only when the generated body needs ownership of the buffer --
+  ## it returns or stores it, passes it to a callee (whose formal
+  ## may be `sink`), lifts it into a mutable chain buffer, captures
+  ## it in a closure, concatenates onto it, or calls host code that
+  ## could retain or mutate a caller-held buffer during the borrow.
+  ## A body that only reads the parameter (eliminator folds,
+  ## length/index reads, boundary validation scans) borrows it:
+  ## the formal stays a plain `seq`, Nim borrow-elides the
+  ## wrapper-to-direct pass, and a read-only Vec crossing allocates
+  ## nothing instead of copying the buffer once at entry. The
+  ## analysis is over the generated Nim AST and is conservative:
+  ## any occurrence outside the read positions below, and any call
+  ## that is not a known read, a checked definition, or a generated
+  ## fold step, keeps `sink`. Let aliases of the parameter (the
+  ## fold scrutinee binding) are tracked transitively.
+  var tracked: seq[NimNode] = @[param]
+  proc isTracked(node: NimNode): bool =
+    if node.isNil or node.kind notin {nnkIdent, nnkSym}: return false
+    for t in tracked:
+      if eqIdent(node, t): return true
+    false
+  proc mentionsTracked(node: NimNode): bool =
+    if node.isNil: return false
+    if isTracked(node): return true
+    for child in node:
+      if mentionsTracked(child): return true
+    false
+  proc calleeName(node: NimNode): string =
+    var callee = node
+    while not callee.isNil and callee.kind == nnkBracketExpr and
+        callee.len > 0:
+      callee = callee[0]
+    if not callee.isNil and
+        callee.kind in {nnkClosedSymChoice, nnkOpenSymChoice} and
+        callee.len > 0:
+      callee = callee[0]
+    if callee.isNil or callee.kind notin {nnkIdent, nnkSym}: ""
+    else: $callee
+  proc walk(node: NimNode, inClosure: bool): bool =
+    ## True when ownership is needed.
+    if node.isNil or node.len == 0:
+      return isTracked(node)
+    if isTracked(node): return true
+    case node.kind
+    of nnkLetSection:
+      for defs in node:
+        if defs.kind != nnkIdentDefs or defs.len < 3: continue
+        let init = defs[^1]
+        if isTracked(init):
+          let nameNode = if defs[0].kind == nnkPragmaExpr: defs[0][0]
+                         else: defs[0]
+          if nameNode.kind in {nnkIdent, nnkSym}:
+            tracked.add(nameNode)
+          else:
+            return true
+        elif walk(init, inClosure):
+          return true
+      false
+    of nnkVarSection:
+      for defs in node:
+        if defs.kind != nnkIdentDefs or defs.len < 3: continue
+        if isTracked(defs[^1]): return true
+        if walk(defs[^1], inClosure): return true
+      false
+    of nnkCall, nnkCommand:
+      let callee = node[0]
+      if isTracked(callee): return true
+      if callee.kind == nnkDotExpr:
+        # A method call on the buffer (`xs.add`, `xs.setLen`) mutates
+        # or retains it; on anything else only the arguments matter.
+        if mentionsTracked(callee): return true
+        for i in 1 ..< node.len:
+          if walk(node[i], inClosure): return true
+        return false
+      let name = calleeName(callee)
+      let readCall = name in ["len", "high", "low", "eponymSeqLen",
+          "eponymSeqAt", "eponymSeqViewTail",
+          "eponymSeqMaterializeTail", "countdown", "items", "pairs",
+          "$"] or name.startsWith("validate") or
+        name.startsWith("runtime")
+      let checkedCall = name.startsWith("eponymCompiledRepr_") or
+        name.startsWith("cgListStep") or
+        name.startsWith("cgVecCallbackStep") or
+        name in ["newSeq", "newException", "inc", "dec",
+          "checkedNatSucc", "boolIndexNot", "natIndexAdd",
+          "natIndexCond", "natIndexMin", "natIndexMul",
+          "natIndexSucc", "min"]
+      if not readCall and not checkedCall:
+        # Host code (a callback invocation, a bound postulate reached
+        # under its host name) could retain or mutate a buffer the
+        # caller still holds while the borrow is live. Inside a
+        # closure definition the call runs after the borrow ends --
+        # unless it captures the parameter, which the closure walk
+        # already rejects -- so only direct calls force ownership.
+        if not inClosure: return true
+        for i in 1 ..< node.len:
+          if walk(node[i], inClosure): return true
+        return false
+      for i in 1 ..< node.len:
+        if isTracked(node[i]):
+          if not readCall: return true
+        elif walk(node[i], inClosure):
+          return true
+      false
+    of nnkInfix:
+      let op = if node[0].kind in {nnkIdent, nnkSym}: $node[0] else: ""
+      if op in ["==", "!=", "<", "<=", ">", ">=", "in", "notin"]:
+        for i in 1 ..< node.len:
+          if not isTracked(node[i]) and walk(node[i], inClosure):
+            return true
+        false
+      else:
+        # Concatenation and ranges: a bare buffer operand is an
+        # ownership position (the chain lift reuses it in place).
+        for i in 1 ..< node.len:
+          if walk(node[i], inClosure): return true
+        false
+    of nnkBracketExpr:
+      # Indexing and slicing read the buffer; the index expressions
+      # still walk (they may contain calls).
+      if not isTracked(node[0]) and walk(node[0], inClosure):
+        return true
+      for i in 1 ..< node.len:
+        if walk(node[i], inClosure): return true
+      false
+    of nnkDotExpr:
+      if isTracked(node[0]):
+        let field = if node[1].kind in {nnkIdent, nnkSym}: $node[1]
+                    else: ""
+        return field notin ["len", "high", "low"]
+      walk(node[0], inClosure)
+    of nnkForStmt:
+      # The iterable is read elementwise; the loop variables are
+      # fresh element copies.
+      let iterable = node[^2]
+      if not isTracked(iterable) and walk(iterable, inClosure):
+        return true
+      walk(node[^1], inClosure)
+    of nnkAsgn:
+      if mentionsTracked(node[0]): return true
+      if isTracked(node[1]): return true
+      walk(node[1], inClosure)
+    of nnkLambda, nnkProcDef, nnkFuncDef, nnkMethodDef,
+       nnkIteratorDef, nnkTemplateDef, nnkMacroDef:
+      # Capturing the buffer in a closure retains it past the call.
+      for child in node:
+        if walk(child, true): return true
+      false
+    else:
+      for child in node:
+        if walk(child, inClosure): return true
+      false
+  for root in roots:
+    if walk(root, false): return true
+  false
+
 proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                         locFile: string, locLine: int,
                         failureReason: var string,
@@ -15678,12 +15852,18 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
   var formal = newNimNode(nnkFormalParams)
   formal.add(nimReprType(sig[^1]))
   for i, psym in params:
-    # Issue #413: a quantity-1 seq parameter takes ownership of its
-    # argument buffer (`sink`): the caller moves the buffer in instead of
-    # sharing it. `sink` is a move hint only — value semantics are
-    # unchanged, and an lvalue argument is still copied by the caller, so
-    # the boundary never aliases a caller-retained buffer.
-    if paramQtys[i] == q1 and paramRts[i].kind == repSeq:
+    # Issue #413: a quantity-1 seq parameter whose body needs
+    # ownership of its argument buffer takes it `sink`: the caller
+    # moves the buffer in instead of sharing it. `sink` is a move
+    # hint only — value semantics are unchanged, and an lvalue
+    # argument is still copied by the caller, so the boundary never
+    # aliases a caller-retained buffer. A body that only reads the
+    # parameter borrows it instead (#581 Gate 4): a plain formal is
+    # borrow-elided at the wrapper-to-direct pass, so a read-only
+    # Vec crossing copies nothing.
+    if paramQtys[i] == q1 and paramRts[i].kind == repSeq and
+        seqParamNeedsOwnership(psym,
+          @[callbackAdapters, prologue, bodyCode]):
       formal.add(newIdentDefs(psym,
         newTree(nnkCommand, ident"sink", paramTypes[i]), newEmptyNode()))
     else:

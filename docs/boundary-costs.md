@@ -124,7 +124,8 @@ rows (full set in the baseline file):
 
 | Shape | Plain allocs/call | Eponym allocs/call |
 | --- | ---: | ---: |
-| Vec fold bodies (`vecIntSum`, `vecNatSum`, Bool count, tail folds), any size > 0 | 0 | 1 |
+| Vec fold bodies (`vecIntSum`, `vecNatSum`, Bool count direct, tail folds), any size > 0 | 0 | 0 |
+| Bool count typed (rebuild in) | 0 | 1 |
 | Identity `Vec[Int, n]` return | 1 | 1 |
 | Identity `Vec[Bool, n]` typed (rebuild in + out) | 1 | 2 |
 | Nested identity `Vec[Option[Vec[Int, 3]], m]` | m + 1 | m + 1 |
@@ -146,14 +147,21 @@ same as plain where plain actually copies), and callback
 adapters (one closure environment per invocation, plus
 conversion carriers for Bool/Vec domains).
 
-One redundant-work candidate the counts expose: every Vec-fold
-crossing allocates once where plain allocates zero, at any size.
-The generated typed wrapper `eqcopy`s the Vec argument into a
-local before the fold; plain Nim's by-value seq parameter is
-borrow-elided at the same signature. That is one allocation plus
-an O(n) copy per Vec-argument crossing even when the body only
-reads. Recorded here as a candidate (borrowed/sink parameter
-emission); not fixed in the measurement slice.
+The counts originally exposed one redundant-work candidate:
+every Vec-fold crossing allocated once where plain allocates
+zero, at any size -- the quantity-1 `seq` formal was `sink`, so
+the typed wrapper `eqcopy`d the Vec argument before the fold
+even when the body only reads. Fixed: a quantity-1 `seq`
+parameter is `sink` only when the generated body needs
+ownership (returns or stores the buffer, passes it to a callee,
+lifts it into a mutable chain, captures it, concatenates onto
+it, or calls host code); a read-only body borrows the formal,
+and the fold scrutinee binding is a `{.cursor.}` let. Vec-fold
+crossings now allocate zero, matching plain; the Bool typed
+crossing still allocates once for the `seq[bool]` -> `seq[int]`
+rebuild, and identity returns still copy once, as plain does.
+Pinned in `tests/test_vec_borrow_boundary.nim`; baseline
+regenerated.
 
 ## `vecElim` folds avoid unused tail copies
 
@@ -217,9 +225,9 @@ material describes representation and checking only.
 
 ## Remainder
 
-- The Vec-argument wrapper copy (one allocation + O(n) copy per
-  crossing, above) and the Vec-callback adapter slope: measure
-  again after any fix, same driver, and regenerate the baseline.
+- The Vec-callback adapter slope: measure again after any fix,
+  same driver, and regenerate the baseline. (The Vec-argument
+  wrapper copy candidate is fixed and re-measured above.)
   (The record double scan candidate is fixed and re-measured
   above; scrutinee-only tail inspection no longer copies
   suffixes, above.)

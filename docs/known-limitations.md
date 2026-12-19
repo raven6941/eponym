@@ -1826,17 +1826,23 @@ shapes keep ordinary `let` emission with identical value semantics.
 
 ### Wrapper-boundary ownership rule (#413)
 
-Quantity-1 `seq` parameters of compiled repr procs are `sink`: the caller
-moves the buffer in instead of sharing it. `sink` is a move hint only —
-value semantics are unchanged, and an lvalue argument is still copied by
-the caller under Nim's rules, so the boundary never aliases a
-caller-retained buffer. The typed wrapper therefore copies once at entry
-when the Nim caller may retain its buffer, or takes `sink` itself and
-documents the ownership transfer. Never mutate a buffer the caller may
-still hold: in-place mutation through a retained Nim reference would leak
-through Nim value semantics. `Vec` parameters are never mutated in place
-(length invariant); quantity-1 `int` parameters are plain values (`sink`
-is meaningless on `int`).
+Quantity-1 `seq` parameters of compiled repr procs are `sink` when the
+generated body needs ownership of the buffer (returns or stores it,
+passes it to a callee, lifts it into a mutable chain, captures it in a
+closure, concatenates onto it, or calls host code): the caller moves the
+buffer in instead of sharing it. `sink` is a move hint only — value
+semantics are unchanged, and an lvalue argument is still copied by the
+caller under Nim's rules, so the boundary never aliases a caller-retained
+buffer into an owning body. The typed wrapper therefore copies once at
+entry for an owning body when the Nim caller may retain its buffer. A
+body that only reads the parameter (eliminator folds, length/index
+reads, validation scans) borrows it instead: the formal is a plain
+`seq`, the fold scrutinee binding is a `{.cursor.}` let, and the
+crossing allocates and copies nothing (#581 Gate 4). Never mutate a
+buffer the caller may still hold: in-place mutation through a retained
+Nim reference would leak through Nim value semantics. `Vec` parameters
+are never mutated in place (length invariant); quantity-1 `int`
+parameters are plain values (`sink` is meaningless on `int`).
 
 Checked definitions compile to native Nim procs per definition:
 in-fragment definitions run compiled `eponymCompiled_<name>` procs (Value backend

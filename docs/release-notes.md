@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Read-only Vec/List arguments borrow at the boundary (#581
+  Gate 4). A quantity-1 `seq` parameter whose generated body
+  only reads the buffer (eliminator fold, length/index reads,
+  validation scan) no longer takes the buffer `sink`: the
+  formal is a plain `seq` and the fold scrutinee binding is a
+  `{.cursor.}` let, so a read-only Vec crossing allocates and
+  copies nothing instead of copying the buffer once at entry.
+  Bodies that need ownership (returning or storing the buffer,
+  passing it to a callee, mutable chain lift, closure capture,
+  concatenation, host calls) keep the `sink` formal and the
+  wrapper-boundary ownership rule unchanged.
+
 - Indexed-tree demonstration (#925) plus the generic
   clause-definition codegen gaps it exposed (#581): a generic
   clause definition over a parameterized indexed family whose
