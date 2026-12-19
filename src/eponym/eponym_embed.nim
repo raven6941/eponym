@@ -449,6 +449,12 @@ proc eponymSeqLen*[T](xs: EponymSeqView[T]): int {.inline.} =
 proc eponymSeqAt*[T](xs: seq[T], k: int): T {.inline.} = xs[k]
 proc eponymSeqAt*[T](xs: EponymSeqView[T], k: int): T {.inline.} =
   xs.data[xs.start + k]
+proc `[]`*[T](xs: EponymSeqView[T], k: int): var T {.inline.} =
+  ## Lvalue element access so a fold step can bind a seq-carrying
+  ## element with a `{.cursor.}` let instead of copying it (#581
+  ## Gate 4 nested Vec). Same lifetime rule as the view itself: the
+  ## borrowed element never escapes the fold step.
+  xs.data[xs.start + k]
 template eponymSeqViewTail*(xs, fromIdx: untyped): untyped =
   ## A template, not a proc: an array scrutinee passed by value would
   ## leave the window pointing at the parameter copy. Expanding at

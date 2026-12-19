@@ -77,8 +77,11 @@ when isMainModule:
   var rows: seq[(int, float, float)]
   for n in [100, 200, 400, 800, 1600, 3200]:
     let xs = toSeq(0 ..< n)
-    let reverseMs = timed(reverseNat, xs)
-    let revAccMs = timed(revAccNat, xs)
+    # Lambda-wrapped: an owning wrapper formal (`sink`, revAccNat
+    # passes its buffer to a callee) is not convertible to a
+    # borrowed proc type, nor the reverse (#581 Gate 4).
+    let reverseMs = timed(proc(ys: seq[int]): seq[int] = reverseNat(ys), xs)
+    let revAccMs = timed(proc(ys: seq[int]): seq[int] = revAccNat(ys), xs)
     rows.add((n, reverseMs, revAccMs))
     echo n, " ", reverseMs.formatFloat(ffDecimal, 3), " ",
       revAccMs.formatFloat(ffDecimal, 3), " ",

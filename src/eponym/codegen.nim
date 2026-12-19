@@ -8995,6 +8995,35 @@ proc dpsFilterShape(ctx: CodegenCtx, body: Term):
     return
   result = (cond, head)
 
+proc seqParamNeedsOwnership(param: NimNode,
+                            roots: seq[NimNode]): bool
+  ## Forward: defined with the boundary ownership analysis below;
+  ## the eliminator element-binding decision reuses it.
+
+proc cgElemBorrow(elemRt: ReprType, xSym, bodyCode: NimNode): bool =
+  ## Whether a fold/option element binder may borrow its element
+  ## (#581 Gate 4 nested Vec): the element carrier contains a seq
+  ## (binding it by value deep-copies the inner buffer per step)
+  ## and the generated step body only reads through the binder --
+  ## the same conservative ownership analysis that decides `sink`
+  ## formals. An escaping, stored, captured, or callee-passed
+  ## element keeps the owning copy.
+  reprContainsVecShape(elemRt) and
+    not seqParamNeedsOwnership(xSym, @[bodyCode])
+
+proc cgElemBindStmt(xSym, xsSym, kNode: NimNode,
+                    borrow: bool): NimNode =
+  ## Bind the fold element at `kNode`: a `{.cursor.}` let over the
+  ## element lvalue when borrowing, else the owning copy.
+  if borrow:
+    newTree(nnkLetSection, newTree(nnkIdentDefs,
+      newTree(nnkPragmaExpr, xSym,
+        newTree(nnkPragma, ident"cursor")),
+      newEmptyNode(),
+      newTree(nnkBracketExpr, xsSym, kNode)))
+  else:
+    newLetStmt(xSym, newCall(bindSym"eponymSeqAt", xsSym, kNode))
+
 proc cgBorrowLetStmt(sym, code: NimNode): NimNode =
   ## Bind an eliminator scrutinee without copying its seq buffer
   ## (#581 Gate 4): when the scrutinee is an lvalue (a parameter or
@@ -9211,7 +9240,7 @@ proc cgSeqTailCode(xsSym, kSym: NimNode, tailView: bool): NimNode =
     newCall(bindSym"eponymSeqMaterializeTail", xsSym, fromIdx)
 
 proc cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym,
-                         iSym: NimNode): NimNode =
+                         iSym: NimNode, borrowElem = false): NimNode =
   ## Head-only eliminator shortcut (#581 Gate 4): the cons body uses
   ## neither the accumulator nor the tail and is pure, so the fold
   ## result is the outermost step alone -- O(1) instead of a full loop
@@ -9225,8 +9254,7 @@ proc cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym,
     elseBody.add(newLetStmt(iSym,
       newTree(nnkInfix, ident"-",
         newCall(bindSym"eponymSeqLen", xsSym), newLit(1))))
-  elseBody.add(newLetStmt(xSym,
-    newCall(bindSym"eponymSeqAt", xsSym, newLit(0))))
+  elseBody.add(cgElemBindStmt(xSym, xsSym, newLit(0), borrowElem))
   elseBody.add(bodyCode)
   stmts.add(newTree(nnkIfStmt,
     newTree(nnkElifBranch,
@@ -9357,12 +9385,21 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
           @[newEmptyNode(), newEmptyNode(), xSym] & env, branchRt,
           "listElim")
-        return cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym, nil)
+        return cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym, nil,
+          cgElemBorrow(elemRt, xSym, bodyCode))
+      # Non-function folds compile the step body first so the
+      # element binding can borrow a seq-carrying element the body
+      # only reads (#581 Gate 4 nested Vec).
+      var bodyCode: NimNode = nil
+      var borrowElem = false
+      if branchRt.kind != repFunc:
+        bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
+          @[accSym, tlSym, xSym] & env, branchRt, "listElim")
+        borrowElem = cgElemBorrow(elemRt, xSym, bodyCode)
       var stmts = newStmtList()
       stmts.add(cgBorrowLetStmt(xsSym, xsCode))
       var loopBody = newStmtList()
-      loopBody.add(newLetStmt(xSym,
-        newCall(bindSym"eponymSeqAt", xsSym, kSym)))
+      loopBody.add(cgElemBindStmt(xSym, xsSym, kSym, borrowElem))
       if tailUsed:
         loopBody.add(newLetStmt(tlSym,
           cgSeqTailCode(xsSym, kSym, tailView)))
@@ -9411,8 +9448,6 @@ proc cgReprListElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         loopBody.add(newTree(nnkAsgn, accSym,
           newCall(stepSym, accSym, xSym, tailArg)))
       else:
-        let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
-          @[accSym, tlSym, xSym] & env, branchRt, "listElim")
         stmts.add(newVarStmt(accSym, nilCode))
         loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
       stmts.add(newTree(nnkForStmt, kSym,
@@ -9547,7 +9582,17 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
           @[newEmptyNode(), newEmptyNode(), xSym, iSym] & env, branchRt,
           "vecElim")
-        return cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym, iSym)
+        return cgHeadOnlyElimBlock(xsCode, nilCode, bodyCode, xSym, iSym,
+          cgElemBorrow(elemRt, xSym, bodyCode))
+      # Non-callback folds compile the step body first so the
+      # element binding can borrow a seq-carrying element the body
+      # only reads (#581 Gate 4 nested Vec).
+      var bodyCode: NimNode = nil
+      var borrowElem = false
+      if not hasIndexedVecCallback:
+        bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
+          @[accSym, tlSym, xSym, iSym] & env, branchRt, "vecElim")
+        borrowElem = cgElemBorrow(elemRt, xSym, bodyCode)
       var stmts = newStmtList()
       stmts.add(cgBorrowLetStmt(xsSym, xsCode))
       var loopBody = newStmtList()
@@ -9555,8 +9600,7 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         newTree(nnkInfix, ident"-",
           newTree(nnkInfix, ident"-", newCall(bindSym"eponymSeqLen", xsSym), kSym),
           newLit(1))))
-      loopBody.add(newLetStmt(xSym,
-        newCall(bindSym"eponymSeqAt", xsSym, kSym)))
+      loopBody.add(cgElemBindStmt(xSym, xsSym, kSym, borrowElem))
       if tailUsed:
         loopBody.add(newLetStmt(tlSym,
           cgSeqTailCode(xsSym, kSym, tailView)))
@@ -9606,8 +9650,6 @@ proc cgReprVecElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
         loopBody.add(newTree(nnkAsgn, accSym,
           newCall(stepSym, accSym, iSym, xSym, tailArg)))
       else:
-        let bodyCode = cgReprElimBranch(ctx, ihLam.scope.bdy,
-          @[accSym, tlSym, xSym, iSym] & env, branchRt, "vecElim")
         stmts.add(newVarStmt(accSym, nilCode))
         loopBody.add(newTree(nnkAsgn, accSym, bodyCode))
       stmts.add(newTree(nnkForStmt, kSym,
@@ -9657,10 +9699,19 @@ proc cgReprOptionElim(ctx: var CodegenCtx, r: CgRef, appArgs: seq[Term],
     branchRt, "optionElim")
   var stmts = newStmtList()
   stmts.add(newLetStmt(noneSym, noneCode))
-  stmts.add(newLetStmt(oSym, oCode))
+  stmts.add(cgBorrowLetStmt(oSym, oCode))
   var thenBranch = newStmtList()
-  thenBranch.add(newLetStmt(vSym,
-    newTree(nnkDotExpr, oSym, ident"get")))
+  if cgElemBorrow(elemRt, vSym, someCode):
+    # `get` returns `lent T`: a cursor let borrows the element
+    # instead of deep-copying a seq-carrying payload (#581 Gate 4).
+    thenBranch.add(newTree(nnkLetSection, newTree(nnkIdentDefs,
+      newTree(nnkPragmaExpr, vSym,
+        newTree(nnkPragma, ident"cursor")),
+      newEmptyNode(),
+      newTree(nnkDotExpr, oSym, ident"get"))))
+  else:
+    thenBranch.add(newLetStmt(vSym,
+      newTree(nnkDotExpr, oSym, ident"get")))
   thenBranch.add(someCode)
   stmts.add(newTree(nnkIfStmt,
     newTree(nnkElifBranch,
@@ -15262,7 +15313,14 @@ proc seqParamNeedsOwnership(param: NimNode,
   proc isTracked(node: NimNode): bool =
     if node.isNil or node.kind notin {nnkIdent, nnkSym}: return false
     for t in tracked:
-      if eqIdent(node, t): return true
+      # Symbol identity, not name identity: generated binders reuse
+      # base names across nesting levels (`cgVecX` for both an outer
+      # fold element and an inner fold element), and `eqIdent`
+      # conflates their gensyms. `repr` of a sym carries its unique
+      # id. Plain idents (host names) still match by name.
+      if node.kind == nnkSym and t.kind == nnkSym:
+        if repr(node) == repr(t): return true
+      elif eqIdent(node, t): return true
     false
   proc mentionsTracked(node: NimNode): bool =
     if node.isNil: return false

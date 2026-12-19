@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Nested Vec deep copies removed (#581 Gate 4). The typed
+  wrapper now mirrors the direct entry's `sink` formal for an
+  unadapted `seq` argument, so a temporary nested Vec moves
+  through both entries instead of deep-copying (outer plus one
+  per inner seq) at the wrapper; an lvalue still copies exactly
+  once, matching a plain Nim identity proc. A read-only nested
+  fold or `optionElim` binds each seq-carrying element with a
+  `{.cursor.}` let instead of copying the inner buffer per
+  step, under the same conservative ownership analysis that
+  decides `sink` formals; an escaping, stored, or captured
+  element keeps the owning copy. Measured: nested identity over
+  a temporary 22 -> 11 allocations at m = 10 (construction
+  included, matching plain `sink` identity), nested read-only
+  scan m -> 0.
+
 - Bool typed-wrapper conversion closure eliminated for scalar
   invoke-only callbacks (#581 Gate 4). A `Bool -> Bool`
   callback argument under the Bool-as-int mapping crossed the

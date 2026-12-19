@@ -1843,12 +1843,22 @@ closure, concatenates onto it, or calls host code): the caller moves the
 buffer in instead of sharing it. `sink` is a move hint only — value
 semantics are unchanged, and an lvalue argument is still copied by the
 caller under Nim's rules, so the boundary never aliases a caller-retained
-buffer into an owning body. The typed wrapper therefore copies once at
-entry for an owning body when the Nim caller may retain its buffer. A
+buffer into an owning body. The typed wrapper mirrors the direct
+entry's `sink` formal for an unadapted `seq` argument, so a temporary
+moves through both entries and an lvalue copies exactly once, at
+wrapper entry, when the Nim caller may retain its buffer. A
+`sink` wrapper is not convertible to a borrowed proc type (nor
+the reverse) when passed as a proc value; wrap it in a lambda
+at such call sites. A
 body that only reads the parameter (eliminator folds, length/index
 reads, validation scans) borrows it instead: the formal is a plain
 `seq`, the fold scrutinee binding is a `{.cursor.}` let, and the
-crossing allocates and copies nothing (#581 Gate 4). Never mutate a
+crossing allocates and copies nothing (#581 Gate 4). The same
+borrow applies one level down: a fold or `optionElim` element binder
+whose carrier contains a `seq` binds the element with a
+`{.cursor.}` let when the step body only reads through it, instead
+of deep-copying the inner buffer per step; an escaping, stored, or
+captured element keeps the owning copy. Never mutate a
 buffer the caller may still hold: in-place mutation through a retained
 Nim reference would leak through Nim value semantics. A callback the
 checked body only invokes (never returns, stores, or passes on) has its
