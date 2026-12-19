@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Macro VM budget headroom (#581). QTT erasure now processes a
+  whole application spine at once, threading the function type
+  through the arguments, instead of inferring the type of every
+  prefix application and re-checking each earlier argument at
+  every step. Erasure runs over every definition body during
+  runtime-closure classification and again at emission, so the
+  quadratic re-checking was a material share of large blocks'
+  compile-time cost: the logistic_lbfgs block's Nim VM
+  iteration requirement drops from ~8.0M to ~5.2M under the
+  10M default limit, with no change to erased terms. Evidence:
+  `tests/test_erasure.nim`, `tests/test_logistic_lbfgs.nim`.
+
 - Nested Vec deep copies removed (#581 Gate 4). The typed
   wrapper now mirrors the direct entry's `sink` formal for an
   unadapted `seq` argument, so a temporary nested Vec moves

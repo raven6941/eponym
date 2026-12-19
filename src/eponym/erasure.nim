@@ -98,22 +98,43 @@ proc eraseQ0ArgumentsPreserving*(tm: Term,
         Scope(adv: t.scope.adv, bdy: walk(t.scope.bdy, @[x] & env)),
         t.impl, t.qty, t.peg)
     of tApp:
-      let f = walk(t.fn, env)
-      let closedFn = substSpine(t.fn, env.mapIt(it.syn))
-      let fnTy = infer(supply, closedFn)
-      if fnTy.whnf.kind != wPi:
-        raise newException(ValueError,
-          "cannot erase application whose checked function type is not Pi")
-      var head = t.fn
-      while head.kind == tApp: head = head.fn
+      # Process the whole application spine at once, threading the
+      # function type through the arguments. Inferring the type of
+      # every prefix application instead re-checks each earlier
+      # argument against its domain at every step (quadratic in spine
+      # length, with conversion each time); in a large block that
+      # repeated checking is a material share of the macro VM
+      # iteration budget (#581). The term is already checked, so the
+      # only facts erasure needs per argument are the binder quantity
+      # and, for dependent codomains, the argument's value.
+      var args: seq[Term] = @[]
+      var head = t
+      while head.kind == tApp:
+        args.add(head.arg)
+        head = head.fn
+      var erased = walk(head, env)
+      var fnTy = infer(supply, substSpine(head, env.mapIt(it.syn)))
       let headRefId = if head.kind == tR: head.refId else: -1
-      let preserveTypeArgument = fnTy.whnfPiQty == q0 and
-        headRefId in preserveQ0Apps
-      let arg = if fnTy.whnfPiQty == q0 and not preserveTypeArgument:
-        tmC(cVoid)
-      else:
-        walk(t.arg, env)
-      tmApp(f, arg)
+      for i in countdown(args.high, 0):
+        let arg = args[i]
+        if fnTy.whnf.kind != wPi:
+          raise newException(ValueError,
+            "cannot erase application whose checked function type is not Pi")
+        let preserveTypeArgument = fnTy.whnfPiQty == q0 and
+          headRefId in preserveQ0Apps
+        let erasedArg = if fnTy.whnfPiQty == q0 and
+            not preserveTypeArgument:
+          tmC(cVoid)
+        else:
+          walk(arg, env)
+        erased = tmApp(erased, erasedArg)
+        if i > 0:
+          # Advance to the codomain at the original argument value:
+          # a dependent codomain may mention a q0 argument (an index)
+          # even though the erased term replaces it with unit.
+          fnTy = whnfScopeApply(fnTy,
+            evalWithBindings(arg, env, bindings))
+      erased
     of tPair:
       let a = walk(t.pFst, env)
       let b = walk(t.pSnd, env)
