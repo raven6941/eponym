@@ -30,7 +30,7 @@ test ! -e "$FRESH/.git"
 
 # This CI consumer intentionally pins the expected policy digest separately
 # from the copied policy file, just as an external caller must.
-policy_hash=1729e12f607455e35abdce283f5d297bbd37ee908b07e1ec6ace87c1a5053dff
+policy_hash=1bb4b557f1a767f6c63e82d1ab82d27801c28b1650272388ead9f9b87d86e747
 report=$(cd "$FRESH" && nim c -r --hints:off \
   --nimcache:"$FRESH/nimcache" \
   --path:src --path:src/eponym --path:tools \
@@ -42,7 +42,7 @@ printf '%s\n' "$report" | grep -q '"status":"verified-kernel-checked-relative-to
 printf '%s\n' "$report" | grep -q '"runtimeSemantics":"not-verified; host adapters remain a separate trust boundary"'
 printf '%s\n' "$report" | grep -q '"assumptions":\["Eq","List","cons","nil","refl"\]'
 printf '%s\n' "$report" | grep -q '"spec":{"file":"lib/reverse.ep","proc":"reverse","sha256":"c02298f6518c4029bbd00eb0056d20aaf89dcc03b9dfc436ea3fc0b934da0fe9"}'
-policy_hash_v12=3d906fe2be35dff011c0264bc7ee48c7eead1a1f38edcc02da5d98e4d4b9579e
+policy_hash_v12=2750650481549b47f694d4d3e8ce9c359c1a9a2f504633ac701d2b684d87fe0e
 report_v12=$(cd "$FRESH" && nim c -r --hints:off \
   --nimcache:"$FRESH/nimcache-v12" \
   --path:src --path:src/eponym --path:tools \
@@ -53,7 +53,7 @@ report_v12=$(cd "$FRESH" && nim c -r --hints:off \
 printf '%s\n' "$report_v12" | grep -q '"status":"verified-kernel-checked-relative-to-policy"'
 printf '%s\n' "$report_v12" | grep -q '"profile":"reversal-v1.2-generalize"'
 printf '%s\n' "$report_v12" | grep -q '"assumptions":\["Eq","List","cons","nil","refl"\]'
-fold_policy_hash=ad03e2694badf57344413a4dd4295b25bf5299d08f0361d25495701fa3ace2ca
+fold_policy_hash=b25c0ccfea42d5d41d477c36990bae48fb6089694dd3d2a5b1bf36d486cb3867
 report_fold=$(cd "$FRESH" && nim c -r --hints:off \
   --nimcache:"$FRESH/nimcache-fold" \
   --path:src --path:src/eponym --path:tools \

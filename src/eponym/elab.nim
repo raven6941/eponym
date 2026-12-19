@@ -135,6 +135,27 @@ type
 # Forward declaration for use in tactics. Returns the validated evidence
 # Term when an evidence-returning handler (issue #45) discharged the goal,
 # nil otherwise.
+proc couldBeUniverse(t: Term): bool =
+  ## Conservative syntactic test: can `t` evaluate to a universe value
+  ## (`Type l` / legacy `?`)? Rigid heads (postulate/constructor/type
+  ## former applications like `Vec[Float, n]`, Pi/Sigma/lambda/pair
+  ## formers, bound variables) never do, so the cumulativity fast path
+  ## in convElab can skip evaluating both sides of most goals — it
+  ## previously ran full NbE on every goal and defaultConv then
+  ## evaluated the same terms again. Defined heads and eliminators
+  ## can compute a universe, so they (and projections/lets, whose
+  ## value is not head-visible) stay on the evaluating path.
+  var cur = t
+  while cur.kind == tApp: cur = cur.fn
+  case cur.kind
+  of tType: true
+  of tC: cur.c == cStar
+  of tR:
+    cur.refIsDefn or
+      (not cur.refVal.isNil and cur.refVal.whnf.kind == wRed)
+  of tFst, tSnd, tLet, tMeta: true
+  else: false
+
 proc convElab(ms: var MetaStore, s: var Supply, a, b: Term, loc: Loc,
               ctx: Ctx, globals: Globals, goalTy: Term = nil,
               expLoc: Loc = noLoc): Term
@@ -500,6 +521,13 @@ proc defaultConv(ms: var MetaStore, s: var Supply, a, b: Term, loc: Loc,
   ## positive rigid evidence (distinct constructors of one datatype at
   ## some position, reached through non-unfolding heads), which no
   ## conversion could equate.
+  # Syntactically identical sides convert by reflexivity; the cached
+  # structural hash gates the walk so distinct goals pay O(1). This
+  # skips NbE on first-time identical goals (the conversion cache
+  # only catches repeats).
+  if hashTerm(a) == hashTerm(b) and eqTermSyn(a, b):
+    merge(ms.convCache, convKey(ctx.len, a, b))
+    return
   let nc = noConfusionConflict(ms, a, b)
   if nc.bad:
     var refNames = initTable[int, string]()
@@ -683,7 +711,60 @@ proc evidenceCheckCandidateKey(params: seq[Term], goal: Term,
   if not evidence.isNil and
       not addEvidenceTermKey(result, evidence, localRefs): return ""
 
+proc univLevelSyn(t: Term, ctx: Ctx, binders: seq[int]): int =
+  ## Syntactic universe level of a type term, or -1 when not decidable
+  ## from the head shape alone. Mirrors the kernel's formation rule
+  ## (max of domain/codomain levels) and head-reference classifiers;
+  ## anything else falls back to the kernel path in univLevelOfTy.
+  ## `binders` holds the levels of enclosing Pi/Sigma domain
+  ## *variables*, innermost first: a variable `x : D` is classified by
+  ## `D` itself, one level below the level classifying `D`
+  ## (`A : Univ` has level 0; `Univ` has level 1).
+  case t.kind
+  of tType: t.lvl + 1
+  of tC:
+    if t.c == cStar or t.c == cOne: 0 else: -1
+  of tV:
+    if t.idx < binders.len: binders[t.idx]
+    elif t.idx - binders.len < ctx.len:
+      let lty = univLevelSyn(ctx[t.idx - binders.len].ty, ctx, @[])
+      if lty < 0: -1 else: max(lty - 1, 0)
+    else: -1
+  of tPi, tSi:
+    let ld = univLevelSyn(t.dom, ctx, binders)
+    if ld < 0: return -1
+    let lc = univLevelSyn(t.scope.bdy, ctx, @[max(ld - 1, 0)] & binders)
+    if lc < 0: -1 else: max(ld, lc)
+  of tR:
+    if t.refTyp.isNil: -1
+    elif t.refTyp.whnf.kind == wType: t.refTyp.whnf.lvl
+    elif t.refTyp.whnf.kind == wConst and t.refTyp.whnf.c == cStar: 0
+    else: -1
+  of tApp:
+    var head = t
+    var nargs = 0
+    while head.kind == tApp:
+      head = head.fn
+      inc nargs
+    if head.kind != tR or head.refTyp.isNil: return -1
+    var cod = head.refTyp.syn
+    for i in 0 ..< nargs:
+      if cod.isNil or cod.kind != tPi: return -1
+      cod = cod.scope.bdy
+    if cod.kind == tType: cod.lvl
+    elif cod.kind == tC and cod.c == cStar: 0
+    else: -1
+  else: -1
+
 proc univLevelOfTy(s: var Supply, ms: var MetaStore, t: Term, ctx: Ctx): int =
+  when ElabProfile: inc univLvlCalls
+  # Fast path: most elaborated types (rigid family applications, Pi/Sigma
+  # formers, bound type variables) classify syntactically. The kernel
+  # path below closes over the whole context and re-infers, per Pi/Sigma
+  # formation; it remains the fallback for shapes the head does not
+  # decide (defined type functions, projections, holes).
+  let synLvl = univLevelSyn(zonk(ms, t), ctx, @[])
+  if synLvl >= 0: return synLvl
   ## Issue #52: the universe level classifying the elaborated type-term `t`
   ## (a term whose type is definitionally a universe). Closes `t` over the
   ## context with fresh rigid refs and asks the core for its type —
@@ -831,6 +912,7 @@ proc convElab(ms: var MetaStore, s: var Supply, a, b: Term, loc: Loc,
       traceEvt(tcConv, "conv.goal", trunc($a) & "  ~  " & trunc($b))
       let a1 = zonk(ms, a)
       let b1 = zonk(ms, b)
+      if a1 == b1: return nil  # zonk sharing: same node, reflexivity
       if findUnsolved(ms, a1).found or findUnsolved(ms, b1).found:
         traceEvt(tcConv, "conv.unify", "unsolved metas: unify instead of convert")
         unifyElab(ms, a1, b1, loc)
@@ -856,6 +938,7 @@ proc convElab(ms: var MetaStore, s: var Supply, a, b: Term, loc: Loc,
       # Handlers never see these goals, exactly as the core's `check`
       # applies cumulativity without consulting them.
       block cumul:
+        if not couldBeUniverse(a1): break cumul
         var env = newSeq[Value](ctx.len)
         for i in 0 ..< ctx.len: env[i] = freshPara(s, nil)
         let va = eval(a1, env)

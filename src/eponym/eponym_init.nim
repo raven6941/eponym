@@ -89,6 +89,14 @@ type
     adv*: string   # display hint, as in the paper's Scope
     bdy*: Term
   Term* = ref object
+    zonkStable*: bool
+      ## Cache: subtree contains no metavariable, so zonk is the
+      ## identity on it forever (set by unify.zonk; terms are otherwise
+      ## immutable, and meta-freedom never becomes false).
+    hashCache: Hash
+    hashValid: bool
+      ## Cache for hashTerm: structural fields never mutate after
+      ## construction (refTyp/refVal fixups are not hashed).
     case kind*: TermKind
     of tR:
       refId*: int
@@ -280,7 +288,53 @@ proc `$`*(t: Term): string =
   of tAbsurd: "(" & $t.sub & " :$ OE)"
   of tLet: "Let(" & $t.letVal & " : " & $t.letTy & ", " & $t.letScope & ")"
 
+proc hashTermBody(t: Term): Hash
+proc hashTermGo(t: Term): Hash =
+  if t.hashValid: return t.hashCache
+  result = hashTermBody(t)
+  t.hashCache = result
+  t.hashValid = true
+
 proc hashTerm*(t: Term): Hash =
+  if t == nil: return hash(0x9E3779B9)
+  hashTermGo(t)
+
+proc eqTermSyn*(a, b: Term): bool =
+  ## Strict syntactic equality (binder names, impl/erased/qty included).
+  ## Stricter than conversion, so a true result is a sound conversion
+  ## fast path; false means only "not syntactically identical".
+  if a == b: return true
+  if a.isNil or b.isNil or a.kind != b.kind: return false
+  case a.kind
+  of tR: a.refId == b.refId
+  of tV: a.idx == b.idx
+  of tC: a.c == b.c
+  of tType: a.lvl == b.lvl
+  of tInt: a.intVal == b.intVal
+  of tNatLit: a.natLitVal == b.natLitVal
+  of tNatSing: a.natSingVal == b.natSingVal
+  of tPrim: a.primOp == b.primOp and eqTermSyn(a.primTy, b.primTy)
+  of tMeta:
+    if a.metaId != b.metaId or a.metaSpine.len != b.metaSpine.len:
+      return false
+    for i in 0 ..< a.metaSpine.len:
+      if not eqTermSyn(a.metaSpine[i], b.metaSpine[i]): return false
+    true
+  of tPi, tSi, tLam:
+    a.impl == b.impl and a.erased == b.erased and a.qty == b.qty and
+      a.scope.adv == b.scope.adv and eqTermSyn(a.dom, b.dom) and
+      eqTermSyn(a.scope.bdy, b.scope.bdy)
+  of tPair:
+    a.pScope.adv == b.pScope.adv and eqTermSyn(a.pFst, b.pFst) and
+      eqTermSyn(a.pSnd, b.pSnd) and eqTermSyn(a.pScope.bdy, b.pScope.bdy)
+  of tApp: eqTermSyn(a.fn, b.fn) and eqTermSyn(a.arg, b.arg)
+  of tFst, tSnd, tAbsurd: eqTermSyn(a.sub, b.sub)
+  of tLet:
+    a.letScope.adv == b.letScope.adv and eqTermSyn(a.letVal, b.letVal) and
+      eqTermSyn(a.letTy, b.letTy) and
+      eqTermSyn(a.letScope.bdy, b.letScope.bdy)
+
+proc hashTermBody(t: Term): Hash =
   ## Experiment 47: structural hash of a Term, for O(1)-int memo keys in
   ## the conversion cache. Mirrors the `$` rendering's notion of identity
   ## (refId for tR, idx for tV) but with integer arithmetic instead of
@@ -300,31 +354,31 @@ proc hashTerm*(t: Term): Hash =
   of tType: result = result !& hash(t.lvl)
   of tPrim:
     result = result !& hash(t.primOp.ord)
-    result = result !& hashTerm(t.primTy)
+    result = result !& hashTermGo(t.primTy)
   of tPi, tSi, tLam:
     result = result !& hash(if t.impl: 1 else: 0)
     result = result !& hash(if t.erased: 1 else: 0)
     result = result !& hash(t.scope.adv)
-    result = result !& hashTerm(t.dom)
-    result = result !& hashTerm(t.scope.bdy)
+    result = result !& hashTermGo(t.dom)
+    result = result !& hashTermGo(t.scope.bdy)
   of tMeta:
     result = result !& hash(t.metaId)
-    for s in t.metaSpine: result = result !& hashTerm(s)
+    for s in t.metaSpine: result = result !& hashTermGo(s)
   of tPair:
-    result = result !& hashTerm(t.pFst)
-    result = result !& hashTerm(t.pSnd)
+    result = result !& hashTermGo(t.pFst)
+    result = result !& hashTermGo(t.pSnd)
     result = result !& hash(t.pScope.adv)
-    result = result !& hashTerm(t.pScope.bdy)
+    result = result !& hashTermGo(t.pScope.bdy)
   of tApp:
-    result = result !& hashTerm(t.fn)
-    result = result !& hashTerm(t.arg)
+    result = result !& hashTermGo(t.fn)
+    result = result !& hashTermGo(t.arg)
   of tFst, tSnd, tAbsurd:
-    result = result !& hashTerm(t.sub)
+    result = result !& hashTermGo(t.sub)
   of tLet:
-    result = result !& hashTerm(t.letVal)
-    result = result !& hashTerm(t.letTy)
+    result = result !& hashTermGo(t.letVal)
+    result = result !& hashTermGo(t.letTy)
     result = result !& hash(t.letScope.adv)
-    result = result !& hashTerm(t.letScope.bdy)
+    result = result !& hashTermGo(t.letScope.bdy)
   result = !$result
 
 ## --- fresh parameters / definitions ------------------------------------------
@@ -594,22 +648,40 @@ proc subst*(t: Term, depth: int, s: Term): Term =
     elif t.idx > depth: vv(t.idx - 1)
     else: t
   of tR, tC, tType, tInt, tPrim, tNatLit, tNatSing: t
-  of tMeta: tmMeta(t.metaId, t.metaSpine.mapIt(subst(it, depth, s)))
+  of tMeta:
+    let sp = t.metaSpine.mapIt(subst(it, depth, s))
+    if sp == t.metaSpine: t else: tmMeta(t.metaId, sp)
   of tPi, tSi, tLam:
-    mkBinder(t.kind, subst(t.dom, depth, s),
-             Scope(adv: t.scope.adv,
-                   bdy: subst(t.scope.bdy, depth + 1, weaken(s))),
-             t.impl, t.qty, t.peg)
+    let dom = subst(t.dom, depth, s)
+    let bdy = subst(t.scope.bdy, depth + 1, weaken(s))
+    if dom == t.dom and bdy == t.scope.bdy: t
+    else: mkBinder(t.kind, dom, Scope(adv: t.scope.adv, bdy: bdy),
+                   t.impl, t.qty, t.peg)
   of tPair:
-    tmPair(subst(t.pFst, depth, s), subst(t.pSnd, depth, s),
-           t.pScope.adv, subst(t.pScope.bdy, depth + 1, weaken(s)))
-  of tApp: tmApp(subst(t.fn, depth, s), subst(t.arg, depth, s))
-  of tFst: tmFst(subst(t.sub, depth, s))
-  of tSnd: tmSnd(subst(t.sub, depth, s))
-  of tAbsurd: tmAbsurd(subst(t.sub, depth, s))
+    let f = subst(t.pFst, depth, s)
+    let g = subst(t.pSnd, depth, s)
+    let bdy = subst(t.pScope.bdy, depth + 1, weaken(s))
+    if f == t.pFst and g == t.pSnd and bdy == t.pScope.bdy: t
+    else: tmPair(f, g, t.pScope.adv, bdy)
+  of tApp:
+    let f = subst(t.fn, depth, s)
+    let a = subst(t.arg, depth, s)
+    if f == t.fn and a == t.arg: t else: tmApp(f, a)
+  of tFst:
+    let u = subst(t.sub, depth, s)
+    if u == t.sub: t else: tmFst(u)
+  of tSnd:
+    let u = subst(t.sub, depth, s)
+    if u == t.sub: t else: tmSnd(u)
+  of tAbsurd:
+    let u = subst(t.sub, depth, s)
+    if u == t.sub: t else: tmAbsurd(u)
   of tLet:
-    tmLet(subst(t.letVal, depth, s), subst(t.letTy, depth, s),
-          t.letScope.adv, subst(t.letScope.bdy, depth + 1, weaken(s)))
+    let v = subst(t.letVal, depth, s)
+    let ty = subst(t.letTy, depth, s)
+    let bdy = subst(t.letScope.bdy, depth + 1, weaken(s))
+    if v == t.letVal and ty == t.letTy and bdy == t.letScope.bdy: t
+    else: tmLet(v, ty, t.letScope.adv, bdy)
 
 proc instantiate(sc: Scope, v: Value): Term =
   ## sc // v : instantiate the bound variable with (the syntax of) v
@@ -623,21 +695,40 @@ proc absGo(t: Term, id: int, depth: int): Term =
   of tV:
     if t.idx >= depth: vv(t.idx + 1) else: t
   of tC, tType, tInt, tPrim, tNatLit, tNatSing: t
-  of tMeta: tmMeta(t.metaId, t.metaSpine.mapIt(absGo(it, id, depth)))
+  of tMeta:
+    let sp = t.metaSpine.mapIt(absGo(it, id, depth))
+    if sp == t.metaSpine: t else: tmMeta(t.metaId, sp)
   of tPi, tSi, tLam:
-    mkBinder(t.kind, absGo(t.dom, id, depth),
-             Scope(adv: t.scope.adv, bdy: absGo(t.scope.bdy, id, depth + 1)),
-             t.impl, t.qty, t.peg)
+    let dom = absGo(t.dom, id, depth)
+    let bdy = absGo(t.scope.bdy, id, depth + 1)
+    if dom == t.dom and bdy == t.scope.bdy: t
+    else: mkBinder(t.kind, dom, Scope(adv: t.scope.adv, bdy: bdy),
+                   t.impl, t.qty, t.peg)
   of tPair:
-    tmPair(absGo(t.pFst, id, depth), absGo(t.pSnd, id, depth),
-           t.pScope.adv, absGo(t.pScope.bdy, id, depth + 1))
-  of tApp: tmApp(absGo(t.fn, id, depth), absGo(t.arg, id, depth))
-  of tFst: tmFst(absGo(t.sub, id, depth))
-  of tSnd: tmSnd(absGo(t.sub, id, depth))
-  of tAbsurd: tmAbsurd(absGo(t.sub, id, depth))
+    let f = absGo(t.pFst, id, depth)
+    let g = absGo(t.pSnd, id, depth)
+    let bdy = absGo(t.pScope.bdy, id, depth + 1)
+    if f == t.pFst and g == t.pSnd and bdy == t.pScope.bdy: t
+    else: tmPair(f, g, t.pScope.adv, bdy)
+  of tApp:
+    let f = absGo(t.fn, id, depth)
+    let a = absGo(t.arg, id, depth)
+    if f == t.fn and a == t.arg: t else: tmApp(f, a)
+  of tFst:
+    let u = absGo(t.sub, id, depth)
+    if u == t.sub: t else: tmFst(u)
+  of tSnd:
+    let u = absGo(t.sub, id, depth)
+    if u == t.sub: t else: tmSnd(u)
+  of tAbsurd:
+    let u = absGo(t.sub, id, depth)
+    if u == t.sub: t else: tmAbsurd(u)
   of tLet:
-    tmLet(absGo(t.letVal, id, depth), absGo(t.letTy, id, depth),
-          t.letScope.adv, absGo(t.letScope.bdy, id, depth + 1))
+    let v = absGo(t.letVal, id, depth)
+    let ty = absGo(t.letTy, id, depth)
+    let bdy = absGo(t.letScope.bdy, id, depth + 1)
+    if v == t.letVal and ty == t.letTy and bdy == t.letScope.bdy: t
+    else: tmLet(v, ty, t.letScope.adv, bdy)
 
 proc abstractR(id: int, adv: string, t: Term): Scope =
   ## (id, adv) \\ t : bind the free variable R id
@@ -661,21 +752,40 @@ proc substEnv(t: Term, env: seq[Value], depth: int): Term =
     elif j < depth + env.len: env[j - depth].syn
     else: vv(j - env.len)
   of tR, tC, tType, tInt, tPrim, tNatLit, tNatSing: t
-  of tMeta: tmMeta(t.metaId, t.metaSpine.mapIt(substEnv(it, env, depth)))
+  of tMeta:
+    let sp = t.metaSpine.mapIt(substEnv(it, env, depth))
+    if sp == t.metaSpine: t else: tmMeta(t.metaId, sp)
   of tPi, tSi, tLam:
-    mkBinder(t.kind, substEnv(t.dom, env, depth),
-             Scope(adv: t.scope.adv, bdy: substEnv(t.scope.bdy, env, depth + 1)),
-             t.impl, t.qty, t.peg)
+    let dom = substEnv(t.dom, env, depth)
+    let bdy = substEnv(t.scope.bdy, env, depth + 1)
+    if dom == t.dom and bdy == t.scope.bdy: t
+    else: mkBinder(t.kind, dom, Scope(adv: t.scope.adv, bdy: bdy),
+                   t.impl, t.qty, t.peg)
   of tPair:
-    tmPair(substEnv(t.pFst, env, depth), substEnv(t.pSnd, env, depth),
-           t.pScope.adv, substEnv(t.pScope.bdy, env, depth + 1))
-  of tApp: tmApp(substEnv(t.fn, env, depth), substEnv(t.arg, env, depth))
-  of tFst: tmFst(substEnv(t.sub, env, depth))
-  of tSnd: tmSnd(substEnv(t.sub, env, depth))
-  of tAbsurd: tmAbsurd(substEnv(t.sub, env, depth))
+    let f = substEnv(t.pFst, env, depth)
+    let g = substEnv(t.pSnd, env, depth)
+    let bdy = substEnv(t.pScope.bdy, env, depth + 1)
+    if f == t.pFst and g == t.pSnd and bdy == t.pScope.bdy: t
+    else: tmPair(f, g, t.pScope.adv, bdy)
+  of tApp:
+    let f = substEnv(t.fn, env, depth)
+    let a = substEnv(t.arg, env, depth)
+    if f == t.fn and a == t.arg: t else: tmApp(f, a)
+  of tFst:
+    let u = substEnv(t.sub, env, depth)
+    if u == t.sub: t else: tmFst(u)
+  of tSnd:
+    let u = substEnv(t.sub, env, depth)
+    if u == t.sub: t else: tmSnd(u)
+  of tAbsurd:
+    let u = substEnv(t.sub, env, depth)
+    if u == t.sub: t else: tmAbsurd(u)
   of tLet:
-    tmLet(substEnv(t.letVal, env, depth), substEnv(t.letTy, env, depth),
-          t.letScope.adv, substEnv(t.letScope.bdy, env, depth + 1))
+    let v = substEnv(t.letVal, env, depth)
+    let ty = substEnv(t.letTy, env, depth)
+    let bdy = substEnv(t.letScope.bdy, env, depth + 1)
+    if v == t.letVal and ty == t.letTy and bdy == t.letScope.bdy: t
+    else: tmLet(v, ty, t.letScope.adv, bdy)
 
 proc envAdd(env: seq[Value], v: Value): seq[Value] =
   # Prepend: env[0] is always the *innermost* binding, so V i = env[i].
@@ -688,21 +798,40 @@ proc weakenAt(t: Term, depth: int): Term =
   of tV:
     if t.idx >= depth: vv(t.idx + 1) else: t
   of tR, tC, tType, tInt, tPrim, tNatLit, tNatSing: t
-  of tMeta: tmMeta(t.metaId, t.metaSpine.mapIt(weakenAt(it, depth)))
+  of tMeta:
+    let sp = t.metaSpine.mapIt(weakenAt(it, depth))
+    if sp == t.metaSpine: t else: tmMeta(t.metaId, sp)
   of tPi, tSi, tLam:
-    mkBinder(t.kind, weakenAt(t.dom, depth),
-             Scope(adv: t.scope.adv, bdy: weakenAt(t.scope.bdy, depth + 1)),
-             t.impl, t.qty, t.peg)
+    let dom = weakenAt(t.dom, depth)
+    let bdy = weakenAt(t.scope.bdy, depth + 1)
+    if dom == t.dom and bdy == t.scope.bdy: t
+    else: mkBinder(t.kind, dom, Scope(adv: t.scope.adv, bdy: bdy),
+                   t.impl, t.qty, t.peg)
   of tPair:
-    tmPair(weakenAt(t.pFst, depth), weakenAt(t.pSnd, depth),
-           t.pScope.adv, weakenAt(t.pScope.bdy, depth + 1))
-  of tApp: tmApp(weakenAt(t.fn, depth), weakenAt(t.arg, depth))
-  of tFst: tmFst(weakenAt(t.sub, depth))
-  of tSnd: tmSnd(weakenAt(t.sub, depth))
-  of tAbsurd: tmAbsurd(weakenAt(t.sub, depth))
+    let f = weakenAt(t.pFst, depth)
+    let g = weakenAt(t.pSnd, depth)
+    let bdy = weakenAt(t.pScope.bdy, depth + 1)
+    if f == t.pFst and g == t.pSnd and bdy == t.pScope.bdy: t
+    else: tmPair(f, g, t.pScope.adv, bdy)
+  of tApp:
+    let f = weakenAt(t.fn, depth)
+    let a = weakenAt(t.arg, depth)
+    if f == t.fn and a == t.arg: t else: tmApp(f, a)
+  of tFst:
+    let u = weakenAt(t.sub, depth)
+    if u == t.sub: t else: tmFst(u)
+  of tSnd:
+    let u = weakenAt(t.sub, depth)
+    if u == t.sub: t else: tmSnd(u)
+  of tAbsurd:
+    let u = weakenAt(t.sub, depth)
+    if u == t.sub: t else: tmAbsurd(u)
   of tLet:
-    tmLet(weakenAt(t.letVal, depth), weakenAt(t.letTy, depth),
-          t.letScope.adv, weakenAt(t.letScope.bdy, depth + 1))
+    let v = weakenAt(t.letVal, depth)
+    let ty = weakenAt(t.letTy, depth)
+    let bdy = weakenAt(t.letScope.bdy, depth + 1)
+    if v == t.letVal and ty == t.letTy and bdy == t.letScope.bdy: t
+    else: tmLet(v, ty, t.letScope.adv, bdy)
 
 proc weaken*(t: Term): Term =
   ## shift all free de Bruijn indices up by one (Experiment 3: eta-expansion
@@ -713,29 +842,49 @@ proc substSpine*(t: Term, spine: seq[Term]): Term =
   ## Substitute spine[i] for V i all at once; drop indices >= spine.len.
   ## (Experiment 3: instantiating a solved metavariable's solution with the
   ## occurrence spine.)
+  if spine.len == 0: return t
   case t.kind
   of tV:
     if t.idx < spine.len: spine[t.idx]
     else: vv(t.idx - spine.len)
   of tR, tC, tType, tInt, tPrim, tNatLit, tNatSing: t
-  of tMeta: tmMeta(t.metaId, t.metaSpine.mapIt(substSpine(it, spine)))
+  of tMeta:
+    let sp2 = t.metaSpine.mapIt(substSpine(it, spine))
+    if sp2 == t.metaSpine: t else: tmMeta(t.metaId, sp2)
   of tPi, tSi, tLam:
     let sp = @[vv(0)] & spine.mapIt(weaken(it))
-    mkBinder(t.kind, substSpine(t.dom, spine),
-             Scope(adv: t.scope.adv, bdy: substSpine(t.scope.bdy, sp)),
-             t.impl, t.qty, t.peg)
+    let dom = substSpine(t.dom, spine)
+    let bdy = substSpine(t.scope.bdy, sp)
+    if dom == t.dom and bdy == t.scope.bdy: t
+    else: mkBinder(t.kind, dom, Scope(adv: t.scope.adv, bdy: bdy),
+                   t.impl, t.qty, t.peg)
   of tPair:
     let sp = @[vv(0)] & spine.mapIt(weaken(it))
-    tmPair(substSpine(t.pFst, spine), substSpine(t.pSnd, spine),
-           t.pScope.adv, substSpine(t.pScope.bdy, sp))
-  of tApp: tmApp(substSpine(t.fn, spine), substSpine(t.arg, spine))
-  of tFst: tmFst(substSpine(t.sub, spine))
-  of tSnd: tmSnd(substSpine(t.sub, spine))
-  of tAbsurd: tmAbsurd(substSpine(t.sub, spine))
+    let f = substSpine(t.pFst, spine)
+    let g = substSpine(t.pSnd, spine)
+    let bdy = substSpine(t.pScope.bdy, sp)
+    if f == t.pFst and g == t.pSnd and bdy == t.pScope.bdy: t
+    else: tmPair(f, g, t.pScope.adv, bdy)
+  of tApp:
+    let f = substSpine(t.fn, spine)
+    let a = substSpine(t.arg, spine)
+    if f == t.fn and a == t.arg: t else: tmApp(f, a)
+  of tFst:
+    let u = substSpine(t.sub, spine)
+    if u == t.sub: t else: tmFst(u)
+  of tSnd:
+    let u = substSpine(t.sub, spine)
+    if u == t.sub: t else: tmSnd(u)
+  of tAbsurd:
+    let u = substSpine(t.sub, spine)
+    if u == t.sub: t else: tmAbsurd(u)
   of tLet:
     let sp = @[vv(0)] & spine.mapIt(weaken(it))
-    tmLet(substSpine(t.letVal, spine), substSpine(t.letTy, spine),
-          t.letScope.adv, substSpine(t.letScope.bdy, sp))
+    let v = substSpine(t.letVal, spine)
+    let ty = substSpine(t.letTy, spine)
+    let bdy = substSpine(t.letScope.bdy, sp)
+    if v == t.letVal and ty == t.letTy and bdy == t.letScope.bdy: t
+    else: tmLet(v, ty, t.letScope.adv, bdy)
 
 ## --- evaluation (§6.6) -------------------------------------------------------
 
@@ -1281,10 +1430,12 @@ proc isZero(v: Value) =
 
 proc synth(s: var Supply, t: Term,
            qtySubsumption = false): tuple[val: Value, typ: Value] =
+  when ElabProfile: inc kernSynth
   let ty = infer(s, t, qtySubsumption)
   (eval(t, @[]), ty)
 
 proc subsumes*(s: var Supply, inf, exp: Value): bool =
+  when ElabProfile: inc kernSubsumes
   ## Issue #74: definitional subsumption — the core's only subtyping.
   ## inf <: exp: the singleton base rule (tNatSing(k) <: Nat), covariant
   ## through Pi codomains and Sigma components, definitional equality
@@ -1399,6 +1550,7 @@ proc checkDirected(s: var Supply, ty: Value, t: Term,
     "no expected-directed rule for this term against " & $ty.syn)
 
 proc check*(s: var Supply, ty: Value, t: Term, qtySubsumption = false): Value =
+  when ElabProfile: inc kernCheck
   profilePhase(epKernel):
       # Experiment 11: primitives are trusted from the elaborator; the
       # elaborator already assigned the correct type (Int or Int->Int->Int).
@@ -1420,6 +1572,7 @@ proc check*(s: var Supply, ty: Value, t: Term, qtySubsumption = false): Value =
         # widening keep working on the quantity-aware path too; without
         # the flag the comparison stays exact.
         if not subsumes(s, r.typ, ty):
+          when ElabProfile: inc kernSubsumesFail
           if qtySubsumption:
             areEqual(s, vStar(), r.typ, ty, qtySubsumption = true)
           else:
@@ -1569,6 +1722,7 @@ proc univIdx*(u: Value): int =
   else: raise newException(ValueError, "not a universe: " & $u.syn)
 
 proc infer*(s: var Supply, t: Term, qtySubsumption = false): Value =
+  when ElabProfile: inc kernInfer
   ## Issue #84: `qtySubsumption` threads the elaborator's inferred-vs-expected
   ## conversion relation through the kernel re-check. The flag is passed to
   ## every nested `check`/`infer`/`synth`, so all positions use the same
@@ -1607,16 +1761,36 @@ proc infer*(s: var Supply, t: Term, qtySubsumption = false): Value =
   of tPrim:
     eval(t.primTy, @[])
   of tPi, tSi:
-    let domV = check(s, vStar(), t.dom, qtySubsumption)
+    # check(vStar, dom) synth's the domain and discards its type; capture
+    # it instead of re-inferring domV.syn below (the same infer, run
+    # twice per Pi/Sigma formation). The subsumption test replicates
+    # check's exactly, including its failure error via areEqual.
+    var domV: Value
+    var domTyp: Value
+    if t.dom.kind in {tInt, tPrim, tNatLit}:
+      # check's trusted-literal early return has no synthesized type to
+      # capture; keep the original path for these (never a Pi domain in
+      # elaborator output, but infer is also a standalone kernel entry).
+      domV = check(s, vStar(), t.dom, qtySubsumption)
+      domTyp = infer(s, domV.syn, qtySubsumption)
+    else:
+      let domSynth = synth(s, t.dom, qtySubsumption)
+      if not subsumes(s, domSynth.typ, vStar()):
+        if qtySubsumption:
+          areEqual(s, vStar(), domSynth.typ, vStar(), qtySubsumption = true)
+        else:
+          areEqual(s, vStar(), vStar(), domSynth.typ)
+      domV = domSynth.val
+      domTyp = domSynth.typ
     let x = freshPara(s, domV)
     let bodyTyV = infer(s, instantiate(t.scope, x), qtySubsumption)
     discard check(s, vStar(), bodyTyV.syn, qtySubsumption)
     ## Issue #52: Pi/Sigma formation takes the max of the domain and
     ## codomain universe levels. The domain contributes the level of the
-    ## universe classifying it (infer domV.syn); the codomain contributes
-    ## the index of its inferred type directly. Legacy `?`-based types
-    ## stay at level 0.
-    vType(max(univIdx(infer(s, domV.syn, qtySubsumption)), univIdx(bodyTyV)))
+    ## universe classifying it; the codomain contributes the index of
+    ## its inferred type directly. Legacy `?`-based types stay at
+    ## level 0.
+    vType(max(univIdx(domTyp), univIdx(bodyTyV)))
   of tLam:
     let domV = check(s, vStar(), t.dom, qtySubsumption)
     let x = freshPara(s, domV)
