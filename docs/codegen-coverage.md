@@ -829,14 +829,17 @@ These checks enforce only the runtime shape;
 Nim callback semantics and purity remain trusted. Definitions explicitly
 requested with `runtimeValue(name)` keep their typed wrapper on the existing
 Value-backed, sequence-based path.
-In a signature, one first-order `Nat -> Nat` runtime function binder may also
-compute the length of a later `Vec`, such as `xs: Vec[Bool, sizeOf n]`. The
-recorded index plan retains the callable binder and resolves it through the
-same shadow-aware binder overrides as other index leaves; typed and direct
-boundaries validate the resulting Vec length, and reject a callback result
-that is not a Nat. Arbitrary callable index telescopes remain unsupported.
-`tests/test_vec_callback_index_plan.nim` covers direct and typed calls,
-nested `suc` arguments, wrong lengths, and negative callback results.
+In a signature, a runtime function binder with a fully applied, explicit
+Nat-only telescope may compute the length of a later `Vec`, such as
+`xs: Vec[Bool, sizeOf n]` for `sizeOf: Nat -> Nat`, or
+`xs: Vec[Bool, combine n m]` for `combine: Nat -> Nat -> Nat`. The recorded
+index plan retains the callable binder and resolves it through the same
+shadow-aware binder overrides as other index leaves; typed and direct
+boundaries validate the resulting Vec length, and reject callback results
+that are not Nats. Callable results other than Nat and unsupported argument
+shapes remain unsupported. `tests/test_vec_callback_index_plan.nim` covers
+direct and typed calls, curried callbacks, nested `suc` arguments, wrong
+lengths, and negative callback results.
 Other generic definitions keep call-site specialization when their body
 cannot be lowered parametrically. The declaration-derived
 `runtimeIndexedFamily` path supports a bounded fragment that includes
