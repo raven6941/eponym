@@ -139,7 +139,9 @@ rows (full set in the baseline file):
 | Identity `Vec[Int, n]` return | 1 | 1 |
 | Identity `Vec[Bool, n]` typed (rebuild in + out) | 1 | 2 |
 | Nested identity `Vec[Option[Vec[Int, 3]], m]` | m + 1 | m + 1 |
-| Nested `Vec[Vec[Nat, 3], m]` identity | 0 (plain side elides the copy) | m + 1 |
+| Nested `Vec[Vec[Nat, 3], m]` identity (lvalue) | m + 1 | m + 1 |
+| Nested `Vec[Vec[Nat, 3], m]` identity (temporary; count is construction) | m + 1 | m + 1 |
+| Nested read-only scan `Vec[Vec[Nat, 3], m]` (inner-head sum) | 0 | 0 |
 | Dependent Sigma / record projection (validation scan) | 0 | 0 |
 | `Nat -> Nat` callback invocation | 0 | 0 |
 | `Bool -> Bool` callback, typed | 0 | 0 |
@@ -212,6 +214,27 @@ matching plain. Pinned in
 `applyBool typed` row regenerated (the `Vec[Bool]` rebuild
 rows are unchanged: one allocation per direction is the
 carrier conversion).
+
+Nested identity originally read as plain 0 vs Eponym m + 1; the
+plain side was a tuple literal the compiler elided, not a proc
+call. Against a plain identity proc the counts match at m + 1
+(one deep copy of an lvalue argument, as value semantics
+requires). Two real deep copies sat behind that row, both fixed:
+the typed wrapper's formal was not `sink`, so a temporary
+argument deep-copied at the wrapper before moving into the
+direct entry (22 vs 11 allocations at m = 10, construction
+included) -- the wrapper now mirrors the direct entry's `sink`
+formal for unadapted `seq` arguments, and a temporary moves
+through both; and a read-only nested fold bound each inner row
+by value, deep-copying it per step (m allocations) -- the fold
+and `optionElim` element binders now borrow a seq-carrying
+element with a `{.cursor.}` let when the step body only reads
+through it, under the same conservative ownership analysis that
+decides `sink` formals, so the nested scan allocates zero. An
+escaping, stored, or captured element keeps the owning copy.
+Pinned in `tests/test_nested_vec_borrow.nim`; baseline
+regenerated with the plain-proc comparison and the new scan and
+temporary rows.
 
 ## `vecElim` folds avoid unused tail copies
 

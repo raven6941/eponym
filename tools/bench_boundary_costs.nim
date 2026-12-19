@@ -106,6 +106,20 @@ eponymBlock:
   proc idNested(m: Nat, xs: Vec[Option[Vec[Int, 3]], m]):
       Sig(Nat, Vec[Option[Vec[Int, 3]], m]) = (m, xs)
   proc nestedNatId(m: Nat, xs: Vec[Vec[Nat, 3], m]): Sig(Nat, Vec[Vec[Nat, 3], m]) = (m, xs)
+  # Read-only nested scan: sum of inner heads. The fold element
+  # binder borrows each row instead of copying it per step.
+  proc nestedHeadSum(m: Nat, xs: Vec[Vec[Nat, 3], m]): Nat =
+    vecElim[Vec[Nat, 3],
+        lam(i: Nat) => lam(ys: Vec[Vec[Nat, 3], i]) => Nat](
+      zero,
+      lam(i: Nat) => lam(row: Vec[Nat, 3]) =>
+        lam(tail: Vec[Vec[Nat, 3], i]) => lam(ih: Nat) =>
+          add ih (vecElim[Nat,
+              lam(j: Nat) => lam(zs: Vec[Nat, j]) => Nat](
+            zero, lam(j: Nat) => lam(z: Nat) =>
+              lam(t2: Vec[Nat, j]) => lam(ih2: Nat) => z,
+            3, row)),
+      m, xs)
   # Dependent Sigma / record: length validated against earlier value.
   proc packLen(p: Sig(n: Nat, Vec[Nat, n])): Nat = fst p
   proc recLen(r: SizedRec): Nat = r.length
@@ -150,6 +164,12 @@ proc plainVecBoolCount(n: int, xs: seq[bool]): int =
 proc plainIdVecBool(n: int, xs: seq[bool]): (int, seq[bool]) = (n, xs)
 proc plainIdNested(m: int, xs: seq[Option[seq[int]]]):
     (int, seq[Option[seq[int]]]) = (m, xs)
+proc plainNestedNatId(m: int, xs: seq[seq[int]]): (int, seq[seq[int]]) =
+  (m, xs)
+proc plainNestedNatIdSink(m: int, xs: sink seq[seq[int]]):
+    (int, seq[seq[int]]) = (m, xs)
+proc plainNestedHeadSum(m: int, xs: seq[seq[int]]): int =
+  for row in xs: result += row[0]
 proc plainPackLen(p: (int, seq[int])): int = p[0]
 proc plainRecLen(r: Sized): int = r.length
 proc plainApplyNat(f: proc(x: int): int {.closure.}, x: int): int = f(x)
@@ -404,8 +424,23 @@ when isMainModule:
       proc(): int = plainIdNested(size, nested)[1].len,
       proc(): int = idNested(size, nested)[1].len)
     bench("nestedNatId Vec[Vec[Nat,3]]", size, iters,
-      proc(): int = (size, rows)[1].len,
+      proc(): int = plainNestedNatId(size, rows)[1].len,
       proc(): int = nestedNatId(size, rows)[1].len)
+    bench("nestedHeadSum Vec[Vec[Nat,3]]", size, iters,
+      proc(): int = plainNestedHeadSum(size, rows),
+      proc(): int = nestedHeadSum(size, rows))
+    # Identity over a temporary: construction allocates m + 1 on
+    # both sides; the sink formal moves it through instead of
+    # deep-copying again at the wrapper.
+    bench("nestedNatId temp", size, iters,
+      proc(): int =
+        var tmp: seq[seq[int]]
+        for i in 0 ..< size: tmp.add @[1, 2, 3]
+        plainNestedNatIdSink(size, tmp)[1].len,
+      proc(): int =
+        var tmp: seq[seq[int]]
+        for i in 0 ..< size: tmp.add @[1, 2, 3]
+        nestedNatId(size, tmp)[1].len)
   section "== dependent Sigma / record =="
   for size in [10, 100, 1000]:
     let xs = newSeqWith(size, 1)

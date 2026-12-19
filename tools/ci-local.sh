@@ -477,6 +477,7 @@ run_step nim c -r $NC --hints:off $P "tests/test_eliminator_computed_indices.nim
 run_step nim c -r $NC --hints:off $P "tests/test_eliminator_index_heads.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_vec_tail_view.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_vec_borrow_boundary.nim"
+run_step nim c -r $NC --hints:off $P "tests/test_nested_vec_borrow.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_callback_adapter_inline.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_bool_callback_surface_entry.nim"
 run_step nim c -r $NC --hints:off $P "tests/test_generic_eqelim.nim"

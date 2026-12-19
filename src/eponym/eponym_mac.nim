@@ -10879,6 +10879,7 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                          analyzedReprTypes: seq[ReprType] = @[],
                          analyzedArgPaths: seq[string] = @[],
                          analyzedQ0Types: seq[Q0SlotPlan] = @[],
+                         analyzedSinkArgs: seq[bool] = @[],
                          binderCache: BinderClassificationCache = nil):
     tuple[node: NimNode, reason: string] =
   ## Emit concrete Nim wrappers for first-order types, including generic type
@@ -11381,6 +11382,47 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
       (if unsupportedBoundaryPath.len > 0:
         " at " & unsupportedBoundaryPath else: ""),
       unsupportedBoundaryPlanPath), decl)
+  if useRepr and analyzedSinkArgs.len > 0:
+    # Mirror the direct entry's `sink` formals (#581 Gate 4 nested
+    # Vec): when the direct body needs ownership of a seq argument
+    # and this wrapper passes it through unadapted, the wrapper
+    # formal is `sink` too, so a temporary moves through both
+    # entries instead of deep-copying (outer plus one per inner
+    # seq) at the wrapper. An lvalue argument still copies exactly
+    # once, at wrapper entry, as plain Nim identity does. A
+    # read-only direct formal stays borrowed here as well, so
+    # fold crossings keep allocating nothing.
+    # Plan positions include any generic runtime binders ahead of
+    # the source arguments; only mirror when they align exactly.
+    var runtimeArgCount = 0
+    for i, argSym in argSyms:
+      if argSym.isNil: continue
+      let slot = generic.genericNames.len + i
+      if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
+        inc runtimeArgCount
+    var sinkWantArg = 0
+    var sinkFormalIdx = 1
+    if analyzedSinkArgs.len != runtimeArgCount:
+      sinkWantArg = analyzedSinkArgs.len
+    for i, argSym in argSyms:
+      if argSym.isNil: continue
+      let slot = generic.genericNames.len + i
+      let isRuntime = slot < piRuntimeSlots.len and piRuntimeSlots[slot]
+      if isRuntime:
+        if sinkWantArg < analyzedSinkArgs.len and
+            analyzedSinkArgs[sinkWantArg] and
+            i < argAdapterPlans.len and argAdapterPlans[i].isNil and
+            sinkFormalIdx < reprFormal.len:
+          let formalDefs = reprFormal[sinkFormalIdx]
+          if formalDefs.kind == nnkIdentDefs and formalDefs.len >= 3 and
+              formalDefs[^1].kind == nnkEmpty and
+              formalDefs[^2].kind == nnkBracketExpr and
+              formalDefs[^2].len > 0 and
+              $formalDefs[^2][0] == "seq":
+            formalDefs[^2] = newTree(nnkCommand, ident"sink",
+              formalDefs[^2])
+        inc sinkWantArg
+      inc sinkFormalIdx
   if useRepr:
     if piRuntimeSlots.len != generic.genericNames.len + argSyms.len:
       if not partialFunctionResult: useRepr = false
@@ -12509,6 +12551,18 @@ proc analyzedDirectArgPaths(source, name: string): seq[string] =
   if key in runtimeDirectBoundaryPlans:
     for arg in runtimeDirectBoundaryPlans[key].args:
       result.add(arg.sourcePath)
+
+proc analyzedDirectSinkArgs(source, name: string): seq[bool] =
+  ## Per direct-entry argument: does its formal take `sink` (the
+  ## body needs ownership, #581 Gate 4)? The typed wrapper mirrors
+  ## it so a temporary argument moves through both entries instead
+  ## of deep-copying at the wrapper.
+  let key = runtimeDirectBoundaryPlanKey(source, name)
+  if key in runtimeDirectBoundaryPlans:
+    for arg in runtimeDirectBoundaryPlans[key].args:
+      result.add(not arg.hostType.isNil and
+        arg.hostType.kind == nnkCommand and arg.hostType.len == 2 and
+        $arg.hostType[0] == "sink")
 
 proc directHostTypeMatchesRepr(n: NimNode, reprType: ReprType): bool =
   ## `sink T` changes ownership/move behavior of a generated parameter, not
@@ -14279,6 +14333,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           analyzedDirectReprTypes(d.loc.source, d.name),
           analyzedDirectArgPaths(d.loc.source, d.name),
           analyzedQ0Types = analyzedDirectQ0Types(d.loc.source, d.name),
+          analyzedSinkArgs = analyzedDirectSinkArgs(d.loc.source, d.name),
           binderCache = binderCache)
         if not tw.node.isNil:
           result.add(gateWrapperProc(tw.node, reason))
@@ -14446,6 +14501,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         analyzedDirectReprTypes(d.loc.source, d.name),
         analyzedDirectArgPaths(d.loc.source, d.name),
         analyzedQ0Types = analyzedDirectQ0Types(d.loc.source, d.name),
+        analyzedSinkArgs = analyzedDirectSinkArgs(d.loc.source, d.name),
         binderCache = binderCache)
       if not typedWrapper.node.isNil:
         result.add(typedWrapper.node)
@@ -14536,7 +14592,10 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             analyzedArgPaths = analyzedDirectArgPaths(importedDef.loc.source,
               requested),
             analyzedQ0Types = analyzedDirectQ0Types(importedDef.loc.source,
-              requested), binderCache = binderCache)
+              requested),
+            analyzedSinkArgs = analyzedDirectSinkArgs(
+              importedDef.loc.source, requested),
+            binderCache = binderCache)
           if not typedImportedWrapper.node.isNil:
             result.add(typedImportedWrapper.node)
           let typedImportedValueWrapper = typedRuntimeValueWrapper(
