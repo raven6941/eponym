@@ -14744,7 +14744,26 @@ proc adaptVecCallbackValue(ctx: var CodegenCtx, rt: ReprType,
         failureReason, offsetSigmaMarkers(markers, i))
       if adapted.isNil: return nil
       let adaptedSym = genSym(nskLet, "cgVecCallbackCheckedArg" & $i)
-      body.add(newLetStmt(adaptedSym, adapted))
+      # Validation-only adaptation returns the argument itself; a
+      # plain let would eqcopy a seq argument once per invocation
+      # (#581 Gate 4). Borrow it with a cursor let -- the argument
+      # owner's lifetime covers the call, and a host callback that
+      # retains the buffer copies at retention. A rebuilding
+      # adaptation (converted elements, wrapped callbacks) keeps
+      # the owning let for its fresh carrier.
+      let validationOnly =
+        (adapted.kind == nnkSym and adapted.repr == argSyms[i].repr) or
+        (adapted.kind == nnkBlockExpr and adapted.len == 2 and
+         adapted[1].kind == nnkStmtList and adapted[1].len > 0 and
+         adapted[1][^1].kind == nnkSym and
+         adapted[1][^1].repr == argSyms[i].repr)
+      if validationOnly:
+        body.add(newTree(nnkLetSection, newTree(nnkIdentDefs,
+          newTree(nnkPragmaExpr, adaptedSym,
+            newTree(nnkPragma, ident"cursor")),
+          newEmptyNode(), adapted)))
+      else:
+        body.add(newLetStmt(adaptedSym, adapted))
       appendRuntimeScalarChecks(ctx, domTerms[i], argSyms[i], body)
       call.add(adaptedSym)
     let rawResult = genSym(nskLet, "cgVecCallbackResult")
@@ -15372,6 +15391,215 @@ proc seqParamNeedsOwnership(param: NimNode,
     if walk(root, false): return true
   false
 
+proc inlineCallbackAdapterCalls(callbackAdapters, prologue,
+                                bodyCode: var NimNode) =
+  ## #581 Gate 4: a callback invocation adapter is a validating
+  ## closure, and creating it allocates one closure environment per
+  ## boundary crossing -- even when the checked body only ever
+  ## invokes the callback and it never escapes. When every use of
+  ## the adapted callable in the generated body is a direct call
+  ## (or there is no use at all), inline the adapter's validation
+  ## at each call site and drop the closure: the same checks run
+  ## per invocation, in the same order, but no environment is
+  ## allocated. An adapted callable that escapes (returned, stored,
+  ## passed on, captured as a value) or is referenced by another
+  ## adapter keeps its closure. Call-site count is capped so a
+  ## body invoking one callback from many places does not duplicate
+  ## the validation code without bound.
+  proc isSym(node, sym: NimNode): bool =
+    # Symbol identity, not name equality: distinct genSyms share a
+    # base name (`cgVecCallbackArg0` for every adapter level), and
+    # eqIdent would conflate an inner adapter's parameter with the
+    # outer one's. A demoted ident copy falls back to name match.
+    if node.isNil or node.kind notin {nnkIdent, nnkSym}: return false
+    if node.kind == nnkSym and sym.kind == nnkSym:
+      node.repr == sym.repr
+    else:
+      eqIdent(node, sym)
+  proc mentionsSym(node, sym: NimNode): bool =
+    if node.isNil: return false
+    if isSym(node, sym): return true
+    for child in node:
+      if mentionsSym(child, sym): return true
+    false
+  proc classifyUses(node, sym: NimNode, calls: var int,
+                    escapes: var bool) =
+    if node.isNil or escapes: return
+    if node.kind in {nnkCall, nnkCommand} and node.len > 0 and
+        isSym(node[0], sym):
+      inc calls
+      for i in 1 ..< node.len:
+        classifyUses(node[i], sym, calls, escapes)
+      return
+    if isSym(node, sym):
+      escapes = true
+      return
+    for child in node:
+      classifyUses(child, sym, calls, escapes)
+  proc declaredSyms(node: NimNode,
+                    acc: var seq[tuple[sym: NimNode,
+                                       kind: NimSymKind]]) =
+    if node.isNil: return
+    case node.kind
+    of nnkLetSection, nnkVarSection, nnkConstSection:
+      for defs in node:
+        if defs.kind == nnkIdentDefs:
+          for i in 0 ..< defs.len - 2:
+            var nameNode = defs[i]
+            if nameNode.kind == nnkPragmaExpr: nameNode = nameNode[0]
+            if nameNode.kind == nnkPostfix: nameNode = nameNode[1]
+            if nameNode.kind in {nnkIdent, nnkSym}:
+              acc.add((nameNode, if node.kind == nnkVarSection: nskVar
+                                 else: nskLet))
+    of nnkForStmt:
+      for i in 0 ..< node.len - 2:
+        if node[i].kind in {nnkIdent, nnkSym}:
+          acc.add((node[i], nskForVar))
+    of nnkLambda, nnkProcDef, nnkFuncDef, nnkMethodDef,
+       nnkIteratorDef:
+      if node.len > 3 and node[3].kind == nnkFormalParams:
+        for defs in node[3]:
+          if defs.kind == nnkIdentDefs:
+            for i in 0 ..< defs.len - 2:
+              var nameNode = defs[i]
+              if nameNode.kind == nnkPragmaExpr: nameNode = nameNode[0]
+              if nameNode.kind in {nnkIdent, nnkSym}:
+                acc.add((nameNode, nskParam))
+    else:
+      discard
+    for child in node:
+      declaredSyms(child, acc)
+  proc substitute(node: NimNode,
+                  subst: seq[tuple[old, fresh: NimNode]]): NimNode =
+    if node.isNil: return nil
+    if node.kind in {nnkIdent, nnkSym}:
+      for pair in subst:
+        if isSym(node, pair.old):
+          return copyTreePreservingSymbols(pair.fresh)
+      return node
+    if node.len == 0:
+      return copyTreePreservingSymbols(node)
+    result = newNimNode(node.kind)
+    result.copyLineInfo(node)
+    for child in node:
+      result.add(substitute(child, subst))
+  var inlined: seq[NimNode] = @[] # checked syms whose let is dropped
+  for adapter in callbackAdapters:
+    if adapter.kind != nnkLetSection or adapter.len != 1: continue
+    let defs = adapter[0]
+    if defs.kind != nnkIdentDefs or defs.len != 3: continue
+    let checkedSym = defs[0]
+    if checkedSym.kind notin {nnkIdent, nnkSym}: continue
+    # Recognize the two adapter shapes: a block binding the raw
+    # callable then returning the validating proc, or the proc
+    # directly (dependent Vec callback, capturing the parameter).
+    var procNode: NimNode = nil
+    var callableSym: NimNode = nil
+    var callableValue: NimNode = nil
+    let adapted = defs[2]
+    if adapted.kind in {nnkLambda, nnkProcDef}:
+      procNode = adapted
+    elif adapted.kind == nnkBlockExpr and adapted.len == 2 and
+        adapted[1].kind == nnkStmtList and adapted[1].len == 2 and
+        adapted[1][0].kind == nnkLetSection and
+        adapted[1][1].kind in {nnkLambda, nnkProcDef}:
+      let bindDefs = adapted[1][0][0]
+      if bindDefs.kind != nnkIdentDefs or bindDefs.len != 3: continue
+      callableSym = bindDefs[0]
+      callableValue = bindDefs[2]
+      procNode = adapted[1][1]
+    else:
+      continue
+    if procNode.len < 7 or procNode[3].kind != nnkFormalParams:
+      continue
+    let procBody = procNode[6]
+    if procBody.kind != nnkStmtList or procBody.len == 0: continue
+    if procBody[^1].kind != nnkReturnStmt: continue
+    var earlyReturn = false
+    for i in 0 ..< procBody.len - 1:
+      if procBody[i].kind == nnkReturnStmt: earlyReturn = true
+    if earlyReturn: continue
+    var paramSyms: seq[NimNode] = @[]
+    for paramDefs in procNode[3]:
+      if paramDefs.kind == nnkIdentDefs:
+        for i in 0 ..< paramDefs.len - 2:
+          var nameNode = paramDefs[i]
+          if nameNode.kind == nnkPragmaExpr: nameNode = nameNode[0]
+          paramSyms.add(nameNode)
+    # Another adapter or prologue check referencing the adapted
+    # callable (an index environment capture) keeps the closure.
+    var referencedElsewhere = false
+    for stmt in prologue:
+      if stmt == adapter: continue
+      if mentionsSym(stmt, checkedSym):
+        referencedElsewhere = true
+    if referencedElsewhere: continue
+    var calls = 0
+    var escapes = false
+    classifyUses(bodyCode, checkedSym, calls, escapes)
+    if escapes or calls > 8: continue
+    if calls > 0:
+      proc inlineCall(callNode: NimNode): NimNode =
+        var subst: seq[tuple[old, fresh: NimNode]] = @[]
+        var stmts = newStmtList()
+        for i, paramSym in paramSyms:
+          let arg = if i + 1 < callNode.len: callNode[i + 1]
+                    else: newEmptyNode()
+          if arg.kind in {nnkIdent, nnkSym, nnkIntLit, nnkStrLit,
+              nnkCharLit, nnkFloatLit, nnkNilLit}:
+            subst.add((paramSym, arg))
+          else:
+            let argSym = genSym(nskLet, "cgInlinedCallbackArg" & $i)
+            stmts.add(newLetStmt(argSym, arg))
+            subst.add((paramSym, argSym))
+        if not callableSym.isNil:
+          subst.add((callableSym, callableValue))
+        var declared: seq[tuple[sym: NimNode,
+                                kind: NimSymKind]] = @[]
+        declaredSyms(procBody, declared)
+        for entry in declared:
+          var already = false
+          for pair in subst:
+            if isSym(entry.sym, pair.old): already = true
+          if not already:
+            subst.add((entry.sym, genSym(entry.kind, $entry.sym)))
+        for i in 0 ..< procBody.len - 1:
+          stmts.add(substitute(procBody[i], subst))
+        let resultExpr = if procBody[^1].len > 0 and
+            procBody[^1][0].kind != nnkEmpty:
+          substitute(procBody[^1][0], subst)
+        else:
+          newEmptyNode()
+        stmts.add(resultExpr)
+        newTree(nnkBlockExpr, newEmptyNode(), stmts)
+      proc rewrite(node: NimNode): NimNode =
+        if node.isNil or node.len == 0: return node
+        if node.kind in {nnkCall, nnkCommand} and node.len > 0 and
+            isSym(node[0], checkedSym):
+          var callNode = newNimNode(node.kind)
+          callNode.add(node[0])
+          for i in 1 ..< node.len:
+            callNode.add(rewrite(node[i]))
+          return inlineCall(callNode)
+        result = newNimNode(node.kind)
+        result.copyLineInfo(node)
+        for child in node:
+          result.add(rewrite(child))
+      bodyCode = rewrite(bodyCode)
+    inlined.add(checkedSym)
+  if inlined.len > 0:
+    proc dropInlined(stmts: NimNode): NimNode =
+      result = newStmtList()
+      for stmt in stmts:
+        var drop = false
+        if stmt.kind == nnkLetSection and stmt.len == 1 and
+            stmt[0].kind == nnkIdentDefs and stmt[0].len == 3:
+          for sym in inlined:
+            if isSym(stmt[0][0], sym): drop = true
+        if not drop: result.add(stmt)
+    callbackAdapters = dropInlined(callbackAdapters)
+    prologue = dropInlined(prologue)
+
 proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
                         locFile: string, locLine: int,
                         failureReason: var string,
@@ -15849,6 +16077,13 @@ proc compileDefProcRepr(d: ElabDef, ctx: var CodegenCtx,
     for etaParam in etaParams:
       appliedBody.add(etaParam)
     bodyCode = appliedBody
+  if not dischargeCheckedBody and
+      not reprPlanNeedsInvocationAdapter(sig[^1]):
+    # A returned callback's adapter closure may capture an adapted
+    # parameter through its index environment; that shape keeps
+    # every adapter closure (#581 Gate 4 inlining is for the
+    # invoke-only case).
+    inlineCallbackAdapterCalls(callbackAdapters, prologue, bodyCode)
   var formal = newNimNode(nnkFormalParams)
   formal.add(nimReprType(sig[^1]))
   for i, psym in params:

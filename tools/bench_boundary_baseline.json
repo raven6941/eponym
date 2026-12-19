@@ -369,38 +369,38 @@
     {
       "name": "applyNat",
       "size": 1,
-      "plainNs": 4.2630245,
-      "eponymNs": 48.5694335,
-      "ratio": 11.393186574461394,
+      "plainNs": 3.239328,
+      "eponymNs": 16.0561555,
+      "ratio": 4.956631591490581,
       "plainAllocs": 0.0,
-      "eponymAllocs": 1.0
+      "eponymAllocs": 0.0
     },
     {
       "name": "applyBool typed",
       "size": 1,
-      "plainNs": 5.855984,
-      "eponymNs": 99.297711,
-      "ratio": 16.956622661537327,
+      "plainNs": 4.83567,
+      "eponymNs": 51.376894,
+      "ratio": 10.624565778888964,
       "plainAllocs": 0.0,
-      "eponymAllocs": 2.0
+      "eponymAllocs": 1.0
     },
     {
       "name": "applyVecCb Vec[Nat,n] domain",
       "size": 10,
-      "plainNs": 5.82739,
-      "eponymNs": 199.39925,
-      "ratio": 34.21759140884684,
+      "plainNs": 7.598455,
+      "eponymNs": 179.46163,
+      "ratio": 23.618173694520795,
       "plainAllocs": 0.0,
-      "eponymAllocs": 3.0
+      "eponymAllocs": 1.0
     },
     {
       "name": "applyVecCb Vec[Nat,n] domain",
       "size": 100,
-      "plainNs": 5.74065,
-      "eponymNs": 1273.7957,
-      "ratio": 221.89050020468065,
+      "plainNs": 7.55785,
+      "eponymNs": 1207.76125,
+      "ratio": 159.8022255006384,
       "plainAllocs": 0.0,
-      "eponymAllocs": 3.0
+      "eponymAllocs": 1.0
     },
     {
       "name": "swap[int,int]",

@@ -1840,7 +1840,11 @@ reads, validation scans) borrows it instead: the formal is a plain
 `seq`, the fold scrutinee binding is a `{.cursor.}` let, and the
 crossing allocates and copies nothing (#581 Gate 4). Never mutate a
 buffer the caller may still hold: in-place mutation through a retained
-Nim reference would leak through Nim value semantics. `Vec` parameters
+Nim reference would leak through Nim value semantics. A callback the
+checked body only invokes (never returns, stores, or passes on) has its
+invocation-adapter validation inlined at each call site in the direct
+entry, so the crossing allocates no closure environment; an escaping
+callback keeps its validating closure (#581 Gate 4). `Vec` parameters
 are never mutated in place (length invariant); quantity-1 `int`
 parameters are plain values (`sink` is meaningless on `int`).
 

@@ -57,13 +57,16 @@ meaningless and the slope is the number to read.
   the canonicality scan instead. Callers who cross repeatedly
   should stay on the direct carrier.
 - **Callback invocation adapters are fixed-cost plus scan.**
-  `Nat -> Nat` callback: +34 ns/call over plain (9.2x on a
-  trivial body). `Bool -> Bool` typed: +61 ns (conversion both
-  ways plus canonicality). A `Vec[Nat, n]` callback domain
-  validates per invocation at ~12.5 ns/element of slope --
-  steeper than the data-position scan; the adapter rebuilds or
-  re-walks more than the direct entry does. Recorded as a
-  redundant-work candidate.
+  `Nat -> Nat` callback: ~+12 ns/call over plain on a trivial
+  body. `Bool -> Bool` typed: ~+46 ns (conversion both ways
+  plus canonicality). A `Vec[Nat, n]` callback domain validates
+  per invocation at ~11 ns/element of slope -- steeper than the
+  data-position scan, because the argument is scanned at entry
+  and again at the invocation. When the checked body only
+  invokes a callback and it never escapes, the direct entry
+  inlines the adapter's validation at each call site instead of
+  allocating a closure environment per crossing (below); an
+  escaping callback keeps its validating closure.
 - **Checked helper chains discharge per call.** `inc3` (three
   checked-body calls to a local helper) is ~14 ns vs 3.7 ns plain
   (29 ns before checked-body discharge): internal calls select
@@ -131,9 +134,9 @@ rows (full set in the baseline file):
 | Nested identity `Vec[Option[Vec[Int, 3]], m]` | m + 1 | m + 1 |
 | Nested `Vec[Vec[Nat, 3], m]` identity | 0 (plain side elides the copy) | m + 1 |
 | Dependent Sigma / record projection (validation scan) | 0 | 0 |
-| `Nat -> Nat` callback invocation | 0 | 1 |
-| `Bool -> Bool` callback, typed | 0 | 2 |
-| `Vec[Nat, n]` callback domain invocation | 0 | 3 |
+| `Nat -> Nat` callback invocation | 0 | 0 |
+| `Bool -> Bool` callback, typed | 0 | 1 |
+| `Vec[Nat, n]` callback domain invocation | 0 | 1 |
 | Generics (`swap`, `comp`, `mapOption`, helper chain) | 0 | 0 |
 | Indexed-family validation (`passAny`, any depth) | 0 | 0 |
 
@@ -143,9 +146,11 @@ descriptor walks allocate nothing per call. Allocations sit
 exactly where a carrier is rebuilt or copied: Bool-as-int
 conversion (one per direction), identity returns (the seq copy,
 same as plain), nested identity (outer plus one per inner seq,
-same as plain where plain actually copies), and callback
-adapters (one closure environment per invocation, plus
-conversion carriers for Bool/Vec domains).
+same as plain where plain actually copies), and the remaining
+callback crossings: the typed Bool conversion closure (one
+environment), and the `sink` copy of a Vec argument handed to a
+host callback, which protects the caller's buffer from callback
+mutation.
 
 The counts originally exposed one redundant-work candidate:
 every Vec-fold crossing allocated once where plain allocates
@@ -162,6 +167,21 @@ crossing still allocates once for the `seq[bool]` -> `seq[int]`
 rebuild, and identity returns still copy once, as plain does.
 Pinned in `tests/test_vec_borrow_boundary.nim`; baseline
 regenerated.
+
+Callback crossings originally allocated one closure environment
+for the invocation adapter (`Nat -> Nat` 1, Bool typed 2 with
+the conversion closure, Vec domain 3 with the checked-argument
+seq copy). Fixed for the invoke-only case: when every use of
+the adapted callable in the generated body is a direct call,
+the direct entry inlines the adapter's validation at each call
+site (capped at eight) and drops the closure; an unused
+callback drops its adapter, and an escaping callback keeps it.
+The validation-only checked argument is a `{.cursor.}` let, so
+it no longer eqcopies a seq argument per invocation. Counts
+now: Nat 0, Bool typed 1 (the typed wrapper's conversion
+closure), Vec domain 1 (the `sink` copy). Pinned in
+`tests/test_callback_adapter_inline.nim`; baseline callback
+rows regenerated.
 
 ## `vecElim` folds avoid unused tail copies
 
