@@ -469,36 +469,68 @@ proc noConfusionConflict*(ms: MetaStore, a, b: Term): tuple[bad: bool,
   if sameRigidHead(a1, b1): return argsConflict(ms, a1, b1)
   (false, -1, -1)
 
+proc zonkGo(ms: MetaStore, t: Term, sawMeta: var bool): Term =
+  ## Substitute every solved metavariable, recursively. Sharing:
+  ## unchanged subtrees return the original node, and a subtree with
+  ## no metavariable at all is marked zonkStable so later zonk passes
+  ## (every conversion goal zonks both sides) return it in O(1).
+  if t.isNil: return nil
+  if t.zonkStable: return t
+  var saw = false
+  result = case t.kind
+    of tMeta:
+      saw = true
+      if t.metaId notin ms.entries: t
+      else:
+        let e = ms.entries[t.metaId]
+        var sp: seq[Term] = @[]
+        for it in t.metaSpine: sp.add(zonkGo(ms, it, saw))
+        if e.solution.isNil:
+          if sp == t.metaSpine: t else: tmMeta(t.metaId, sp)
+        else: zonkGo(ms, substSpine(e.solution, sp), saw)
+    of tV, tR, tC, tType, tInt, tPrim, tNatLit, tNatSing: t
+    of tPi, tSi, tLam:
+      # Issue #177: pegs are NOT zonked here. The core ignores pegs, and
+      # use sites (instPeg/unifyAbilitiesSym) zonk them on demand; zonking
+      # every binder's peg on every zonk pass showed up as pure-code
+      # overhead with no semantic effect.
+      let dom = zonkGo(ms, t.dom, saw)
+      let bdy = zonkGo(ms, t.scope.bdy, saw)
+      if dom == t.dom and bdy == t.scope.bdy: t
+      else: mkBinder(t.kind, dom, Scope(adv: t.scope.adv, bdy: bdy),
+                     t.impl, t.qty, t.peg)
+    of tPair:
+      let f = zonkGo(ms, t.pFst, saw)
+      let g = zonkGo(ms, t.pSnd, saw)
+      let bdy = zonkGo(ms, t.pScope.bdy, saw)
+      if f == t.pFst and g == t.pSnd and bdy == t.pScope.bdy: t
+      else: tmPair(f, g, t.pScope.adv, bdy)
+    of tApp:
+      let f = zonkGo(ms, t.fn, saw)
+      let a = zonkGo(ms, t.arg, saw)
+      if f == t.fn and a == t.arg: t else: tmApp(f, a)
+    of tFst:
+      let u = zonkGo(ms, t.sub, saw)
+      if u == t.sub: t else: tmFst(u)
+    of tSnd:
+      let u = zonkGo(ms, t.sub, saw)
+      if u == t.sub: t else: tmSnd(u)
+    of tAbsurd:
+      let u = zonkGo(ms, t.sub, saw)
+      if u == t.sub: t else: tmAbsurd(u)
+    of tLet:
+      let v = zonkGo(ms, t.letVal, saw)
+      let ty = zonkGo(ms, t.letTy, saw)
+      let bdy = zonkGo(ms, t.letScope.bdy, saw)
+      if v == t.letVal and ty == t.letTy and bdy == t.letScope.bdy: t
+      else: tmLet(v, ty, t.letScope.adv, bdy)
+  if saw: sawMeta = true
+  elif result == t: t.zonkStable = true
+
 proc zonk*(ms: MetaStore, t: Term): Term =
   profilePhase(epZonk):
-      ## Substitute every solved metavariable, recursively.
-      if t.isNil: return nil
-      case t.kind
-      of tMeta:
-        if t.metaId notin ms.entries: return t
-        let e = ms.entries[t.metaId]
-        let sp = t.metaSpine.mapIt(zonk(ms, it))
-        if e.solution.isNil: tmMeta(t.metaId, sp)
-        else: zonk(ms, substSpine(e.solution, sp))
-      of tV, tR, tC, tType, tInt, tPrim, tNatLit, tNatSing: t
-      of tPi, tSi, tLam:
-        # Issue #177: pegs are NOT zonked here. The core ignores pegs, and
-        # use sites (instPeg/unifyAbilitiesSym) zonk them on demand; zonking
-        # every binder's peg on every zonk pass showed up as pure-code
-        # overhead with no semantic effect.
-        mkBinder(t.kind, zonk(ms, t.dom),
-                  Scope(adv: t.scope.adv, bdy: zonk(ms, t.scope.bdy)), t.impl, t.qty,
-                  t.peg)
-      of tPair:
-        tmPair(zonk(ms, t.pFst), zonk(ms, t.pSnd),
-               t.pScope.adv, zonk(ms, t.pScope.bdy))
-      of tApp: tmApp(zonk(ms, t.fn), zonk(ms, t.arg))
-      of tFst: tmFst(zonk(ms, t.sub))
-      of tSnd: tmSnd(zonk(ms, t.sub))
-      of tAbsurd: tmAbsurd(zonk(ms, t.sub))
-      of tLet:
-        tmLet(zonk(ms, t.letVal), zonk(ms, t.letTy),
-              t.letScope.adv, zonk(ms, t.letScope.bdy))
+    var sawMeta = false
+    zonkGo(ms, t, sawMeta)
 
 proc findUnsolved*(ms: MetaStore, t: Term): tuple[found: bool, id: int, loc: Loc] =
   ## First unsolved metavariable in t (after zonking), if any.

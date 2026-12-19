@@ -85,7 +85,13 @@ when ElabProfile:
 
   proc termIdentity(t: pointer): uint = cast[uint](t)
 
+  var evalByParent*: array[ElabPhase, int]
+  var kernCheck*, kernInfer*, kernSynth*, kernSubsumes*, kernSubsumesFail*, univLvlCalls*: int
   proc profileEvalEnter*(t: pointer): EvalToken =
+    for i in countdown(phaseStack.high, 0):
+      if phaseStack[i].phase != epEval:
+        inc evalByParent[phaseStack[i].phase]
+        break
     let key = termIdentity(t)
     let prior = evalSeen.getOrDefault(key, 0)
     evalSeen[key] = prior + 1
@@ -143,7 +149,11 @@ when ElabProfile:
     let repeatPct = if evalCalls > 0: 100.0 * evalRepeats.float / evalCalls.float else: 0.0
     let timePct = if evalNanos > 0: 100.0 * evalRepeatNanos.float / evalNanos.float else: 0.0
     "eval identity: " & $evalCalls & " calls, " & $evalRepeats &
-      " repeats (" & $repeatPct & "%), repeat time " & $timePct & "%"
+      " repeats (" & $repeatPct & "%), repeat time " & $timePct & "%\n" &
+      "eval by parent: " & $evalByParent & "\n" &
+      "kernel: check=" & $kernCheck & " infer=" & $kernInfer &
+      " synth=" & $kernSynth & " subsumes=" & $kernSubsumes &
+      " subsumesFail=" & $kernSubsumesFail & " univLvl=" & $univLvlCalls
 
   proc report599Conv*(): string =
     "conversion defined-constant unfolds: " & $convDefinedUnfolds &
