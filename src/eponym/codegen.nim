@@ -14366,27 +14366,29 @@ proc classifyIndexTemplate(ctx: CodegenCtx, indexTerm: Term,
       # `xs: Vec[A, sizeOf n]` where `sizeOf: Nat -> Nat`. Keep the
       # callable in the recorded plan so the typed adapter resolves it
       # through the same binder overrides used for ordinary leaves.
-      # Restrict arguments to this Nat-index language; unsupported
-      # dependent callable telescopes remain fail-closed.
+      # Restrict arguments to this Nat-index language; callable indices
+      # must be fully applied first-order Nat telescopes and unsupported
+      # dependent callable results remain fail-closed.
       let callee = indexTemplateBinderLeaf(binderPos, binderNames,
         head.idx)
       if callee.isNil: return nil
       let binder = binderPos - 1 - head.idx
-      if binder < 0 or binder >= binderTypes.len or args.len != 1:
+      if binder < 0 or binder >= binderTypes.len or args.len == 0:
         return nil
-      let functionType = binderTypes[binder]
+      var functionType = binderTypes[binder]
       template isNatType(t: Term): bool =
         not t.isNil and t.kind == tR and t.refId in ctx.refs and
           ctx.refs[t.refId].name == "Nat"
-      if functionType.kind != tPi or functionType.qty == q0 or
-          not isNatType(functionType.dom) or
-          not isNatType(functionType.scope.bdy):
-        return nil
-      if args[0].kind == tV:
-        let argBinder = binderPos - 1 - args[0].idx
-        if argBinder < 0 or argBinder >= binderTypes.len or
-            not isNatType(binderTypes[argBinder]):
+      # Accept a fully applied, first-order Nat telescope. Keep the
+      # result and every explicit domain in Nat; callable/dependent
+      # payload indices continue to fail closed here.
+      if args.len == 0: return nil
+      for arg in args:
+        if functionType.isNil or functionType.kind != tPi or
+            functionType.qty == q0 or not isNatType(functionType.dom):
           return nil
+        functionType = functionType.scope.bdy
+      if not isNatType(functionType): return nil
       var plan = NatIndexPlan(kind: nipCall, callee: $callee,
         calleeIsDefName: false)
       for arg in args:
