@@ -53,13 +53,20 @@ meaningless and the slope is the number to read.
   direction.** Identity `Vec[Bool, n]` typed: 5.7x at n = 10,
   164x at n = 1000 against a plain `seq[bool]` copy (which the
   C compiler nearly elides). Slope 4.7 ns/element for the two
-  rebuilds (in and out). The direct `seq[int]` entry pays only
-  the canonicality scan instead. Callers who cross repeatedly
+  rebuilds (in and out). Each rebuild allocation is the carrier
+  conversion itself (`seq[bool]` vs `seq[int]` element sizes
+  differ, so no borrow or view can stand in), and the identity
+  body moves the converted buffer through `sink` with no extra
+  copy -- there is no redundant allocation to remove on this
+  shape. The direct `seq[int]` entry pays only the
+  canonicality scan instead. Callers who cross repeatedly
   should stay on the direct carrier.
 - **Callback invocation adapters are fixed-cost plus scan.**
   `Nat -> Nat` callback: ~+12 ns/call over plain on a trivial
-  body. `Bool -> Bool` typed: ~+46 ns (conversion both ways
-  plus canonicality). A `Vec[Nat, n]` callback domain validates
+  body. `Bool -> Bool` typed was ~+46 ns (conversion closure
+  plus canonicality); the surface-callback entry below brings
+  it to roughly plain cost (~5 ns/call, ratio 0.85--1.04 in
+  two same-session runs, zero allocations). A `Vec[Nat, n]` callback domain validates
   per invocation at ~11 ns/element of slope -- steeper than the
   data-position scan, because the argument is scanned at entry
   and again at the invocation. When the checked body only
@@ -135,7 +142,7 @@ rows (full set in the baseline file):
 | Nested `Vec[Vec[Nat, 3], m]` identity | 0 (plain side elides the copy) | m + 1 |
 | Dependent Sigma / record projection (validation scan) | 0 | 0 |
 | `Nat -> Nat` callback invocation | 0 | 0 |
-| `Bool -> Bool` callback, typed | 0 | 1 |
+| `Bool -> Bool` callback, typed | 0 | 0 |
 | `Vec[Nat, n]` callback domain invocation | 0 | 1 |
 | Generics (`swap`, `comp`, `mapOption`, helper chain) | 0 | 0 |
 | Indexed-family validation (`passAny`, any depth) | 0 | 0 |
@@ -147,10 +154,10 @@ exactly where a carrier is rebuilt or copied: Bool-as-int
 conversion (one per direction), identity returns (the seq copy,
 same as plain), nested identity (outer plus one per inner seq,
 same as plain where plain actually copies), and the remaining
-callback crossings: the typed Bool conversion closure (one
-environment), and the `sink` copy of a Vec argument handed to a
+callback crossing: the `sink` copy of a Vec argument handed to a
 host callback, which protects the caller's buffer from callback
-mutation.
+mutation. The typed Bool conversion closure is gone for the
+scalar invoke-only shape (below).
 
 The counts originally exposed one redundant-work candidate:
 every Vec-fold crossing allocated once where plain allocates
@@ -178,10 +185,33 @@ site (capped at eight) and drops the closure; an unused
 callback drops its adapter, and an escaping callback keeps it.
 The validation-only checked argument is a `{.cursor.}` let, so
 it no longer eqcopies a seq argument per invocation. Counts
-now: Nat 0, Bool typed 1 (the typed wrapper's conversion
+then: Nat 0, Bool typed 1 (the typed wrapper's conversion
 closure), Vec domain 1 (the `sink` copy). Pinned in
 `tests/test_callback_adapter_inline.nim`; baseline callback
 rows regenerated.
+
+The remaining Bool typed allocation was the typed wrapper's
+conversion closure: the wrapper took `proc(bool): bool` and
+built a `proc(int): int` closure capturing it for the direct
+entry. Codegen now also emits a private surface-callback
+entry for a scalar Bool-as-int callback argument
+(`Bool`/`Nat`/`Int`/unit leaves, at least one Bool-as-int)
+when every other obligation is wrapper-discharged: the entry
+takes the callback at its surface spelling and inlines the
+leaf conversions at each invoke site -- Bool arguments
+convert canonical int to bool, a Bool result converts back
+to a canonical int, a Nat result validates nonnegativity,
+exactly the obligations the conversion closure plus the
+invocation adapter discharged between them. The wrapper
+passes the host callback through unwrapped. An escaping
+callback (returned, stored, passed to another definition,
+recursively passed on) or a container/nested callback leaf
+keeps the conversion closure. Count now: Bool typed 0,
+matching plain. Pinned in
+`tests/test_bool_callback_surface_entry.nim`; the baseline
+`applyBool typed` row regenerated (the `Vec[Bool]` rebuild
+rows are unchanged: one allocation per direction is the
+carrier conversion).
 
 ## `vecElim` folds avoid unused tail copies
 

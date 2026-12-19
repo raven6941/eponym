@@ -10138,6 +10138,35 @@ proc adapterPlanConvertsBoolData(plan: BoundaryAdapterPlan): bool =
   else:
     false
 
+proc adapterPlanScalarBoolCallback(plan: BoundaryAdapterPlan): bool =
+  ## The plan is a callback conversion whose every leaf converts
+  ## scalar-wise (Bool-as-int or identity): the shape the
+  ## surface-callback entry inlines at invoke sites (#581
+  ## Gate 4), so the wrapper passes the host callback through
+  ## unwrapped instead of allocating its conversion closure.
+  if plan.isNil or plan.kind != bakFunc:
+    return false
+  for argPlan in plan.argPlans:
+    if argPlan.isNil or
+        argPlan.kind notin {bakIdentity, bakBoolInt}:
+      return false
+  not plan.resultPlan.isNil and
+    plan.resultPlan.kind in {bakIdentity, bakBoolInt}
+
+proc adapterPlanContainsFunc(plan: BoundaryAdapterPlan): bool =
+  if plan.isNil:
+    return false
+  case plan.kind
+  of bakFunc:
+    true
+  of bakSigma:
+    adapterPlanContainsFunc(plan.first) or
+      adapterPlanContainsFunc(plan.second)
+  of bakList, bakOption, bakVector, bakArray:
+    adapterPlanContainsFunc(plan.first)
+  else:
+    false
+
 proc adapterPlanRebuilds(plan: BoundaryAdapterPlan): bool =
   ## The one identity decision for data positions (#805): a container
   ## plan rebuilds its value only when some contained plan converts.
@@ -10839,6 +10868,9 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
                            initTable[string, seq[ReprType]](),
                          compiledReprBodySymbol: Table[string, NimNode] =
                            initTable[string, NimNode](),
+                         compiledReprSurfaceSymbol:
+                           Table[string, NimNode] =
+                           initTable[string, NimNode](),
                          compiledReprGenericArgs:
                            Table[string, seq[string]] =
                            initTable[string, seq[string]](),
@@ -11399,7 +11431,45 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     let useBodySymbol = not bodyEntrySymbol.isNil and
       (convertsBool or indexedGuardDischarged) and
       reprSigWrapperCanSelectBodyEntry(directReprTypes)
-    var entryName = if useBodySymbol:
+    # Surface-callback entry (#581 Gate 4): a scalar Bool-as-int
+    # callback argument otherwise crosses behind a conversion
+    # closure the wrapper allocates per call. When codegen
+    # emitted the surface entry (the callback only ever invoked,
+    # never escaping) and this wrapper's plan for every callback
+    # argument is that scalar conversion, select it and pass
+    # the host callback through unwrapped; the entry inlines
+    # the leaf conversions and the Nat-result validation at
+    # each invoke site. Every other obligation must already be
+    # wrapper-discharged (`reprSigWrapperCanSelectSurfaceEntry`),
+    # an indexed position needs its guard actually emitted, and
+    # a result containing a callback keeps the checked entry,
+    # whose invocation adapter validates the returned callable.
+    let surfaceEntrySymbol =
+      compiledReprSurfaceSymbol.getOrDefault(defName)
+    var surfaceRawArgs = newSeq[bool](argSyms.len)
+    var useSurfaceSymbol = not surfaceEntrySymbol.isNil and
+      not partialFunctionResult and planAligned and
+      reprSigWrapperCanSelectSurfaceEntry(directReprTypes) and
+      not adapterPlanContainsFunc(resultAdapterPlan) and
+      (not directReprTypes.anyIt(reprPositionHasIndexedLeaf(it)) or
+        indexedGuardDischarged)
+    if useSurfaceSymbol:
+      var surfaceArgIndex = 0
+      for i, argSym in argSyms:
+        let slot = generic.genericNames.len + i
+        if slot >= piRuntimeSlots.len or not piRuntimeSlots[slot]:
+          continue
+        if surfaceArgIndex < directReprTypes.len - 1 and
+            directReprTypes[surfaceArgIndex].kind == repFunc:
+          if i < argAdapterPlans.len and
+              adapterPlanScalarBoolCallback(argAdapterPlans[i]):
+            surfaceRawArgs[i] = true
+          else:
+            useSurfaceSymbol = false
+        inc surfaceArgIndex
+    var entryName = if useSurfaceSymbol:
+      surfaceEntrySymbol
+    elif useBodySymbol:
       bodyEntrySymbol
     else:
       ident(compiledReprName)
@@ -11456,7 +11526,12 @@ proc typedRuntimeWrapper(decl: NimNode, baseDir, src, defName: string,
     for i, argSym in argSyms:
       let slot = generic.genericNames.len + i
       if slot < piRuntimeSlots.len and piRuntimeSlots[slot]:
-        if not partialFunctionResult and
+        if useSurfaceSymbol and i < surfaceRawArgs.len and
+            surfaceRawArgs[i]:
+          # The surface entry takes this callback at its surface
+          # spelling; no conversion closure (#581 Gate 4).
+          reprCall.add(argSym)
+        elif not partialFunctionResult and
             reprArgIndex < directReprTypes.len - 1:
           let adaptedArg = emitBoundaryAdapter(argSym, argAdapterPlans[i])
           reprCall.add(if adaptedArg.isNil: argSym else: adaptedArg)
@@ -13879,6 +13954,9 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
                        reprBodySymbol: if reprProc != "":
                                          info.reprBodySymbol
                                        else: nil,
+                       reprSurfaceSymbol: if reprProc != "":
+                                            info.reprSurfaceSymbol
+                                          else: nil,
                        reprGenericArgs: if reprProc != "":
                                           info.reprGenericArgs
                                         else: @[],
@@ -14194,6 +14272,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
           d.name in trustedRuntimePairs,
           cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
           compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
+          compiledReprSurfaceSymbol = cgBlock.compiledReprSurfaceSymbol,
           compiledReprGenericArgs = cgBlock.compiledReprGenericArgs,
           requireCompiled = false,
           d.name in runtimeValueNames,
@@ -14360,6 +14439,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
         bindings, runtimeTypes, checkedGlobals, records, allowDependentSigma,
         cgBlock.compiled, cgBlock.compiledRepr, cgBlock.reprTypes,
         compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
+        compiledReprSurfaceSymbol = cgBlock.compiledReprSurfaceSymbol,
         compiledReprGenericArgs = cgBlock.compiledReprGenericArgs,
         requireCompiled = requireCompiled,
         forceValueBackend = d.name in runtimeValueNames,
@@ -14449,6 +14529,7 @@ proc eponymBlockExpansion(body: NimNode, strictRuntime: bool): NimNode =
             records, false, cgBlock.compiled, cgBlock.compiledRepr,
             cgBlock.reprTypes,
             compiledReprBodySymbol = cgBlock.compiledReprBodySymbol,
+            compiledReprSurfaceSymbol = cgBlock.compiledReprSurfaceSymbol,
             compiledReprGenericArgs = cgBlock.compiledReprGenericArgs,
             analyzedReprTypes = analyzedDirectReprTypes(importedDef.loc.source,
               requested),

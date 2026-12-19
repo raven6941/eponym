@@ -123,14 +123,15 @@ static:
   # Identity callback: no conversion, so the callable crosses the
   # typed wrapper unwrapped -- for a Nat callback the validation
   # obligation is the direct entry's invocation adapter, delegated
-  # to, not re-decided here. A Bool callback carries a conversion
-  # and wraps.
+  # to, not re-decided here. A scalar Bool callback the body only
+  # invokes also crosses unwrapped, through the surface-callback
+  # entry that inlines the leaf conversions (#581 Gate 4).
   doAssert bodyCount(applyIntCb, "boundaryCallback") == 0,
     "identity Int callback must cross unwrapped"
   doAssert bodyCount(applyNatCb, "boundaryCallback") == 0,
     "Nat callback validation delegates to the direct entry"
-  doAssert bodyCount(applyBoolCb, "boundaryCallback") > 0,
-    "Bool-as-int callback conversion must wrap the callable"
+  doAssert bodyCount(applyBoolCb, "boundaryCallback") == 0,
+    "invoke-only Bool-as-int callback crosses unwrapped"
 
 proc expectRejected(message, needle: string, body: proc()) =
   var rejected = false
