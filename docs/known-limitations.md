@@ -1142,9 +1142,12 @@ form. The invocation
 adapter validates every dependent index per call against the actual
 argument. List-of-dependent-callback in one block remains blocked by
 qualified imports (#898, the List/Vec `nil`/`cons` collision); plain
-Pi payloads in List admit. Callables whose domains or results lack
-direct representations, or whose index needs a stored-callback
-application over the bound value, remain unsupported. The same
+Pi payloads in List admit. A signature-side first-order `Nat -> Nat`
+function binder can determine a later Vec length (`Vec[Bool, f n]`); the
+typed index plan resolves that callable through the binder map, and the
+callback adapter validates its Nat result. Arbitrary callable telescopes
+and callback computations outside that recorded Nat-to-Nat form remain
+unsupported. The same
 eliminator-fold index language serves dependent Sigma lengths,
 dependent record fields, and signature-side indexed-family indices
 (Nat- and Bool-result folds), validated at typed and direct

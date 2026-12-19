@@ -706,6 +706,16 @@ List-of-dependent-callback
 in one block is blocked by qualified imports (#898). See
 `test_dependent_callable_signatures.nim`.
 
+A signature-side runtime function binder with the first-order type
+`Nat -> Nat` may also determine a later Vec length, as in
+`proc countAtCallbackLength(n: Nat, f: Pi(k: Nat, Nat),
+xs: Vec[Bool, f n]): Nat`. The recorded index plan keeps `f` as a callable
+leaf and resolves it through the same binder overrides as the length
+arguments. The typed Bool-as-int adapter and direct entry both validate the
+computed length; the callback adapter also rejects a negative Nat result.
+This bounded case does not admit arbitrary or multiply dependent callable
+telescopes. See `tests/test_vec_callback_index_plan.nim`.
+
 ## Finite admitted contract and remaining-item classification (Gate 3)
 
 The admitted fragment above is an **invariant-carrier** fragment: the Nim

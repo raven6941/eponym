@@ -10266,7 +10266,14 @@ proc resolveIndexPlanTemplate(plan: NatIndexPlan,
       thenPlan: thenPlan, elsePlan: elsePlan)
   of nipCall:
     if not plan.calleeIsDefName:
-      var resolved = NatIndexPlan(kind: nipCall, callee: plan.callee)
+      # A non-definition callee is a runtime function binder. Resolve
+      # its placeholder through the same shadowing map as ordinary
+      # index leaves; retaining the source spelling here could call an
+      # outer binder when a nested Pi/Sigma field shadows its name.
+      let callee = substIndexTemplateIdents(ident(plan.callee), overrides)
+      if callee.kind notin {nnkIdent, nnkSym}: return nil
+      var resolved = NatIndexPlan(kind: nipCall, callee: $callee,
+        calleeIsDefName: false)
       for arg in plan.args:
         let resolvedArg = resolveIndexPlanTemplate(arg, overrides)
         if resolvedArg.isNil: return nil

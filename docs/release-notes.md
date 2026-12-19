@@ -69,6 +69,14 @@
   concatenation, host calls) keep the `sink` formal and the
   wrapper-boundary ownership rule unchanged.
 
+- Vec length plans can now retain a runtime `Nat -> Nat` callback binder
+  used in a later signature index such as `Vec[Bool, f n]`. Typed and
+  direct boundaries evaluate the checked index through the same recorded
+  plan; the callback adapter validates Nat inputs/results and the direct
+  Vec entry remains the single length-check authority. Other callable
+  index telescopes remain outside this bounded form. See
+  `tests/test_vec_callback_index_plan.nim`.
+
 - Indexed-tree demonstration (#925) plus the generic
   clause-definition codegen gaps it exposed (#581): a generic
   clause definition over a parameterized indexed family whose
